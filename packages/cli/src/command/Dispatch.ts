@@ -33,12 +33,14 @@ export interface CliDispatchContext {
     controlNegotiated: boolean;
     followEventLimit?: number;
     homeDirectory?: string;
+    instanceStartTimeoutMs?: number;
     outputFormat: CliOutputFormat;
     stdin: NodeJS.ReadableStream;
     stderr: { write(chunk: string): void };
     stdout: { write(chunk: string): void };
     xdgRuntimeDir?: string;
     lifecycle(): Promise<CliLifecycleManagerLike>;
+    lifecycleClients?(): CliClients;
     migrate(): Promise<{ changed: boolean; domains: readonly string[] }>;
     negotiate(): Promise<void>;
     readJson(source: string, label: string): Promise<JsonValue>;

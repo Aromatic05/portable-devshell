@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import test from "node:test";
 
 import { Endpoint, PROCESS_PORT, type ProcessTransport } from "@portable-devshell/shared";
@@ -140,5 +140,69 @@ test("interactive start cleans up partial input setup and restores raw mode", as
     assert.equal(input.isRaw, false);
     assert.equal(input.listenerCount("data"), 0);
     assert.equal(input.listenerCount("end"), 0);
+    assert.deepEqual(subscriptions, { packet: 0, close: 0 });
+});
+
+test("interactive start abort normalizes transport.aborted across pre-abort, open, and active stream with single listener", async (t) => {
+    const { adapter, connection, endpoint, subscriptions } = await observedRuntime();
+    t.after(() => endpoint.close());
+
+    // 1. Pre-aborted before call
+    await assert.rejects(
+        adapter.start(undefined, {
+            signal: AbortSignal.abort(new Error("Instance start timed out after 50ms.")),
+        }),
+        (error: unknown) => {
+            assert.ok(error instanceof Error);
+            assert.equal(error.message, "Instance start timed out after 50ms.");
+            assert.equal((error as { code?: unknown }).code, "transport.aborted");
+            return true;
+        },
+    );
+
+    // 2. Aborted after stream is open (single abort listener on signal, string & Error reasons)
+    const controller = new AbortController();
+    const pending = adapter.start(undefined, { signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(getEventListeners(controller.signal, "abort").length, 1);
+    controller.abort(new Error("Instance start timed out after 50ms."));
+
+    await assert.rejects(pending, (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, "Instance start timed out after 50ms.");
+        assert.equal(error.message.startsWith("Error: "), false);
+        assert.equal(
+            (error as { code?: unknown }).code,
+            "transport.aborted",
+        );
+        return true;
+    });
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+    assert.deepEqual(subscriptions, { packet: 0, close: 0 });
+
+    // 3. Aborted during stream open send (non-Error string reason)
+    const openController = new AbortController();
+    const relayConnection = connection.retain();
+    let releaseSend!: () => void;
+    const sendEntered = new Promise<void>((resolve) => {
+        relayConnection.send = async () => {
+            resolve();
+            await new Promise<void>((done) => {
+                releaseSend = done;
+            });
+        };
+    });
+    connection.retain = () => relayConnection;
+    const opening = adapter.start(undefined, { signal: openController.signal });
+    await sendEntered;
+    openController.abort("cancelled during open");
+    await assert.rejects(opening, (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, "cancelled during open");
+        assert.equal((error as { code?: unknown }).code, "transport.aborted");
+        return true;
+    });
+    releaseSend();
+    assert.equal(getEventListeners(openController.signal, "abort").length, 0);
     assert.deepEqual(subscriptions, { packet: 0, close: 0 });
 });

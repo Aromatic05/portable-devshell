@@ -79,7 +79,7 @@ export type CliParsedCommand =
     | { kind: "debug.unload"; patchId: string }
     | { kind: "control.logs" }
     | { kind: "control.restart"; noSandbox?: true }
-    | { kind: "control.start"; noSandbox?: true }
+    | { kind: "control.start"; noInstances?: true; noSandbox?: true }
     | { kind: "control.status"; memory?: true }
     | { kind: "control.stop" }
     | { kind: "tui" }
@@ -186,9 +186,7 @@ export class CliParser {
             case "-h":
                 return expectNoExtra(argv, { kind: "help" });
             case "start":
-                if (argv.length === 2 && argv[1] === "--no-sandbox")
-                    return { kind: "control.start", noSandbox: true };
-                return expectNoExtra(argv, { kind: "control.start" });
+                return parseStartCommand(argv);
             case "restart":
                 if (argv.length === 2 && argv[1] === "--no-sandbox")
                     return { kind: "control.restart", noSandbox: true };
@@ -314,6 +312,27 @@ function parseUpdateCommand(argv: readonly string[]): CliParsedCommand {
         );
     }
     return { kind: "update", version };
+}
+
+function parseStartCommand(argv: readonly string[]): CliParsedCommand {
+    let noInstances: true | undefined;
+    let noSandbox: true | undefined;
+    for (const flag of argv.slice(1)) {
+        if (flag === "--no-sandbox" && noSandbox === undefined) {
+            noSandbox = true;
+            continue;
+        }
+        if (flag === "--no-instances" && noInstances === undefined) {
+            noInstances = true;
+            continue;
+        }
+        throw CliRenderError.usage("Unexpected arguments for start");
+    }
+    return {
+        kind: "control.start",
+        ...(noInstances === undefined ? {} : { noInstances }),
+        ...(noSandbox === undefined ? {} : { noSandbox }),
+    };
 }
 
 function expectNoExtra<T extends CliParsedCommand>(

@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import v8 from "node:v8";
 
 import type { InstanceRegistry } from "../instance/Api.js";
-import { controlErrorCodes, createRemoteError, routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlPortDefinition, type ToolCallProvenanceApi, JsonValue, } from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlInstanceLoadFailure, type ControlPortDefinition, type ToolCallProvenanceApi, JsonValue, } from "@portable-devshell/shared";
 
 import { negotiateControlProtocol } from "./Protocol.js";
 import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
@@ -53,6 +53,7 @@ export interface ServerRouteModuleOptions {
     createMobilePair?: () => JsonValue | Promise<JsonValue>;
     degradedServices?: () => readonly string[] | Promise<readonly string[]>;
     instanceCount(): number;
+    instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
     isRuntimeStale?: () => boolean;
     ready(): boolean;
     restart?: () => Promise<void> | void;
@@ -117,10 +118,21 @@ export function createServerRouteModule(
                 ? await collectServerMemory(options.activeExtensions)
                 : undefined;
             const runtimeStale = (options.isRuntimeStale ?? defaultIsRuntimeStale)();
+            const instanceLoadFailures = options.instanceLoadFailures?.() ?? [];
             return {
                 degraded: degradedServices.length > 0,
                 degradedServices,
                 instanceCount: options.instanceCount(),
+                ...(instanceLoadFailures.length === 0
+                    ? {}
+                    : {
+                          instanceLoadFailures: instanceLoadFailures.map(
+                              ({ instance, message }) => ({
+                                  instance,
+                                  message,
+                              }),
+                          ),
+                      }),
                 ...(memory === undefined ? {} : { memory }),
                 ok: true,
                 pid: process.pid,
@@ -175,6 +187,7 @@ export interface ControlRouteRegistryOptions {
     instanceChanges?: InstanceChangeHub;
     instanceEditor?: InstanceEditorPort;
     instanceEnvStore?: WorkspaceEnvStore;
+    instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
     configuredDefaultInstance?: () => string | undefined;
     configuredInstances?: InstanceConfigRouteModuleOptions["configuredInstances"];
     instances: InstanceRegistry;
@@ -248,6 +261,12 @@ export class ControlRouteRegistry {
                         degradedServices: this.#options.controlDegradedServices,
                         instanceCount: () =>
                             this.#options.instances.list().length,
+                        ...(this.#options.instanceLoadFailures === undefined
+                            ? {}
+                            : {
+                                  instanceLoadFailures:
+                                      this.#options.instanceLoadFailures,
+                              }),
                         isRuntimeStale: this.#options.isRuntimeStale,
                         ready: this.#options.controlReady ?? (() => true),
                         restart: this.#options.restart,

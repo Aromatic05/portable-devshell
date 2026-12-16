@@ -42,8 +42,14 @@ export interface ControlMobilePairResult {
     url: string;
 }
 
+export interface ControlInstanceLoadFailure {
+    instance: string;
+    message: string;
+}
+
 export interface ControlServerStatus {
     instanceCount: number;
+    instanceLoadFailures?: ControlInstanceLoadFailure[];
     memory?: ControlServerMemorySnapshot;
     ok: boolean;
     pid?: number;

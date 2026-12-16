@@ -184,6 +184,7 @@ function readInstances(
             enabled: true,
             mcp: { enabled: descriptor.config.mcpEnabled },
             name: descriptor.config.name,
+            provider: descriptor.config.provider,
         }));
     return configured.map((instance): InstanceListEntry => {
         const runtime = options.registry.get(instance.name);
@@ -194,6 +195,7 @@ function readInstances(
             ...(homeDirectory === undefined ? {} : { homeDirectory }),
             mcpEnabled: instance.mcp.enabled,
             name: instance.name,
+            provider: instance.provider,
             snapshot: runtime?.supervision.snapshot() ?? inactiveSnapshot(instance.name),
         };
     });

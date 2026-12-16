@@ -592,6 +592,7 @@ export class ControlFactory {
                 instanceEditor,
                 instanceEnvStore,
                 instanceChanges: options.instances.changes,
+                instanceLoadFailures: () => options.config.instanceLoadFailures,
                 instances: options.instances.registry,
                 onConnectionDetached: (connectionId) =>
                     options.instances.connectionClosed(connectionId),

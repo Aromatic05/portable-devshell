@@ -121,5 +121,6 @@ export interface InstanceListEntry {
     homeDirectory?: string;
     mcpEnabled: boolean;
     name: string;
+    provider?: "local" | "ssh" | "docker" | "podman" | "reverse";
     snapshot: InstanceSnapshot;
 }

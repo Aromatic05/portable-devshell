@@ -21,7 +21,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Endpoint } from "../transport/endpoint/Endpoint.js";
 import { LocalChannel } from "../transport/endpoint/channel/Local.js";
 import { createServerTransport } from "../control/server/Transport.js";
-import type { ControlServerMemorySnapshot } from "../control/server/Model.js";
+import type {
+    ControlInstanceLoadFailure,
+    ControlServerMemorySnapshot,
+} from "../control/server/Model.js";
 import {
     ControlPathHome,
     ControlSocketFile,
@@ -49,6 +52,7 @@ export interface ControlDaemonLaunchOptions {
 
 interface ControlLifecycleStatus {
     instanceCount: number;
+    instanceLoadFailures?: ControlInstanceLoadFailure[];
     memory?: ControlServerMemorySnapshot;
     pid?: number;
     /**
@@ -444,9 +448,15 @@ export class ControlLifecycleManager {
                 ? result.pid
                 : undefined;
             const memory = readMemorySnapshot(result.memory);
+            const instanceLoadFailures = readInstanceLoadFailures(
+                result.instanceLoadFailures,
+            );
             return {
                 status: {
                     instanceCount: result.instanceCount,
+                    ...(instanceLoadFailures === undefined
+                        ? {}
+                        : { instanceLoadFailures }),
                     ...(memory === undefined ? {} : { memory }),
                     pid: reportedPid ?? recordedPid,
                     ready: readReady(result),
@@ -912,6 +922,28 @@ function sendSignal(pid: number, signal: NodeJS.Signals): void {
             throw error;
         }
     }
+}
+
+function readInstanceLoadFailures(
+    value: unknown,
+): ControlInstanceLoadFailure[] | undefined {
+    if (!Array.isArray(value) || value.length === 0) return undefined;
+    const failures: ControlInstanceLoadFailure[] = [];
+    for (const entry of value) {
+        if (
+            typeof entry === "object" &&
+            entry !== null &&
+            !Array.isArray(entry) &&
+            typeof (entry as Record<string, unknown>).instance === "string" &&
+            typeof (entry as Record<string, unknown>).message === "string"
+        ) {
+            failures.push({
+                instance: (entry as Record<string, unknown>).instance as string,
+                message: (entry as Record<string, unknown>).message as string,
+            });
+        }
+    }
+    return failures.length === 0 ? undefined : failures;
 }
 
 function tailLines(source: string, limit: number): string {

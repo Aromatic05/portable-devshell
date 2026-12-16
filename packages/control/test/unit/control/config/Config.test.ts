@@ -716,6 +716,110 @@ test("instance createdAt and control.defaultInstance round-trip, validate, rejec
     assert.equal(current.control.defaultInstance, undefined);
 });
 
+test("corrupted instance TOML reports sanitized location without leaking adjacent secrets and clears on ENOENT", async () => {
+    const homeDirectory = await createTestTempDirectory("control-sanitized-toml");
+    const secretMarker = "DEVSHELL_SYNTHETIC_SECRET_9f8e7d6c";
+    try {
+        const paths = new ControlPathHome(homeDirectory);
+        const store = new ControlConfigStore();
+        await store.readOrCreate(homeDirectory);
+
+        const brokenPath = paths.instanceConfigFile("broken-secret");
+        await writeFileWithParents(
+            brokenPath,
+            [
+                'version = 2',
+                'name = "broken-secret"',
+                'provider = "local"',
+                `# secret nearby`,
+                `[env]`,
+                `MCP_TOKEN = "${secretMarker}"`,
+                `BROKEN = [1, 2`,
+            ].join("\n"),
+        );
+
+        await store.readOrCreate(homeDirectory);
+        assert.equal(store.instanceLoadFailures.length, 1);
+        const failure = store.instanceLoadFailures[0]!;
+        assert.equal(failure.instance, "broken-secret");
+        assert.match(failure.message, /TOML syntax error at line \d+, column \d+/u);
+        assert.equal(failure.message.includes(secretMarker), false);
+
+        // Read-only inspections must not overwrite authoritative load failures.
+        await store.inspectReadOnly(homeDirectory);
+        assert.equal(store.instanceLoadFailures.length, 1);
+
+        // Structurally invalid TOML with secret-like dynamic keys or newline-injected keys must redact key names.
+        const dynamicKeyPath = paths.instanceConfigFile("broken-dynamic-key");
+        await writeFileWithParents(
+            dynamicKeyPath,
+            [
+                "version = 4",
+                'name = "broken-dynamic-key"',
+                'provider = "local"',
+                "",
+                "[env]",
+                `"MCP_TOKEN=${secretMarker}" = true`,
+            ].join("\n"),
+        );
+        const injectedKeyPath = paths.instanceConfigFile("broken-newline-key");
+        await writeFileWithParents(
+            injectedKeyPath,
+            [
+                "version = 4",
+                'name = "broken-newline-key"',
+                'provider = "local"',
+                `"unknown\\n${secretMarker}" = 1`,
+            ].join("\n"),
+        );
+        const warned: string[] = [];
+        const originalWarn = console.warn;
+        console.warn = (...args: unknown[]) => {
+            warned.push(args.map((arg) => String(arg)).join(" "));
+        };
+        try {
+            const loaded = await store.readOrCreate(homeDirectory);
+            await store.write(loaded, homeDirectory);
+        } finally {
+            console.warn = originalWarn;
+        }
+        const byInstance = new Map(
+            store.instanceLoadFailures.map((entry) => [entry.instance, entry.message]),
+        );
+        assert.equal(
+            byInstance.get("broken-dynamic-key"),
+            "config parse failed (config.type.string) at env.<key>",
+        );
+        assert.equal(
+            byInstance.get("broken-newline-key"),
+            "config parse failed (config.field.unknown) at <key>",
+        );
+        for (const entry of store.instanceLoadFailures) {
+            assert.equal(entry.message.includes(secretMarker), false);
+            assert.equal(entry.message.includes("\n"), false);
+        }
+        assert.ok(warned.length >= 4);
+        for (const line of warned) {
+            assert.equal(line.includes(secretMarker), false);
+            assert.equal(line.includes("\n"), false);
+        }
+
+        const inspected = await store.inspectReadOnly(homeDirectory);
+        assert.equal(inspected.instanceErrors.length, 3);
+        for (const entry of inspected.instanceErrors) {
+            assert.equal(entry.message.includes(secretMarker), false);
+            assert.equal(entry.message.includes("\n"), false);
+        }
+
+        // Removing the instances directory (ENOENT) resets recorded load failures.
+        await rm(paths.instancesDir, { force: true, recursive: true });
+        await store.readOrCreate(homeDirectory);
+        assert.deepEqual(store.instanceLoadFailures, []);
+    } finally {
+        await rm(homeDirectory, { force: true, recursive: true });
+    }
+});
+
 function createInstanceConfig() {
     return normalizeConfigInstanceDraft({
         approvalPolicy: {

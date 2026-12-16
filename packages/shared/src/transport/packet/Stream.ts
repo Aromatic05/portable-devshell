@@ -77,7 +77,16 @@ export class Stream {
         const cancellation = new Promise<never>((_resolve, reject) => { rejectOpening = reject; });
         const abort = () => {
             rejectOpening(signal!.reason);
-            void stream.cancel({ message: String(signal!.reason) }).catch((error: unknown) => console.warn(error));
+            const reason = signal!.reason;
+            const message =
+                reason instanceof Error
+                    ? reason.message
+                    : typeof reason === "string" && reason.length > 0
+                      ? reason
+                      : "Stream aborted.";
+            void stream
+                .cancel({ code: "transport.aborted", message, retryable: false })
+                .catch((error: unknown) => console.warn(error));
         };
         const detach = () => signal?.removeEventListener("abort", abort);
         stream.onClose(detach);

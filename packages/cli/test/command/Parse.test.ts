@@ -20,13 +20,26 @@ test("CliParser parses Task 11 command fixture", async () => {
     }
 });
 
-test("CliParser accepts explicit no-sandbox launch mode only for start and restart", () => {
+test("CliParser accepts explicit launch flags for start and restart", () => {
     const parser = new CliParser();
     assert.deepEqual(parser.parse(["start", "--no-sandbox"]), { kind: "control.start", noSandbox: true });
+    assert.deepEqual(parser.parse(["start", "--no-instances"]), { kind: "control.start", noInstances: true });
+    assert.deepEqual(parser.parse(["start", "--no-sandbox", "--no-instances"]), {
+        kind: "control.start",
+        noInstances: true,
+        noSandbox: true,
+    });
+    assert.deepEqual(parser.parse(["start", "--no-instances", "--no-sandbox"]), {
+        kind: "control.start",
+        noInstances: true,
+        noSandbox: true,
+    });
     assert.deepEqual(parser.parse(["restart", "--no-sandbox"]), { kind: "control.restart", noSandbox: true });
     assert.deepEqual(parser.parse(["start"]), { kind: "control.start" });
     assert.deepEqual(parser.parse(["restart"]), { kind: "control.restart" });
     assert.deepEqual(parser.parse(["status", "--memory"]), { kind: "control.status", memory: true });
+    assert.throws(() => parser.parse(["start", "--no-instances", "--no-instances"]));
+    assert.throws(() => parser.parse(["restart", "--no-instances"]));
     assert.throws(() => parser.parse(["stop", "--no-sandbox"]));
 });
 

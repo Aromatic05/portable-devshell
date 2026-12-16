@@ -15,6 +15,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
     ConfigInputError,
     ControlPathHome,
+    configInputError,
     createDefaultControlConfig,
     createRemoteError,
     controlErrorCodes,
@@ -24,6 +25,7 @@ import {
     type ControlConfig,
     type ControlGlobalConfig,
     type ControlInstanceConfig,
+    type ControlInstanceLoadFailure,
 } from "@portable-devshell/shared";
 
 import { ControlConfigValidator } from "../engine/Validator.js";
@@ -86,6 +88,7 @@ export class ControlConfigStore {
     readonly #instanceDocument: ControlInstanceTomlDocument;
     readonly #tomlCodec: ControlConfigTomlCodec;
     readonly #validator: ControlConfigValidator;
+    #lastInstanceLoadFailures: readonly ControlInstanceLoadFailure[] = [];
 
     constructor(options: ControlConfigStoreOptions = {}) {
         this.#globalDocument =
@@ -95,6 +98,10 @@ export class ControlConfigStore {
             options.instanceDocument ?? new ControlInstanceTomlDocument();
         this.#tomlCodec = options.tomlCodec ?? new ControlConfigTomlCodec();
         this.#validator = options.validator ?? new ControlConfigValidator();
+    }
+
+    get instanceLoadFailures(): readonly ControlInstanceLoadFailure[] {
+        return this.#lastInstanceLoadFailures;
     }
 
     async readOrCreate(homeDirectory?: string): Promise<ControlConfig> {
@@ -186,10 +193,7 @@ export class ControlConfigStore {
                 onError: (filePath, error) => {
                     instanceErrors.push({
                         file: filePath,
-                        message:
-                            error instanceof Error
-                                ? error.message
-                                : String(error),
+                        message: formatSafeInstanceLoadFailure(error),
                     });
                 },
                 readOnly: true,
@@ -349,6 +353,8 @@ export class ControlConfigStore {
         },
     ): Promise<ControlInstanceConfig[]> {
         const readOnly = options?.readOnly === true;
+        const recordLoadFailures =
+            database !== undefined && options?.onError === undefined && !readOnly;
         let entries: Array<{ isFile(): boolean; name: string }>;
         try {
             entries = await readdir(paths.instancesDir, {
@@ -359,8 +365,12 @@ export class ControlConfigStore {
                 await chmod(paths.instancesDir, 0o700);
             }
         } catch (error) {
-            if (isFileMissingError(error))
+            if (isFileMissingError(error)) {
+                if (recordLoadFailures) {
+                    this.#lastInstanceLoadFailures = [];
+                }
                 return [];
+            }
             throw createRemoteError({
                 code: controlErrorCodes.configLoadFailed,
                 cause: error,
@@ -371,6 +381,7 @@ export class ControlConfigStore {
         }
 
         const instances: ControlInstanceConfig[] = [];
+        const loadFailures: ControlInstanceLoadFailure[] = [];
         for (const fileName of entries
             .filter((entry) => entry.isFile() && entry.name.endsWith(".toml"))
             .map((entry) => entry.name)
@@ -388,7 +399,12 @@ export class ControlConfigStore {
                     : globalConfig;
                 this.#validator.validate({ ...effectiveGlobal, instances: [instance] });
                 if (instances.some((existing) => existing.name === instance.name))
-                    throw new Error("Duplicate Instance name " + instance.name + ".");
+                    throw configInputError(
+                        "semantic",
+                        ["name"],
+                        "config.instance.duplicateName",
+                        "Duplicate Instance name.",
+                    );
                 instances.push(instance);
                 database?.prepare("DELETE FROM protected_instances WHERE file = ?").run(fileName);
             } catch (error) {
@@ -397,10 +413,18 @@ export class ControlConfigStore {
                     continue;
                 }
                 database?.prepare("INSERT OR IGNORE INTO protected_instances (file) VALUES (?)").run(fileName);
+                const safeMessage = formatSafeInstanceLoadFailure(error);
+                loadFailures.push({
+                    instance: fileName.replace(/\.toml$/u, ""),
+                    message: safeMessage,
+                });
                 // A broken instance file cannot disable unrelated Instances.
                 // Preserve it on subsequent config writes for manual recovery.
-                console.warn("Instance configuration skipped:", attachConfigFile(error, filePath));
+                console.warn(`Instance configuration skipped (${filePath}): ${safeMessage}`);
             }
+        }
+        if (recordLoadFailures) {
+            this.#lastInstanceLoadFailures = Object.freeze(loadFailures);
         }
         return instances;
     }
@@ -429,7 +453,9 @@ export class ControlConfigStore {
                 if (basename(paths.instanceConfigFile(instance.name)) !== entry.name)
                     continue;
             } catch (error) {
-                console.warn("Preserving unreadable Instance configuration:", attachConfigFile(error, filePath));
+                console.warn(
+                    `Preserving unreadable Instance configuration (${filePath}): ${formatSafeInstanceLoadFailure(error)}`,
+                );
                 continue;
             }
             if (protectedFiles.has(entry.name)) continue;
@@ -482,7 +508,9 @@ async function prepareConfigTransaction(
             if (nextInstances.includes(fileName)) throw error;
             protectedFiles.add(fileName);
             database.prepare("INSERT OR IGNORE INTO protected_instances (file) VALUES (?)").run(fileName);
-            console.warn("Preserving unreadable Instance configuration:", error);
+            console.warn(
+                `Preserving unreadable Instance configuration (${join(paths.instancesDir, fileName)}): ${formatSafeInstanceLoadFailure(error)}`,
+            );
             continue;
         }
         await atomicWriteFile(join(backupInstancesDirectory, fileName), source);
@@ -813,6 +841,206 @@ function attachConfigFile(error: unknown, configFile: string): Error {
         message: `Failed to load control config from ${configFile}.`,
         retryable: false,
     });
+}
+
+const FREEFORM_MAP_SEGMENTS = new Set([
+    "annotations",
+    "env",
+    "extensions",
+    "headers",
+    "labels",
+    "metadata",
+]);
+
+const SAFE_INSTANCE_CONFIG_SEGMENTS = new Set([
+    "additional",
+    "alerts",
+    "allowHostExec",
+    "approvalPolicy",
+    "auth",
+    "clientId",
+    "command",
+    "commandPrefix",
+    "container",
+    "cpus",
+    "createdAt",
+    "cwd",
+    "decision",
+    "default",
+    "description",
+    "dockerBinary",
+    "enabled",
+    "env",
+    "eventBufferSize",
+    "execution",
+    "expiresAt",
+    "extensions",
+    "host",
+    "id",
+    "image",
+    "instances",
+    "limits",
+    "logs",
+    "match",
+    "maxBytes",
+    "maxEntries",
+    "mcp",
+    "memoryMb",
+    "mode",
+    "name",
+    "network",
+    "path",
+    "podmanBinary",
+    "port",
+    "profile",
+    "provider",
+    "readOnly",
+    "remote",
+    "retentionDays",
+    "reverseInviteReservation",
+    "rules",
+    "runtime",
+    "sandbox",
+    "security",
+    "shell",
+    "source",
+    "ssh",
+    "tags",
+    "timeoutMs",
+    "tokenHash",
+    "toolName",
+    "tools",
+    "url",
+    "version",
+    "workspace",
+    "writable",
+]);
+
+function formatSafeConfigPath(path: readonly (number | string)[]): string {
+    const sanitized: Array<number | string> = [];
+    let insideFreeformMap = false;
+    for (const segment of path) {
+        if (typeof segment === "number") {
+            sanitized.push(segment);
+            insideFreeformMap = false;
+            continue;
+        }
+        if (insideFreeformMap || !SAFE_INSTANCE_CONFIG_SEGMENTS.has(segment)) {
+            sanitized.push("<key>");
+            insideFreeformMap = false;
+            continue;
+        }
+        sanitized.push(segment);
+        insideFreeformMap = FREEFORM_MAP_SEGMENTS.has(segment);
+    }
+    return formatConfigPath(sanitized);
+}
+
+function sanitizeFieldPathString(raw: string): string {
+    const segments: Array<number | string> = raw
+        .split(".")
+        .filter((part) => part.length > 0)
+        .map((part) => (/^\d+$/u.test(part) ? Number(part) : part));
+    return formatSafeConfigPath(segments);
+}
+
+function formatSafeInstanceLoadFailure(error: unknown): string {
+    const configInput = findConfigInputError(error);
+    if (configInput !== undefined) {
+        const fieldPath = formatSafeConfigPath(configInput.issue.path);
+        const classification =
+            configInput.issue.phase === "semantic"
+                ? "config validation failed"
+                : "config parse failed";
+        return fieldPath.length > 0
+            ? `${classification} (${configInput.issue.code}) at ${fieldPath}`
+            : `${classification} (${configInput.issue.code})`;
+    }
+    const location = extractErrorLocation(error);
+    if (isStructuredConfigError(error)) {
+        if (error.code === controlErrorCodes.configParseFailed) {
+            return location !== undefined
+                ? `TOML syntax error at line ${location.line}, column ${location.column}`
+                : "TOML syntax error";
+        }
+        const issueCode =
+            typeof error.details?.issueCode === "string"
+                ? error.details.issueCode
+                : undefined;
+        const rawFieldPath =
+            typeof error.details?.fieldPath === "string" &&
+            error.details.fieldPath.length > 0
+                ? error.details.fieldPath
+                : undefined;
+        const fieldPath =
+            rawFieldPath === undefined
+                ? undefined
+                : sanitizeFieldPathString(rawFieldPath);
+        if (issueCode !== undefined && fieldPath !== undefined && fieldPath.length > 0) {
+            return `${error.code} (${issueCode}) at ${fieldPath}`;
+        }
+        if (issueCode !== undefined) {
+            return `${error.code} (${issueCode})`;
+        }
+        return `${error.code}`;
+    }
+    if (location !== undefined) {
+        return `TOML syntax error at line ${location.line}, column ${location.column}`;
+    }
+    if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        typeof (error as { code?: unknown }).code === "string"
+    ) {
+        return `I/O error (${(error as { code: string }).code}) while reading instance configuration`;
+    }
+    return "Failed to load instance configuration";
+}
+
+function findConfigInputError(error: unknown): ConfigInputError | undefined {
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && current !== undefined; depth += 1) {
+        if (current instanceof ConfigInputError) return current;
+        if (typeof current === "object" && current !== null && "cause" in current) {
+            current = (current as { cause?: unknown }).cause;
+        } else {
+            break;
+        }
+    }
+    return undefined;
+}
+
+function extractErrorLocation(
+    error: unknown,
+): { readonly column: number; readonly line: number } | undefined {
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && current !== undefined; depth += 1) {
+        if (typeof current === "object" && current !== null) {
+            const record = current as {
+                cause?: unknown;
+                column?: unknown;
+                details?: { column?: unknown; line?: unknown };
+                line?: unknown;
+            };
+            const line = record.details?.line ?? record.line;
+            const column = record.details?.column ?? record.column;
+            if (
+                typeof line === "number" &&
+                Number.isInteger(line) &&
+                line >= 1 &&
+                typeof column === "number" &&
+                Number.isInteger(column) &&
+                column >= 1
+            ) {
+                return { column, line };
+            }
+            current = record.cause;
+        } else {
+            break;
+        }
+    }
+    return undefined;
 }
 
 function isFileMissingError(error: unknown): error is NodeJS.ErrnoException {

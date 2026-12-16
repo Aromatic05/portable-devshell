@@ -5,6 +5,7 @@ import {
     controlErrorCodes,
     createRemoteError,
     type ControlConfig,
+    type ControlInstanceLoadFailure,
     type Endpoint,
 } from "@portable-devshell/shared";
 import type { Instance } from "@portable-devshell/core";
@@ -72,6 +73,7 @@ export interface ControlServerOptions {
     instanceEditor: InstanceEditorCoordinator;
     instanceEnvStore?: WorkspaceEnvStore;
     instanceChanges: InstanceChangeHub;
+    instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
     instances: InstanceRegistry;
     onConnectionDetached(connectionId: string): void;
     http: ControlHttpServer;
@@ -267,6 +269,9 @@ export class ControlServer {
                 ? {}
                 : { instanceEnvStore: options.instanceEnvStore }),
             instanceChanges: options.instanceChanges,
+            ...(options.instanceLoadFailures === undefined
+                ? {}
+                : { instanceLoadFailures: options.instanceLoadFailures }),
             instances: options.instances,
             toolCallProvenance: options.mcp.toolProvenance,
             controlIngressHost: options.internalControl.endpoint.host,

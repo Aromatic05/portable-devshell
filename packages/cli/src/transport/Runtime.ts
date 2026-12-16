@@ -16,11 +16,18 @@ export interface CliClientRuntimeTerminalRelay {
     output: { write(chunk: string): void };
 }
 
+export interface CliClientRuntimeStartOptions {
+    signal?: AbortSignal;
+}
+
 export type CliClientRuntime = Omit<
     ProcessTransport,
     "start" | "subscribe"
 > & {
-    start(relay?: CliClientRuntimeTerminalRelay): Promise<InstanceSnapshot>;
+    start(
+        relay?: CliClientRuntimeTerminalRelay,
+        options?: CliClientRuntimeStartOptions,
+    ): Promise<InstanceSnapshot>;
     subscribe(fromSeq: number): Promise<CliClientEventStream>;
 };
 
@@ -31,7 +38,8 @@ export function createCliRuntimeAdapter(
 ): CliClientRuntime {
     return {
         ...runtime,
-        start: async (relay) => await startInteractive(endpoint, instance, relay),
+        start: async (relay, options) =>
+            await startInteractive(endpoint, instance, relay, options?.signal),
         subscribe: async (fromSeq) =>
             new CliClientEventStream(await runtime.subscribe(fromSeq)),
     };
@@ -41,13 +49,35 @@ async function startInteractive(
     endpoint: Endpoint,
     instance: string,
     relay?: CliClientRuntimeTerminalRelay,
+    signal?: AbortSignal,
 ): Promise<InstanceSnapshot> {
-    const protocol = new Stream(await endpoint.connect(instance, PROCESS_PORT));
+    if (signal?.aborted) {
+        throw toAbortedStartError(signal.reason);
+    }
+    let protocol: Stream;
+    try {
+        protocol = new Stream(
+            await endpoint.connect(instance, PROCESS_PORT, signal),
+        );
+    } catch (error) {
+        if (signal?.aborted) {
+            throw toAbortedStartError(signal.reason);
+        }
+        throw error;
+    }
     let restoreTerminal: (() => void) | undefined;
     let input: ReturnType<typeof attachRelayInput> | undefined;
     let offData: (() => void) | undefined;
     try {
-        const stream = await protocol.open("start");
+        let stream: MessageStream;
+        try {
+            stream = await protocol.open("start", undefined, signal);
+        } catch (error) {
+            if (signal?.aborted) {
+                throw toAbortedStartError(signal.reason);
+            }
+            throw error;
+        }
         if (relay !== undefined) {
             restoreTerminal = enableRawRelayMode(relay.input);
             input = attachRelayInput(relay.input, stream);
@@ -116,13 +146,33 @@ function attachRelayInput(
     return { cleanup, failure };
 }
 
+function toAbortedStartError(
+    reason: unknown,
+): Error & { code: "transport.aborted" } {
+    const message =
+        reason instanceof Error
+            ? reason.message
+            : typeof reason === "string" && reason.length > 0
+              ? reason
+              : "Instance start aborted.";
+    return Object.assign(new Error(message), {
+        code: "transport.aborted" as const,
+    });
+}
+
 function terminal(stream: MessageStream): Promise<unknown> {
     return new Promise((resolve, reject) => {
-        stream.onClose(resolve);
-        stream.onCancel((error) => reject(Object.assign(
-            new Error(error?.message ?? "Stream cancelled."),
-            error?.code === undefined ? {} : { code: error.code },
-        )));
+        stream.onClose((value) => {
+            resolve(value);
+        });
+        stream.onCancel((error) => {
+            reject(
+                Object.assign(
+                    new Error(error?.message ?? "Stream cancelled."),
+                    error?.code === undefined ? {} : { code: error.code },
+                ),
+            );
+        });
     });
 }
 

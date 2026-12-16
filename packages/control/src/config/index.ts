@@ -31,6 +31,10 @@ export class ControlConfig {
         return this.#document;
     }
 
+    get instanceLoadFailures() {
+        return this.store.instanceLoadFailures;
+    }
+
     get restartRequired(): boolean {
         return this.#restartRequired;
     }

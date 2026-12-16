@@ -31,6 +31,7 @@ export type { CliLifecycleManagerLike } from "../command/control/server/Lifecycl
 
 export interface CliMainOptions {
     createCliClients?: () => CliClients;
+    createLocalLifecycleClients?: () => CliClients;
     controlToken?: string;
     controlUrl?: string;
     createLifecycleManager?: () => Promise<CliLifecycleManagerLike>;
@@ -47,6 +48,9 @@ export interface CliMainOptions {
 
 export class CliMain {
     readonly #clients: CliClients;
+    readonly #createLocalLifecycleClients?: () => CliClients;
+    readonly #usesCustomCliClients: boolean;
+    #localLifecycleClients?: CliClients;
     readonly #controlToken?: string;
     readonly #controlUrl?: string;
     readonly #createLifecycleManager?: () => Promise<CliLifecycleManagerLike>;
@@ -75,6 +79,8 @@ export class CliMain {
         this.#stdout = options.stdout ?? process.stdout;
         this.#homeDirectory = options.homeDirectory;
         this.#xdgRuntimeDir = options.xdgRuntimeDir;
+        this.#createLocalLifecycleClients = options.createLocalLifecycleClients;
+        this.#usesCustomCliClients = options.createCliClients !== undefined;
         this.#clients =
             options.createCliClients?.() ??
             createCliClients({
@@ -109,6 +115,7 @@ export class CliMain {
                 stdout: this.#stdout,
                 xdgRuntimeDir: this.#xdgRuntimeDir,
                 lifecycle: async () => await this.#lifecycle(),
+                lifecycleClients: () => this.#lifecycleClients(),
                 migrate: async () => {
                     const { migrateControlState } = await import(
                         "@portable-devshell/control"
@@ -172,8 +179,38 @@ export class CliMain {
             this.#stderr.write(renderCliError(error, { debug, verbose }));
             return this.#exitMapper.map(error);
         } finally {
+            if (
+                this.#localLifecycleClients !== undefined &&
+                this.#localLifecycleClients !== this.#clients
+            ) {
+                this.#localLifecycleClients.close?.();
+            }
             this.#clients.close?.();
         }
+    }
+
+    #hasRemoteControlTarget(): boolean {
+        const configuredUrl =
+            this.#controlUrl ?? process.env.PORTABLE_DEVSHELL_CONTROL_URL;
+        return configuredUrl !== undefined && configuredUrl.trim().length > 0;
+    }
+
+    #lifecycleClients(): CliClients {
+        if (this.#localLifecycleClients !== undefined) {
+            return this.#localLifecycleClients;
+        }
+        if (this.#createLocalLifecycleClients !== undefined) {
+            this.#localLifecycleClients = this.#createLocalLifecycleClients();
+            return this.#localLifecycleClients;
+        }
+        if (this.#usesCustomCliClients && !this.#hasRemoteControlTarget()) {
+            return this.#clients;
+        }
+        this.#localLifecycleClients = createCliClients({
+            controlUrl: "",
+            xdgRuntimeDir: this.#xdgRuntimeDir,
+        });
+        return this.#localLifecycleClients;
     }
 
     async #resolve(
