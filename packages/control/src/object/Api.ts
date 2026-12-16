@@ -4,6 +4,7 @@ export type * from "./Projection.js";
 export type * from "./Dispatcher.js";
 export type * from "./Sync.js";
 export type * from "./Lease.js";
+export type * from "./Route.js";
 
 import type { ObjectDispatcher } from "./Dispatcher.js";
 import type { RevocationLeaseManager } from "./Lease.js";

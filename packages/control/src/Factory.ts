@@ -533,6 +533,7 @@ export class ControlFactory {
                 config: getConfig,
                 configChanges: options.config.changes,
                 configEditor,
+                configRegistry: options.config.registry,
                 contexts: state.contexts,
                 debug: state.debug,
                 secret: state.secretService,
