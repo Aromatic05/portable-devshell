@@ -97,6 +97,12 @@ export function contextEnvironment(
     );
 }
 
+export function contextEntryInstance(
+    record: Pick<ContextStoredRecord, "entryInstance" | "environments">,
+): string | undefined {
+    return record.entryInstance ?? record.environments[0]?.instance;
+}
+
 export function cloneContextMap(
     contexts: ReadonlyMap<string, ContextStoredRecord>,
 ): Map<string, ContextStoredRecord> {
@@ -164,6 +170,9 @@ export function parseRecord(value: unknown): ContextStoredRecord | undefined {
         typeof record.lastAccessedAt !== "string" ||
         typeof record.expiresAt !== "string" ||
         (raw.autoRemote !== undefined && typeof raw.autoRemote !== "boolean") ||
+        (raw.entryInstance !== undefined &&
+            (typeof raw.entryInstance !== "string" ||
+                raw.entryInstance.length === 0)) ||
         (raw.cleanupPending !== undefined &&
             typeof raw.cleanupPending !== "boolean") ||
         (status !== "active" && status !== "expired" && status !== "disabled")
@@ -184,6 +193,11 @@ export function parseRecord(value: unknown): ContextStoredRecord | undefined {
         retiredEnvironmentInstances: record.retiredEnvironmentInstances,
         createdAt: record.createdAt,
         ctxId: record.ctxId,
+        ...(typeof raw.entryInstance === "string" && raw.entryInstance.length > 0
+            ? { entryInstance: raw.entryInstance }
+            : environments[0] !== undefined
+              ? { entryInstance: environments[0].instance }
+              : {}),
         environments,
         ...(externalBindings.length === 0 ? {} : { externalBindings }),
         ...(maskedInstances.length === 0

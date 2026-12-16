@@ -7,6 +7,7 @@ import {
 
 import type { ContextApi } from "../../context/Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
+import type { ObjectCoreRuntime } from "../../object/Api.js";
 import type {
     ToolCallDefinitionRegistration,
     ToolCallRegistry,
@@ -23,6 +24,7 @@ export function installCodeTools(
     hooks: ToolCallRegistry,
     contexts?: Pick<ContextApi, "registry">,
     extensions?: { onChange(listener: () => void): () => void },
+    objectCore?: ObjectCoreRuntime,
 ): () => void {
     const registrations = new Map<
         string,
@@ -84,6 +86,12 @@ export function installCodeTools(
             });
             const instanceName = value.context.instance;
             const descriptor = instances.get(instanceName);
+            if (isStateless && objectCore !== undefined) {
+                const entryObj = objectCore.registry.getInstanceByName(instanceName);
+                if (entryObj !== undefined) {
+                    objectCore.registry.ensureStatelessContext(entryObj.id);
+                }
+            }
             const controlCtxId =
                 !isStateless &&
                 value.context.ctxId !== undefined &&
@@ -106,7 +114,8 @@ export function installCodeTools(
                 }
             }
             const autoRemote = isStateless
-                ? hasRemoteInstanceAccess(descriptor?.config.remoteAcl)
+                ? descriptor !== undefined &&
+                  hasRemoteInstanceAccess(descriptor.config.remoteAcl)
                 : (contextAutoRemote ?? (value.context.autoRemote === true));
             const effectiveWorkspace =
                 parsed.workspace ?? value.context.workspace;

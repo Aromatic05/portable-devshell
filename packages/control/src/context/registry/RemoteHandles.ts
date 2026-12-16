@@ -11,6 +11,7 @@ import type { ContextStoredRecord } from "../Model.js";
 import {
     appendEnvironmentCleanup,
     cloneRecordForRead,
+    contextEntryInstance,
     invalidRemoteHandle,
     maskedInstance,
 } from "./Record.js";
@@ -20,6 +21,7 @@ export interface ContextRemoteHandleStatePort {
     activeRecord(ctxId: string, warm?: boolean): ContextStoredRecord;
     archivedByInstance(instance: string): ContextStoredRecord[];
     assertInitialized(): void;
+    isRemoteAllowed?(entryInstance: string, targetInstance: string): boolean;
     mutate(operation: () => void): Promise<void>;
     now(): number;
     runRead<Result>(operation: () => Promise<Result>): Promise<Result>;
@@ -43,14 +45,33 @@ export class ContextRemoteHandleStore {
     ): Promise<ContextRecord | undefined> {
         return await this.#host.runRead(async () => {
             this.#host.assertInitialized();
-            const belongsToRequest = (record: ContextStoredRecord) =>
-                record.principal === binding.principal &&
-                record.environments.some(
-                    (environment) => environment.instance === instance,
-                ) &&
-                record.remoteInstanceHandles?.some(
-                    (reference) => reference.handle === handle,
-                ) === true;
+            const belongsToRequest = (record: ContextStoredRecord) => {
+                if (
+                    record.principal !== binding.principal ||
+                    !record.environments.some(
+                        (environment) => environment.instance === instance,
+                    )
+                ) {
+                    return false;
+                }
+                const reference = record.remoteInstanceHandles?.find(
+                    (candidate) => candidate.handle === handle,
+                );
+                if (reference === undefined) return false;
+                if ((record.maskedInstances ?? []).includes(reference.instance)) {
+                    return false;
+                }
+                const entryInstance = contextEntryInstance(record);
+                if (
+                    entryInstance !== undefined &&
+                    reference.instance !== entryInstance &&
+                    this.#host.isRemoteAllowed !== undefined &&
+                    !this.#host.isRemoteAllowed(entryInstance, reference.instance)
+                ) {
+                    return false;
+                }
+                return true;
+            };
             const hot = [...this.#host.contexts.values()].filter(
                 belongsToRequest,
             );
@@ -76,6 +97,15 @@ export class ContextRemoteHandleStore {
             this.#host.assertInitialized();
             const record = this.#host.activeRecord(ctxId, false);
             if ((record.maskedInstances ?? []).includes(instance)) {
+                return undefined;
+            }
+            const entryInstance = contextEntryInstance(record);
+            if (
+                entryInstance !== undefined &&
+                instance !== entryInstance &&
+                this.#host.isRemoteAllowed !== undefined &&
+                !this.#host.isRemoteAllowed(entryInstance, instance)
+            ) {
                 return undefined;
             }
             const existing = record.remoteInstanceHandles?.find(
@@ -114,6 +144,15 @@ export class ContextRemoteHandleStore {
         )?.instance;
         if (instance === undefined) throw invalidRemoteHandle(ctxId);
         if (record.maskedInstances?.includes(instance)) throw maskedInstance(ctxId, instance);
+        const entryInstance = contextEntryInstance(record);
+        if (
+            entryInstance !== undefined &&
+            instance !== entryInstance &&
+            this.#host.isRemoteAllowed !== undefined &&
+            !this.#host.isRemoteAllowed(entryInstance, instance)
+        ) {
+            throw invalidRemoteHandle(ctxId);
+        }
         return instance;
     }
 

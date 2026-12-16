@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import type { ContextExternalBinding } from "@portable-devshell/shared";
 import type { ContextStoredRecord } from "../Model.js";
-import { parseRecord } from "./Record.js";
+import { contextEntryInstance, parseRecord } from "./Record.js";
 
 /**
  * Durable Context authority after GC of the live record. Cleanup obligations
@@ -77,12 +77,14 @@ export class ContextIdentityArchive {
         )
             throw new Error("Cannot collect a Context with unfinished cleanup.");
 
+        const entryInstance = contextEntryInstance(record);
         const identity: ContextStoredRecord = {
             ...(record.autoRemote === undefined
                 ? {}
                 : { autoRemote: record.autoRemote }),
             createdAt: record.createdAt,
             ctxId: record.ctxId,
+            ...(entryInstance === undefined ? {} : { entryInstance }),
             environments: record.environments.map(({ instance, workspace, workspaceEnvEntry }) => ({
                 instance,
                 ...(workspace === undefined ? {} : { workspace }),

@@ -13,7 +13,10 @@ import { ContextCleanupService } from "./service/Cleanup.js";
 export function createContextRuntime(
     options: ContextRuntimeOptions,
 ): ContextRuntime {
-    const registry = new ContextRegistry({ filePath: options.contextFile });
+    const registry = new ContextRegistry({
+        ...(options.contextFile === undefined ? {} : { filePath: options.contextFile }),
+        ...(options.remoteAcl === undefined ? {} : { remoteAcl: options.remoteAcl }),
+    });
     const cleanup = new ContextCleanupService({
         contextRegistry: registry,
         environmentRetired: options.environmentRetired,

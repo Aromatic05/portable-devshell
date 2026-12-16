@@ -1,17 +1,20 @@
 import { randomUUID } from "node:crypto";
 
-import type {
-    ContextBinding,
-    ContextEnvironment,
-    ContextEnvironmentBinding,
-    ContextEnvironmentCleanup,
-    ContextExternalBinding,
-    ContextInstanceReference,
-    ContextMaskedInstance,
-    ContextQuery,
-    ContextRecord,
-    ContextSnapshot,
-    ContextValidationBinding,
+import {
+    controlErrorCodes,
+    createRemoteError,
+    isRemoteInstanceAllowed,
+    type ContextBinding,
+    type ContextEnvironment,
+    type ContextEnvironmentBinding,
+    type ContextEnvironmentCleanup,
+    type ContextExternalBinding,
+    type ContextInstanceReference,
+    type ContextMaskedInstance,
+    type ContextQuery,
+    type ContextRecord,
+    type ContextSnapshot,
+    type ContextValidationBinding,
 } from "@portable-devshell/shared";
 
 import type { ContextRegistryPort } from "../Api.js";
@@ -30,6 +33,7 @@ import {
     bindExternalRecord,
     cloneRecord,
     cloneRecordForRead,
+    contextEntryInstance,
     contextEnvironment,
     disabledContext,
     invalidContext,
@@ -49,6 +53,7 @@ export class ContextRegistry implements ContextRegistryPort {
     readonly #now: () => number;
     readonly #persistence: ContextRegistryPersistence;
     readonly #publicRecords = new Map<string, string>();
+    readonly #remoteAcl?: (entryInstance: string) => readonly string[];
     readonly #remoteHandles: ContextRemoteHandleStore;
     readonly #ttlMs: number;
     #initialized = false;
@@ -74,6 +79,7 @@ export class ContextRegistry implements ContextRegistryPort {
 
         this.#idFactory = options.idFactory ?? (() => `ctx-${randomUUID()}`);
         this.#now = options.now ?? Date.now;
+        this.#remoteAcl = options.remoteAcl;
         this.#initialized = options.filePath === undefined;
 
         this.#persistence = new ContextRegistryPersistence({
@@ -101,6 +107,8 @@ export class ContextRegistry implements ContextRegistryPort {
             archivedByInstance: (instance) =>
                 this.#persistence.archivedByInstance(instance),
             assertInitialized: () => this.#assertInitialized(),
+            isRemoteAllowed: (entryInstance, targetInstance) =>
+                this.#isRemoteAllowed(entryInstance, targetInstance),
             mutate: (operation) =>
                 this.#persistence.mutateAndPersist(operation),
             now: this.#now,
@@ -143,16 +151,21 @@ export class ContextRegistry implements ContextRegistryPort {
                 ctxId = `ctx-${randomUUID()}`;
             }
             const at = new Date(now).toISOString();
+            const entryInstance = environments[0]?.instance;
             const record: ContextStoredRecord = {
                 ...(binding.autoRemote === true ? { autoRemote: true } : {}),
                 principal: binding.principal,
                 createdAt: at,
                 ctxId,
+                ...(entryInstance === undefined ? {} : { entryInstance }),
                 environments,
                 expiresAt: new Date(now + this.#ttlMs).toISOString(),
                 lastAccessedAt: at,
                 status: "active",
             };
+            for (const env of environments.slice(1)) {
+                this.#assertRemoteAclAllowed(record, env.instance);
+            }
             await this.#persistence.mutateAndPersist(() => {
                 this.#contexts.set(ctxId, record);
             });
@@ -243,6 +256,7 @@ export class ContextRegistry implements ContextRegistryPort {
             if ((record.maskedInstances ?? []).includes(instance)) {
                 throw maskedInstance(ctxId, instance);
             }
+            this.#assertRemoteAclAllowed(record, instance);
             if (contextEnvironment(record, instance) === undefined) {
                 throw invalidContext(ctxId);
             }
@@ -257,6 +271,17 @@ export class ContextRegistry implements ContextRegistryPort {
         return await this.#runRead(async () => {
             this.#assertInitialized();
             const record = this.#activeRecord(ctxId, false);
+            if ((record.maskedInstances ?? []).includes(instance)) {
+                return undefined;
+            }
+            const entryInstance = contextEntryInstance(record);
+            if (
+                entryInstance !== undefined &&
+                instance !== entryInstance &&
+                !this.#isRemoteAllowed(entryInstance, instance)
+            ) {
+                return undefined;
+            }
             const environment = contextEnvironment(record, instance);
             return environment === undefined ? undefined : { ...environment };
         });
@@ -272,6 +297,7 @@ export class ContextRegistry implements ContextRegistryPort {
             if ((record.maskedInstances ?? []).includes(instance)) {
                 throw maskedInstance(ctxId, instance);
             }
+            this.#assertRemoteAclAllowed(record, instance);
         });
     }
 
@@ -343,6 +369,7 @@ export class ContextRegistry implements ContextRegistryPort {
             if ((record.maskedInstances ?? []).includes(binding.instance)) {
                 throw maskedInstance(ctxId, binding.instance);
             }
+            this.#assertRemoteAclAllowed(record, binding.instance);
             if (
                 external !== undefined &&
                 (record.principal !== external.principal ||
@@ -364,6 +391,9 @@ export class ContextRegistry implements ContextRegistryPort {
             }
             await this.#persistence.mutateAndPersist(() => {
                 workspaceSwitch?.signal?.throwIfAborted();
+                if (record.entryInstance === undefined) {
+                    record.entryInstance = binding.instance;
+                }
                 const index = record.environments.findIndex(
                     (environment) => environment.instance === binding.instance,
                 );
@@ -486,6 +516,27 @@ export class ContextRegistry implements ContextRegistryPort {
 
     visibleInstance(ctxId: string, target: { name: string } | { handle: string }): string {
         return this.#remoteHandles.visibleInstance(ctxId, target);
+    }
+
+    isInstanceMasked(ctxId: string, instance: string): boolean {
+        if (!this.#initialized || !isCtxId(ctxId)) return false;
+        const record =
+            this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId);
+        return (record?.maskedInstances ?? []).includes(instance);
+    }
+
+    getEntryInstance(ctxId: string): string | undefined {
+        if (!this.#initialized || !isCtxId(ctxId)) return undefined;
+        const record =
+            this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId);
+        return record === undefined ? undefined : contextEntryInstance(record);
+    }
+
+    getMaskedInstances(ctxId: string): readonly string[] {
+        if (!this.#initialized || !isCtxId(ctxId)) return [];
+        const record =
+            this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId);
+        return [...(record?.maskedInstances ?? [])];
     }
 
     resolveRemoteInstanceHandle(
@@ -688,6 +739,10 @@ export class ContextRegistry implements ContextRegistryPort {
             this.#assertInitialized();
             const record = this.#record(ctxId);
             await this.#requireActive(record);
+            if ((record.maskedInstances ?? []).includes(instance)) {
+                throw maskedInstance(ctxId, instance);
+            }
+            this.#assertRemoteAclAllowed(record, instance);
             const environment = contextEnvironment(record, instance);
             if (environment === undefined) {
                 throw invalidContext(ctxId);
@@ -748,10 +803,77 @@ export class ContextRegistry implements ContextRegistryPort {
             record.status = "active";
             record.cleanupPending = undefined;
             record.retiredEnvironmentInstances = undefined;
+            // Re-evaluate attached remote environments against the entry
+            // instance's CURRENT security.remote ACL and monotonic masks upon
+            // recovery from TTL archive.
+            const entryInstance = contextEntryInstance(record);
+            if (entryInstance !== undefined) {
+                const masked = new Set(record.maskedInstances ?? []);
+                const revoked = record.environments.filter(
+                    (environment) =>
+                        environment.instance !== entryInstance &&
+                        (masked.has(environment.instance) ||
+                            !this.#isRemoteAllowed(
+                                entryInstance,
+                                environment.instance,
+                            )),
+                );
+                if (revoked.length > 0) {
+                    const revokedSet = new Set(revoked.map((env) => env.instance));
+                    record.environments = record.environments.filter(
+                        (environment) => !revokedSet.has(environment.instance),
+                    );
+                    for (const env of revoked) {
+                        if (env.workspace !== undefined) {
+                            appendEnvironmentCleanup(record, {
+                                deferWhileActive: true,
+                                instance: env.instance,
+                                kind: "alerts",
+                                workspace: env.workspace,
+                            });
+                        }
+                        appendEnvironmentCleanup(record, {
+                            deferWhileActive: true,
+                            instance: env.instance,
+                            kind: "instance_reference",
+                        });
+                    }
+                }
+            }
             record.lastAccessedAt = new Date(now).toISOString();
             record.expiresAt = new Date(now + this.#ttlMs).toISOString();
         });
         return cloneRecord(record);
+    }
+
+    #isRemoteAllowed(entryInstance: string, targetInstance: string): boolean {
+        if (this.#remoteAcl === undefined || targetInstance === entryInstance) {
+            return true;
+        }
+        return isRemoteInstanceAllowed(
+            entryInstance,
+            targetInstance,
+            this.#remoteAcl(entryInstance),
+        );
+    }
+
+    #assertRemoteAclAllowed(
+        record: ContextStoredRecord,
+        targetInstance: string,
+    ): void {
+        const entryInstance = contextEntryInstance(record);
+        if (entryInstance === undefined || targetInstance === entryInstance) {
+            return;
+        }
+        if (this.#isRemoteAllowed(entryInstance, targetInstance)) {
+            return;
+        }
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            details: { entryInstance, instance: targetInstance },
+            message: `Instance ${targetInstance} is not accessible from ${entryInstance}.`,
+            retryable: false,
+        });
     }
 
     async #requireActive(record: ContextStoredRecord): Promise<number> {
@@ -788,13 +910,47 @@ export class ContextRegistry implements ContextRegistryPort {
         }
     }
 
+    snapshotObjectCoreContexts(): readonly {
+        readonly ctxId: string;
+        readonly entryInstance: string;
+        readonly maskedInstances?: readonly string[];
+        readonly status: "active" | "disabled" | "expired";
+    }[] {
+        const snapshots: Array<{
+            readonly ctxId: string;
+            readonly entryInstance: string;
+            readonly maskedInstances?: readonly string[];
+            readonly status: "active" | "disabled" | "expired";
+        }> = [];
+        for (const record of this.#contexts.values()) {
+            const entryInstance = contextEntryInstance(record);
+            if (entryInstance === undefined) continue;
+            const maskedInstances =
+                record.maskedInstances === undefined ||
+                record.maskedInstances.length === 0
+                    ? undefined
+                    : [...record.maskedInstances].sort();
+            snapshots.push({
+                ctxId: record.ctxId,
+                entryInstance,
+                ...(maskedInstances === undefined ? {} : { maskedInstances }),
+                status: record.status,
+            });
+        }
+        return snapshots;
+    }
+
     #publishPublicChanges(now?: number): void {
         if (!this.#initialized) return;
         const observedAt = now ?? this.#now();
         const current = new Map(
             [...this.#contexts.values()].map((record) => [
                 record.ctxId,
-                JSON.stringify(cloneRecordForRead(record, observedAt)),
+                JSON.stringify({
+                    entryInstance: contextEntryInstance(record) ?? null,
+                    maskedInstances: [...(record.maskedInstances ?? [])].sort(),
+                    publicRecord: cloneRecordForRead(record, observedAt),
+                }),
             ]),
         );
         const changed = [

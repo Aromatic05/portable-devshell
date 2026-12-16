@@ -1,149 +1,42 @@
-import {
-    resolveOwnerControlChannel,
-    type ControlPeerSubject,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import { resolveOwnerControlChannel, type ControlPeerSubject, type JsonValue } from "@portable-devshell/shared";
 
-/** Fixed root UUID for the Control singleton boundary object. */
 export const CONTROL_ROOT_UUID = "00000000-0000-4000-8000-000000000001";
+export const DEVSHELL_CONTEXT_NAMESPACE = "6ba7b814-9dad-11d1-80b4-00c04fd430c8";
 
-/** Fixed namespace UUID for deriving deterministic Context object UUIDs. */
-export const DEVSHELL_CONTEXT_NAMESPACE =
-    "6ba7b814-9dad-11d1-80b4-00c04fd430c8";
-
-export type DevObjectKind =
-    | "capability"
-    | "context"
-    | "control"
-    | "instance-bundle";
-
+export type DevObjectKind = "capability" | "context" | "control" | "instance-bundle";
 export type DevObjectStatus = "active" | "disabled" | "removed" | "stopped";
-
 export type ObjectVisibility = "caller" | "context" | "owner" | "public";
-
 export type ObjectAudience = "human" | "model";
-
-export type OwnerChannel =
-    | "bearer-token"
-    | "local-socket"
-    | "oauth2"
-    | "pair-code"
-    | "web-session";
+export type OwnerChannel = "bearer-token" | "local-socket" | "oauth2" | "pair-code" | "web-session";
+export type ObjectErrorCode = "object.invalidPath" | "object.invalidTarget" | "object.notFound" | "object.permissionDenied";
+export type AuthDecisionLayer =
+    | "allowed" | "bundle-permission" | "capability-permission" | "delegation"
+    | "handle" | "mask" | "path" | "remote-acl" | "space" | "status" | "visibility";
 
 export type Actor =
-    | {
-          readonly channel: OwnerChannel;
-          readonly kind: "owner";
-          readonly subjectId: string;
-      }
-    | {
-          readonly entryInstanceId: string;
-          readonly entryInstanceName: string;
-          readonly kind: "mcp-client";
-          readonly subjectId: string;
-      }
-    | {
-          readonly extensionId: string;
-          readonly kind: "extension";
-          readonly parentActor: Actor;
-      }
-    | {
-          readonly kind: "system";
-          readonly subjectId: string;
-      };
+    | { readonly channel: OwnerChannel; readonly kind: "owner"; readonly subjectId: string }
+    | { readonly entryInstanceId: string; readonly entryInstanceName: string; readonly kind: "mcp-client"; readonly subjectId: string }
+    | { readonly extensionId: string; readonly kind: "extension"; readonly parentActor: Actor }
+    | { readonly kind: "system"; readonly subjectId: string };
 
 export type EffectiveSpace =
     | { readonly kind: "root" }
-    | {
-          readonly ctxId: string;
-          readonly entryInstanceId: string;
-          readonly entryInstanceName: string;
-          readonly kind: "context";
-          readonly stateless?: boolean;
-      };
+    | { readonly ctxId: string; readonly entryInstanceId: string; readonly entryInstanceName: string; readonly kind: "context"; readonly stateless?: boolean };
 
-export interface BundlePermission {
-    /** Optional allowlist of capability ids accessible through this bundle binding. */
-    readonly allowCapabilities?: readonly string[];
-    /** Optional per-capability method allowlist (e.g. `{ file: ["read"] }`). */
-    readonly allowMethods?: Readonly<Record<string, readonly string[]>>;
-    /** Optional denylist of capability ids. */
-    readonly denyCapabilities?: readonly string[];
-    /** When true, mutating methods are denied. */
-    readonly readOnly?: boolean;
-    /** When true, methods requiring a workspace fail unless workspace is bound. */
-    readonly requireWorkspace?: boolean;
-}
-
-export interface CapabilityPermission {
-    readonly allowedMethods?: readonly string[];
-    readonly deniedMethods?: readonly string[];
-    readonly readOnly?: boolean;
-}
-
-/**
- * Explicit upper bound applied to plugin callbacks and cross-plugin delegation.
- * Always combined by intersection with the caller's effective authority;
- * never widens or restores upstream permissions.
- */
-export interface DelegationCeiling {
-    /** Allow `/control/*` administration objects (defaults to false). */
-    readonly allowControl?: boolean;
-    /** Allow `/contexts/*` administration objects (defaults to false). */
-    readonly allowContexts?: boolean;
-    /**
-     * Map of `capabilityId -> "*" | readonly methodName[]` explicitly granted
-     * to the delegated plugin. Omitted capability ids are denied.
-     */
-    readonly allowedCapabilities: Readonly<
-        Record<string, "*" | readonly string[]>
-    >;
-}
-
-export interface Principal {
-    readonly actor: Actor;
-    readonly audience: ObjectAudience;
-    readonly delegationCeiling?: DelegationCeiling;
-    readonly effectiveSpace: EffectiveSpace;
-    readonly requestId?: string;
-}
+export interface BundlePermission { readonly allowCapabilities?: readonly string[]; readonly allowMethods?: Readonly<Record<string, readonly string[]>>; readonly denyCapabilities?: readonly string[]; readonly readOnly?: boolean; readonly requireWorkspace?: boolean; }
+export interface CapabilityPermission { readonly allowedMethods?: readonly string[]; readonly deniedMethods?: readonly string[]; readonly readOnly?: boolean; }
+export interface DelegationCeiling { readonly allowControl?: boolean; readonly allowContexts?: boolean; readonly allowedCapabilities: Readonly<Record<string, "*" | readonly string[]>>; }
+export interface Principal { readonly actor: Actor; readonly audience: ObjectAudience; readonly delegationCeiling?: DelegationCeiling; readonly effectiveSpace: EffectiveSpace; readonly requestId?: string; }
 
 export type ObjectRef =
-    | {
-          readonly alias?: string;
-          readonly createdAt?: string;
-          readonly kind: "bind-bundle";
-          readonly permission?: BundlePermission;
-          readonly targetInstanceId: string;
-          readonly workspace?: string;
-      }
-    | {
-          readonly capabilityId: string;
-          readonly createdAt?: string;
-          readonly kind: "bind-capability";
-          readonly permission?: CapabilityPermission;
-          readonly targetInstanceId: string;
-      }
-    | {
-          readonly createdAt?: string;
-          readonly kind: "bind-control";
-          readonly objectId: string;
-          readonly permission: CapabilityPermission;
-      }
-    | {
-          readonly createdAt?: string;
-          readonly kind: "mask";
-          readonly targetInstanceId: string;
-      };
+    | { readonly alias?: string; readonly createdAt?: string; readonly kind: "bind-bundle"; readonly permission?: BundlePermission; readonly targetInstanceId: string; readonly workspace?: string }
+    | { readonly capabilityId: string; readonly createdAt?: string; readonly kind: "bind-capability"; readonly permission?: CapabilityPermission; readonly targetInstanceId: string }
+    | { readonly createdAt?: string; readonly kind: "bind-control"; readonly objectId: string; readonly permission: CapabilityPermission }
+    | { readonly createdAt?: string; readonly kind: "mask"; readonly targetInstanceId: string };
 
 export interface ObjectMethodDescriptor {
     readonly description?: string;
     readonly inputSchema?: JsonValue;
-    /**
-     * When true, Owner root space retains this method on a disabled maintenance
-     * Facet (`/instances/<name>/<cap>`) so existing resources can be inspected
-     * or revoked without re-enabling the capability.
-     */
     readonly maintenanceWhenDisabled?: boolean;
     readonly mutating?: boolean;
     readonly name: string;
@@ -174,11 +67,6 @@ export interface DevObject {
 }
 
 export interface InstanceObjectRecord {
-    /**
-     * Rule-projected `/control/<objectId>` method allowlists mounted into
-     * Context spaces whose entry instance is this instance (e.g.,
-     * `{ instances: ["create", "enable", "disable"] }`).
-     */
     readonly controlMounts?: Readonly<Record<string, readonly string[]>>;
     readonly enabled: boolean;
     readonly id: string;
@@ -200,13 +88,10 @@ export interface ContextObjectRecord {
 
 export interface ObjectHandle {
     readonly bundlePermission?: BundlePermission;
-    /** Stable explicit bind-bundle ref id when resolved via an explicit bundle mount or alias. */
     readonly bundleRefId?: string;
     readonly capabilityId?: string;
     readonly capabilityPermission?: CapabilityPermission;
-    /** Stable explicit bind-capability ref id when resolved via an explicit capability mount. */
     readonly capabilityRefId?: string;
-    /** Stable explicit bind-control ref id when resolved via an explicit control mount. */
     readonly controlRefId?: string;
     readonly ctxId?: string;
     readonly definitionId: string;
@@ -216,7 +101,6 @@ export interface ObjectHandle {
     readonly kind: DevObjectKind;
     readonly objectId: string;
     readonly path: string;
-    /** User alias used to resolve this handle (absent when resolved via canonical name). */
     readonly resolvedAlias?: string;
     readonly resolvedEpoch: number;
     readonly resolvedPath?: string;
@@ -225,25 +109,6 @@ export interface ObjectHandle {
     readonly uuid: string;
     readonly workspace?: string;
 }
-
-export type ObjectErrorCode =
-    | "object.invalidPath"
-    | "object.invalidTarget"
-    | "object.notFound"
-    | "object.permissionDenied";
-
-export type AuthDecisionLayer =
-    | "allowed"
-    | "bundle-permission"
-    | "capability-permission"
-    | "delegation"
-    | "handle"
-    | "mask"
-    | "path"
-    | "remote-acl"
-    | "space"
-    | "status"
-    | "visibility";
 
 export interface AuthDecision {
     readonly allowed: boolean;
@@ -259,276 +124,107 @@ export class ObjectError extends Error {
     readonly code: ObjectErrorCode;
     readonly details?: Readonly<Record<string, JsonValue>>;
     readonly layer: AuthDecisionLayer;
-
-    constructor(options: {
-        readonly code: ObjectErrorCode;
-        readonly details?: Readonly<Record<string, JsonValue>>;
-        readonly layer: AuthDecisionLayer;
-        readonly message: string;
-    }) {
-        super(options.message);
+    constructor(opts: { readonly code: ObjectErrorCode; readonly details?: Readonly<Record<string, JsonValue>>; readonly layer: AuthDecisionLayer; readonly message: string }) {
+        super(opts.message);
         this.name = "ObjectError";
-        this.code = options.code;
-        this.layer = options.layer;
-        this.details = options.details;
+        this.code = opts.code;
+        this.layer = opts.layer;
+        this.details = opts.details;
     }
 }
 
-export interface ObjectInvocationContext {
-    readonly decision: AuthDecision;
-    readonly principal: Principal;
-    readonly signal: AbortSignal;
-}
+export interface ObjectInvocationContext { readonly decision: AuthDecision; readonly principal: Principal; readonly signal: AbortSignal; }
+export type ObjectMethodHandler = (handle: ObjectHandle, method: string, input: JsonValue, context: ObjectInvocationContext) => Promise<JsonValue | undefined> | JsonValue | undefined;
+export interface VisibleMethodEntry { readonly allowed: boolean; readonly descriptor: ObjectMethodDescriptor; readonly deniedReason?: string; }
+export interface VisibleObjectEntry { readonly definition: ObjectDefinition; readonly disabledMaintenanceFacet?: boolean; readonly handle: ObjectHandle; readonly methods: readonly VisibleMethodEntry[]; }
 
-export type ObjectMethodHandler = (
-    handle: ObjectHandle,
-    method: string,
-    input: JsonValue,
-    context: ObjectInvocationContext,
-) => Promise<JsonValue | undefined> | JsonValue | undefined;
+export const isOwnerActor = (actor: Actor): boolean => actor.kind === "owner";
+export const containsExtensionActor = (actor: Actor): boolean => actor.kind === "extension";
+export const isOwnerPrincipal = (principal: Principal): boolean => principal.actor.kind === "owner" && principal.effectiveSpace.kind === "root";
+export const spaceKeyOf = (space: EffectiveSpace): string =>
+    space.kind === "root" ? "root" : `context:${space.ctxId}:${space.entryInstanceId.trim().toLowerCase()}`;
 
-export interface VisibleMethodEntry {
-    readonly allowed: boolean;
-    readonly descriptor: ObjectMethodDescriptor;
-    readonly deniedReason?: string;
-}
-
-export interface VisibleObjectEntry {
-    readonly definition: ObjectDefinition;
-    readonly disabledMaintenanceFacet?: boolean;
-    readonly handle: ObjectHandle;
-    readonly methods: readonly VisibleMethodEntry[];
-}
-
-export function isOwnerActor(actor: Actor): boolean {
-    return actor.kind === "owner";
-}
-
-export function containsExtensionActor(actor: Actor): boolean {
-    return actor.kind === "extension";
-}
-
-export function isOwnerPrincipal(principal: Principal): boolean {
-    return (
-        principal.actor.kind === "owner" &&
-        principal.effectiveSpace.kind === "root"
-    );
-}
-
-/**
- * Derive a unified Owner root-space `Principal` from any verified Control
- * transport subject (`local-owner`, `web-session`, `bearer`, `oauth2`,
- * `pair-code`). Returns `undefined` for non-owner subjects.
- */
-export function ownerPrincipalFromControlSubject(
-    subject?: ControlPeerSubject,
-    audience: ObjectAudience = "human",
-): Principal | undefined {
+export function ownerPrincipalFromControlSubject(subject?: ControlPeerSubject, audience: ObjectAudience = "human"): Principal | undefined {
     const channel = resolveOwnerControlChannel(subject);
-    if (channel === undefined || subject === undefined) {
-        return undefined;
-    }
+    if (channel === undefined || subject === undefined) return undefined;
     return Object.freeze({
-        actor: Object.freeze({
-            channel,
-            kind: "owner" as const,
-            subjectId: subject.id,
-        }),
+        actor: Object.freeze({ channel, kind: "owner" as const, subjectId: subject.id }),
         audience,
         effectiveSpace: Object.freeze({ kind: "root" as const }),
     });
 }
 
-export function spaceKeyOf(space: EffectiveSpace): string {
-    return space.kind === "root"
-        ? "root"
-        : `context:${space.ctxId}:${space.entryInstanceId.trim().toLowerCase()}`;
-}
-
-/**
- * Intersect two delegation ceilings so chained plugin calls can only narrow,
- * never widen or restore upstream permissions.
- */
-export function intersectDelegationCeilings(
-    parent: DelegationCeiling | undefined,
-    child: DelegationCeiling,
-): DelegationCeiling {
-    if (parent === undefined) {
-        return {
-            allowControl: child.allowControl === true,
-            allowContexts: child.allowContexts === true,
-            allowedCapabilities: cloneCapabilityMap(child.allowedCapabilities),
-        };
-    }
-
-    const intersected = Object.create(null) as Record<
-        string,
-        "*" | readonly string[]
-    >;
-    for (const [capabilityId, childMethods] of Object.entries(
-        child.allowedCapabilities,
-    )) {
-        if (!Object.hasOwn(parent.allowedCapabilities, capabilityId)) continue;
-        const parentMethods = parent.allowedCapabilities[capabilityId];
-        if (parentMethods === undefined) continue;
-        if (parentMethods === "*" && childMethods === "*") {
-            defineOwnData(intersected, capabilityId, "*");
-        } else if (parentMethods === "*") {
-            defineOwnData(intersected, capabilityId, [...new Set(childMethods)]);
-        } else if (childMethods === "*") {
-            defineOwnData(intersected, capabilityId, [...new Set(parentMethods)]);
-        } else {
-            const parentSet = new Set(parentMethods);
-            const common = [...new Set(childMethods)].filter((method) =>
-                parentSet.has(method),
-            );
-            if (common.length > 0) {
-                defineOwnData(intersected, capabilityId, common);
-            }
+export function intersectDelegationCeilings(parent: DelegationCeiling | undefined, child: DelegationCeiling): DelegationCeiling {
+    const out = Object.create(null) as Record<string, "*" | readonly string[]>;
+    for (const [cap, childM] of Object.entries(child.allowedCapabilities)) {
+        if (parent === undefined) { defineOwn(out, cap, childM === "*" ? "*" : [...new Set(childM)]); continue; }
+        const parentM = Object.hasOwn(parent.allowedCapabilities, cap) ? parent.allowedCapabilities[cap] : undefined;
+        if (parentM === undefined) continue;
+        if (parentM === "*" && childM === "*") defineOwn(out, cap, "*");
+        else if (parentM === "*") defineOwn(out, cap, [...new Set(childM)]);
+        else if (childM === "*") defineOwn(out, cap, [...new Set(parentM)]);
+        else {
+            const common = [...new Set(childM)].filter((m) => parentM.includes(m));
+            if (common.length > 0) defineOwn(out, cap, common);
         }
     }
-
     return {
-        allowControl: parent.allowControl === true && child.allowControl === true,
-        allowContexts:
-            parent.allowContexts === true && child.allowContexts === true,
-        allowedCapabilities: Object.freeze(intersected),
+        allowControl: (parent === undefined || parent.allowControl === true) && child.allowControl === true,
+        allowContexts: (parent === undefined || parent.allowContexts === true) && child.allowContexts === true,
+        allowedCapabilities: Object.freeze(out),
     };
 }
 
-/**
- * Monotonically intersect two bundle permissions so revalidating an existing
- * handle can only tighten (never widen) its permissions.
- */
-export function intersectBundlePermissions(
-    existing: BundlePermission | undefined,
-    live: BundlePermission | undefined,
-): BundlePermission | undefined {
+export function intersectBundlePermissions(existing: BundlePermission | undefined, live: BundlePermission | undefined): BundlePermission | undefined {
     if (existing === undefined) return live;
     if (live === undefined) return existing;
-
-    let allowCapabilities: readonly string[] | undefined;
-    if (
-        existing.allowCapabilities !== undefined &&
-        live.allowCapabilities !== undefined
-    ) {
-        const liveSet = new Set(live.allowCapabilities);
-        allowCapabilities = existing.allowCapabilities.filter((cap) =>
-            liveSet.has(cap),
-        );
-    } else {
-        allowCapabilities = existing.allowCapabilities ?? live.allowCapabilities;
-    }
-
-    const denySet = new Set<string>([
-        ...(existing.denyCapabilities ?? []),
-        ...(live.denyCapabilities ?? []),
-    ]);
-    const denyCapabilities = denySet.size > 0 ? [...denySet] : undefined;
-
     let allowMethods: Readonly<Record<string, readonly string[]>> | undefined;
     if (existing.allowMethods !== undefined || live.allowMethods !== undefined) {
         const merged = Object.create(null) as Record<string, readonly string[]>;
-        const keys = new Set<string>([
-            ...Object.keys(existing.allowMethods ?? {}),
-            ...Object.keys(live.allowMethods ?? {}),
-        ]);
-        for (const key of keys) {
-            const left =
-                existing.allowMethods !== undefined &&
-                Object.hasOwn(existing.allowMethods, key)
-                    ? existing.allowMethods[key]
-                    : undefined;
-            const right =
-                live.allowMethods !== undefined &&
-                Object.hasOwn(live.allowMethods, key)
-                    ? live.allowMethods[key]
-                    : undefined;
-            if (left !== undefined && right !== undefined) {
-                const rightSet = new Set(right);
-                defineOwnData(
-                    merged,
-                    key,
-                    left.filter((m) => rightSet.has(m)),
-                );
-            } else if (left !== undefined) {
-                defineOwnData(merged, key, [...left]);
-            } else if (right !== undefined) {
-                defineOwnData(merged, key, [...right]);
-            }
+        for (const key of new Set([...Object.keys(existing.allowMethods ?? {}), ...Object.keys(live.allowMethods ?? {})])) {
+            const left = existing.allowMethods && Object.hasOwn(existing.allowMethods, key) ? existing.allowMethods[key] : undefined;
+            const right = live.allowMethods && Object.hasOwn(live.allowMethods, key) ? live.allowMethods[key] : undefined;
+            const next = intersectLists(left, right);
+            if (next !== undefined) defineOwn(merged, key, [...next]);
         }
         allowMethods = Object.freeze(merged);
     }
-
-    return {
-        ...(allowCapabilities === undefined ? {} : { allowCapabilities }),
-        ...(allowMethods === undefined ? {} : { allowMethods }),
-        ...(denyCapabilities === undefined ? {} : { denyCapabilities }),
-        ...(existing.readOnly === true || live.readOnly === true
-            ? { readOnly: true }
-            : {}),
-        ...(existing.requireWorkspace === true || live.requireWorkspace === true
-            ? { requireWorkspace: true }
-            : {}),
-    };
-}
-
-/**
- * Monotonically intersect two capability permissions so an existing handle
- * can never widen its permissions upon revalidation.
- */
-export function intersectCapabilityPermissions(
-    existing: CapabilityPermission | undefined,
-    live: CapabilityPermission | undefined,
-): CapabilityPermission | undefined {
-    if (existing === undefined) return live;
-    if (live === undefined) return existing;
-
-    let allowedMethods: readonly string[] | undefined;
-    if (
-        existing.allowedMethods !== undefined &&
-        live.allowedMethods !== undefined
-    ) {
-        const liveSet = new Set(live.allowedMethods);
-        allowedMethods = existing.allowedMethods.filter((m) => liveSet.has(m));
-    } else {
-        allowedMethods = existing.allowedMethods ?? live.allowedMethods;
-    }
-
-    const denySet = new Set<string>([
-        ...(existing.deniedMethods ?? []),
-        ...(live.deniedMethods ?? []),
-    ]);
-    const deniedMethods = denySet.size > 0 ? [...denySet] : undefined;
-
-    return {
-        ...(allowedMethods === undefined ? {} : { allowedMethods }),
-        ...(deniedMethods === undefined ? {} : { deniedMethods }),
-        ...(existing.readOnly === true || live.readOnly === true
-            ? { readOnly: true }
-            : {}),
-    };
-}
-
-function cloneCapabilityMap(
-    source: Readonly<Record<string, "*" | readonly string[]>>,
-): Readonly<Record<string, "*" | readonly string[]>> {
-    const out = Object.create(null) as Record<string, "*" | readonly string[]>;
-    for (const [key, value] of Object.entries(source)) {
-        defineOwnData(out, key, value === "*" ? "*" : [...new Set(value)]);
-    }
-    return Object.freeze(out);
-}
-
-function defineOwnData<V>(
-    target: Record<string, V>,
-    key: string,
-    value: V,
-): void {
-    Object.defineProperty(target, key, {
-        configurable: false,
-        enumerable: true,
-        value,
-        writable: false,
+    return compact<BundlePermission>({
+        allowCapabilities: intersectLists(existing.allowCapabilities, live.allowCapabilities),
+        allowMethods,
+        denyCapabilities: unionLists(existing.denyCapabilities, live.denyCapabilities),
+        readOnly: existing.readOnly || live.readOnly || undefined,
+        requireWorkspace: existing.requireWorkspace || live.requireWorkspace || undefined,
     });
 }
+
+export function intersectCapabilityPermissions(existing: CapabilityPermission | undefined, live: CapabilityPermission | undefined): CapabilityPermission | undefined {
+    if (existing === undefined) return live;
+    if (live === undefined) return existing;
+    return compact<CapabilityPermission>({
+        allowedMethods: intersectLists(existing.allowedMethods, live.allowedMethods),
+        deniedMethods: unionLists(existing.deniedMethods, live.deniedMethods),
+        readOnly: existing.readOnly || live.readOnly || undefined,
+    });
+}
+
+export function compact<T extends object>(obj: T): T {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v;
+    return out as T;
+}
+
+export const freezeCompact = <T extends object>(obj: T): T => Object.freeze(compact(obj));
+export const defineOwn = <V>(target: Record<string, V>, key: string, value: V): void => {
+    Object.defineProperty(target, key, { configurable: false, enumerable: true, value, writable: false });
+};
+export const isValidSegment = (v: string): boolean =>
+    v.length > 0 && v.trim() === v && v !== "." && v !== ".." && !v.includes("/") && !v.includes("\\") && !v.includes("\0");
+
+const intersectLists = (a?: readonly string[], b?: readonly string[]): readonly string[] | undefined =>
+    a === undefined ? b : b === undefined ? a : a.filter((item) => b.includes(item));
+
+const unionLists = (a?: readonly string[], b?: readonly string[]): readonly string[] | undefined => {
+    const set = new Set<string>([...(a ?? []), ...(b ?? [])]);
+    return set.size > 0 ? [...set] : undefined;
+};

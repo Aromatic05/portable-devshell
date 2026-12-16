@@ -69,6 +69,26 @@ for (const reason of ["disabled", "expired"] as const) {
         const document = createDefaultControlConfig();
         document.mcp.enabled = false;
         document.web.enabled = false;
+        const baseInstance = {
+            enabled: true,
+            mcp: { auth: { mode: "none" as const }, enabled: false, path: "/mcp" },
+            provider: "local" as const,
+            security: { mode: "disabled" as const },
+            workspace: { enabled: true },
+        };
+        document.instances = [
+            {
+                ...baseInstance,
+                id: "11111111-1111-4111-8111-111111111111",
+                name: asInstanceName("alpha"),
+                security: { mode: "disabled", remote: ["beta"] },
+            },
+            {
+                ...baseInstance,
+                id: "22222222-2222-4222-8222-222222222222",
+                name: asInstanceName("beta"),
+            },
+        ];
         config.set(document);
         const instances = new ControlInstances();
         const { state } = await new ControlFactory({ builtinExtensionSources: [] }).create({

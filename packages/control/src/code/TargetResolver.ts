@@ -48,10 +48,25 @@ export class TargetResolver {
 
     entryRemoteAcl(entryInstance: string | undefined): readonly string[] | undefined {
         if (entryInstance === undefined) return undefined;
+        if (this.#instances === undefined && this.#config === undefined) {
+            return undefined;
+        }
         const fromRegistry = this.#instances?.get(entryInstance)?.config.remoteAcl;
         if (fromRegistry !== undefined) return fromRegistry;
-        return this.#config?.().instances.find((item) => item.name === entryInstance)
-            ?.security.remote;
+        const configured = this.#config?.().instances.find(
+            (item) => item.name === entryInstance,
+        );
+        if (configured !== undefined) {
+            if (!configured.enabled) return [];
+            if (
+                this.#instances !== undefined &&
+                this.#instances.list().length > 0
+            ) {
+                return [];
+            }
+            return configured.security.remote;
+        }
+        return [];
     }
 
     hasRemoteAccess(entryInstance: string | undefined): boolean {
@@ -437,13 +452,16 @@ export class TargetResolver {
             if (name !== undefined) return { label: name, name };
             throw new TypeError('Missing required string field "name".');
         }
+        const entryInstance =
+            (context as { readonly entryInstance?: string }).entryInstance ??
+            context.instance;
         if (handle !== undefined) {
-            if (handle === "current" && context.instance !== undefined) {
+            if (handle === "current" && entryInstance !== undefined) {
                 await this.#assertInstanceAvailable(
                     context.ctxId,
-                    context.instance,
+                    entryInstance,
                 );
-                return { label: "current", name: context.instance };
+                return { label: "current", name: entryInstance };
             }
             if (context.ctxId === undefined || this.#contexts === undefined) {
                 throw new Error(
@@ -455,7 +473,7 @@ export class TargetResolver {
                     context.ctxId,
                     handle,
                 );
-            this.assertRemoteAllowed(context.instance, resolved);
+            this.assertRemoteAllowed(entryInstance, resolved);
             await this.#contexts.registry.assertInstanceAvailable(
                 context.ctxId,
                 resolved,
@@ -464,25 +482,25 @@ export class TargetResolver {
         }
         if (
             name !== undefined &&
-            (name === "current" || name === context.instance) &&
-            context.instance !== undefined
+            (name === "current" || name === entryInstance) &&
+            entryInstance !== undefined
         ) {
-            await this.#assertInstanceAvailable(context.ctxId, context.instance);
+            await this.#assertInstanceAvailable(context.ctxId, entryInstance);
             return {
-                label: context.autoRemote === true ? context.instance : "current",
-                name: context.instance,
+                label: context.autoRemote === true ? entryInstance : "current",
+                name: entryInstance,
             };
         }
         if (name !== undefined && context.autoRemote === true) {
-            this.assertRemoteAllowed(context.instance, name);
+            this.assertRemoteAllowed(entryInstance, name);
             await this.#assertInstanceAvailable(context.ctxId, name);
             return { label: name, name };
         }
-        if (name === undefined && context.instance !== undefined) {
-            await this.#assertInstanceAvailable(context.ctxId, context.instance);
+        if (name === undefined && entryInstance !== undefined) {
+            await this.#assertInstanceAvailable(context.ctxId, entryInstance);
             return {
-                label: context.autoRemote === true ? context.instance : "current",
-                name: context.instance,
+                label: context.autoRemote === true ? entryInstance : "current",
+                name: entryInstance,
             };
         }
         throw new Error(

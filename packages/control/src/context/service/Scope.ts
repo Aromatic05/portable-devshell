@@ -48,6 +48,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
     }
 
     async recover(ctxId: string, instance: string): Promise<void> {
+        await this.#registry.assertInstanceAvailable(ctxId, instance);
         const stored = await this.#registry.resolveEnvironment(ctxId, instance);
         if (stored === undefined) return;
         await this.#runtime(instance).acquireReference(ctxId);

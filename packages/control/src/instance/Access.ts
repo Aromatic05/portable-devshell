@@ -14,7 +14,11 @@ export function readInstanceRemoteAcl(
     instances: RemoteInstanceAclLookup,
     entryInstance: string,
 ): readonly string[] {
-    return resolveRemoteInstanceAcl(instances.get(entryInstance)?.config.remoteAcl);
+    const runtime = instances.get(entryInstance);
+    if (runtime === undefined) {
+        return [];
+    }
+    return resolveRemoteInstanceAcl(runtime.config.remoteAcl);
 }
 
 export function isEntryInstanceRemoteEnabled(

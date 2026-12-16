@@ -189,20 +189,17 @@ test("Context auto-remote attaches allowed remote instance to homeDirectory and 
         );
         assert.deepEqual(acquired, ["remote-a"]);
 
-        // Manual environ_remote attach also enforces entry ACL.
+        // Manual referenceInstance and attachEnvironment both enforce entry ACL.
         const handleRef = await runtime.api.registry.referenceInstance(
             session.ctxId,
             "remote-b",
         );
-        assert.ok(handleRef?.handle);
+        assert.equal(handleRef, undefined);
         await assert.rejects(
-            runtime.api.environment.attachRemote(
-                session.ctxId,
-                handleRef.handle,
-                "/srv/secret",
-                undefined,
-                "entry-local",
-            ),
+            runtime.api.registry.attachEnvironment(session.ctxId, {
+                instance: "remote-b",
+                workspace: "/srv/secret",
+            }),
             { code: "control.invalidTarget" },
         );
     } finally {

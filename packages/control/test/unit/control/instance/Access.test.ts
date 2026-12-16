@@ -38,6 +38,12 @@ test("instance remote ACL enforces allowlists, wildcards, and non-transitivity",
     assert.deepEqual(readInstanceRemoteAcl(registry, "entry-wild"), ["*"]);
     assert.deepEqual(readInstanceRemoteAcl(registry, "entry-tenant"), ["worker-a"]);
     assert.deepEqual(readInstanceRemoteAcl(registry, "entry-locked"), []);
+    // Disabled or removed entry instances MUST fail closed to [] (never widen to ["*"]).
+    assert.deepEqual(readInstanceRemoteAcl(registry, "missing-or-disabled"), []);
+    assert.equal(
+        isEntryInstanceAllowedTarget(registry, "missing-or-disabled", "worker-a"),
+        false,
+    );
 
     assert.equal(isEntryInstanceRemoteEnabled(registry, "entry-wild"), true);
     assert.equal(isEntryInstanceRemoteEnabled(registry, "entry-tenant"), true);

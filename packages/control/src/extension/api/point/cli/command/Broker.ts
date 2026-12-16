@@ -450,16 +450,21 @@ export class ModelCommandBroker {
         if (core === undefined) return undefined;
         const entry = core.registry.getInstanceByName(entryInstance);
         if (entry === undefined) return false;
+        let effectiveCtxId: string;
+        let isStateless: boolean;
         if (ctxId === undefined) {
-            return undefined;
+            const statelessCtx = core.registry.ensureStatelessContext(entry.id);
+            effectiveCtxId = statelessCtx.ctxId;
+            isStateless = true;
+        } else {
+            const ctxRecord = core.registry.getContext(ctxId);
+            if (ctxRecord === undefined) {
+                // Explicit stateful ctxId missing/discarded in ObjectCore must fail closed.
+                return false;
+            }
+            effectiveCtxId = ctxId;
+            isStateless = ctxRecord.stateless === true;
         }
-        const ctxRecord = core.registry.getContext(ctxId);
-        if (ctxRecord === undefined) {
-            // Explicit stateful ctxId missing/discarded in ObjectCore must fail closed.
-            return false;
-        }
-        const effectiveCtxId = ctxId;
-        const isStateless = ctxRecord.stateless === true;
         const objectPrincipal: Principal = {
             actor: {
                 entryInstanceId: entry.id,

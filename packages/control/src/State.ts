@@ -181,6 +181,7 @@ export class ControlState {
                           options.toolRegistry,
                           this.contexts.api,
                           this.extensions,
+                          options.objectCore,
                       ),
                   ]),
         ];

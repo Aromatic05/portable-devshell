@@ -377,3 +377,151 @@ test("Archive preserves autoRemote across archive and renew, and read-only/no-op
     assert.equal(renewed.autoRemote, true);
     assert.equal(renewed.environments[0]?.workspace, "/project");
 });
+
+test("attachEnvironment enforces entry security.remote, archive renew prunes revoked remotes while keeping masks, and discard never resurrects", async (t) => {
+    const dir = await createTestTempDirectory("context-acl-renew");
+    t.after(async () => await rm(dir, { force: true, recursive: true }));
+    const filePath = join(dir, "contexts.json");
+    let now = 1_000;
+    let entryRemoteAcl: readonly string[] = ["remote-b"];
+
+    const registry = new ContextRegistry({
+        filePath,
+        now: () => now,
+        remoteAcl: (entry) => (entry === "entry-a" ? entryRemoteAcl : []),
+        ttlMs: 100,
+    });
+    t.after(() => registry.close());
+    await registry.initialize();
+
+    const created = await registry.create({
+        environments: [{ instance: "entry-a", workspace: "/srv/a" }],
+        principal: "owner",
+    });
+
+    // Disallowed remote-c is rejected by attachEnvironment and referenceInstance.
+    await assert.rejects(
+        () =>
+            registry.attachEnvironment(created.ctxId, {
+                instance: "remote-c",
+                workspace: "/srv/c",
+            }),
+        /not accessible from entry-a/u,
+    );
+    assert.equal(await registry.referenceInstance(created.ctxId, "remote-c"), undefined);
+
+    // Allowed remote-b attaches and issues an opaque handle.
+    await registry.attachEnvironment(created.ctxId, {
+        instance: "remote-b",
+        workspace: "/srv/b",
+    });
+    const refB = await registry.referenceInstance(created.ctxId, "remote-b");
+    assert.ok(refB?.handle);
+    assert.equal(registry.visibleInstance(created.ctxId, { handle: refB.handle }), "remote-b");
+
+    // Mask remote-d (temporarily allowed) before expiry.
+    entryRemoteAcl = ["remote-b", "remote-d"];
+    const refD = await registry.referenceInstance(created.ctxId, "remote-d");
+    assert.ok(refD?.handle);
+    await registry.maskRemoteInstance(created.ctxId, refD.handle);
+
+    // Expire and archive the Context.
+    now = 1_101;
+    await registry.listCleanupPending();
+    await registry.settleCleanup(created.ctxId);
+
+    // Tighten entry-a's security.remote to [] BEFORE renew.
+    entryRemoteAcl = [];
+
+    // Renewing from TTL archive re-evaluates current security.remote:
+    // remote-b is pruned from environments and its old handle is rejected;
+    // remote-d remains permanently masked even if ACL later reopens.
+    const renewed = await registry.renewForPrincipal(created.ctxId, { principal: "owner" });
+    assert.deepEqual(
+        renewed.environments.map((env) => env.instance),
+        ["entry-a"],
+    );
+    assert.throws(() => registry.visibleInstance(created.ctxId, { handle: refB.handle! }));
+    assert.equal(await registry.referenceInstance(created.ctxId, "remote-b"), undefined);
+
+    entryRemoteAcl = ["remote-d"];
+    await assert.rejects(
+        () =>
+            registry.attachEnvironment(created.ctxId, {
+                instance: "remote-d",
+                workspace: "/srv/d",
+            }),
+        /masked/iu,
+    );
+
+    // Explicit discard forgets both live state and archive permanently.
+    await registry.discard(created.ctxId);
+    await assert.rejects(
+        () => registry.renewForPrincipal(created.ctxId, { principal: "owner" }),
+        /invalid|not found|does not exist/iu,
+    );
+});
+
+test("ContextRegistry preserves immutable entryInstance on detach and enforces remoteAcl on create and updateWorkerState", async (t) => {
+    const directory = await createTestTempDirectory("context-entry-immutable");
+    const filePath = join(directory, "contexts.json");
+    const aclByEntry = new Map<string, readonly string[]>([
+        ["entry-a", ["remote-b"]],
+        ["remote-b", ["*"]],
+    ]);
+    const registry = new ContextRegistry({
+        filePath,
+        remoteAcl: (entry) => aclByEntry.get(entry) ?? [],
+        ttlMs: 1_000,
+    });
+    t.after(async () => {
+        registry.close();
+        await rm(directory, { force: true, recursive: true });
+    });
+    await registry.initialize();
+
+    // 1. create() rejects secondary environments outside entry-a's remoteAcl.
+    await assert.rejects(
+        () =>
+            registry.create({
+                environments: [
+                    { instance: "entry-a", workspace: "/srv/a" },
+                    { instance: "forbidden-c", workspace: "/srv/c" },
+                ],
+                principal: "owner",
+            }),
+        /not accessible from entry-a/u,
+    );
+
+    const ctx = await registry.create({
+        environments: [
+            { instance: "entry-a", workspace: "/srv/a" },
+            { instance: "remote-b", workspace: "/srv/b" },
+        ],
+        principal: "owner",
+    });
+    assert.equal(registry.getEntryInstance(ctx.ctxId), "entry-a");
+
+    // 2. Detaching entry-a must NOT promote remote-b to entryInstance (so remote-b's ["*"] ACL never applies!).
+    await registry.detachInstance("entry-a");
+    assert.equal(registry.getEntryInstance(ctx.ctxId), "entry-a");
+    aclByEntry.set("entry-a", []);
+    await assert.rejects(
+        () =>
+            registry.attachEnvironment(ctx.ctxId, {
+                instance: "forbidden-c",
+                workspace: "/srv/c",
+            }),
+        /not accessible from entry-a/u,
+    );
+
+    // 3. updateWorkerState rejects targets revoked from entry-a's remoteAcl.
+    await assert.rejects(
+        () =>
+            registry.updateWorkerState(ctx.ctxId, "remote-b", {
+                temporaryDirectory: "/tmp/b2",
+                workspace: "/srv/b2",
+            }),
+        /not accessible from entry-a/u,
+    );
+});

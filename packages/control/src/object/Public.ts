@@ -11,7 +11,7 @@ export {
     ownerPrincipalFromControlSubject,
     spaceKeyOf,
 } from "./Types.js";
-export { ObjectRegistry } from "./Registry.js";
+export { ObjectRegistry, statelessContextIdForInstance } from "./Registry.js";
 export { SpaceProjection } from "./Projection.js";
 export { ObjectDispatcher } from "./Dispatcher.js";
 export { createObjectCore } from "./Runtime.js";

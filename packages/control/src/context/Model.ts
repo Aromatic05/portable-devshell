@@ -15,6 +15,8 @@ export interface ContextRemoteInstanceHandle {
 
 export interface ContextStoredRecord extends ContextRecord {
     cleanupPending?: boolean;
+    /** Immutable entry instance name latched at Context creation (never promoted on detach). */
+    entryInstance?: string;
     retiredEnvironmentInstances?: string[];
     externalBindings?: ContextExternalBinding[];
     maskedInstances?: string[];
@@ -27,6 +29,7 @@ export interface ContextRegistryOptions {
     idFactory?: () => string;
     maxTerminalContexts?: number;
     now?: () => number;
+    remoteAcl?: (entryInstance: string) => readonly string[];
     ttlMs?: number;
 }
 

@@ -129,6 +129,9 @@ export class ControlFactory {
                           ? "active"
                           : "stopped",
             );
+            for (const entry of objectCore.registry.listInstances()) {
+                objectCore.registry.ensureStatelessContext(entry.id);
+            }
         };
         syncObjectCoreInstancesNow();
         objectCoreCleanups.push(
@@ -570,26 +573,16 @@ export class ControlFactory {
                     await artifact.service.retireInstance(instance.name);
                 },
             );
-            const syncObjectCoreContextsNow = async () => {
-                try {
-                    const records = await contexts.api.registry.list();
-                    syncObjectCoreContexts(
-                        objectCore,
-                        records
-                            .filter((record) => record.environments.length > 0)
-                            .map((record) => ({
-                                ctxId: record.ctxId,
-                                entryInstance: record.environments[0]!.instance,
-                                status: record.status,
-                            })),
-                    );
-                } catch {
-                    // Context registry may not yet be initialized during early startup.
-                }
+            const syncObjectCoreContextsNow = () => {
+                syncObjectCoreContexts(
+                    objectCore,
+                    contexts.api.registry.snapshotObjectCoreContexts?.() ?? [],
+                );
             };
+            syncObjectCoreContextsNow();
             objectCoreCleanups.push(
                 contexts.api.registry.changes.onChange(() => {
-                    void syncObjectCoreContextsNow();
+                    syncObjectCoreContextsNow();
                 }),
             );
             const code = createCodeRuntime({
