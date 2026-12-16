@@ -126,13 +126,13 @@ export class CliExtensionCommandService {
         }
         const { lease, registration } = acquired;
         try {
-            const resolvedExtensionId =
+            const declaredExtensionId =
                 (registration as { readonly extensionId?: string }).extensionId ??
                 explicitDecl?.extensionId ??
                 this.#extensions
                     .listDeclarations(this.#pointId)
-                    .find(({ id }) => id === commandId)?.extensionId ??
-                commandId;
+                    .find(({ id }) => id === commandId)?.extensionId;
+            const resolvedExtensionId = declaredExtensionId ?? commandId;
             // Re-verify after awaiting registration acquisition in case the extension was hot-disabled mid-flight.
             assertExplicitModelEnabled(resolvedExtensionId);
             if (typeof registration.binding !== "function") {
@@ -145,7 +145,7 @@ export class CliExtensionCommandService {
             }
             if (this.#surface === "native") {
                 const secretStore =
-                    commandId === "secret" && this.#secretService !== undefined
+                    declaredExtensionId === "secret" && this.#secretService !== undefined
                         ? async (request: ExtensionJsonValue) =>
                               (await dispatchSecretStoreRequest(
                                   this.#secretService!,
@@ -168,7 +168,7 @@ export class CliExtensionCommandService {
                 );
             }
             const secretStore =
-                commandId === "secret" && this.#secretService !== undefined
+                declaredExtensionId === "secret" && this.#secretService !== undefined
                     ? async (request: ExtensionJsonValue) =>
                           (await dispatchSecretStoreRequest(
                               this.#secretService!,
@@ -331,7 +331,7 @@ export class CliExtensionCommandService {
             },
         };
         const secretStore =
-            capDecl.id === "secret" && this.#secretService !== undefined
+            extensionId === "secret" && this.#secretService !== undefined
                 ? async (request: ExtensionJsonValue) =>
                       (await dispatchSecretStoreRequest(
                           this.#secretService!,

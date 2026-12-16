@@ -1,4 +1,8 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import type {
+    CliCommandInputOptions,
+    CliCommandIo,
+} from "@portable-devshell/extension/cli";
 import {
     objects,
     type CodeObjectAudience,
@@ -104,15 +108,7 @@ export function createCodeObjectSandboxBindingForPoint(pointId: string) {
                         op: "invoke",
                     },
                     {
-                        ...(invocation.resolveInstanceTarget === undefined &&
-                        invocation.secretStore === undefined
-                            ? {}
-                            : {
-                                  interfacePort: createCodeObjectInterfacePort(
-                                      invocation.resolveInstanceTarget,
-                                      invocation.secretStore,
-                                  ),
-                              }),
+                        ...interfacePortOption(invocation),
                         scope: codeInvocationScope(invocation),
                         signal: invocation.signal,
                         timeoutLabel: `Code object ${context.id}.${method}`,
@@ -133,14 +129,7 @@ export function createCodeObjectSandboxBindingForPoint(pointId: string) {
                                   target,
                               },
                               {
-                                  ...(invocation.resolveInstanceTarget === undefined
-                                      ? {}
-                                      : {
-                                            interfacePort:
-                                                createCodeObjectInterfacePort(
-                                                    invocation.resolveInstanceTarget,
-                                                ),
-                                        }),
+                                  ...interfacePortOption(invocation),
                                   scope: codeInvocationScope(invocation),
                                   signal: invocation.signal,
                                   acceptLateResult: true,
@@ -164,14 +153,7 @@ export function createCodeObjectSandboxBindingForPoint(pointId: string) {
                                   op: "invokeHandle",
                               },
                               {
-                                  ...(invocation.resolveInstanceTarget === undefined
-                                      ? {}
-                                      : {
-                                            interfacePort:
-                                                createCodeObjectInterfacePort(
-                                                    invocation.resolveInstanceTarget,
-                                                ),
-                                        }),
+                                  ...interfacePortOption(invocation),
                                   scope: codeInvocationScope(invocation),
                                   signal: invocation.signal,
                                   timeoutLabel: `Code object ${context.id}.${method}`,
@@ -264,6 +246,7 @@ function serializeContext(
         ...(invocation.entryInstance === undefined
             ? {}
             : { entryInstance: invocation.entryInstance }),
+        ...(invocation.io === undefined ? {} : { hasIo: true }),
         ...(invocation.resolveInstanceTarget === undefined
             ? {}
             : { hasResolveInstanceTarget: true }),
@@ -349,6 +332,9 @@ function readInvocationContext(
         ...(typeof record.instanceId === "string"
             ? { instanceId: record.instanceId }
             : {}),
+        ...(record.hasIo === true
+            ? { io: createCodeSandboxIo(sandboxContext) }
+            : {}),
         localOwner: record.localOwner,
         parentCallId: readString(record.parentCallId, "parentCallId"),
         ...(typeof record.remoteAccess === "boolean"
@@ -373,9 +359,52 @@ function readInvocationContext(
     });
 }
 
+function interfacePortOption(invocation: CodeObjectInvocationContext) {
+    return invocation.io === undefined &&
+        invocation.resolveInstanceTarget === undefined &&
+        invocation.secretStore === undefined
+        ? {}
+        : {
+              interfacePort: createCodeObjectInterfacePort(
+                  invocation.resolveInstanceTarget,
+                  invocation.secretStore,
+                  invocation.io,
+              ),
+          };
+}
+
+function createCodeSandboxIo(
+    context: ExtensionPointSandboxInvocationContext,
+): CliCommandIo {
+    return Object.freeze({
+        readInput: async () => {
+            const value = await context.requestInterface("cli.readInput");
+            if (value === undefined) return undefined;
+            const result = readRecord(value, "cli.readInput result");
+            if (typeof result.data !== "string") {
+                throw new TypeError("cli.readInput data must be a string.");
+            }
+            const buf = Buffer.from(result.data, "base64");
+            return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        },
+        requestInput: async (options: CliCommandInputOptions = {}) => {
+            await context.requestInterface("cli.requestInput", {
+                raw: options.raw === true,
+            });
+        },
+        writeStderr: async (chunk: string) => {
+            await context.requestInterface("cli.writeStderr", { chunk });
+        },
+        writeStdout: async (chunk: string) => {
+            await context.requestInterface("cli.writeStdout", { chunk });
+        },
+    });
+}
+
 function createCodeObjectInterfacePort(
     resolveInstanceTarget?: CodeObjectInvocationContext["resolveInstanceTarget"],
     secretStore?: CodeObjectInvocationContext["secretStore"],
+    io?: CliCommandIo,
 ): ExtensionPointSandboxInterfacePort {
     return Object.freeze({
         async request(operation: string, input?: ExtensionJsonValue) {
@@ -384,6 +413,60 @@ function createCodeObjectInterfacePort(
                     throw new TypeError("secret.store interface is unavailable.");
                 }
                 return await secretStore(input ?? {});
+            }
+            if (
+                operation === "cli.readInput" ||
+                operation === "cli.requestInput" ||
+                operation === "cli.writeStderr" ||
+                operation === "cli.writeStdout"
+            ) {
+                if (io === undefined) {
+                    throw new TypeError(
+                        `CLI I/O interface is unavailable for operation: ${operation}.`,
+                    );
+                }
+                switch (operation) {
+                    case "cli.readInput": {
+                        const chunk = await io.readInput();
+                        return chunk === undefined
+                            ? undefined
+                            : {
+                                  data: Buffer.from(
+                                      chunk.buffer,
+                                      chunk.byteOffset,
+                                      chunk.byteLength,
+                                  ).toString("base64"),
+                              };
+                    }
+                    case "cli.requestInput": {
+                        const value = readRecord(
+                            input ?? {},
+                            "cli.requestInput",
+                        );
+                        const raw =
+                            value.raw === undefined
+                                ? false
+                                : readBoolean(value.raw, "raw");
+                        await io.requestInput({ raw });
+                        return undefined;
+                    }
+                    case "cli.writeStderr": {
+                        const value = readRecord(input, "cli.writeStderr");
+                        if (typeof value.chunk !== "string") {
+                            throw new TypeError("chunk must be a string.");
+                        }
+                        await io.writeStderr(value.chunk);
+                        return undefined;
+                    }
+                    case "cli.writeStdout": {
+                        const value = readRecord(input, "cli.writeStdout");
+                        if (typeof value.chunk !== "string") {
+                            throw new TypeError("chunk must be a string.");
+                        }
+                        await io.writeStdout(value.chunk);
+                        return undefined;
+                    }
+                }
             }
             if (operation !== "code.context.resolveInstanceTarget") {
                 throw new TypeError(
@@ -406,6 +489,14 @@ function createCodeObjectInterfacePort(
             };
         },
     });
+}
+
+function readBoolean(
+    value: ExtensionJsonValue | undefined,
+    field: string,
+): boolean {
+    if (typeof value === "boolean") return value;
+    throw new TypeError(`${field} must be boolean.`);
 }
 
 function readRecord(

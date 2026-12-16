@@ -188,10 +188,11 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
                             rawDecl as CanonicalCapabilityObjectDescriptor,
                         )
                       : (rawDecl as CodeObjectDeclaration));
-            const resolvedExtensionId =
+            const declaredExtensionId =
+                (registration as { readonly extensionId?: string }).extensionId ??
                 declared?.extensionId ??
-                this.#findDeclaration(objectId)?.extensionId ??
-                objectId;
+                this.#findDeclaration(objectId)?.extensionId;
+            const resolvedExtensionId = declaredExtensionId ?? objectId;
             // Always re-verify after awaiting registration acquisition in case the extension was hot-disabled mid-flight.
             if (resolvedDecl !== undefined) {
                 this.#assertInvocationAllowedOnInstance(
@@ -210,7 +211,9 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
             }
             const binding = registration.binding as CodeObjectBinding;
             const service =
-                objectId === "secret" ? this.#secretService?.() : undefined;
+                declaredExtensionId === "secret"
+                    ? this.#secretService?.()
+                    : undefined;
             const withInstanceId = withResolvedInstanceId(
                 context,
                 this.#resolveInstanceId,

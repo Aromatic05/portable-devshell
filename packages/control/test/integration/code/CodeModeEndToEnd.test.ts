@@ -70,13 +70,15 @@ test("Code Mode natively loads and invokes builtin extension code.objects end-to
 
     const principal = {
         audience: "native" as const,
+        instance: "local",
         localOwner: true,
         requestId: "req-e2e",
         workingDirectory: home,
+        workspace: scanDir,
     };
 
     const secrets = await code.eval({ source: "devshell.secret.list()" }, {
-        principal: { audience: "model", ctxId: "ctx-code", localOwner: false, requestId: "list" },
+        principal: { audience: "model", ctxId: "ctx-code", instance: "local", localOwner: false, requestId: "list" },
     });
     assert.deepEqual(secrets.value, { secrets: [] });
     assert.deepEqual(listed, ["ctx-code"]);

@@ -19,6 +19,10 @@ import {
 import type { CodeObjectDescriptor, CodeObjectProvider } from "../../../../src/code/Api.ts";
 import { CodeService } from "../../../../src/code/Service.ts";
 import { CliExtensionCommandService } from "../../../../src/extension/api/point/cli/command/Service.ts";
+import {
+    codeObjectsSandboxCodec,
+    createCodeObjectSandboxBindingForPoint,
+} from "../../../../src/extension/api/point/code/Sandbox.ts";
 import { CodeExtensionObjectService } from "../../../../src/extension/api/point/code/Service.ts";
 import { McpExtensionService } from "../../../../src/extension/api/point/mcp/index.ts";
 import {
@@ -595,4 +599,96 @@ test("explicit cli.model-commands registration rejects with invalidTarget and re
     await assert.rejects(pending, hasErrorCode(controlErrorCodes.invalidTarget));
     assert.equal(bindingCalls, 0);
     assert.equal(leaseReleased, 1);
+});
+
+test("codeObjectsSandboxCodec bridges invocation.io stdin/stdout/stderr/requestInput and omits io when absent", async () => {
+    const cap = defineCapabilityObject({
+        id: "stdin-demo",
+        methods: [{ name: "echo", summary: "Read stdin and write stdout." }],
+        scopeLevel: "instance",
+        summary: "Sandbox IO demo.",
+    });
+    const binding = cap.bind({
+        echo: async (_input, ctx) => {
+            if (!ctx.io) return { hasIo: false, text: "" };
+            await ctx.io.requestInput({ raw: true });
+            const chunks: Uint8Array[] = [];
+            for (;;) {
+                const c = await ctx.io.readInput();
+                if (c === undefined) break;
+                chunks.push(c);
+            }
+            const text = Buffer.concat(chunks).toString("utf8");
+            await ctx.io.writeStdout(`out:${text}`);
+            await ctx.io.writeStderr(`err:${text}`);
+            return { hasIo: true, text };
+        },
+    });
+    const validationCtx = {
+        codeDirectory: "/tmp/stdin-demo",
+        declaration: cap.descriptor,
+        extensionId: "stdin-demo",
+        id: "stdin-demo",
+        pointId: capabilityObjects.id,
+    };
+    const descriptor = codeObjectsSandboxCodec.describeBinding(binding, validationCtx);
+    const bindSandbox = createCodeObjectSandboxBindingForPoint(capabilityObjects.id);
+    const sandboxBinding = bindSandbox(descriptor, validationCtx, {
+        invokeBinding: async (
+            _pointId: string,
+            _id: string,
+            payload: unknown,
+            options?: { interfacePort?: { request(op: string, input?: unknown): Promise<unknown> }; signal?: AbortSignal },
+        ) =>
+            codeObjectsSandboxCodec.invokeBinding(
+                binding,
+                payload as never,
+                options?.signal ?? new AbortController().signal,
+                {
+                    ...validationCtx,
+                    requestInterface: async (op: string, input?: unknown) => {
+                        assert.ok(options?.interfacePort, "expected sandbox interfacePort");
+                        return options.interfacePort.request(op, input) as never;
+                    },
+                },
+            ),
+    } as never);
+
+    // Without io: sandbox omits ctx.io
+    const signal = new AbortController().signal;
+    assert.deepEqual(
+        await sandboxBinding.invoke("echo", {}, {
+            audience: "model",
+            instance: "box-a",
+            localOwner: false,
+            parentCallId: "call-1",
+            requestId: "r-no-io",
+            signal,
+        }),
+        { hasIo: false, text: "" },
+    );
+
+    // With io: sandbox bridges stdin chunks, requestInput, stdout, and stderr
+    const stdinQueue = [new Uint8Array(Buffer.from("sec")), new Uint8Array(Buffer.from("ret"))];
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const requestedRaw: boolean[] = [];
+    const result = await sandboxBinding.invoke("echo", {}, {
+        audience: "native",
+        instance: "box-a",
+        io: {
+            readInput: async () => stdinQueue.shift(),
+            requestInput: async (opts) => { requestedRaw.push(opts?.raw === true); },
+            writeStderr: async (chunk) => { stderr.push(chunk); },
+            writeStdout: async (chunk) => { stdout.push(chunk); },
+        },
+        localOwner: true,
+        parentCallId: "call-2",
+        requestId: "r-with-io",
+        signal,
+    });
+    assert.deepEqual(result, { hasIo: true, text: "secret" });
+    assert.deepEqual(requestedRaw, [true]);
+    assert.deepEqual(stdout, ["out:secret"]);
+    assert.deepEqual(stderr, ["err:secret"]);
 });
