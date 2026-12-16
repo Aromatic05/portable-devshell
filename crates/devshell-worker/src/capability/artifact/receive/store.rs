@@ -293,7 +293,17 @@ impl ArtifactReceiveStore {
         Ok(metadata.received_bytes as u64)
     }
 
+    #[cfg(test)]
     pub fn finish(&self, receive_id: &str) -> Result<ArtifactReceiveFinishResult, ToolError> {
+        self.finish_cancellable(receive_id, &crate::tool::ToolCancellation::default(), None)
+    }
+
+    pub fn finish_cancellable(
+        &self,
+        receive_id: &str,
+        cancellation: &crate::tool::ToolCancellation,
+        lease_check: Option<&dyn Fn() -> Result<(), ToolError>>,
+    ) -> Result<ArtifactReceiveFinishResult, ToolError> {
         validate_id(receive_id)?;
         let mut state = self.lock()?;
         let mut metadata = self.load_metadata(receive_id)?;
@@ -312,6 +322,12 @@ impl ArtifactReceiveStore {
                 ),
             ));
         }
+        if let Err(error) = check_commit_gate(cancellation, lease_check) {
+            if self.rollback_and_remove_locked(&metadata).is_ok() {
+                state.active_receives = state.active_receives.saturating_sub(1);
+            }
+            return Err(error);
+        }
         metadata.phase = ArtifactReceivePhase::Verifying;
         self.write_metadata(&metadata)?;
         let (bytes, blake3) = hash_file(&metadata.temporary_path)?;
@@ -322,6 +338,12 @@ impl ArtifactReceiveStore {
                 "artifact.payloadInvalid",
                 "received payload checksum does not match descriptor",
             ));
+        }
+        if let Err(error) = check_commit_gate(cancellation, lease_check) {
+            if self.rollback_and_remove_locked(&metadata).is_ok() {
+                state.active_receives = state.active_receives.saturating_sub(1);
+            }
+            return Err(error);
         }
 
         let resolved_target = self.rebind_target(&metadata)?;
@@ -357,7 +379,21 @@ impl ArtifactReceiveStore {
             | ArtifactPayloadType::File => copy_payload_file(&metadata.temporary_path, &staged)?,
         }
 
-        self.commit_locked(&mut metadata, &staged, &target)?;
+        if let Err(error) = check_commit_gate(cancellation, lease_check) {
+            if self.rollback_and_remove_locked(&metadata).is_ok() {
+                state.active_receives = state.active_receives.saturating_sub(1);
+            }
+            return Err(error);
+        }
+        if let Err(error) =
+            self.commit_locked(&mut metadata, &staged, &target, cancellation, lease_check)
+        {
+            if is_commit_gate_error(&error) && self.rollback_and_remove_locked(&metadata).is_ok() {
+                state.active_receives = state.active_receives.saturating_sub(1);
+            }
+            return Err(error);
+        }
+        // Once the irreversible rename/link succeeds, never return cancelled.
         let target_path = metadata.target_path.display().to_string();
         let _ = fs::remove_file(&metadata.temporary_path);
         let _ = fs::remove_file(self.metadata_path(receive_id));
@@ -388,6 +424,8 @@ impl ArtifactReceiveStore {
         metadata: &mut ArtifactReceiveMetadata,
         source: &ResolvedTarget,
         target: &ResolvedTarget,
+        cancellation: &crate::tool::ToolCancellation,
+        lease_check: Option<&dyn Fn() -> Result<(), ToolError>>,
     ) -> Result<(), ToolError> {
         reject_symlink_target(target)?;
         let target_metadata = target
@@ -409,6 +447,7 @@ impl ArtifactReceiveStore {
             && !incoming_directory;
         if direct_file_replace {
             self.write_metadata(metadata)?;
+            check_commit_gate(cancellation, lease_check)?;
             source
                 .rename_to(target)
                 .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
@@ -428,9 +467,16 @@ impl ArtifactReceiveStore {
                 .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
             metadata.backup_path = Some(sibling_path(&metadata.target_path, &backup_name)?);
             self.write_metadata(metadata)?;
+            check_commit_gate(cancellation, lease_check)?;
             target
                 .rename_to(&backup)
                 .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
+            if let Err(error) = check_commit_gate(cancellation, lease_check) {
+                if backup.rename_to(target).is_ok() {
+                    metadata.backup_path = None;
+                }
+                return Err(error);
+            }
             if let Err(error) = source.rename_to(target) {
                 let _ = backup.rename_to(target);
                 return Err(ToolError::new("artifact.commitFailed", error.to_string()));
@@ -446,6 +492,7 @@ impl ArtifactReceiveStore {
         }
 
         self.write_metadata(metadata)?;
+        check_commit_gate(cancellation, lease_check)?;
         if incoming_directory || metadata.overwrite {
             source
                 .rename_to(target)
@@ -605,6 +652,21 @@ impl ArtifactReceiveStore {
     fn metadata_path(&self, receive_id: &str) -> PathBuf {
         self.root.join(format!("{receive_id}.json"))
     }
+}
+
+fn check_commit_gate(
+    cancellation: &crate::tool::ToolCancellation,
+    lease_check: Option<&dyn Fn() -> Result<(), ToolError>>,
+) -> Result<(), ToolError> {
+    cancellation.check()?;
+    if let Some(check) = lease_check {
+        check()?;
+    }
+    Ok(())
+}
+
+fn is_commit_gate_error(error: &ToolError) -> bool {
+    matches!(error.code.as_str(), "tool.cancelled" | "artifact.leaseExpired")
 }
 
 fn extract_directory(
@@ -1197,5 +1259,282 @@ mod recovery_tests {
         assert!(!outside.path().join("result.bin").exists());
         assert!(!workspace.join("safe-old/result.bin").exists());
         store.abort(&begun.receive_id).unwrap();
+    }
+
+    #[test]
+    fn finish_aborts_and_cleans_staged_and_temp_files_when_cancelled_right_before_rename() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = crate::testing::temp_dir();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let target = workspace.join("result.bin");
+        fs::write(&target, b"original-content").unwrap();
+        let receive_root = root.path().join("receives");
+        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
+        let replacement = b"replacement-content";
+        let begun = store
+            .begin(
+                &crate::tool::ToolCancellation::default(),
+                &workspace,
+                &DisabledSecurityPolicy,
+                ArtifactReceiveBeginInput {
+                    descriptor: ArtifactPayloadDescriptor {
+                        payload_type: ArtifactPayloadType::File,
+                        name: "result.bin".to_string(),
+                        media_type: "application/octet-stream".to_string(),
+                        payload_bytes: replacement.len(),
+                        payload_blake3: blake3::hash(replacement).to_hex().to_string(),
+                        logical_bytes: None,
+                        entry_count: None,
+                        manifest_blake3: None,
+                    },
+                    overwrite: true,
+                    target_path: "./result.bin".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .write(&begun.receive_id, 0, STANDARD.encode(replacement))
+            .unwrap();
+
+        // Pass pre-verify, pre-stage, and pre-commit gates, then fail right
+        // before the irreversible rename inside commit_locked.
+        let checks = AtomicUsize::new(0);
+        let cancellation = crate::tool::ToolCancellation::default();
+        let lease_check = || {
+            if checks.fetch_add(1, Ordering::SeqCst) >= 3 {
+                Err(crate::tool::ToolError::new(
+                    "artifact.leaseExpired",
+                    "Operation lease expired right before rename.",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        let error = store
+            .finish_cancellable(&begun.receive_id, &cancellation, Some(&lease_check))
+            .unwrap_err();
+        assert_eq!(error.code, "artifact.leaseExpired");
+        assert_eq!(checks.load(Ordering::SeqCst), 4);
+        assert_eq!(fs::read(&target).unwrap(), b"original-content");
+        assert_eq!(fs::read_dir(&receive_root).unwrap().count(), 0);
+        let workspace_entries: Vec<String> = fs::read_dir(&workspace)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(workspace_entries, vec!["result.bin".to_string()]);
+    }
+
+    #[test]
+    fn finish_commits_cleanly_when_lease_is_renewed_and_valid() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use crate::capability::rpc::lease::OperationLeaseRegistry;
+
+        let root = crate::testing::temp_dir();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let receive_root = root.path().join("receives");
+        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
+        let payload = b"committed-under-valid-lease";
+        let begun = store
+            .begin(
+                &crate::tool::ToolCancellation::default(),
+                &workspace,
+                &DisabledSecurityPolicy,
+                ArtifactReceiveBeginInput {
+                    descriptor: ArtifactPayloadDescriptor {
+                        payload_type: ArtifactPayloadType::File,
+                        name: "committed.bin".to_string(),
+                        media_type: "application/octet-stream".to_string(),
+                        payload_bytes: payload.len(),
+                        payload_blake3: blake3::hash(payload).to_hex().to_string(),
+                        logical_bytes: None,
+                        entry_count: None,
+                        manifest_blake3: None,
+                    },
+                    overwrite: false,
+                    target_path: "./committed.bin".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .write(&begun.receive_id, 0, STANDARD.encode(payload))
+            .unwrap();
+
+        let leases = OperationLeaseRegistry::new(Arc::new(AtomicBool::new(false)));
+        let reg_id = leases.register("lease-valid", 80, None, || {}).unwrap();
+        leases.renew("lease-valid", 30_000, None).unwrap();
+        let lease_check = || {
+            if leases.is_valid("lease-valid", None) {
+                Ok(())
+            } else {
+                Err(crate::tool::ToolError::new(
+                    "artifact.leaseExpired",
+                    "Operation lease expired.",
+                ))
+            }
+        };
+        let finished = store
+            .finish_cancellable(
+                &begun.receive_id,
+                &crate::tool::ToolCancellation::default(),
+                Some(&lease_check),
+            )
+            .unwrap();
+        leases
+            .release_registration("lease-valid", None, reg_id)
+            .unwrap();
+
+        assert_eq!(finished.bytes, payload.len());
+        assert_eq!(fs::read(workspace.join("committed.bin")).unwrap(), payload);
+        assert_eq!(fs::read_dir(&receive_root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn overwrite_non_file_commit_restores_backup_when_second_gate_fails() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = crate::testing::temp_dir();
+        let workspace = root.path().join("workspace");
+        fs::create_dir_all(workspace.join("target_dir")).unwrap();
+        fs::write(workspace.join("target_dir/keep.txt"), b"keep-me").unwrap();
+        let receive_root = root.path().join("receives");
+        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
+        let payload = b"file-replacing-dir";
+        let begun = store
+            .begin(
+                &crate::tool::ToolCancellation::default(),
+                &workspace,
+                &DisabledSecurityPolicy,
+                ArtifactReceiveBeginInput {
+                    descriptor: ArtifactPayloadDescriptor {
+                        payload_type: ArtifactPayloadType::File,
+                        name: "target_dir".to_string(),
+                        media_type: "application/octet-stream".to_string(),
+                        payload_bytes: payload.len(),
+                        payload_blake3: blake3::hash(payload).to_hex().to_string(),
+                        logical_bytes: None,
+                        entry_count: None,
+                        manifest_blake3: None,
+                    },
+                    overwrite: true,
+                    target_path: "./target_dir".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .write(&begun.receive_id, 0, STANDARD.encode(payload))
+            .unwrap();
+
+        // Checks 0..=3 pass (including pre-backup gate); check 4 fails after target moved to backup.
+        let checks = AtomicUsize::new(0);
+        let lease_check = || {
+            if checks.fetch_add(1, Ordering::SeqCst) >= 4 {
+                Err(crate::tool::ToolError::new(
+                    "artifact.leaseExpired",
+                    "Lease expired after moving target to backup.",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        let err = store
+            .finish_cancellable(
+                &begun.receive_id,
+                &crate::tool::ToolCancellation::default(),
+                Some(&lease_check),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "artifact.leaseExpired");
+        assert_eq!(checks.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            fs::read(workspace.join("target_dir/keep.txt")).unwrap(),
+            b"keep-me"
+        );
+        assert_eq!(fs::read_dir(&receive_root).unwrap().count(), 0);
+        assert_eq!(store.lock().unwrap().active_receives, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overwrite_non_file_commit_preserves_backup_metadata_and_quota_when_restore_fails() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = crate::testing::temp_dir();
+        let outside = crate::testing::temp_dir();
+        let workspace = root.path().join("workspace");
+        let moved_workspace = root.path().join("workspace-old");
+        fs::create_dir_all(workspace.join("target_dir")).unwrap();
+        fs::write(workspace.join("target_dir/keep.txt"), b"precious").unwrap();
+        let receive_root = root.path().join("receives");
+        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
+        let payload = b"file-replacing-dir";
+        let begun = store
+            .begin(
+                &crate::tool::ToolCancellation::default(),
+                &workspace,
+                &DisabledSecurityPolicy,
+                ArtifactReceiveBeginInput {
+                    descriptor: ArtifactPayloadDescriptor {
+                        payload_type: ArtifactPayloadType::File,
+                        name: "target_dir".to_string(),
+                        media_type: "application/octet-stream".to_string(),
+                        payload_bytes: payload.len(),
+                        payload_blake3: blake3::hash(payload).to_hex().to_string(),
+                        logical_bytes: None,
+                        entry_count: None,
+                        manifest_blake3: None,
+                    },
+                    overwrite: true,
+                    target_path: "./target_dir".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .write(&begun.receive_id, 0, STANDARD.encode(payload))
+            .unwrap();
+
+        let checks = AtomicUsize::new(0);
+        let ws_clone = workspace.clone();
+        let moved_clone = moved_workspace.clone();
+        let outside_path = outside.path().to_path_buf();
+        let lease_check = || {
+            if checks.fetch_add(1, Ordering::SeqCst) >= 4 {
+                // Target has been moved to backup. Block backup.rename_to(target) with a
+                // non-empty directory at target, and rebind workspace so rollback fails safely.
+                fs::create_dir_all(ws_clone.join("target_dir/blocker")).unwrap();
+                fs::rename(&ws_clone, &moved_clone).unwrap();
+                symlink(&outside_path, &ws_clone).unwrap();
+                Err(crate::tool::ToolError::new(
+                    "artifact.leaseExpired",
+                    "Lease expired after moving target to backup.",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        let err = store
+            .finish_cancellable(
+                &begun.receive_id,
+                &crate::tool::ToolCancellation::default(),
+                Some(&lease_check),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "artifact.leaseExpired");
+
+        // Recovery metadata and backup must be preserved, and active_receives must NOT decrement.
+        let backup_name = format!(".devshell-receive-{}.backup", begun.receive_id);
+        assert_eq!(
+            fs::read(moved_workspace.join(&backup_name).join("keep.txt")).unwrap(),
+            b"precious"
+        );
+        assert!(
+            receive_root
+                .join(format!("{}.json", begun.receive_id))
+                .exists()
+        );
+        assert_eq!(store.lock().unwrap().active_receives, 1);
     }
 }
