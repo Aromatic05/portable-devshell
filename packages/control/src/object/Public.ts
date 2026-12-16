@@ -14,6 +14,7 @@ export {
 export { ObjectRegistry, statelessContextIdForInstance } from "./Registry.js";
 export { SpaceProjection } from "./Projection.js";
 export { ObjectDispatcher } from "./Dispatcher.js";
+export { RevocationLeaseManager } from "./Lease.js";
 export { createObjectCore } from "./Runtime.js";
 export {
     BUILTIN_CONTEXT_DEFINITION,
