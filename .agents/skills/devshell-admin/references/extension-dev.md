@@ -54,6 +54,8 @@ my-extension/
 
 ### Manifest (`devshell-extension.json`, Schema `1.4.0` / ABI `5.2.0`)
 
+In source repositories, keep `devshell-extension.json` formatted with 2-space indentation and only a lightweight stub under `capability.objects` (`[{ "id": "my-ext" }]`). During build, run `node scripts/write-extension-manifest.mjs <source-manifest> <dist-manifest> [--entry index.js] <modulePath>:<exportName>` to compile the `defineCapabilityObject(...)` descriptor into the full canonical `capability.objects` IR in the packaged manifest (standalone JS bundles without a build step can place the canonical descriptor directly in `devshell-extension.json`):
+
 ```json
 {
   "schemaVersion": "1.4.0",
@@ -69,9 +71,9 @@ my-extension/
     "slots": [
       {
         "key": "MY_API_KEY",
-        "required": false,
+        "optional": true,
         "visibility": "model-hidden",
-        "description": "API key for upstream service"
+        "summary": "API key for upstream service"
       }
     ]
   },
@@ -79,26 +81,8 @@ my-extension/
     "browser": "^0.1.0"
   },
   "extensions": {
-    "cli.native-commands": [
-      { "id": "my-ext", "title": "My Ext", "summary": "Host CLI for my-ext", "usage": "my-ext <cmd>" }
-    ],
-    "cli.model-commands": [
-      { "id": "my-ext", "title": "My Ext", "summary": "Model CLI for my-ext", "usage": "my-ext <cmd>" }
-    ],
-    "code.objects": [
-      {
-        "id": "myExt",
-        "scopeLevel": "control",
-        "summary": "Code Mode helpers for my-ext",
-        "methods": [
-          {
-            "name": "ping",
-            "summary": "Return status",
-            "audiences": ["native", "model"],
-            "inputSchema": { "type": "object", "additionalProperties": false }
-          }
-        ]
-      }
+    "capability.objects": [
+      { "id": "my-ext" }
     ],
     "skill.entries": [
       { "id": "my-ext-guide", "directory": "skills/my-ext-guide" }
@@ -110,35 +94,56 @@ my-extension/
 ### Common Capabilities & Extension Points
 
 - **Capabilities** (host-managed authority): `artifacts`, `assets`, `config.core`, `context.observe`, `database` (Host-managed SQLite; requires Node >= 24.12.0), `instance.events.publish`, `instance.manage`, `instance.observe`, `processes`, `secrets` (scoped to `extension:<id>`), `services` (typed cross-extension RPC), `toolcall.history`, `worker.delegate`, `worker.execute`, `worker.process`.
-- **Extension Points** (contributions): `cli.native-commands`, `cli.model-commands`, `code.objects`, `skill.entries`, `mcp.tools`, `toolcall.review`, `toolcall.rewrite`, `execution.environment`, `services.provides`, `control.routes`, `control.streams`, `web.applications`, `web.pages`, `tui.pages`.
+- **Extension Points** (contributions): `capability.objects` (unified CLI, model shim, Code Mode & opt-in MCP tools), `skill.entries`, `toolcall.review`, `toolcall.rewrite`, `execution.environment`, `execution.sandbox`, `services.provides`, `control.routes`, `control.streams`, `web.applications`, `web.pages`, `tui.pages`.
 - **Activation**: Prefer `"lazy"` (optionally with `idleTimeoutMs`) unless the extension genuinely needs a live background process on startup (`"eager"`).
 
 ### Entrypoint (`index.js`)
 
+Define each capability object once with `defineCapabilityObject` from `@portable-devshell/extension/capability` and bind it to `objects` (`capability.objects`):
+
 ```js
-import { modelCommands, nativeCommands } from "@portable-devshell/extension/cli";
-import { objects } from "@portable-devshell/extension/code";
+import { Type, defineCapabilityObject, objects } from "@portable-devshell/extension/capability";
 import { entries as skillEntries } from "@portable-devshell/extension/skill";
 
-export function activate(context) {
-  context.register(nativeCommands, "my-ext", async (argv) => ({
-    kind: "text",
-    text: `native ok: ${argv.join(" ")}`,
-  }));
-  context.register(modelCommands, "my-ext", async (argv) => ({
-    kind: "json",
-    value: { ok: true, argv },
-  }));
-  context.register(objects, "myExt", {
-    async ping() {
-      return { ok: true };
+export const myExtCapability = defineCapabilityObject({
+  id: "my-ext",
+  scopeLevel: "instance",
+  summary: "Helpers for my-ext",
+  methods: [
+    {
+      name: "ping",
+      summary: "Return status",
+      maintenanceWhenDisabled: true,
+      input: Type.Object({ message: Type.Optional(Type.String({ minLength: 1 })) }, { additionalProperties: false }),
+      cli: { positionals: ["message"] },
     },
-  });
+    {
+      name: "adminReset",
+      summary: "Owner-only reset",
+      visibility: "owner",
+      mutating: true,
+    },
+  ],
+});
+
+export const myExtDescriptor = myExtCapability.descriptor;
+
+export function activate(context) {
+  context.register(objects, "my-ext", myExtCapability.bind({
+    async ping(input, ctx) {
+      return { ok: true, instance: ctx.instance, message: input.message ?? "pong" };
+    },
+    async adminReset() {
+      return { reset: true };
+    },
+  }));
   context.register(skillEntries, "my-ext-guide", {
     directory: "skills/my-ext-guide",
   });
 }
 ```
+
+- Set `visibility: "owner"` for host-owner-only methods (excluded from model CLI, Code Mode, and MCP); set `maintenanceWhenDisabled: true` on read-only/maintenance methods that Owner root should still invoke when `[extensions.my-ext].enabled = false` on an instance; set `mcp: { enabled: true }` on model-visible methods that should also project into MCP `tools/list`.
 
 ## 4. Install, Validate, Reload & Debug Loop
 
@@ -147,8 +152,10 @@ Install directly from a built directory (or packaged `.dsext` bundle) — Contro
 ```bash
 devshell extension install /path/to/my-extension
 devshell extension inspect my-ext      # Check state, capabilities, dependency DAG, errors
-devshell my-ext hello                  # Test native command
-devshell code --dts myExt              # Inspect generated Code Mode TypeScript signature
+devshell my-ext ping hello             # Test projected CLI command (or @<instance> my-ext ping)
+devshell code --dts my-ext             # Inspect generated Code Mode TypeScript signature
+devshell --as stateless:local-pc my-ext ping               # Test downgraded model view as Owner
+devshell auth explain /instances/local-pc/my-ext ping --as stateless:local-pc --json
 devshell secret slots --extension my-ext
 ```
 

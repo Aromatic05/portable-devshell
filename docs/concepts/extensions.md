@@ -29,28 +29,32 @@ Manifest 在 activation 前描述静态事实。`apiVersion` 与 `schemaVersion`
 
 ```json
 {
-    "schemaVersion": "1.1.0",
-    "apiVersion": "5.0.0",
-    "activation": "lazy",
-    "id": "example",
-    "name": "Example",
-    "version": "1.0.0",
-    "entry": "index.js",
-    "hostDependencies": {},
-    "capabilities": ["assets", "worker.execute"],
-    "config": {
-        "default": { "enabled": false },
-        "schema": {
-            "type": "object",
-            "properties": { "enabled": { "type": "boolean" } },
-            "required": ["enabled"]
-        }
-    },
-    "extensions": {
-        "cli.native-commands": [{ "id": "example", "title": "Example" }]
+  "schemaVersion": "1.4.0",
+  "apiVersion": "5.2.0",
+  "activation": "lazy",
+  "id": "example",
+  "name": "Example",
+  "version": "1.0.0",
+  "entry": "index.js",
+  "hostDependencies": {},
+  "capabilities": ["assets", "worker.execute"],
+  "config": {
+    "default": { "enabled": false },
+    "schema": {
+      "type": "object",
+      "properties": { "enabled": { "type": "boolean" } },
+      "required": ["enabled"]
     }
+  },
+  "extensions": {
+    "capability.objects": [
+      { "id": "example" }
+    ]
+  }
 }
 ```
+
+源码中的 `devshell-extension.json` 保持 2 空格缩进的轻量 stub（`"capability.objects": [{ "id": "example" }]`）；构建产物阶段通过 `scripts/write-extension-manifest.mjs` 导入代码中的 `defineCapabilityObject` 描述符，将完整规范化（canonical）的 `capability.objects` IR 编译写入打包后的 `devshell-extension.json`，供 Control 在不激活 `lazy` 扩展的情况下建立 CLI、Code Mode 与 MCP 静态 catalog。
 
 `capabilities` 只包含宿主管理资源类别。当前集合是：
 
@@ -135,7 +139,7 @@ Manifest schema 1.2.0 允许 `lazy` Extension 显式声明 `idleTimeoutMs`。最
 
 `comment` 是唯一禁止 disable 的 required builtin；启动安装时会将遗留的 disabled Comment 状态恢复为 enabled。它拥有 Conversation、queue、preferences、ToolCall Review，以及 Memory/Mailing 协调。
 
-Remove 的保护范围更大：Host 的 `BUILTIN_EXTENSION_IDS` 当前列出 `access / artifact / comment / instance / mcp / recall / secret / skill / storage`，公共 remove 拒绝移除这些 id。不要从“随发行包提供”推断其他 id 也受该名单保护。其余可 disable 的 Extension 保留 disabled 状态，跨更新和重启不自动 enable。
+Remove 的保护范围更大：Host 的 `BUILTIN_EXTENSION_IDS` 当前列出 `access / artifact / comment / direnv / instance / mcp / recall / secret / skill / storage`，公共 remove 拒绝移除这些 id。不要从“随发行包提供”推断其他 id 也受该名单保护。其余可 disable 的 Extension 保留 disabled 状态，跨更新和重启不自动 enable。
 
 ## ExtensionContext
 
@@ -171,12 +175,26 @@ register(...)
 
 ```ts
 import type { ExtensionContext } from "@portable-devshell/extension";
-import { nativeCommands } from "@portable-devshell/extension/cli";
+import { Type, defineCapabilityObject, objects } from "@portable-devshell/extension/capability";
+
+const exampleCapability = defineCapabilityObject({
+    id: "example",
+    scopeLevel: "control",
+    summary: "Example capability",
+    methods: [
+        {
+            name: "echo",
+            summary: "Echo text",
+            input: Type.Object({ text: Type.String({ minLength: 1 }) }, { additionalProperties: false }),
+            cli: { positionals: ["text"] },
+        },
+    ],
+});
 
 export function activate(context: ExtensionContext): void {
-    context.register(nativeCommands, "example", async (argv, invocation) => {
-        return { kind: "text", text: argv.join(" ") };
-    });
+    context.register(objects, "example", exampleCapability.bind({
+        echo: ({ text }) => ({ echoed: text }),
+    }));
 }
 ```
 
@@ -313,26 +331,27 @@ Extension Point 由具体 host domain 拥有，而不是由 Extension core 维�
 Point identity 使用稳定 namespaced string：
 
 ```text
-cli.native-commands
-cli.model-commands
+capability.objects
 control.routes
 control.streams
 execution.environment
 execution.sandbox
-mcp.tools
 services.provides
+skill.entries
 toolcall.review
 toolcall.rewrite
+tui.pages
 web.applications
 web.pages
-tui.pages
 ```
+
+旧版四个分离点（`cli.native-commands`、`cli.model-commands`、`code.objects`、`mcp.tools`）已统一收拢至 `capability.objects` 并从 `ExtensionPointRegistry` 退役。
 
 Registration 使用 Extension-local id；Host 结合 point id、Extension id 和 local id 建立全局 identity。Runtime registration 默认属于当前 generation，generation retirement 自动撤销。
 
-Extension id 与 point-local registration id 是独立 namespace；不同 Extension Point 之间也是独立 command state。`cli.native-commands/status` 可以与 builtin `status` 同名，也可以同时存在 `cli.model-commands/status`。冲突只在同一个 Extension Point 内判断；builtin command tree 不参与 Extension registration conflict。
+Extension id 与 point-local registration id 是独立 namespace；冲突只在同一个 Extension Point 内判断；builtin command tree 不参与 Extension registration conflict。
 
-Native CLI 的 resolution 明确采用 overlay：先解析 enabled `cli.native-commands`，没有匹配项时才回退 builtin command。Model command state 完全独立，只解析 `cli.model-commands`；它永远不会因为 model command 缺失而回退 builtin 或 native command。这条边界既是交互模型，也是安全不变量。
+Native CLI 的 resolution 明确采用 overlay：先解析 enabled 扩展经 `capability.objects` 投影出的 native CLI 命令，没有匹配项时才回退 builtin command。Model CLI shim 只解析允许 `model` audience 的 `capability.objects` 投影，永远不会因缺失而回退 builtin 或 `owner` 方法；这条边界既是交互模型，也是安全不变量。
 
 Control 的 Extension runtime Host 对 point domain 保持中立：它负责 static catalog、lazy activation、registration acquisition 和 generation lease，但不 import CLI/Web point contract，也不提供 `dispatchCommand`、`dispatchWeb` 之类的 domain-specific dispatch API。取得 lease 后，binding 的类型校验、调用和结果语义由对应 domain service 自己负责。
 
@@ -376,50 +395,43 @@ Public SDK 按 domain subpath 发布 leaf contract：
 
 ```text
 @portable-devshell/extension
-@portable-devshell/extension/cli
-@portable-devshell/extension/web
-@portable-devshell/extension/tui
+@portable-devshell/extension/capability
 @portable-devshell/extension/control
 @portable-devshell/extension/execution
-@portable-devshell/extension/mcp
 @portable-devshell/extension/service
+@portable-devshell/extension/skill
 @portable-devshell/extension/toolcall
+@portable-devshell/extension/tui
+@portable-devshell/extension/web
 ```
 
-上面列出 point SDK；其他资源 leaf 包括 `/artifact /asset /config /context /database /instance /process /secret /worker`。`/agent` 与 `/tools` 不是当前 export。root 只导出 core ABI；CLI/Web domain contract 不从 root 聚合，也不要求 Extension 依赖完整 CLI/Web runtime package。
+上面列出主要 Extension Point SDK；`/cli`、`/code`、`/mcp` 仅保留投影所需的调用上下文与结果 DTO 类型，不再作为独立 Extension Point 注册。其他资源 leaf 包括 `/artifact /asset /config /context /database /instance /process /secret /worker`。`/agent` 与 `/tools` 不是当前 export。root 只导出 core ABI；各 domain contract 不从 root 聚合，也不要求 Extension 依赖完整 CLI/Web runtime package。
 
-CLI/Web leaf 也只导出 Extension author 需要的 point descriptor、declaration/binding/context/result types。Manifest declaration 的 schema parser 属于 Control 中对应 domain owner 的 host validation implementation，不从 public leaf SDK 导出。
+各 leaf 只导出 Extension author 需要的 point descriptor、declaration/binding/context/result types。Manifest declaration 的 schema parser 属于 Control 中对应 domain owner 的 host validation implementation，不从 public leaf SDK 导出。
 
-### CLI command states
+### 统一能力对象（`capability.objects`）
 
-`@portable-devshell/extension/cli` 当前公开：
+`@portable-devshell/extension/capability` 公开统一的声明式能力对象契约：
 
 ```text
-nativeCommands
-modelCommands
-CliCommandDeclaration
-CliNativeCommandBinding
-CliNativeCommandInvocationContext
-CliModelCommandBinding
-CliModelCommandInvocationContext
-CliCommandResult
+objects (ExtensionPoint "capability.objects")
+defineCapabilityObject
+compileCapabilityObjectDescriptor
+validateCanonicalCapabilityObjectDescriptor
+resolveCliInstance
+Type / Static / TSchema / strictObj / nonEmpty / optStr / optBool
 ```
 
-两个 point 共用 declaration shape，可以提供 `title`、`summary` 和 `usage`，但 registration/catalog/dispatch state 完全独立。Binding 都由 CLI domain 定义为 argv + invocation context -> CLI result；这是 CLI 自己的 contract，不是 generic Extension RPC。
+扩展只需使用 `defineCapabilityObject(...)` 声明一次对象 `id`、`scopeLevel`（`"control" | "instance"`）与 `methods[]`（含 TypeBox `input`/`output` schema、`visibility`: `"caller" | "context" | "owner"`、`audiences`、`mutating`、`maintenanceWhenDisabled`、`requiresWorkspace`、`cli`、`mcp` 元数据），再通过 `context.register(objects, id, capability.bind(handlers, handles?))` 绑定实现。构建阶段由 `scripts/write-extension-manifest.mjs` 将源码中 2 空格缩进的 `devshell-extension.json` stub（`{ "id": "<id>" }`）编译为包含完整 canonical descriptor IR 的产物 manifest。Control 读取静态 manifest 后统一投影到四个入口：
 
-`CliNativeCommandInvocationContext` 包含 `localOwner`、`requestId`、`signal`、可选 `workingDirectory` 与 `io`，描述 native CLI 的权限、取消、Control-host cwd 与双向 I/O。
+- **本机 Owner CLI**：自动生成 `--help`、参数解析与 TypeBox 输入校验；对 `scopeLevel: "instance"` 的能力支持 `@<instance>` / `--instance` 与 `[control].defaultInstance` / 本地默认实例解析。本机 Owner 也可使用 `devshell --as <space|ctx> <command...>` 降权进入指定 Context Space 验证模型视角，并使用 `devshell auth explain <path> <method> [--as <space|ctx>] [--json]` 诊断授权裁决。
+- **模型 CLI shim**：`bash_run` 中仅在 `source=mcp` 环境前置 Worker-owned `devshell` shim，校验 `ctxId / parentCallId / workspace / taskId` provenance，并只暴露允许 `model` audience 的方法（`visibility: "owner"` 方法从结构上被排除）。
+- **Code Mode**：自动注册为 `devshell.<id>.*` 对象与 `--dts` 类型定义，本机 `devshell code` 与模型 `code_eval` 共用同一调用边界与对象能力投影。
+- **MCP 工具**：当方法显式声明 `mcp: { enabled: true }` 且包含 `model` audience 时自动投影进 MCP `tools/list`（例如 Comment 的 `progress_report`），无需再注册独立的 MCP Extension Point。`McpToolResult` 除必填的 `structuredContent` 外，还可通过可选 `content[]` 返回 `text` 与原生 `image` 内容块（单次总载荷上限 7 MiB）。
 
-`CliModelCommandInvocationContext` 包含 `requestId`、`signal`、`ctxId?`、`context`、`instance`、`workspace` 与 `io?`。Broker 校验 Context attachment 与父 ToolCall provenance 后注入身份和 workspace；模型 argv 不能选择这些 authority。`context.instanceReference(instance)` 提供该 Context 的只读 instance reference。它不提供 `localOwner` 或 Control-host cwd；Broker 提供的 I/O 不支持交互式输入。两种 context 都归 CLI leaf contract 所有。
+**实例级开关与维护切面**：已安装且启用的扩展默认对模型开放（旧 `[extensions].model` 白名单已退役）；可在单个实例配置中通过 `[extensions.<id>].enabled = false` 关闭该扩展的能力对象。关闭后，模型和普通调用不可见该能力；本机 Owner root 仍可通过维护切面（`disabledMaintenanceFacet`）调用标记 `maintenanceWhenDisabled: true` 的维护或只读方法。
 
-Control 内部 static catalog 由 CLI domain 按 state 分别投影。Native discovery 只包含 `cli.native-commands` 的 presentation metadata，不包含 generation 或 runtime binding；本地 CLI 用它在 builtin parser 之前判断 overlay。`devshell <native-extension-command> --help` 因而可以只靠静态 declaration 生成帮助，普通 argv 仍按需取得 generation lease。全局 `devshell --help` 仍不依赖 Control。
-
-Native command invocation 仍由 Control 的 CLI route 负责 CLI-only access、`workingDirectory` authority、payload/result validation 和 binding dispatch；Extension management route 负责 install/update/list/get/enable/disable/reload/remove，其中 update 在 CLI 层复用 install 的 generation transaction。Model command state不复用这条 native route。
-
-MCP `bash_run` 当前通过 Worker-owned executable shim 暴露 restricted `devshell`：Worker 只在 `source=mcp` 的 ToolCall 环境前置私有 `devshell` executable 到 `PATH`，由 shell 自己完成 quoting、pipeline、redirection 和 executable resolution；Control 不解析 command string。shim 通过 Worker local broker 取得 model command stdout/stderr/exit status，远端 Worker↔Control 仍复用已有 Worker RPC channel。
-
-Control 根据 authoritative tool audit + MCP Context 校验 shim 上报的 `ctxId / parentCallId / workspace / taskId`。这些值只是 integrity assertion，不是 bearer authority；不匹配会作为 `worker.protocolIntegrityFault` 拒绝并记录。持久 process task 在父 `bash_run` 完成后通过 audit result 中的 `task.id` 证明原始绑定；Context 已失效时不会自动重绑。Model resolver 最终只连接 `cli.model-commands`，从结构上排除 builtin/native fallback。
-
-CLI command implementation 自己抛出的 usage/business error 仍属于 command contract，可以作为命令反馈呈现；但在执行实现之前如果对应 state 的 registration/generation 无法取得，CLI owner 会翻译成固定 `control.cliCommandFailed` / `CLI command <id> is unavailable.`，只带 `commandId`，不把 ExtensionHost error code、generation path 或原始 cause 暴露到 wire error。
+CLI command implementation 自己抛出的 usage/business error 仍属于 command contract，可以作为命令反馈呈现；但在执行实现之前如果对应 registration/generation 无法取得，CLI owner 会翻译成固定 `control.cliCommandFailed` / `CLI command <id> is unavailable.`，只带 `commandId`，不把 ExtensionHost error code、generation path 或原始 cause 暴露到 wire error。
 
 Local-owner CLI 可以在 invocation context 中提供 `workingDirectory`。依赖 Control 主机 project 路径的 Extension 必须使用这个字段，而不能读取 daemon 自己的 `process.cwd()` 猜调用者目录。
 
@@ -467,13 +479,9 @@ Web application 的 HTTP/WebSocket failure 也由 Web host 翻译，而不是把
 
 CLI、Web 与 TUI 因此只共享 Extension lifecycle、Config、generation lease 和 Extension 自己的业务 service，不共享 presentation / invocation contract。没有 public `management.pages`、generic contribution listing 或 runtime binding introspection API。当前 Access 同时实现 CLI、Web page、TUI page 和独立 Web application；Agent provider management 又作为第二个不同业务模型验证了同一组 surface contract，其中 Web page 保持只读，而 local-owner TUI page 可以执行 provider mutation。两者都不需要共享 presentation model。
 
-### Execution、MCP 与 ToolCall points
+### Execution 与 ToolCall points
 
 `execution.environment` 与 `execution.sandbox` 注册 versioned JSON driver descriptor。Control 在 Worker start 时解析所选 generation；环境/cwd 求值在目标 Worker 上执行。环境配置是有序数组，sandbox 是单一选择；内置 `variables` 与 `bubblewrap` 由 Core 处理，Direnv 通过 Extension environment point 提供。字段见[配置参考](../operations/configuration.md)。
-
-`mcp.tools` 使用静态 tool declaration 建立模型可见 catalog，执行时 acquire binding；Comment 的 `progress_report` 属于这一入口。它与 shell shim 的 `cli.model-commands` 是不同入口；已安装且启用的扩展默认对模型开放其 `cli.model-commands` 与 `code.objects`（安装即信任，旧 `[extensions].model` 配置已废弃并会在读取时忽略）。
-
-`McpToolResult` 除必填的 `structuredContent` 外，还可通过可选 `content[]` 返回 `text`（`{ type: "text", text }`）与原生 `image`（`{ type: "image", data, mediaType }`）内容块。Control 在传输前会校验 `mediaType`（匹配 `image/*`）与单次结果的序列化总载荷上限（`structuredContent` 与全部 `content` 合计不超过 7 MiB）；返回的图片块会进入统一 ToolCall presentation（在 MCP 与 Agent 端点透传原生 `ImageContent`，在 `code_eval` 内部自动拆包还原结构化结果）。
 
 `toolcall.review` 返回 `continue` / `reject`，按稳定 hook 顺序执行，首个 reject 停止。人工审批由 Core Review hook 等待。`toolcall.rewrite` 接收和返回完整调用值，可改变 tool、payload 与路由；Host 保留 principal、external bindings、context mode 和 extension attribution。两方向都按同一升序执行，不自动反序；outbound 可能重新获取同 owner 的已替换 generation。
 
@@ -530,23 +538,26 @@ ExtensionActivation contribution object
 
 这仍然是**执行、资源 ownership 与 fault isolation**，不是恶意代码的完整 OS sandbox。Capability 表示 portable-devshell 管理资源的 authority，不应被解释成 syscall ACL；需要运行不受信任代码时仍需要独立进程或 OS sandbox。
 
-## Builtin Extension 映射
+## Builtin 与官方 Extension 映射
 
-当前 builtin Extension 用来持续验证 public ABI：
+当前内置（`BUILTIN_EXTENSION_IDS`）及官方可选 Extension 用来持续验证 public ABI：
 
 | Extension | Capabilities | Points |
 | --- | --- | --- |
-| agent | `worker.delegate`, `processes`, `database` | `cli.native-commands`, `cli.model-commands`, `web.applications`, `tui.pages`, `web.pages` |
-| access | `processes`, `config.core` | `cli.native-commands`, `tui.pages`, `web.applications`, `web.pages` |
-| artifact | `artifacts` | `cli.native-commands`, `cli.model-commands` |
-| comment | `database`, `instance.observe`, `instance.events.publish`, `context.observe`, `worker.execute` | `control.streams`, `control.routes`, `mcp.tools`, `toolcall.review`, `toolcall.rewrite`, `cli.native-commands`, `cli.model-commands` |
+| access | `processes`, `config.core` | `capability.objects`, `tui.pages`, `web.applications`, `web.pages` |
+| artifact | `artifacts` | `capability.objects` |
+| comment | `artifacts`, `database`, `instance.observe`, `instance.events.publish`, `context.observe`, `worker.execute` | `capability.objects`, `control.streams`, `control.routes`, `toolcall.review`, `toolcall.rewrite` |
 | direnv | 无 | `execution.environment` |
-| instance | `instance.observe`, `instance.manage` | `cli.model-commands` |
-| mcp | 无 | `cli.native-commands`, `cli.model-commands` |
-| recall | `context.observe`, `toolcall.history` | `cli.native-commands`, `cli.model-commands` |
-| secret | `worker.execute` | `cli.native-commands`, `cli.model-commands`, `toolcall.rewrite` |
-| skill | `assets`, `worker.execute` | `cli.native-commands`, `cli.model-commands` |
-| storage | 无 | `cli.native-commands` |
+| instance | `instance.observe`, `instance.manage` | `capability.objects`, `skill.entries` |
+| mcp | 无 | `capability.objects` |
+| recall | `context.observe`, `toolcall.history` | `capability.objects` |
+| secret | `worker.execute` | `capability.objects`, `skill.entries`, `toolcall.rewrite` |
+| skill | `assets`, `instance.observe`, `worker.execute` | `capability.objects`, `skill.entries` |
+| storage | 无 | `capability.objects` |
+| agent（可选） | `worker.delegate`, `processes`, `database` | `capability.objects`, `web.applications`, `tui.pages`, `web.pages` |
+| browser（可选） | `assets`, `database`, `worker.process`, `artifacts`, `instance.observe` | `capability.objects`, `web.applications`, `control.routes`, `control.streams`, `skill.entries`, `services.provides` |
+| computer（可选） | `assets`, `database`, `worker.process`, `artifacts`, `instance.observe`, `config.core` | `capability.objects`, `web.applications`, `control.routes`, `control.streams`, `skill.entries` |
+| web（可选） | `assets`, `database`, `worker.process`, `artifacts`, `instance.observe`, `secrets`, `services` | `capability.objects`, `skill.entries` |
 
 Builtin module 不应因为自身需求扩张 core taxonomy。
 

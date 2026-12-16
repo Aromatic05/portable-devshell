@@ -55,7 +55,7 @@ ls -l "$HOME/.local/bin/devshell" 2>/dev/null || true
 - Then follow [references/clients.md](references/clients.md) for the user's target AI client(s).
 
 ### Branch B — Inside a DevShell ToolCall Context (`DEVSHELL_WORKER_TOOL`, `DEVSHELL_MODEL_CTX_ID`, or `DEVSHELL_MODEL_CLI_SOCKET` is set)
-- `devshell` on `PATH` is the **Context-bound model shim** (`cli.model-commands`), **not** the host-owner CLI.
+- `devshell` on `PATH` is the **Context-bound model shim** (projected from `capability.objects` methods with `model` audience), **not** the host-owner CLI.
 - **What you CAN run directly inside the session**:
   - `devshell instance list [--tag <tag>]`, `devshell instance status <name>`, `devshell instance logs <name>`, `devshell instance env [show|list]`, `devshell instance create '<draft-json>'`
   - `devshell recall [contexts|calls] [options]` (retained workspace & tool-call history)
@@ -66,7 +66,7 @@ ls -l "$HOME/.local/bin/devshell" 2>/dev/null || true
   - Inside `code_eval`, call `devshell.help()` or `devshell.help("<namespace>")` to inspect live `.d.ts` APIs.
 - **What MUST be handed off to the user's host terminal** (local-owner Control authority):
   - **Never self-upgrade** (`devshell update` or `install-release.sh`) from inside `bash_run` — the installer blocks ToolCall contexts to avoid replacing a live Control/Worker from within itself.
-  - Host-only commands: `devshell doctor`, `devshell status`, `devshell start|restart|stop`, `devshell logs`, `devshell config ...`, `devshell access ...`, `devshell oauth ...`, `devshell extension catalog|install|update|enable|disable|reload|inspect|remove`, `devshell secret set <KEY> --scope extension:<id> --visibility model-hidden`, `devshell skill push ...`, `devshell tui`, `devshell mobile`.
+  - Host-only commands: `devshell doctor`, `devshell status`, `devshell start|restart|stop`, `devshell logs`, `devshell auth explain`, `devshell --as <space|ctx>`, `devshell config ...`, `devshell access ...`, `devshell oauth ...`, `devshell extension catalog|install|update|enable|disable|reload|inspect|remove`, `devshell secret set <KEY> --scope extension:<id> --visibility model-hidden`, `devshell skill push ...`, `devshell tui`, `devshell mobile`.
 - **Workflow inside DevShell**: Run all model-allowed diagnostics first (`instance list/status/logs`, `recall calls`, `skill list`, `computer doctor`), author any Skill/Extension/source edits in the workspace, and then give the user exact, copy-pasteable host-terminal commands for any host-only action (such as `devshell doctor`, `devshell extension install`, `devshell access cloudflare`, or `devshell update`).
 
 ### Branch C — Host Shell With DevShell Installed (Outside ToolCall Context)
@@ -96,6 +96,8 @@ When a user asks you to set up `portable-devshell` for a specific client (e.g., 
   devshell overview                      # Active instances, connections, and health summary
   devshell instance status <name>        # Ready state, worker version, direct vs relay link
   devshell extension list --json         # Enabled/disabled/failed state, selected & active generations
+  devshell auth explain <path> <method> [--as <space|ctx>] [--json]  # Diagnose authorization decisions
+  devshell --as <space|ctx> <command...> # Downgrade Owner into a Context/Instance space to verify model view
   ```
 - **Inside a DevShell session** (model shim):
   ```bash
@@ -105,7 +107,7 @@ When a user asks you to set up `portable-devshell` for a specific client (e.g., 
   devshell recall calls
   devshell skill list
   ```
-- **Sub-extension self-checks** (omit `--instance` when a single/default local instance exists; `--instance <name>` works anywhere in argv):
+- **Sub-extension self-checks** (omit `--instance` when a single/default local instance exists; `@<instance>` prefix or `--instance <name>` works on instance-scoped commands):
   ```bash
   devshell web doctor                    # Host: runtime bundle, helper probe, secrets, browser fallback
   devshell web status                    # Host: concise runtime & search backend readiness
@@ -117,7 +119,7 @@ Watch specifically for `[WARN] devshell-worker X differs from CLI Y` in `devshel
 
 ## 3. Extensions, Runtimes & Custom Development
 
-Installed and enabled extensions are **trusted automatically for model surfaces** (`cli.model-commands`, `code.objects`, and `skill.entries`) — no per-instance `[extensions].model` allowlist editing is required, and Control does not need a restart after `extension install`.
+Installed and enabled extensions are **trusted automatically across all surfaces** via unified `capability.objects` (CLI, model shim, Code Mode, opt-in MCP tools) and `skill.entries` — no legacy `[extensions].model` allowlist is needed, and Control does not need a restart after `extension install`. To disable a specific extension on one instance only, set `[extensions.<id>].enabled = false` in that instance's TOML config (Owner root retains access only to methods marked `maintenanceWhenDisabled: true`).
 
 ```bash
 devshell extension catalog                           # Browse official extensions (web, browser, computer, agent)
