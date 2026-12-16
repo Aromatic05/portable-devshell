@@ -3,6 +3,7 @@ import {
     routeModule,
     createRemoteError,
     controlErrorCodes,
+    isOwnerControlSubject,
     type JsonValue,
     type ControlPortContext,
     type ControlPortDefinition,
@@ -20,7 +21,7 @@ export interface WebPagePort {
     invoke(
         pageId: string,
         request: WebPageRequest,
-        context: { requestId: string; signal: AbortSignal },
+        context: { localOwner?: boolean; requestId: string; signal: AbortSignal },
     ): Promise<WebPageSnapshot>;
     list(): readonly WebPageDescriptor[];
 }
@@ -39,6 +40,7 @@ export function createWebApplicationRouteModule(
             if (pages === undefined) throw unavailable();
             const input = readPageRequest(request.payload);
             return (await pages.invoke(input.pageId, input.request, {
+                localOwner: isOwnerControlSubject(context.subject),
                 requestId: context.requestId,
                 signal: context.signal,
             })) as unknown as JsonValue;

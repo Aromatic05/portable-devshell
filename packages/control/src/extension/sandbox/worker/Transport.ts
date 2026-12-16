@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { MessagePort } from "node:worker_threads";
 
@@ -23,6 +24,7 @@ import {
 } from "../bridge/Protocol.js";
 
 interface PendingCapabilityRequest {
+    invocationToken?: string;
     onProgress?: (progress: ExtensionJsonValue) => void;
     reject(error: Error): void;
     resolve(value: unknown): void;
@@ -52,6 +54,7 @@ export class SandboxWorkerTransport {
     readonly #capabilityRequests = new Map<string, PendingCapabilityRequest>();
     readonly #interfaceRequests = new Map<string, PendingInterfaceRequest>();
     readonly #invocationControllers = new Map<string, AbortController>();
+    readonly #invocationTokens = new AsyncLocalStorage<string>();
     #postToHost?: (message: ExtensionSandboxToHostMessage) => void;
 
     attach(
@@ -122,7 +125,9 @@ export class SandboxWorkerTransport {
                 });
                 reject(error);
             };
+            const invocationToken = this.#invocationTokens.getStore();
             this.#capabilityRequests.set(id, {
+                ...(invocationToken === undefined ? {} : { invocationToken }),
                 ...(options.onProgress === undefined
                     ? {}
                     : { onProgress: options.onProgress }),
@@ -140,6 +145,7 @@ export class SandboxWorkerTransport {
                 this.send({
                     id,
                     ...(input === undefined ? {} : { input }),
+                    ...(invocationToken === undefined ? {} : { invocationToken }),
                     operation,
                     type: "capabilityRequest",
                 });
@@ -240,9 +246,15 @@ export class SandboxWorkerTransport {
             case "healthPing":
                 this.send({ id: message.id, type: "healthPong" });
                 return;
-            case "invoke":
-                await handlers.onInvoke(message.id, message.operation);
+            case "invoke": {
+                const run = () => handlers.onInvoke(message.id, message.operation);
+                if (message.invocationToken !== undefined) {
+                    await this.#invocationTokens.run(message.invocationToken, run);
+                } else {
+                    await run();
+                }
                 return;
+            }
             case "invokeCancel":
                 this.#invocationControllers
                     .get(message.id)
@@ -262,11 +274,18 @@ export class SandboxWorkerTransport {
                 pending.reject(deserializeSandboxError(message.error));
                 return;
             }
-            case "capabilityProgress":
-                this.#capabilityRequests
-                    .get(message.id)
-                    ?.onProgress?.(message.value);
+            case "capabilityProgress": {
+                const pending = this.#capabilityRequests.get(message.id);
+                if (pending?.onProgress === undefined) return;
+                if (pending.invocationToken !== undefined) {
+                    this.#invocationTokens.run(pending.invocationToken, () => {
+                        pending.onProgress?.(message.value);
+                    });
+                } else {
+                    pending.onProgress(message.value);
+                }
                 return;
+            }
             case "interfaceResult": {
                 const pending = this.#interfaceRequests.get(message.id);
                 if (pending === undefined) return;

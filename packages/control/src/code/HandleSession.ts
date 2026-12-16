@@ -59,6 +59,9 @@ export class HandleSession {
             ...(this.#options.deadlineMs === undefined
                 ? {}
                 : { deadlineMs: this.#options.deadlineMs }),
+            ...(principal.instance === undefined
+                ? {}
+                : { entryInstance: principal.instance }),
             ...(options.instance === undefined
                 ? {}
                 : { instance: options.instance }),

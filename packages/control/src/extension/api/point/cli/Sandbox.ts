@@ -217,6 +217,10 @@ export function createCliNativeSandboxBinding(
                               invocation.secretStore,
                           ),
                       }),
+                scope: {
+                    localOwner: invocation.localOwner,
+                    requestId: invocation.requestId,
+                },
                 signal: invocation.signal,
             },
         )) as CliCommandResult;
@@ -256,6 +260,18 @@ export function createCliModelSandboxBinding(
             },
             {
                 interfacePort: createCliModelInterfacePort(invocation),
+                scope: {
+                    ...(invocation.allowedExtensions === undefined
+                        ? {}
+                        : { allowedExtensions: [...invocation.allowedExtensions] }),
+                    ...(invocation.ctxId === undefined ? {} : { ctxId: invocation.ctxId }),
+                    entryInstance:
+                        invocation.entryInstance ?? invocation.instance,
+                    instance: invocation.instance,
+                    localOwner: false,
+                    requestId: invocation.requestId,
+                    workspace: invocation.workspace,
+                },
                 signal: invocation.signal,
             },
         )) as CliCommandResult;

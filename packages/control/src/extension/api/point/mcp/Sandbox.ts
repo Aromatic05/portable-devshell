@@ -78,6 +78,20 @@ export function createMcpToolSandboxBinding(
                 input,
             },
             {
+                scope: {
+                    ...(invocation.ctxId === undefined
+                        ? {}
+                        : { ctxId: invocation.ctxId }),
+                    entryInstance: invocation.instance,
+                    instance: invocation.instance,
+                    localOwner: false,
+                    ...(invocation.requestId === undefined
+                        ? {}
+                        : { requestId: invocation.requestId }),
+                    ...(invocation.workspace === undefined
+                        ? {}
+                        : { workspace: invocation.workspace }),
+                },
                 signal: invocation.signal,
                 timeoutLabel: "MCP tool invocation",
             },

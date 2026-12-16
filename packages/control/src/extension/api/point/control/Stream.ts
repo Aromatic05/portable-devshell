@@ -1,4 +1,5 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import { isOwnerControlSubject } from "@portable-devshell/shared";
 import {
     streams,
     type ControlStreamBinding,
@@ -82,6 +83,10 @@ function createStreamSandboxBinding(
                 ...(invocation.subject === undefined ? {} : { subject: { ...invocation.subject } }),
             },
         }, {
+            scope: {
+                localOwner: isOwnerControlSubject(invocation.subject),
+                requestId: invocation.requestId,
+            },
             signal: invocation.signal,
             interfacePort: {
                 async request(operation, input) {

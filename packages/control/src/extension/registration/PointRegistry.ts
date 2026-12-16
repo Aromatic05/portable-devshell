@@ -9,10 +9,26 @@ export interface ExtensionPointValidationContext {
     readonly id: string;
 }
 
+/**
+ * Host-authoritative privilege and space scope bound to an opaque
+ * `invocationToken` inside `SandboxInvocationTracker`. Never trusted from the
+ * sandbox isolate.
+ */
+export interface ExtensionPointSandboxInvocationScope {
+    readonly allowedExtensions?: readonly string[];
+    readonly ctxId?: string;
+    readonly entryInstance?: string;
+    readonly instance?: string;
+    readonly localOwner: boolean;
+    readonly requestId?: string;
+    readonly workspace?: string;
+}
+
 export interface ExtensionPointSandboxInvokeOptions {
     /** Deliver a resource created during cancellation so the caller can release it. */
     readonly acceptLateResult?: boolean;
     readonly interfacePort?: ExtensionPointSandboxInterfacePort;
+    readonly scope?: ExtensionPointSandboxInvocationScope;
     readonly signal?: AbortSignal;
     readonly timeoutLabel?: string;
 }

@@ -67,6 +67,8 @@ export interface CodeMethodInvocationContext {
     readonly autoRemote?: boolean;
     readonly ctxId?: string;
     readonly deadlineMs?: number;
+    /** Immutable entry instance of the originating Context (never overwritten by remote handle targets). */
+    readonly entryInstance?: string;
     readonly instance?: string;
     readonly localOwner: boolean;
     readonly parentCallId: string;

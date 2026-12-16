@@ -36,6 +36,8 @@ export interface ExtensionServiceInvocationContext {
     readonly allowedExtensions?: readonly string[];
     readonly callerExtensionId: string;
     readonly ctxId?: string;
+    /** Immutable entry instance of the originating Context across multi-hop service calls. */
+    readonly entryInstance?: string;
     readonly instance?: string;
     readonly localOwner?: boolean;
     readonly requestId?: string;
@@ -54,6 +56,8 @@ export interface ExtensionServiceBinding {
 export interface ExtensionServiceCallContext {
     readonly allowedExtensions?: readonly string[];
     readonly ctxId?: string;
+    /** Immutable entry instance propagated by Host across multi-hop service calls. */
+    readonly entryInstance?: string;
     readonly instance?: string;
     readonly localOwner?: boolean;
     readonly requestId?: string;

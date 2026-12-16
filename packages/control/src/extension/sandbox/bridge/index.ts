@@ -35,7 +35,10 @@ import type {
     ExtensionPointSandboxBridge,
     ExtensionPointSandboxInvokeOptions,
 } from "../../registration/PointRegistry.js";
-import { SandboxCapabilityDispatcher } from "./CapabilityDispatcher.js";
+import {
+    SandboxCapabilityDispatcher,
+    type SandboxInstanceControlPolicy,
+} from "./CapabilityDispatcher.js";
 import { SandboxInvocationTracker } from "./InvocationTracker.js";
 import { ExtensionSandboxProcessBridge } from "./ProcessBridge.js";
 import {
@@ -86,10 +89,14 @@ export interface ExtensionSandboxHostOptions {
     instanceEventPublish: ExtensionInstanceEventPublishCapability;
     instanceManage: ExtensionInstanceManageCapability;
     instanceObserve: ExtensionInstanceObserveCapability;
+    isInstanceMasked?: (ctxId: string, instance: string) => boolean;
     logger: ExtensionLogger;
     memoryWatchIntervalMs?: number;
     onFault?(error: Error): void;
     processes: ExtensionProcessCapability;
+    resolveInstancePolicy?: (
+        entryInstance: string,
+    ) => SandboxInstanceControlPolicy | undefined;
     resourceLimits?: ResourceLimits;
     secrets?: ExtensionSecretCapability;
     services?: ExtensionServiceCapability;
@@ -222,7 +229,15 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             instanceEventPublish: options.instanceEventPublish,
             instanceManage: options.instanceManage,
             instanceObserve: options.instanceObserve,
+            ...(options.isInstanceMasked === undefined
+                ? {}
+                : { isInstanceMasked: options.isInstanceMasked }),
             processes: this.#processes,
+            ...(options.resolveInstancePolicy === undefined
+                ? {}
+                : { resolveInstancePolicy: options.resolveInstancePolicy }),
+            resolveInvocationToken: (token) =>
+                this.#invocations.resolveToken(token),
             ...(options.secrets === undefined
                 ? {}
                 : { secrets: options.secrets }),
@@ -528,6 +543,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                     message.id,
                     message.operation,
                     message.input,
+                    message.invocationToken,
                 );
                 return;
             case "capabilityCancel":
@@ -580,6 +596,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
         id: string,
         operation: SandboxCapabilityOp,
         input: unknown,
+        invocationToken?: string,
     ): Promise<void> {
         const controller = new AbortController();
         this.#capabilityControllers.set(id, controller);
@@ -590,6 +607,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                 operation,
                 input,
                 controller.signal,
+                invocationToken,
             );
             this.#send({
                 id,

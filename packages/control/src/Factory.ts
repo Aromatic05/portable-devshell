@@ -403,6 +403,9 @@ export class ControlFactory {
                 instanceRuntime: (name) =>
                     createInstanceRuntimeTransport(internalEndpoint, name),
                 instances: options.instances.registry,
+                isInstanceMasked: (ctxId, instance) =>
+                    contexts.api.registry.isInstanceMasked?.(ctxId, instance) ===
+                    true,
                 readToolCalls: async (name, query) => {
                     const descriptor = options.instances.registry.get(name);
                     if (descriptor === undefined) throw new Error(`Instance ${name} is unavailable.`);

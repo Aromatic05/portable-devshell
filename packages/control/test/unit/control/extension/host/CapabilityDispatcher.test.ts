@@ -15,13 +15,26 @@ import type { ExtensionServiceCapability } from "@portable-devshell/extension/se
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
 
 import type { ExtensionDatabaseCapabilityControl } from "../../../../../src/extension/api/cap/database/index.ts";
-import { SandboxCapabilityDispatcher } from "../../../../../src/extension/sandbox/bridge/CapabilityDispatcher.ts";
+import {
+    SandboxCapabilityDispatcher,
+    type SandboxInstanceControlPolicy,
+} from "../../../../../src/extension/sandbox/bridge/CapabilityDispatcher.ts";
+import type { ExtensionPointSandboxInvocationScope } from "../../../../../src/extension/registration/PointRegistry.ts";
+import type { ResolvedSandboxInvocationToken } from "../../../../../src/extension/sandbox/bridge/InvocationTracker.ts";
 import type { ExtensionSandboxProcessBridge } from "../../../../../src/extension/sandbox/bridge/ProcessBridge.ts";
 import type { SandboxCapabilityOp } from "../../../../../src/extension/sandbox/bridge/Protocol.ts";
 import type { ExtensionSandboxWorkerProcessBridge } from "../../../../../src/extension/sandbox/bridge/WorkerProcesses.ts";
 import type { ExtensionSandboxWorkerSessions } from "../../../../../src/extension/sandbox/bridge/WorkerSessions.ts";
 
-function createHarness() {
+function createHarness(options?: {
+    isInstanceMasked?: (ctxId: string, instance: string) => boolean;
+    resolveInstancePolicy?: (
+        entryInstance: string,
+    ) => SandboxInstanceControlPolicy | undefined;
+    resolveInvocationToken?: (
+        token: string,
+    ) => ResolvedSandboxInvocationToken | undefined;
+}) {
     const calls: Array<{ args: unknown[]; op: string }> = [];
     const record = (op: string, ...args: unknown[]) => {
         calls.push({ args, op });
@@ -252,7 +265,16 @@ function createHarness() {
         instanceEventPublish,
         instanceManage,
         instanceObserve,
+        ...(options?.isInstanceMasked === undefined
+            ? {}
+            : { isInstanceMasked: options.isInstanceMasked }),
         processes,
+        ...(options?.resolveInstancePolicy === undefined
+            ? {}
+            : { resolveInstancePolicy: options.resolveInstancePolicy }),
+        ...(options?.resolveInvocationToken === undefined
+            ? {}
+            : { resolveInvocationToken: options.resolveInvocationToken }),
         services: {
             call: async (input) => {
                 record("services.call", input);
@@ -482,5 +504,341 @@ test("SandboxCapabilityDispatcher validates and forwards well-formed capability 
             "services.has",
             "services.call",
         ],
+    );
+});
+
+test("SandboxCapabilityDispatcher enforces scoped invocationToken on services.call and instanceManage", async () => {
+    const tokens = new Map<string, ExtensionPointSandboxInvocationScope>([
+        [
+            "tok-owner",
+            {
+                localOwner: true,
+                requestId: "req-owner",
+            },
+        ],
+        [
+            "tok-model",
+            {
+                allowedExtensions: ["consumer", "provider"],
+                ctxId: "ctx-real",
+                entryInstance: "entry-a",
+                instance: "entry-a",
+                localOwner: false,
+                requestId: "req-model",
+                workspace: "/real-ws",
+            },
+        ],
+    ]);
+    let policy: SandboxInstanceControlPolicy = {
+        controlInstances: ["create", "disable"],
+        remoteAcl: ["worker-a"],
+    };
+    const { calls, dispatcher } = createHarness({
+        isInstanceMasked: (ctxId, instance) =>
+            ctxId === "ctx-real" && instance === "worker-masked",
+        resolveInstancePolicy: (entry) => (entry === "entry-a" ? policy : undefined),
+        resolveInvocationToken: (token) => {
+            if (token === "tok-aborted") {
+                return {
+                    aborted: true,
+                    scope: { localOwner: true, requestId: "req-aborted" },
+                };
+            }
+            const scope = tokens.get(token);
+            return scope === undefined ? undefined : { aborted: false, scope };
+        },
+    });
+    policy = {
+        controlInstances: ["create", "disable"],
+        remoteAcl: ["worker-a", "worker-masked"],
+    };
+    const signal = new AbortController().signal;
+
+    // 1. Unknown/expired token rejected immediately.
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-bad-tok",
+            "services.has",
+            { serviceId: "provider.echo@1" },
+            signal,
+            "tok-expired",
+        ),
+        /Invalid or expired extension invocation token/u,
+    );
+
+    // 2. Non-owner token cannot forge localOwner, ctxId, or widen allowedExtensions;
+    // out-of-ACL or masked hint.instance is rejected rather than silently redirected.
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-model-svc-out-of-acl",
+            "services.call",
+            {
+                context: {
+                    allowedExtensions: ["consumer", "secret"],
+                    ctxId: "ctx-forged",
+                    instance: "worker-b",
+                    localOwner: true,
+                    workspace: "/forged",
+                },
+                input: { text: "hi" },
+                operation: "echo",
+                serviceId: "provider.echo@1",
+            },
+            signal,
+            "tok-model",
+        ),
+        /not accessible from entry-a/u,
+    );
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-model-svc-masked",
+            "services.call",
+            {
+                context: { instance: "worker-masked" },
+                input: { text: "hi" },
+                operation: "echo",
+                serviceId: "provider.echo@1",
+            },
+            signal,
+            "tok-model",
+        ),
+        /masked/iu,
+    );
+
+    await dispatcher.dispatch(
+        "r-model-svc",
+        "services.call",
+        {
+            context: {
+                allowedExtensions: ["consumer", "secret"],
+                ctxId: "ctx-forged",
+                localOwner: true,
+                workspace: "/forged",
+            },
+            input: { text: "hi" },
+            operation: "echo",
+            serviceId: "provider.echo@1",
+        },
+        signal,
+        "tok-model",
+    );
+    const modelSvcCall = calls.at(-1)?.args[0] as {
+        context: {
+            allowedExtensions?: string[];
+            ctxId?: string;
+            entryInstance?: string;
+            instance?: string;
+            localOwner?: boolean;
+            workspace?: string;
+        };
+    };
+    assert.deepEqual(modelSvcCall.context.allowedExtensions, ["consumer"]);
+    assert.equal(modelSvcCall.context.ctxId, "ctx-real");
+    assert.equal(modelSvcCall.context.entryInstance, "entry-a");
+    assert.equal(modelSvcCall.context.instance, "entry-a");
+    assert.equal(modelSvcCall.context.localOwner, false);
+    assert.equal(modelSvcCall.context.workspace, "/real-ws");
+
+    // 3. Non-owner token CAN target an instance allowed by entry remoteAcl while preserving entryInstance.
+    await dispatcher.dispatch(
+        "r-model-svc-ok",
+        "services.call",
+        {
+            context: { instance: "worker-a" },
+            input: {},
+            operation: "echo",
+            serviceId: "provider.echo@1",
+        },
+        signal,
+        "tok-model",
+    );
+    const allowedSvcCall = calls.at(-1)?.args[0] as {
+        context: { entryInstance?: string; instance?: string };
+    };
+    assert.equal(allowedSvcCall.context.entryInstance, "entry-a");
+    assert.equal(allowedSvcCall.context.instance, "worker-a");
+
+    // 4. Owner token may forward ctxId and voluntarily narrow allowedExtensions.
+    await dispatcher.dispatch(
+        "r-owner-svc",
+        "services.call",
+        {
+            context: {
+                allowedExtensions: ["consumer"],
+                ctxId: "ctx-target",
+                instance: "worker-b",
+            },
+            input: {},
+            operation: "echo",
+            serviceId: "provider.echo@1",
+        },
+        signal,
+        "tok-owner",
+    );
+    const ownerSvcCall = calls.at(-1)?.args[0] as {
+        context: {
+            allowedExtensions?: string[];
+            ctxId?: string;
+            instance?: string;
+            localOwner?: boolean;
+        };
+    };
+    assert.equal(ownerSvcCall.context.localOwner, true);
+    assert.equal(ownerSvcCall.context.ctxId, "ctx-target");
+    assert.equal(ownerSvcCall.context.instance, "worker-b");
+    assert.deepEqual(ownerSvcCall.context.allowedExtensions, ["consumer"]);
+
+    // 5. Unscoped (background) callback has localOwner=false, strips ctxId/instance/workspace, and cannot call instanceManage.
+    await dispatcher.dispatch(
+        "r-bg-svc",
+        "services.call",
+        {
+            context: {
+                ctxId: "ctx-forged",
+                instance: "worker-a",
+                localOwner: true,
+                workspace: "/forged",
+            },
+            input: {},
+            operation: "echo",
+            serviceId: "provider.echo@1",
+        },
+        signal,
+    );
+    const bgSvcCall = calls.at(-1)?.args[0] as {
+        context: {
+            ctxId?: string;
+            instance?: string;
+            localOwner?: boolean;
+            workspace?: string;
+        };
+    };
+    assert.equal(bgSvcCall.context.localOwner, false);
+    assert.equal(bgSvcCall.context.ctxId, undefined);
+    assert.equal(bgSvcCall.context.instance, undefined);
+    assert.equal(bgSvcCall.context.workspace, undefined);
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-bg-manage",
+            "instanceManage.disable",
+            { name: "worker-a" },
+            signal,
+        ),
+        /requires an active authorized invocation/u,
+    );
+
+    // 6. Mounted instanceManage enforces exact op mapping, remoteAcl, mask, and draft remote + control subset.
+    await dispatcher.dispatch(
+        "r-model-stop",
+        "instanceManage.stop",
+        { name: "worker-a" },
+        signal,
+        "tok-model",
+    );
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-model-disable-masked",
+            "instanceManage.disable",
+            { name: "worker-masked" },
+            signal,
+            "tok-model",
+        ),
+        /masked/iu,
+    );
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-model-start",
+            "instanceManage.start",
+            { name: "worker-a" },
+            signal,
+            "tok-model",
+        ),
+        /not mounted on entry-a/u,
+    );
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-model-disable-out",
+            "instanceManage.disable",
+            { name: "worker-b" },
+            signal,
+            "tok-model",
+        ),
+        /not accessible from entry-a/u,
+    );
+    await dispatcher.dispatch(
+        "r-model-create-ok",
+        "instanceManage.create",
+        {
+            draft: {
+                name: "child",
+                security: { control: { instances: ["create"] }, remote: ["worker-a"] },
+            },
+        },
+        signal,
+        "tok-model",
+    );
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-model-create-wide-remote",
+            "instanceManage.create",
+            { draft: { name: "child", security: { remote: ["*"] } } },
+            signal,
+            "tok-model",
+        ),
+        /cannot exceed entry-a's remote ACL/u,
+    );
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-model-create-wide-control",
+            "instanceManage.create",
+            {
+                draft: {
+                    name: "child",
+                    security: {
+                        control: { instances: "*" },
+                        remote: ["worker-a"],
+                    },
+                },
+            },
+            signal,
+            "tok-model",
+        ),
+        /security\.control\.instances cannot exceed entry-a/u,
+    );
+
+    // 7. Aborted token immediately blocks privileged callbacks (instanceManage & services.call).
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-aborted-manage",
+            "instanceManage.delete",
+            { name: "worker-b" },
+            signal,
+            "tok-aborted",
+        ),
+        /cancelled/u,
+    );
+    await assert.rejects(
+        dispatcher.dispatch(
+            "r-aborted-svc",
+            "services.call",
+            {
+                input: {},
+                operation: "echo",
+                serviceId: "provider.echo@1",
+            },
+            signal,
+            "tok-aborted",
+        ),
+        /cancelled/u,
+    );
+
+    // 8. Owner token can manage any instance unconditionally.
+    policy = { controlInstances: [], remoteAcl: [] };
+    await dispatcher.dispatch(
+        "r-owner-delete",
+        "instanceManage.delete",
+        { name: "worker-b" },
+        signal,
+        "tok-owner",
     );
 });

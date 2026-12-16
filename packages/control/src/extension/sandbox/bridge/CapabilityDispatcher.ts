@@ -1,3 +1,10 @@
+import {
+    isInstanceControlPermissionsSubsetOf,
+    isRemoteAclSubsetOf,
+    isRemoteInstanceAllowed,
+    parseDelegatedInstanceSecurity,
+    type ControlInstanceAdminOperation,
+} from "@portable-devshell/shared";
 import type {
     ExtensionConfig,
     ExtensionJsonValue,
@@ -62,8 +69,15 @@ import type {
     SandboxWorkerCallInput,
     SandboxWorkerOpenInput,
 } from "./Protocol.js";
+import type { ExtensionPointSandboxInvocationScope } from "../../registration/PointRegistry.js";
+import type { ResolvedSandboxInvocationToken } from "./InvocationTracker.js";
 import type { ExtensionSandboxWorkerProcessBridge } from "./WorkerProcesses.js";
 import type { ExtensionSandboxWorkerSessions } from "./WorkerSessions.js";
+
+export interface SandboxInstanceControlPolicy {
+    readonly controlInstances: readonly ControlInstanceAdminOperation[];
+    readonly remoteAcl?: readonly string[];
+}
 
 export interface SandboxCapabilityDispatcherOptions {
     artifacts: ExtensionArtifactCapability;
@@ -75,7 +89,14 @@ export interface SandboxCapabilityDispatcherOptions {
     instanceEventPublish: ExtensionInstanceEventPublishCapability;
     instanceManage: ExtensionInstanceManageCapability;
     instanceObserve: ExtensionInstanceObserveCapability;
+    isInstanceMasked?: (ctxId: string, instance: string) => boolean;
     processes: ExtensionSandboxProcessBridge;
+    resolveInstancePolicy?: (
+        entryInstance: string,
+    ) => SandboxInstanceControlPolicy | undefined;
+    resolveInvocationToken?: (
+        token: string,
+    ) => ResolvedSandboxInvocationToken | undefined;
     secrets?: ExtensionSecretCapability;
     send: (message: ExtensionHostToSandboxMessage) => void;
     services?: ExtensionServiceCapability;
@@ -86,6 +107,8 @@ export interface SandboxCapabilityDispatcherOptions {
 
 export interface CapabilityDispatchContext {
     readonly id: string;
+    readonly invocationAborted?: boolean;
+    readonly scope?: ExtensionPointSandboxInvocationScope;
     readonly signal: AbortSignal;
 }
 
@@ -100,6 +123,9 @@ type CapabilityHandlerTable = {
 
 export class SandboxCapabilityDispatcher {
     readonly #handlers: CapabilityHandlerTable;
+    readonly #resolveInvocationToken?: (
+        token: string,
+    ) => ResolvedSandboxInvocationToken | undefined;
 
     constructor(options: SandboxCapabilityDispatcherOptions) {
         const requireConfig = (): ExtensionConfig => {
@@ -131,6 +157,109 @@ export class SandboxCapabilityDispatcher {
             );
         };
 
+        const enforceScope = options.resolveInvocationToken !== undefined;
+        const assertNotAborted = (
+            ctx: CapabilityDispatchContext,
+            operation: string,
+        ): void => {
+            if (ctx.invocationAborted === true) {
+                throw new Error(
+                    `Extension invocation was cancelled before ${operation} could run.`,
+                );
+            }
+        };
+        const assertInstanceManageAuthorized = (
+            ctx: CapabilityDispatchContext,
+            operation:
+                | "create"
+                | "createSchema"
+                | "delete"
+                | "disable"
+                | "enable"
+                | "start"
+                | "stop"
+                | "validateCreate",
+            targetOrDraft?: {
+                readonly draft?: ExtensionJsonValue;
+                readonly targetName?: string;
+            },
+        ): void => {
+            if (!enforceScope) return;
+            assertNotAborted(ctx, `instanceManage.${operation}`);
+            const scope = ctx.scope;
+            if (scope === undefined) {
+                throw new Error(
+                    `instanceManage.${operation} requires an active authorized invocation.`,
+                );
+            }
+            if (scope.localOwner) return;
+            const entryInstance = scope.entryInstance ?? scope.instance;
+            const policy =
+                entryInstance === undefined
+                    ? undefined
+                    : options.resolveInstancePolicy?.(entryInstance);
+            if (policy === undefined || entryInstance === undefined) {
+                throw new Error(
+                    `instanceManage.${operation} is not authorized in this space.`,
+                );
+            }
+            if (
+                operation === "create" ||
+                operation === "createSchema" ||
+                operation === "validateCreate"
+            ) {
+                if (!policy.controlInstances.includes("create")) {
+                    throw new Error(
+                        `Instance administration (create) is not mounted on ${entryInstance}.`,
+                    );
+                }
+                if (targetOrDraft?.draft !== undefined) {
+                    assertDraftSecurityWithinEntry(
+                        targetOrDraft.draft,
+                        entryInstance,
+                        policy,
+                    );
+                }
+                return;
+            }
+            const requiredOp: ControlInstanceAdminOperation =
+                operation === "start"
+                    ? "enable"
+                    : operation === "stop"
+                      ? "disable"
+                      : operation;
+            if (!policy.controlInstances.includes(requiredOp)) {
+                throw new Error(
+                    `Instance administration (${operation}) is not mounted on ${entryInstance}.`,
+                );
+            }
+            if (targetOrDraft?.targetName !== undefined) {
+                if (
+                    !isRemoteInstanceAllowed(
+                        entryInstance,
+                        targetOrDraft.targetName,
+                        policy.remoteAcl,
+                    )
+                ) {
+                    throw new Error(
+                        `Target instance ${targetOrDraft.targetName} is not accessible from ${entryInstance}.`,
+                    );
+                }
+                if (
+                    scope.ctxId !== undefined &&
+                    options.isInstanceMasked?.(
+                        scope.ctxId,
+                        targetOrDraft.targetName,
+                    ) === true
+                ) {
+                    throw new Error(
+                        `Instance ${targetOrDraft.targetName} is masked in this Context.`,
+                    );
+                }
+            }
+        };
+
+        this.#resolveInvocationToken = options.resolveInvocationToken;
         this.#handlers = {
             "artifacts.cancelTransfer": async (_ctx, input) =>
                 await options.artifacts.cancelTransfer(
@@ -275,39 +404,45 @@ export class SandboxCapabilityDispatcher {
                 );
             },
 
-            "instanceManage.create": async (_ctx, input) =>
-                await options.instanceManage.create(
-                    parseInstanceCreateDraft(input),
-                ),
-            "instanceManage.createSchema": async () =>
-                await options.instanceManage.createSchema(),
-            "instanceManage.delete": async (_ctx, input) => {
-                await options.instanceManage.delete(
-                    readStringField(input, "name"),
-                );
+            "instanceManage.create": async (ctx, input) => {
+                const draft = parseInstanceCreateDraft(input);
+                assertInstanceManageAuthorized(ctx, "create", { draft });
+                return await options.instanceManage.create(draft);
             },
-            "instanceManage.disable": async (_ctx, input) => {
-                await options.instanceManage.disable(
-                    readStringField(input, "name"),
-                );
+            "instanceManage.createSchema": async (ctx) => {
+                assertInstanceManageAuthorized(ctx, "createSchema");
+                return await options.instanceManage.createSchema();
             },
-            "instanceManage.enable": async (_ctx, input) => {
-                await options.instanceManage.enable(
-                    readStringField(input, "name"),
-                );
+            "instanceManage.delete": async (ctx, input) => {
+                const name = readStringField(input, "name");
+                assertInstanceManageAuthorized(ctx, "delete", { targetName: name });
+                await options.instanceManage.delete(name);
             },
-            "instanceManage.start": async (_ctx, input) =>
-                await options.instanceManage.start(
-                    readStringField(input, "name"),
-                ),
-            "instanceManage.stop": async (_ctx, input) =>
-                await options.instanceManage.stop(
-                    readStringField(input, "name"),
-                ),
-            "instanceManage.validateCreate": async (_ctx, input) =>
-                await options.instanceManage.validateCreate(
-                    parseInstanceCreateDraft(input),
-                ),
+            "instanceManage.disable": async (ctx, input) => {
+                const name = readStringField(input, "name");
+                assertInstanceManageAuthorized(ctx, "disable", { targetName: name });
+                await options.instanceManage.disable(name);
+            },
+            "instanceManage.enable": async (ctx, input) => {
+                const name = readStringField(input, "name");
+                assertInstanceManageAuthorized(ctx, "enable", { targetName: name });
+                await options.instanceManage.enable(name);
+            },
+            "instanceManage.start": async (ctx, input) => {
+                const name = readStringField(input, "name");
+                assertInstanceManageAuthorized(ctx, "start", { targetName: name });
+                return await options.instanceManage.start(name);
+            },
+            "instanceManage.stop": async (ctx, input) => {
+                const name = readStringField(input, "name");
+                assertInstanceManageAuthorized(ctx, "stop", { targetName: name });
+                return await options.instanceManage.stop(name);
+            },
+            "instanceManage.validateCreate": async (ctx, input) => {
+                const draft = parseInstanceCreateDraft(input);
+                assertInstanceManageAuthorized(ctx, "validateCreate", { draft });
+                return await options.instanceManage.validateCreate(draft);
+            },
 
             "instanceObserve.list": async () =>
                 await options.instanceObserve.list(),
@@ -403,12 +538,23 @@ export class SandboxCapabilityDispatcher {
                 await requireSecrets().has(readStringField(input, "key")),
             "secrets.list": async () => await requireSecrets().list(),
 
-            "services.call": async ({ signal }, input) => {
+            "services.call": async (ctx, input) => {
+                assertNotAborted(ctx, "services.call");
+                const { scope, signal } = ctx;
                 const value = parseServiceCallInput(input);
-                const callContext: ExtensionServiceCallContext = {
-                    ...(value.context ?? {}),
-                    signal,
-                };
+                const callContext: ExtensionServiceCallContext = enforceScope
+                    ? buildAuthoritativeServiceCallContext(
+                          scope,
+                          value.context,
+                          signal,
+                          options.resolveInstancePolicy,
+                          options.isInstanceMasked,
+                      )
+                    : {
+                          ...(value.context ?? {}),
+                          localOwner: false,
+                          signal,
+                      };
                 return await requireServices().call({
                     context: callContext,
                     ...(value.input === undefined ? {} : { input: value.input }),
@@ -499,14 +645,41 @@ export class SandboxCapabilityDispatcher {
         operation: SandboxCapabilityOp,
         input: unknown,
         signal: AbortSignal,
+        invocationToken?: string,
     ): Promise<unknown> {
         if (!Object.hasOwn(this.#handlers, operation)) {
             throw new TypeError(
                 `Unsupported Extension sandbox capability operation: ${String(operation)}.`,
             );
         }
+        let resolvedToken: ResolvedSandboxInvocationToken | undefined;
+        if (this.#resolveInvocationToken !== undefined && invocationToken !== undefined) {
+            if (typeof invocationToken !== "string" || invocationToken.length === 0) {
+                throw new Error(
+                    "Invalid or expired extension invocation token.",
+                );
+            }
+            resolvedToken = this.#resolveInvocationToken(invocationToken);
+            if (resolvedToken === undefined) {
+                throw new Error(
+                    "Invalid or expired extension invocation token.",
+                );
+            }
+        }
         const handler = this.#handlers[operation];
-        return await handler({ id, signal }, input);
+        return await handler(
+            {
+                id,
+                ...(resolvedToken === undefined
+                    ? {}
+                    : {
+                          invocationAborted: resolvedToken.aborted,
+                          scope: resolvedToken.scope,
+                      }),
+                signal,
+            },
+            input,
+        );
     }
 }
 
@@ -1068,32 +1241,25 @@ function parseServiceCallInput(input: unknown): SandboxServiceCallInput {
     let context: SandboxServiceCallInput["context"];
     if (record.context !== undefined) {
         const ctx = requireRecord(record.context, "services.call.context");
-        let allowedExtensions: string[] | undefined;
-        if (ctx.allowedExtensions !== undefined) {
-            if (
-                !Array.isArray(ctx.allowedExtensions) ||
-                !ctx.allowedExtensions.every((entry) => typeof entry === "string")
-            ) {
-                throw new TypeError(
-                    "services.call.context.allowedExtensions must be an array of strings.",
-                );
-            }
-            allowedExtensions = [...ctx.allowedExtensions];
-        }
         const optString = (key: string): string | undefined => {
             const val = ctx[key];
             if (val === undefined) return undefined;
             if (typeof val === "string") return val;
             throw new TypeError(`services.call.context.${key} must be a string.`);
         };
-        let localOwner: boolean | undefined;
-        if (ctx.localOwner !== undefined) {
-            if (typeof ctx.localOwner !== "boolean") {
+        // Never trust sandbox-reported `localOwner`; `allowedExtensions` is accepted
+        // strictly as a voluntary attenuation hint (can narrow, never widen).
+        let allowedExtensions: string[] | undefined;
+        if (ctx.allowedExtensions !== undefined) {
+            if (
+                !Array.isArray(ctx.allowedExtensions) ||
+                !ctx.allowedExtensions.every((item) => typeof item === "string")
+            ) {
                 throw new TypeError(
-                    "services.call.context.localOwner must be a boolean.",
+                    "services.call.context.allowedExtensions must be a string array.",
                 );
             }
-            localOwner = ctx.localOwner;
+            allowedExtensions = [...ctx.allowedExtensions];
         }
         const ctxId = optString("ctxId");
         const instance = optString("instance");
@@ -1103,7 +1269,6 @@ function parseServiceCallInput(input: unknown): SandboxServiceCallInput {
             ...(allowedExtensions === undefined ? {} : { allowedExtensions }),
             ...(ctxId === undefined ? {} : { ctxId }),
             ...(instance === undefined ? {} : { instance }),
-            ...(localOwner === undefined ? {} : { localOwner }),
             ...(requestId === undefined ? {} : { requestId }),
             ...(workspace === undefined ? {} : { workspace }),
         };
@@ -1116,4 +1281,143 @@ function parseServiceCallInput(input: unknown): SandboxServiceCallInput {
         operation,
         serviceId,
     };
+}
+
+function buildAuthoritativeServiceCallContext(
+    scope: ExtensionPointSandboxInvocationScope | undefined,
+    hint: SandboxServiceCallInput["context"],
+    signal: AbortSignal,
+    resolveInstancePolicy?: (
+        entryInstance: string,
+    ) => SandboxInstanceControlPolicy | undefined,
+    isInstanceMasked?: (ctxId: string, instance: string) => boolean,
+): ExtensionServiceCallContext {
+    if (scope === undefined) {
+        // Background / non-invocation callback: never carries Owner, Context,
+        // or untrusted instance/workspace targeting authority.
+        return {
+            ...(hint?.allowedExtensions === undefined
+                ? {}
+                : { allowedExtensions: [...hint.allowedExtensions] }),
+            localOwner: false,
+            ...(hint?.requestId === undefined ? {} : { requestId: hint.requestId }),
+            signal,
+        };
+    }
+    const allowedExtensions = narrowAllowedExtensions(
+        scope.allowedExtensions,
+        hint?.allowedExtensions,
+    );
+    const resolvedCtxId = scope.localOwner
+        ? (scope.ctxId ?? hint?.ctxId)
+        : scope.ctxId;
+    const entryInstance = scope.entryInstance ?? scope.instance;
+    let resolvedInstance = scope.instance;
+    if (hint?.instance !== undefined) {
+        if (scope.localOwner) {
+            resolvedInstance = hint.instance;
+        } else {
+            const policy =
+                entryInstance === undefined
+                    ? undefined
+                    : resolveInstancePolicy?.(entryInstance);
+            if (
+                entryInstance === undefined ||
+                (hint.instance !== entryInstance &&
+                    (policy === undefined ||
+                        !isRemoteInstanceAllowed(
+                            entryInstance,
+                            hint.instance,
+                            policy.remoteAcl,
+                        )))
+            ) {
+                throw new Error(
+                    `Target instance ${hint.instance} is not accessible from ${entryInstance ?? "this space"}.`,
+                );
+            }
+            resolvedInstance = hint.instance;
+        }
+    }
+    if (
+        !scope.localOwner &&
+        resolvedCtxId !== undefined &&
+        resolvedInstance !== undefined &&
+        isInstanceMasked?.(resolvedCtxId, resolvedInstance) === true
+    ) {
+        throw new Error(
+            `Instance ${resolvedInstance} is masked in this Context.`,
+        );
+    }
+    const resolvedWorkspace = scope.localOwner
+        ? (hint?.workspace ?? scope.workspace)
+        : (scope.workspace ?? hint?.workspace);
+    return {
+        ...(allowedExtensions === undefined ? {} : { allowedExtensions }),
+        ...(resolvedCtxId === undefined ? {} : { ctxId: resolvedCtxId }),
+        ...(!scope.localOwner && entryInstance !== undefined
+            ? { entryInstance }
+            : {}),
+        ...(resolvedInstance === undefined ? {} : { instance: resolvedInstance }),
+        localOwner: scope.localOwner,
+        ...(scope.requestId !== undefined
+            ? { requestId: scope.requestId }
+            : hint?.requestId !== undefined
+              ? { requestId: hint.requestId }
+              : {}),
+        signal,
+        ...(resolvedWorkspace === undefined ? {} : { workspace: resolvedWorkspace }),
+    };
+}
+
+function narrowAllowedExtensions(
+    scopeAllowed: readonly string[] | undefined,
+    hintAllowed: readonly string[] | undefined,
+): string[] | undefined {
+    if (scopeAllowed === undefined) {
+        return hintAllowed === undefined ? undefined : [...hintAllowed];
+    }
+    if (hintAllowed === undefined) {
+        return [...scopeAllowed];
+    }
+    const requested = new Set(hintAllowed);
+    return scopeAllowed.filter((id) => requested.has(id));
+}
+
+function assertDraftSecurityWithinEntry(
+    draft: ExtensionJsonValue,
+    entryInstance: string,
+    policy: SandboxInstanceControlPolicy,
+): void {
+    if (typeof draft !== "object" || draft === null || Array.isArray(draft)) {
+        return;
+    }
+    const security = (draft as Record<string, unknown>).security;
+    const parsedSecurity = parseDelegatedInstanceSecurity(security);
+    const childRemote = parsedSecurity.remote;
+    if (!isRemoteAclSubsetOf(childRemote, policy.remoteAcl)) {
+        throw new Error(
+            `Created instance security.remote cannot exceed ${entryInstance}'s remote ACL.`,
+        );
+    }
+    const childControlInstances = parsedSecurity.controlInstances;
+    if (
+        !isInstanceControlPermissionsSubsetOf(
+            {
+                ...(childControlInstances === undefined
+                    ? {}
+                    : { control: { instances: childControlInstances } }),
+                ...(childRemote === undefined ? {} : { remote: childRemote }),
+            },
+            {
+                control: { instances: policy.controlInstances },
+                ...(policy.remoteAcl === undefined
+                    ? {}
+                    : { remote: policy.remoteAcl }),
+            },
+        )
+    ) {
+        throw new Error(
+            `Created instance security.control.instances cannot exceed ${entryInstance}'s mounted instance administration permissions.`,
+        );
+    }
 }

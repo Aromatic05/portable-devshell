@@ -175,7 +175,14 @@ export function createWebPageSandboxBinding(
                 context: { requestId: invocation.requestId },
                 request: request as unknown as ExtensionJsonValue,
             },
-            { signal: invocation.signal, timeoutLabel: "Web page invocation" },
+            {
+                scope: {
+                    localOwner: invocation.localOwner === true,
+                    requestId: invocation.requestId,
+                },
+                signal: invocation.signal,
+                timeoutLabel: "Web page invocation",
+            },
         )) as WebPageSnapshot;
 }
 

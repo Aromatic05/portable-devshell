@@ -16,6 +16,7 @@ import {
     ExtensionRegistrationBuilder,
     type ExtensionRegistrationSet,
 } from "../registration/Registration.js";
+import type { SandboxInstanceControlPolicy } from "../sandbox/bridge/CapabilityDispatcher.js";
 import {
     ExtensionSandboxHost,
     type ExtensionSandboxHostOptions,
@@ -36,7 +37,11 @@ import {
 export interface ExtensionGenerationActivatorOptions {
     hostModuleResolver?: ExtensionHostModuleResolver;
     importer?: (url: string) => Promise<unknown>;
+    isInstanceMasked?: (ctxId: string, instance: string) => boolean;
     points: ExtensionPointRegistry;
+    resolveInstancePolicy?: (
+        entryInstance: string,
+    ) => SandboxInstanceControlPolicy | undefined;
     sandboxEnabled?: boolean;
     sandboxFactory?: (
         options: ExtensionSandboxHostOptions,
@@ -60,7 +65,11 @@ export interface ExtensionGenerationActivationInput {
 export class ExtensionGenerationActivator {
     readonly #hostModuleResolver: ExtensionHostModuleResolver;
     readonly #importer?: (url: string) => Promise<unknown>;
+    readonly #isInstanceMasked?: (ctxId: string, instance: string) => boolean;
     readonly #points: ExtensionPointRegistry;
+    readonly #resolveInstancePolicy?: (
+        entryInstance: string,
+    ) => SandboxInstanceControlPolicy | undefined;
     readonly #sandboxFactory: (
         options: ExtensionSandboxHostOptions,
     ) => ExtensionSandboxHost;
@@ -72,7 +81,9 @@ export class ExtensionGenerationActivator {
         this.#importer = options.importer ?? (options.sandboxEnabled === false
             ? (url) => import(url)
             : undefined);
+        this.#isInstanceMasked = options.isInstanceMasked;
         this.#points = options.points;
+        this.#resolveInstancePolicy = options.resolveInstancePolicy;
         this.#sandboxFactory =
             options.sandboxFactory ??
             ((sandboxOptions) => new ExtensionSandboxHost(sandboxOptions));
@@ -181,6 +192,9 @@ export class ExtensionGenerationActivator {
                 instanceEventPublish: input.capabilities.instanceEventPublish,
                 instanceManage: input.capabilities.instanceManage,
                 instanceObserve: input.capabilities.instanceObserve,
+                ...(this.#isInstanceMasked === undefined
+                    ? {}
+                    : { isInstanceMasked: this.#isInstanceMasked }),
                 logger: input.logger,
                 onFault: (error) => {
                     candidate?.fault(error);
@@ -210,6 +224,9 @@ export class ExtensionGenerationActivator {
                     void input.capabilities.workerProcesses.closeAll().catch(() => undefined);
                 },
                 processes: input.capabilities.processes,
+                ...(this.#resolveInstancePolicy === undefined
+                    ? {}
+                    : { resolveInstancePolicy: this.#resolveInstancePolicy }),
                 ...(this.#sandboxResourceLimits === undefined
                     ? {}
                     : { resourceLimits: this.#sandboxResourceLimits }),

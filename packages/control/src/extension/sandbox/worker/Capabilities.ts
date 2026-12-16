@@ -246,6 +246,9 @@ function createServiceCapability(
 ): ExtensionServiceCapability {
     return Object.freeze({
         call: async (input: ExtensionServiceCallInput) => {
+            // Privilege elevation fields (localOwner) are NEVER forwarded from the
+            // sandbox isolate; allowedExtensions is sent only as a voluntary
+            // attenuation hint that the Host intersects with invocationToken scope.
             const context =
                 input.context === undefined
                     ? undefined
@@ -263,9 +266,6 @@ function createServiceCapability(
                           ...(input.context.instance === undefined
                               ? {}
                               : { instance: input.context.instance }),
-                          ...(input.context.localOwner === undefined
-                              ? {}
-                              : { localOwner: input.context.localOwner }),
                           ...(input.context.requestId === undefined
                               ? {}
                               : { requestId: input.context.requestId }),

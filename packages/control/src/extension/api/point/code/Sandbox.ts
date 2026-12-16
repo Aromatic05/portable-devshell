@@ -112,6 +112,7 @@ export function createCodeObjectSandboxBinding(
                                   invocation.secretStore,
                               ),
                           }),
+                    scope: codeInvocationScope(invocation),
                     signal: invocation.signal,
                     timeoutLabel: `Code object ${context.id}.${method}`,
                 },
@@ -139,6 +140,7 @@ export function createCodeObjectSandboxBinding(
                                                 invocation.resolveInstanceTarget,
                                             ),
                                     }),
+                              scope: codeInvocationScope(invocation),
                               signal: invocation.signal,
                               acceptLateResult: true,
                               timeoutLabel: `Code object ${context.id}.openHandle`,
@@ -169,6 +171,7 @@ export function createCodeObjectSandboxBinding(
                                                 invocation.resolveInstanceTarget,
                                             ),
                                     }),
+                              scope: codeInvocationScope(invocation),
                               signal: invocation.signal,
                               timeoutLabel: `Code object ${context.id}.${method}`,
                           },
@@ -214,6 +217,30 @@ export function validateCodeObjectBinding(
             );
         }
     }
+}
+
+function codeInvocationScope(invocation: CodeObjectInvocationContext) {
+    return {
+        ...(invocation.allowedExtensions === undefined
+            ? {}
+            : { allowedExtensions: [...invocation.allowedExtensions] }),
+        ...(invocation.ctxId === undefined ? {} : { ctxId: invocation.ctxId }),
+        ...(invocation.entryInstance !== undefined ||
+        invocation.instance !== undefined
+            ? {
+                  entryInstance:
+                      invocation.entryInstance ?? invocation.instance,
+              }
+            : {}),
+        ...(invocation.instance === undefined
+            ? {}
+            : { instance: invocation.instance }),
+        localOwner: invocation.localOwner,
+        requestId: invocation.requestId,
+        ...(invocation.workspace === undefined
+            ? {}
+            : { workspace: invocation.workspace }),
+    };
 }
 
 function serializeContext(

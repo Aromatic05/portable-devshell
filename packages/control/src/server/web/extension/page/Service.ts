@@ -33,7 +33,7 @@ export class WebExtensionPageService {
     async invoke(
         pageId: string,
         request: WebPageRequest,
-        context: { requestId: string; signal: AbortSignal },
+        context: { localOwner?: boolean; requestId: string; signal: AbortSignal },
     ): Promise<WebPageSnapshot> {
         const acquired = await this.#extensions.acquireRegistration(
             pages.id,

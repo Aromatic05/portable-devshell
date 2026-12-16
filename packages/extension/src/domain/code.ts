@@ -65,6 +65,8 @@ export interface CodeObjectInvocationContext {
     readonly audience: CodeObjectAudience;
     readonly autoRemote?: boolean;
     readonly ctxId?: string;
+    /** Immutable entry instance of the originating Context (never overwritten by remote handle targets). */
+    readonly entryInstance?: string;
     readonly instance?: string;
     readonly localOwner: boolean;
     readonly parentCallId: string;
