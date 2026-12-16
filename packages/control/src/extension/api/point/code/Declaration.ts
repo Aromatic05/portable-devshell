@@ -151,9 +151,13 @@ function readMethods(
             "audiences",
             "example",
             "inputSchema",
+            "maintenanceWhenDisabled",
+            "mutating",
             "name",
             "outputSchema",
+            "requiresWorkspace",
             "summary",
+            "visibility",
         ]);
         const unknown = Object.keys(record).find((key) => !allowed.has(key));
         if (unknown !== undefined) {
@@ -183,14 +187,60 @@ function readMethods(
             record.example === undefined
                 ? undefined
                 : readString(record.example, "method.example");
+        let maintenanceWhenDisabled: boolean | undefined;
+        if (record.maintenanceWhenDisabled !== undefined) {
+            if (typeof record.maintenanceWhenDisabled !== "boolean") {
+                throw new TypeError(
+                    `${objects.id} method maintenanceWhenDisabled must be a boolean.`,
+                );
+            }
+            maintenanceWhenDisabled = record.maintenanceWhenDisabled;
+        }
+        let mutating: boolean | undefined;
+        if (record.mutating !== undefined) {
+            if (typeof record.mutating !== "boolean") {
+                throw new TypeError(
+                    `${objects.id} method mutating must be a boolean.`,
+                );
+            }
+            mutating = record.mutating;
+        }
+        let requiresWorkspace: boolean | undefined;
+        if (record.requiresWorkspace !== undefined) {
+            if (typeof record.requiresWorkspace !== "boolean") {
+                throw new TypeError(
+                    `${objects.id} method requiresWorkspace must be a boolean.`,
+                );
+            }
+            requiresWorkspace = record.requiresWorkspace;
+        }
+        let visibility: "caller" | "context" | "owner" | undefined;
+        if (record.visibility !== undefined) {
+            if (
+                record.visibility !== "caller" &&
+                record.visibility !== "context" &&
+                record.visibility !== "owner"
+            ) {
+                throw new TypeError(
+                    `${objects.id} method visibility must be "caller", "context", or "owner".`,
+                );
+            }
+            visibility = record.visibility;
+        }
         parsed.push(
             Object.freeze({
                 audiences,
                 ...(example === undefined ? {} : { example }),
                 inputSchema,
+                ...(maintenanceWhenDisabled === undefined
+                    ? {}
+                    : { maintenanceWhenDisabled }),
+                ...(mutating === undefined ? {} : { mutating }),
                 name,
                 ...(outputSchema === undefined ? {} : { outputSchema }),
+                ...(requiresWorkspace === undefined ? {} : { requiresWorkspace }),
                 summary: readString(record.summary, "method.summary"),
+                ...(visibility === undefined ? {} : { visibility }),
             }) as CodeMethodDeclaration,
         );
     }

@@ -197,8 +197,28 @@ export interface ControlInstanceMcpConfig {
     enabled: boolean;
     path: string;
 }
-export interface ControlInstanceExtensionsConfig {
-    model: string[];
+export const INSTANCE_EXTENSION_ID_PATTERN = /^[a-z][a-z0-9-]*$/u;
+export interface ControlInstanceExtensionToggleConfig {
+    enabled: boolean;
+}
+export type ControlInstanceExtensionsConfig = Record<
+    string,
+    ControlInstanceExtensionToggleConfig
+>;
+export function isInstanceExtensionEnabled(
+    extensions: ControlInstanceExtensionsConfig | undefined,
+    extensionId: string,
+): boolean {
+    return extensions?.[extensionId]?.enabled !== false;
+}
+export function listDisabledInstanceExtensions(
+    extensions: ControlInstanceExtensionsConfig | undefined,
+): string[] {
+    if (extensions === undefined) return [];
+    return Object.entries(extensions)
+        .filter(([, cfg]) => cfg.enabled === false)
+        .map(([id]) => id)
+        .sort();
 }
 export interface ControlInstanceWorkspaceConfig {
     enabled: boolean;
@@ -239,7 +259,7 @@ export interface ControlInstanceConfigBase {
     enabled: boolean;
     env?: Record<string, string>;
     execution?: ControlExecutionConfig;
-    /** @deprecated Model extension allowlists are retired; installed and enabled extensions are trusted. */
+    /** Per-instance extension capability enablement overrides (`[extensions.<id>]`). */
     extensions?: ControlInstanceExtensionsConfig;
     /** Stable persistent UUIDv4 identity (absent only for unmigrated legacy TOML files). */
     id?: string;
@@ -521,9 +541,12 @@ export interface ConfigInstanceDraft {
     enabled?: boolean;
     env?: Record<string, string>;
     execution?: ControlExecutionConfig;
-    extensions?: {
-        model?: string[];
-    };
+    extensions?: Record<
+        string,
+        {
+            enabled?: boolean;
+        }
+    >;
     id?: string;
     logs?: ControlInstanceLogsConfig;
     mcp?: ConfigInstanceMcpDraft;
@@ -619,9 +642,14 @@ export interface ConfigInstancePatch {
     enabled?: boolean;
     env?: ConfigNullable<Record<string, string>>;
     execution?: ConfigNullable<ControlExecutionConfig>;
-    extensions?: {
-        model?: string[];
-    };
+    extensions?: ConfigNullable<
+        Record<
+            string,
+            ConfigNullable<{
+                enabled?: boolean;
+            }>
+        >
+    >;
     logs?: ConfigNullable<ControlInstanceLogsConfig>;
     mcp?: {
         auth?: ControlMcpAuthMode;

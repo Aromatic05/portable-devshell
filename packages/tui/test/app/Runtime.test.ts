@@ -1863,7 +1863,7 @@ import {
                 instances: [
                     {
                         enabled: true,
-                        extensions: { model: ["instance"] },
+                        extensions: {},
                         mcp: { enabled: true },
                         name: "alpha",
                         provider: "ssh",
@@ -2132,7 +2132,7 @@ import {
                 instances: [
                     {
                         enabled: true,
-                        extensions: { model: ["instance"] },
+                        extensions: {},
                         mcp: {
                             auth: "none",
                             enabled: true,

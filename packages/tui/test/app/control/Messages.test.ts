@@ -700,7 +700,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                 {
                     approvalPolicy: { mode: "ask" },
                     enabled: true,
-                    extensions: { model: [] },
+                    extensions: {},
                     mcp: {
                         auth: { mode: "none" },
                         enabled: true,

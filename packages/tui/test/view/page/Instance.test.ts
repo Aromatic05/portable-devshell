@@ -86,7 +86,7 @@ import { buildConnectorPageBoxes } from "../../../src/view/page/instance/Connect
                     approvalPolicy: { mode: "disabled" },
                     description: "Build box",
                     enabled: true,
-                    extensions: { model: ["instance"] },
+                    extensions: {},
                     mcp: {
                         auth: "none",
                         enabled: true,
@@ -124,7 +124,7 @@ import { buildConnectorPageBoxes } from "../../../src/view/page/instance/Connect
                 approvalPolicy: { mode: "disabled" },
                 description: "Updated box",
                 enabled: true,
-                extensions: { model: ["instance"] },
+                extensions: {},
                 mcp: { auth: "none", enabled: true, path: "/alpha-one/mcp" },
                 name: "alpha-one",
                 provider: "local",

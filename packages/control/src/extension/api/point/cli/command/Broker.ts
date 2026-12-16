@@ -1,23 +1,12 @@
 import {
-    createToolTransport,
-    hasRemoteInstanceAccess,
-    isControlInstanceAdminOperation,
-    isInstanceControlPermissionsSubsetOf,
-    isRemoteAclSubsetOf,
-    isRemoteInstanceAllowed,
-    parseDelegatedInstanceSecurity,
-    resolveInstanceControlPermissions,
-    statelessMcpContextId,
-    type ControlInstanceAdminOperation,
-    type ControlInstanceConfig,
-    type Endpoint,
-    type JsonValue,
+    createToolTransport, hasRemoteInstanceAccess, isControlInstanceAdminOperation,
+    isInstanceControlPermissionsSubsetOf, isInstanceExtensionEnabled, isRemoteAclSubsetOf,
+    isRemoteInstanceAllowed, parseDelegatedInstanceSecurity, resolveInstanceControlPermissions,
+    statelessMcpContextId, type ControlInstanceAdminOperation, type ControlInstanceConfig,
+    type Endpoint, type JsonValue,
 } from "@portable-devshell/shared";
 import type { Instance } from "@portable-devshell/core";
-import type {
-    CliCommandIo,
-    CliModelCommandInvocationContext,
-} from "@portable-devshell/extension/cli";
+import type { CliCommandIo, CliModelCommandInvocationContext } from "@portable-devshell/extension/cli";
 
 import type { ContextApi } from "../../../../../context/Api.js";
 import type { ObjectCoreRuntime, Principal } from "../../../../../object/Api.js";
@@ -73,45 +62,43 @@ export class ModelCommandBroker {
     #sync(): void {
         const current = new Set(this.#instances.list());
         for (const [instance, release] of this.#listeners) {
-            if (current.has(instance)) continue;
-            release();
-            this.#listeners.delete(instance);
+            if (!current.has(instance)) {
+                release();
+                this.#listeners.delete(instance);
+            }
         }
         for (const instance of current) {
             if (this.#listeners.has(instance)) continue;
             const sessions = instance.commandSessions;
+            const prefix = `${instance.config.name}\0`;
             const offOpen = sessions.onOpen((request) => {
-                const key = `${instance.config.name}\0${request.sessionId}`;
+                const key = `${prefix}${request.sessionId}`;
                 if (this.#active.has(key)) return;
                 const controller = new AbortController();
                 this.#active.set(key, controller);
                 void this.#handle(instance, request, controller.signal)
                     .catch(async (error: unknown) => {
                         const message = error instanceof Error ? error.message : String(error);
-                        await sessions.output({
-                            data: `${message}\n`, sessionId: request.sessionId, stream: "stderr",
-                        }).catch(() => undefined);
-                        await sessions.complete({
-                            error: message, exitCode: 1, sessionId: request.sessionId,
-                        }).catch(() => undefined);
+                        await sessions.output({ data: `${message}\n`, sessionId: request.sessionId, stream: "stderr" }).catch(() => undefined);
+                        await sessions.complete({ error: message, exitCode: 1, sessionId: request.sessionId }).catch(() => undefined);
                     })
                     .finally(() => {
                         if (this.#active.get(key) === controller) this.#active.delete(key);
                     });
             });
             const offClose = sessions.onClose(({ sessionId }) => {
-                const key = `${instance.config.name}\0${sessionId}`;
+                const key = `${prefix}${sessionId}`;
                 this.#active.get(key)?.abort();
                 this.#active.delete(key);
             });
             this.#listeners.set(instance, () => {
                 offOpen();
                 offClose();
-                const prefix = `${instance.config.name}\0`;
                 for (const [key, controller] of this.#active) {
-                    if (!key.startsWith(prefix)) continue;
-                    controller.abort();
-                    this.#active.delete(key);
+                    if (key.startsWith(prefix)) {
+                        controller.abort();
+                        this.#active.delete(key);
+                    }
                 }
             });
         }
@@ -131,54 +118,40 @@ export class ModelCommandBroker {
     ): Promise<void> {
         const name = instance.config.name;
         const stateless = request.ctxId === statelessMcpContextId;
-        const context = stateless
-            ? undefined
-            : await this.#contexts.registry.validateForInstance(
-                  request.ctxId,
-                  name,
-              );
+        const context = stateless ? undefined : await this.#contexts.registry.validateForInstance(request.ctxId, name);
         const calls = await createToolTransport(this.#endpoint, name).listCalls({
-            callIds: [request.parentCallId], includeOutput: true,
+            callIds: [request.parentCallId],
+            includeOutput: true,
         });
         const parent = calls.find((call) => call.callId === request.parentCallId);
-        const parentAllowedSource = parent?.source === "mcp";
-        const parentWorkspaceMatches = stateless
-            ? parent?.workspace === undefined
-            : parent?.workspace === request.workspace;
-        if (
-            !parentAllowedSource ||
-            parent?.ctxId !== request.ctxId ||
-            !parentWorkspaceMatches ||
-            (request.taskId === undefined
-                ? parent.toolName !== "bash_run" || parent.status !== "running"
-                : parent.toolName !== "bash_run" ||
-                    (parent.status !== "running" &&
-                        (parent.status !== "completed" ||
-                            taskIdFromResult(parent.output) !== request.taskId)))
-        ) {
-            throw new Error(
-                "Model command provenance does not match the owning ToolCall.",
-            );
+        const parentWorkspaceMatches = stateless ? parent?.workspace === undefined : parent?.workspace === request.workspace;
+        const parentStatusValid =
+            parent?.toolName === "bash_run" &&
+            (parent.status === "running" ||
+                (request.taskId !== undefined && parent.status === "completed" && taskIdFromResult(parent.output) === request.taskId));
+        if (parent?.source !== "mcp" || parent.ctxId !== request.ctxId || !parentWorkspaceMatches || !parentStatusValid) {
+            throw new Error("Model command provenance does not match the owning ToolCall.");
         }
         if (
             context !== undefined &&
             !context.environments.some(
-                (environment) =>
-                    environment.instance === name &&
-                    (environment.workspace === request.workspace ||
-                        parent.workspace === request.workspace),
+                (env) => env.instance === name && (env.workspace === request.workspace || parent.workspace === request.workspace),
             )
         ) {
-            throw new Error(
-                "Model command Workspace does not match the active Context.",
-            );
+            throw new Error("Model command Workspace does not match the active Context.");
         }
 
         signal.throwIfAborted();
         const [commandId, ...argv] = request.argv;
+        const configuredTarget = this.#configuredInstances?.().find((item) => item.name === name);
+        const isExtensionEnabled = (extensionId: string): boolean =>
+            configuredTarget !== undefined
+                ? isInstanceExtensionEnabled(configuredTarget.extensions, extensionId)
+                : instance.config.disabledExtensions?.includes(extensionId) !== true;
         const allowed = this.#commands
             .list()
-            .filter((command) => !(stateless && command.id === "memory"));
+            .filter((cmd) => !(stateless && cmd.id === "memory") && isExtensionEnabled(cmd.extensionId));
+
         const sessions = instance.commandSessions;
         const output = async (stream: "stdout" | "stderr", data: string) => {
             for (const chunk of chunks(data)) {
@@ -186,110 +159,48 @@ export class ModelCommandBroker {
                 await sessions.output({ data: chunk, sessionId: request.sessionId, stream });
             }
         };
+        const fail = async (message: string, exitCode = 1) => {
+            await output("stderr", `${message}\n`);
+            await sessions.complete({ exitCode, sessionId: request.sessionId });
+        };
+
         if (commandId === "--help" || commandId === "-h" || commandId === "help") {
-            await output("stdout", `Model devshell commands:\n${allowed.map((command) =>
-                `  ${command.id}${command.summary ? ` - ${command.summary}` : ""}`).join("\n")}\n`);
+            const listing = allowed.map((cmd) => `  ${cmd.id}${cmd.summary ? ` - ${cmd.summary}` : ""}`).join("\n");
+            await output("stdout", `Model devshell commands:\n${listing}\n`);
             await sessions.complete({ exitCode: 0, sessionId: request.sessionId });
             return;
         }
-        if (!allowed.some((command) => command.id === commandId)) {
-            await output("stderr", `CLI command ${commandId ?? ""} is unavailable.\n`);
-            await sessions.complete({ exitCode: 127, sessionId: request.sessionId });
-            return;
-        }
-        const contextRegistry = this.#contexts.registry as {
-            getEntryInstance?(ctxId: string): string | undefined;
-        };
-        let entryInstance: string;
-        if (stateless) {
-            entryInstance = name;
-        } else if (typeof contextRegistry.getEntryInstance === "function") {
-            const authoritativeEntry = contextRegistry.getEntryInstance(
-                request.ctxId,
-            );
-            if (authoritativeEntry === undefined) {
-                await output(
-                    "stderr",
-                    "Active Context has no authoritative entry instance.\n",
-                );
-                await sessions.complete({
-                    exitCode: 1,
-                    sessionId: request.sessionId,
-                });
-                return;
-            }
-            entryInstance = authoritativeEntry;
-        } else {
-            entryInstance = context?.environments[0]?.instance ?? name;
-        }
+        if (!allowed.some((cmd) => cmd.id === commandId)) return await fail(`CLI command ${commandId ?? ""} is unavailable.`, 127);
+
+        const registryWithEntry = this.#contexts.registry as { getEntryInstance?(ctxId: string): string | undefined };
+        const entryInstance = stateless
+            ? name
+            : typeof registryWithEntry.getEntryInstance === "function"
+              ? registryWithEntry.getEntryInstance(request.ctxId)
+              : (context?.environments[0]?.instance ?? name);
+        if (entryInstance === undefined) return await fail("Active Context has no authoritative entry instance.");
+
         const isAutoRemoteContext = context?.autoRemote === true;
-        const entryDescriptor = this.#instances
-            .list()
-            .find((item) => item.config.name === entryInstance);
+        const entryDescriptor = this.#instances.list().find((item) => item.config.name === entryInstance);
         // Fail closed if the authoritative entry instance is stopped/disabled/missing;
         // never fall back to the current remote hop target's ACL or control mounts.
-        const entryRemoteAcl =
-            entryDescriptor === undefined ? [] : entryDescriptor.config.remoteAcl;
+        const entryRemoteAcl = entryDescriptor === undefined ? [] : entryDescriptor.config.remoteAcl;
         const entryControlInstances =
             entryDescriptor === undefined
                 ? []
-                : (entryDescriptor.config.controlInstances ??
-                  resolveInstanceControlPermissions({ remote: entryRemoteAcl }));
-        if (
-            commandId === "instance" &&
-            isControlInstanceAdminOperation(argv[0])
-        ) {
-            const adminOp: ControlInstanceAdminOperation = argv[0];
-            const allowedViaCore = this.#isControlInstanceOpAllowedViaObjectCore(
+                : (entryDescriptor.config.controlInstances ?? resolveInstanceControlPermissions({ remote: entryRemoteAcl }));
+
+        if (commandId === "instance" && isControlInstanceAdminOperation(argv[0])) {
+            const adminError = await this.#checkDelegatedInstanceAdmin(argv[0], argv[1], {
+                ctxId: request.ctxId,
+                entryControlInstances,
                 entryInstance,
-                stateless ? undefined : request.ctxId,
-                adminOp,
-            );
-            const allowed =
-                allowedViaCore !== undefined
-                    ? allowedViaCore
-                    : entryControlInstances.includes(adminOp);
-            if (!allowed) {
-                await output(
-                    "stderr",
-                    `Instance administration (${adminOp}) is not mounted on ${entryInstance}; configure [security.control].instances or use Owner authority.\n`,
-                );
-                await sessions.complete({ exitCode: 1, sessionId: request.sessionId });
-                return;
-            }
-            if (adminOp === "create") {
-                const draftSecurityError = validateDelegatedCreateDraftSecurity(
-                    argv[1],
-                    entryInstance,
-                    entryRemoteAcl,
-                    entryControlInstances,
-                );
-                if (draftSecurityError !== undefined) {
-                    await output("stderr", `${draftSecurityError}\n`);
-                    await sessions.complete({ exitCode: 1, sessionId: request.sessionId });
-                    return;
-                }
-            } else {
-                const targetArg = argv[1];
-                if (targetArg !== undefined && targetArg.length > 0) {
-                    const targetCheckError = await validateDelegatedInstanceTarget(
-                        targetArg,
-                        {
-                            ctxId: request.ctxId,
-                            entryInstance,
-                            entryRemoteAcl,
-                            stateless,
-                            contexts: this.#contexts,
-                        },
-                    );
-                    if (targetCheckError !== undefined) {
-                        await output("stderr", `${targetCheckError}\n`);
-                        await sessions.complete({ exitCode: 1, sessionId: request.sessionId });
-                        return;
-                    }
-                }
-            }
+                entryRemoteAcl,
+                stateless,
+            });
+            if (adminError !== undefined) return await fail(adminError);
         }
+
         const io: CliCommandIo = {
             readInput: async () => undefined,
             requestInput: async () => {
@@ -302,125 +213,55 @@ export class ModelCommandBroker {
             ...(stateless ? {} : { ctxId: request.ctxId }),
             context: {
                 instanceReference: async (target) => {
-                    if (!isRemoteInstanceAllowed(entryInstance, target, entryRemoteAcl)) {
-                        return undefined;
-                    }
+                    if (!isRemoteInstanceAllowed(entryInstance, target, entryRemoteAcl)) return undefined;
                     if (stateless) {
-                        if (
-                            target !== name &&
-                            !this.#instances
-                                .list()
-                                .some((item) => item.config.name === target)
-                        ) {
-                            return undefined;
-                        }
-                        return { current: target === name };
+                        const known = target === name || this.#instances.list().some((i) => i.config.name === target);
+                        return known ? { current: target === name } : undefined;
                     }
-                    const reference =
-                        await this.#contexts.registry.referenceInstance(
-                            request.ctxId,
-                            target,
-                        );
-                    if (reference === undefined) return undefined;
-                    return isAutoRemoteContext
-                        ? { current: reference.current }
-                        : reference;
+                    const ref = await this.#contexts.registry.referenceInstance(request.ctxId, target);
+                    return ref === undefined ? undefined : isAutoRemoteContext ? { current: ref.current } : ref;
                 },
                 resolveInstanceTarget: async (target, resolveOptions) => {
                     if (target === "host") return undefined;
-                    if (target === "current" || target === name) {
-                        return { instance: name, workspace: request.workspace };
-                    }
-                    const autoAttach = resolveOptions?.autoAttach === true;
-                    const includeDisabled =
-                        resolveOptions?.includeDisabled === true;
-                    const matchesKnownInstance = (candidate: string): boolean =>
-                        this.#instances
-                            .list()
-                            .some((item) => item.config.name === candidate) ||
-                        (includeDisabled &&
-                            (this.#configuredInstances?.().some(
-                                (item) => item.name === candidate,
-                            ) ??
-                                false));
-                    if (stateless) {
-                        if (
-                            !isRemoteInstanceAllowed(
-                                entryInstance,
-                                target,
-                                entryRemoteAcl,
-                            )
-                        ) {
-                            return undefined;
-                        }
-                        if (!matchesKnownInstance(target)) {
-                            return undefined;
-                        }
-                        return { instance: target };
-                    }
+                    if (target === "current" || target === name) return { instance: name, workspace: request.workspace };
+                    const matchesKnown = (candidate: string): boolean =>
+                        this.#instances.list().some((i) => i.config.name === candidate) ||
+                        (resolveOptions?.includeDisabled === true &&
+                            (this.#configuredInstances?.().some((i) => i.name === candidate) ?? false));
                     let resolvedName: string | undefined;
-                    if (matchesKnownInstance(target)) {
+                    if (matchesKnown(target)) {
                         resolvedName = target;
-                    } else {
+                    } else if (!stateless) {
                         try {
-                            resolvedName =
-                                await this.#contexts.registry.resolveRemoteInstanceHandle(
-                                    request.ctxId,
-                                    target,
-                                );
+                            resolvedName = await this.#contexts.registry.resolveRemoteInstanceHandle(request.ctxId, target);
                         } catch {
                             return undefined;
                         }
-                    }
-                    if (resolvedName === "host") return undefined;
-                    if (
-                        !isRemoteInstanceAllowed(
-                            entryInstance,
-                            resolvedName,
-                            entryRemoteAcl,
-                        )
-                    ) {
+                    } else {
                         return undefined;
                     }
+                    if (resolvedName === "host" || !isRemoteInstanceAllowed(entryInstance, resolvedName, entryRemoteAcl)) {
+                        return undefined;
+                    }
+                    if (stateless) return { instance: resolvedName };
                     try {
-                        await this.#contexts.registry.assertInstanceAvailable(
-                            request.ctxId,
-                            resolvedName,
-                        );
+                        await this.#contexts.registry.assertInstanceAvailable(request.ctxId, resolvedName);
                     } catch {
                         return undefined;
                     }
-                    const existing =
-                        await this.#contexts.registry.resolveEnvironment(
+                    const existing = await this.#contexts.registry.resolveEnvironment(request.ctxId, resolvedName);
+                    if (existing?.workspace !== undefined) return { instance: resolvedName, workspace: existing.workspace };
+                    if (resolveOptions?.autoAttach === true && resolvedName !== entryInstance) {
+                        if (!isAutoRemoteContext || this.#contexts.environment.attachAutoRemote === undefined) return undefined;
+                        const attached = await this.#contexts.environment.attachAutoRemote(
                             request.ctxId,
+                            entryInstance,
                             resolvedName,
+                            signal,
                         );
-                    if (existing?.workspace !== undefined) {
-                        return {
-                            instance: resolvedName,
-                            workspace: existing.workspace,
-                        };
-                    }
-                    if (autoAttach && resolvedName !== entryInstance) {
-                        if (
-                            isAutoRemoteContext &&
-                            this.#contexts.environment.attachAutoRemote !== undefined
-                        ) {
-                            const attached =
-                                await this.#contexts.environment.attachAutoRemote(
-                                    request.ctxId,
-                                    entryInstance,
-                                    resolvedName,
-                                    signal,
-                                );
-                            return {
-                                instance: resolvedName,
-                                ...(attached.workspace === undefined
-                                    ? {}
-                                    : { workspace: attached.workspace }),
-                            };
-                        }
-                        return undefined;
+                        return attached.workspace === undefined
+                            ? { instance: resolvedName }
+                            : { instance: resolvedName, workspace: attached.workspace };
                     }
                     return { instance: resolvedName };
                 },
@@ -434,11 +275,55 @@ export class ModelCommandBroker {
             workspace: request.workspace,
         };
         const result = await this.#commands.command(commandId!, argv, invocation, io);
-        const rendered = result.kind === "text"
-            ? result.text
-            : result.text ?? JSON.stringify(result.value ?? null, null, 2);
+        const rendered =
+            result.kind === "text" ? result.text : (result.text ?? JSON.stringify(result.value ?? null, null, 2));
         if (rendered) await output("stdout", rendered.endsWith("\n") ? rendered : `${rendered}\n`);
         await sessions.complete({ exitCode: 0, sessionId: request.sessionId });
+    }
+
+    async #checkDelegatedInstanceAdmin(
+        adminOp: ControlInstanceAdminOperation,
+        arg: string | undefined,
+        scope: {
+            ctxId: string;
+            entryControlInstances: readonly ControlInstanceAdminOperation[];
+            entryInstance: string;
+            entryRemoteAcl: readonly string[] | undefined;
+            stateless: boolean;
+        },
+    ): Promise<string | undefined> {
+        const allowed =
+            this.#isControlInstanceOpAllowedViaObjectCore(
+                scope.entryInstance,
+                scope.stateless ? undefined : scope.ctxId,
+                adminOp,
+            ) ?? scope.entryControlInstances.includes(adminOp);
+        if (!allowed) {
+            return `Instance administration (${adminOp}) is not mounted on ${scope.entryInstance}; configure [security.control].instances or use Owner authority.`;
+        }
+        if (adminOp === "create") {
+            return validateDelegatedCreateDraftSecurity(arg, scope.entryInstance, scope.entryRemoteAcl, scope.entryControlInstances);
+        }
+        if (arg === undefined || arg.length === 0) return undefined;
+        let targetName = arg === "current" ? scope.entryInstance : arg;
+        if (!scope.stateless && arg.startsWith("ih-")) {
+            try {
+                targetName = await this.#contexts.registry.resolveRemoteInstanceHandle(scope.ctxId, arg);
+            } catch {
+                return `Target instance ${arg} is not accessible from ${scope.entryInstance}.`;
+            }
+        }
+        if (!isRemoteInstanceAllowed(scope.entryInstance, targetName, scope.entryRemoteAcl)) {
+            return `Target instance ${arg} is not accessible from ${scope.entryInstance}.`;
+        }
+        if (!scope.stateless) {
+            try {
+                await this.#contexts.registry.assertInstanceAvailable(scope.ctxId, targetName);
+            } catch {
+                return `Target instance ${arg} is masked or unavailable in this Context.`;
+            }
+        }
+        return undefined;
     }
 
     #isControlInstanceOpAllowedViaObjectCore(
@@ -450,42 +335,21 @@ export class ModelCommandBroker {
         if (core === undefined) return undefined;
         const entry = core.registry.getInstanceByName(entryInstance);
         if (entry === undefined) return false;
-        let effectiveCtxId: string;
-        let isStateless: boolean;
-        if (ctxId === undefined) {
-            const statelessCtx = core.registry.ensureStatelessContext(entry.id);
-            effectiveCtxId = statelessCtx.ctxId;
-            isStateless = true;
-        } else {
-            const ctxRecord = core.registry.getContext(ctxId);
-            if (ctxRecord === undefined) {
-                // Explicit stateful ctxId missing/discarded in ObjectCore must fail closed.
-                return false;
-            }
-            effectiveCtxId = ctxId;
-            isStateless = ctxRecord.stateless === true;
-        }
+        // Explicit stateful ctxId missing/discarded in ObjectCore must fail closed.
+        const ctx = ctxId === undefined ? core.registry.ensureStatelessContext(entry.id) : core.registry.getContext(ctxId);
+        if (ctx === undefined) return false;
         const objectPrincipal: Principal = {
-            actor: {
-                entryInstanceId: entry.id,
-                entryInstanceName: entry.name,
-                kind: "mcp-client",
-                subjectId: `cli:${effectiveCtxId}`,
-            },
+            actor: { entryInstanceId: entry.id, entryInstanceName: entry.name, kind: "mcp-client", subjectId: `cli:${ctx.ctxId}` },
             audience: "model",
             effectiveSpace: {
-                ctxId: effectiveCtxId,
+                ctxId: ctx.ctxId,
                 entryInstanceId: entry.id,
                 entryInstanceName: entry.name,
                 kind: "context",
-                ...(isStateless ? { stateless: true } : {}),
+                ...(ctx.stateless === true ? { stateless: true } : {}),
             },
         };
-        return core.dispatcher.explain(
-            objectPrincipal,
-            "/control/instances",
-            operation,
-        ).allowed;
+        return core.dispatcher.explain(objectPrincipal, "/control/instances", operation).allowed;
     }
 }
 
@@ -502,75 +366,27 @@ function validateDelegatedCreateDraftSecurity(
     } catch {
         return undefined;
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        return undefined;
-    }
-    const security = (parsed as Record<string, unknown>).security;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
     let parsedSecurity;
     try {
-        parsedSecurity = parseDelegatedInstanceSecurity(security);
+        parsedSecurity = parseDelegatedInstanceSecurity((parsed as Record<string, unknown>).security);
     } catch (error) {
-        return error instanceof Error
-            ? error.message
-            : "Invalid delegated instance security configuration.";
+        return error instanceof Error ? error.message : "Invalid delegated instance security configuration.";
     }
-    const childRemote = parsedSecurity.remote;
-    if (!isRemoteAclSubsetOf(childRemote, entryRemoteAcl)) {
+    const { controlInstances, remote } = parsedSecurity;
+    if (!isRemoteAclSubsetOf(remote, entryRemoteAcl)) {
         return `Created instance security.remote cannot exceed ${entryInstance}'s remote ACL.`;
     }
-    const childControlInstances = parsedSecurity.controlInstances;
-    if (
-        !isInstanceControlPermissionsSubsetOf(
-            {
-                ...(childControlInstances === undefined
-                    ? {}
-                    : { control: { instances: childControlInstances } }),
-                ...(childRemote === undefined ? {} : { remote: childRemote }),
-            },
-            {
-                control: { instances: entryControlInstances },
-                ...(entryRemoteAcl === undefined ? {} : { remote: entryRemoteAcl }),
-            },
-        )
-    ) {
+    const childSec = {
+        ...(controlInstances === undefined ? {} : { control: { instances: controlInstances } }),
+        ...(remote === undefined ? {} : { remote }),
+    };
+    const parentSec = {
+        control: { instances: entryControlInstances },
+        ...(entryRemoteAcl === undefined ? {} : { remote: entryRemoteAcl }),
+    };
+    if (!isInstanceControlPermissionsSubsetOf(childSec, parentSec)) {
         return `Created instance security.control.instances cannot exceed ${entryInstance}'s mounted instance administration permissions.`;
-    }
-    return undefined;
-}
-
-async function validateDelegatedInstanceTarget(
-    rawTarget: string,
-    options: {
-        contexts: ContextApi;
-        ctxId: string;
-        entryInstance: string;
-        entryRemoteAcl: readonly string[] | undefined;
-        stateless: boolean;
-    },
-): Promise<string | undefined> {
-    let targetName = rawTarget === "current" ? options.entryInstance : rawTarget;
-    if (!options.stateless && rawTarget.startsWith("ih-")) {
-        try {
-            targetName = await options.contexts.registry.resolveRemoteInstanceHandle(
-                options.ctxId,
-                rawTarget,
-            );
-        } catch {
-            return `Target instance ${rawTarget} is not accessible from ${options.entryInstance}.`;
-        }
-    }
-    if (!isRemoteInstanceAllowed(options.entryInstance, targetName, options.entryRemoteAcl)) {
-        return `Target instance ${rawTarget} is not accessible from ${options.entryInstance}.`;
-    }
-    if (!options.stateless) {
-        try {
-            await options.contexts.registry.assertInstanceAvailable(
-                options.ctxId,
-                targetName,
-            );
-        } catch {
-            return `Target instance ${rawTarget} is masked or unavailable in this Context.`;
-        }
     }
     return undefined;
 }
@@ -578,8 +394,7 @@ async function validateDelegatedInstanceTarget(
 function taskIdFromResult(value: JsonValue | undefined): string | undefined {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     const task = value.task;
-    return task && typeof task === "object" && !Array.isArray(task) &&
-        typeof task.id === "string" ? task.id : undefined;
+    return task && typeof task === "object" && !Array.isArray(task) && typeof task.id === "string" ? task.id : undefined;
 }
 
 function* chunks(value: string): Generator<string> {

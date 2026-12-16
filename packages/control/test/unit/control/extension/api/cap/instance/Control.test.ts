@@ -306,7 +306,7 @@ test("Instance manage capability owns lifecycle operations without observation",
                 calls.push(`validate:${JSON.stringify(draft)}`);
                 return {
                     enabled: true,
-                    extensions: { model: [] },
+                    extensions: { browser: { enabled: false } },
                     mcp: {
                         auth: { mode: "none" },
                         enabled: true,
@@ -408,7 +408,7 @@ test("Instance manage capability owns lifecycle operations without observation",
     });
     assert.deepEqual(await capability.validateCreate({ name: "created" }), {
         enabled: true,
-        extensions: { model: [] },
+        extensions: { browser: { enabled: false } },
         mcp: {
             auth: { mode: "none" },
             enabled: true,

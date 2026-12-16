@@ -212,7 +212,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
                     mode: "existingImage",
                 },
                 env: { API_TOKEN: "instance-secret" },
-                extensions: { model: ["instance"] },
+                extensions: {},
                 mcp: {
                     auth: "token",
                     enabled: true,
@@ -224,7 +224,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             {
                 enabled: true,
                 env: { API_TOKEN: "summary-secret" },
-                extensions: { model: ["instance"] },
+                extensions: { browser: { enabled: false } },
                 mcp: {
                     auth: { mode: "none" },
                     enabled: true,

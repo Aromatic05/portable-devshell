@@ -1744,7 +1744,7 @@ test("CliMain runs interactive instance create through control rpc", async () =>
             assert.equal(draft.name, "demo-local");
             return {
                 enabled: true,
-                extensions: { model: ["instance"] },
+                extensions: {},
                 mcp: {
                     auth: { mode: "none" },
                     enabled: true,

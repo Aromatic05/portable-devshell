@@ -2674,7 +2674,7 @@ test("config editor hot-applies model Extension ACL and MCP auth changes without
     await service.updateInstanceConfig({
         instanceName: "demo-local",
         patch: {
-            extensions: { model: ["instance", "artifact"] },
+            extensions: { artifact: { enabled: false } },
         },
     });
 
@@ -2682,7 +2682,9 @@ test("config editor hot-applies model Extension ACL and MCP auth changes without
     assert.deepEqual(retiredMcpApps, []);
     assert.equal(registered[0]?.instance, "demo-local");
     assert.deepEqual(registered[0]?.auth, { mode: "none" });
-    assert.equal(registry.get("demo-local")?.config.modelExtensions, undefined);
+    assert.deepEqual(config.instances[0]?.extensions, {
+        artifact: { enabled: false },
+    });
 
     await service.updateInstanceConfig({
         instanceName: "demo-local",
@@ -2920,10 +2922,6 @@ function descriptor(
 ) {
     const config = normalizeConfigInstanceDraft({
         enabled: (extra.enabled as boolean | undefined) ?? true,
-        extensions: {
-            model:
-                (extra.modelExtensions as string[] | undefined) ?? ["instance"],
-        },
         mcp: {
             enabled: (extra.mcpEnabled as boolean | undefined) ?? true,
             path: (extra.mcpPath as string | undefined) ?? "/demo-local/mcp",

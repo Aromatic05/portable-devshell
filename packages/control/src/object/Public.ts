@@ -22,5 +22,6 @@ export {
     resolveConfiguredInstanceObjectId,
     syncObjectCoreConfiguredInstances,
     syncObjectCoreContexts,
+    syncObjectCoreInstanceCapabilities,
     syncObjectCoreInstances,
 } from "./Sync.js";

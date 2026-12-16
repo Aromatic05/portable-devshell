@@ -307,7 +307,7 @@ function configView(instanceOverrides?: Record<string, unknown>) {
             {
                 approvalPolicy: { mode: "disabled" },
                 enabled: true,
-                extensions: { model: ["instance"] },
+                extensions: {},
                 logs: { retentionDays: 7 },
                 mcp: {
                     auth: "none",

@@ -84,7 +84,7 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
             instances: [
                 {
                     enabled: true,
-                    extensions: { model: ["instance"] },
+                    extensions: {},
                     mcp: {
                         auth: {
                             mode: "oauth2",

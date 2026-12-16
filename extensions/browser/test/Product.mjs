@@ -16,7 +16,7 @@ const workspace = join(root, instance === "testspace-local" ? "workspace" : "rev
 await withTestspaceControlConnection(state.runtimeDirectory, async (shared, endpoint) => {
     await shared.createInstanceTransport(endpoint).updateInstance({
         instanceName: instance,
-        patch: { extensions: { model: ["artifact", "comment", "instance", "mcp", "recall", "secret", "skill", "browser"] } },
+        patch: { extensions: { browser: { enabled: true } } },
     });
 });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));

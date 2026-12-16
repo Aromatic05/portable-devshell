@@ -22,11 +22,13 @@ import {
     CONTROL_INSTANCE_ADMIN_OPERATIONS,
     DEFAULT_REMOTE_INSTANCE_ACL,
     defaultConfigNormalizeContext,
+    INSTANCE_EXTENSION_ID_PATTERN,
     isControlInstanceAdminOperation,
     MASKED_CONFIG_TOKEN,
     resolveRemoteInstanceAcl,
     type ConfigNormalizeContext,
     type ControlInstanceAdminOperation,
+    type ControlInstanceExtensionsConfig,
     type ControlInstanceSecurityControlConfig,
     type ControlInstanceSecurityControlDraft,
     type ControlSecurityControlInstancesInput,
@@ -192,6 +194,9 @@ export function normalizeConfigInstanceDraft(
         ...(draft.execution === undefined
             ? {}
             : { execution: normalizeExecution(draft.execution) }),
+        ...(normalizeInstanceExtensions(draft.extensions) === undefined
+            ? {}
+            : { extensions: normalizeInstanceExtensions(draft.extensions) }),
         ...(draft.id === undefined || draft.id.length === 0
             ? {}
             : { id: draft.id.toLowerCase() }),
@@ -336,6 +341,15 @@ export function applyConfigInstancePatch(
         ...(patch.execution === undefined
             ? {}
             : { execution: applyNullable(patch.execution, base.execution) }),
+        ...(applyInstanceExtensionsPatch(base.extensions, patch.extensions) ===
+        undefined
+            ? { extensions: undefined }
+            : {
+                  extensions: applyInstanceExtensionsPatch(
+                      base.extensions,
+                      patch.extensions,
+                  ),
+              }),
         logs: applyNullable(patch.logs, base.logs),
         mcp:
             mcpPatch === undefined
@@ -599,6 +613,11 @@ export function toConfigInstanceDraft(
         ...(instance.execution === undefined
             ? {}
             : { execution: normalizeExecution(instance.execution) }),
+        ...(instance.extensions === undefined
+            ? {}
+            : {
+                  extensions: normalizeInstanceExtensions(instance.extensions),
+              }),
         ...(instance.id === undefined ? {} : { id: instance.id }),
         logs: cloneOptionalRecord(instance.logs),
         mcp: {
@@ -1055,6 +1074,52 @@ function applyNullable<T>(
     fallback: T | undefined,
 ): T | undefined {
     return value === undefined ? fallback : value === null ? undefined : value;
+}
+
+function normalizeInstanceExtensions(
+    extensions: ConfigInstanceDraft["extensions"],
+): ControlInstanceExtensionsConfig | undefined {
+    if (extensions === undefined) return undefined;
+    const normalized: ControlInstanceExtensionsConfig = {};
+    for (const extensionId of Object.keys(extensions).sort()) {
+        if (!INSTANCE_EXTENSION_ID_PATTERN.test(extensionId)) {
+            throw configInputError(
+                "normalize",
+                ["extensions", extensionId],
+                "config.extensions.idInvalid",
+                `must match ${INSTANCE_EXTENSION_ID_PATTERN.source}`,
+            );
+        }
+        const entry = extensions[extensionId];
+        if (entry === undefined || entry.enabled === undefined) continue;
+        normalized[extensionId] = { enabled: entry.enabled };
+    }
+    return Object.keys(normalized).length === 0 ? undefined : normalized;
+}
+
+function applyInstanceExtensionsPatch(
+    base: ConfigInstanceDraft["extensions"],
+    patch: ConfigInstancePatch["extensions"],
+): ConfigInstanceDraft["extensions"] {
+    if (patch === undefined) return base;
+    if (patch === null) return undefined;
+    const merged: Record<string, { enabled?: boolean }> = {};
+    if (base !== undefined) {
+        for (const [id, value] of Object.entries(base)) {
+            merged[id] = { ...value };
+        }
+    }
+    for (const [id, value] of Object.entries(patch)) {
+        if (value === null) {
+            delete merged[id];
+            continue;
+        }
+        if (value.enabled === undefined) {
+            continue;
+        }
+        merged[id] = { enabled: value.enabled };
+    }
+    return Object.keys(merged).length === 0 ? undefined : merged;
 }
 
 function assertAbsent(

@@ -47,6 +47,7 @@ export type {
     ObjectInvokeOptions,
 } from "./Dispatcher.js";
 export type {
+    SyncObjectCoreCapabilityInput,
     SyncObjectCoreContextInput,
     SyncObjectCoreInstanceInput,
 } from "./Sync.js";

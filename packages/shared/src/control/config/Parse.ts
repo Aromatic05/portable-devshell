@@ -27,6 +27,7 @@ import type {
 import type { JsonValue } from "../../types/Json.js";
 import {
     CONTROL_INSTANCE_ADMIN_OPERATIONS,
+    INSTANCE_EXTENSION_ID_PATTERN,
     isControlInstanceAdminOperation,
     resolveRemoteInstanceAcl,
     type ControlInstanceAdminOperation,
@@ -239,13 +240,9 @@ export function parseConfigInstancePatch(
             readStringRecord(entry, [...path, "env"]),
         ),
         ...(record.execution === undefined ? {} : { execution: readNullable(record.execution, (entry) => parseExecution(entry, [...path, "execution"])) }),
-        extensions:
-            record.extensions === undefined
-                ? undefined
-                : parseInstanceExtensions(record.extensions, [
-                      ...path,
-                      "extensions",
-                  ]),
+        extensions: readNullable(record.extensions, (entry) =>
+            parseInstanceExtensionsPatch(entry, [...path, "extensions"]),
+        ),
         logs: readNullable(record.logs, (entry) =>
             parseLogs(entry, [...path, "logs"]),
         ),
@@ -971,13 +968,57 @@ function parseInstanceExtensions(
     path: readonly ConfigPathSegment[],
 ): NonNullable<ConfigInstanceDraft["extensions"]> {
     const record = readRecord(value, path);
-    assertKnownKeys(record, ["model"], path);
-    return {
-        model:
-            record.model === undefined
-                ? undefined
-                : readStringArray(record.model, [...path, "model"]),
-    };
+    const parsed: Record<string, { enabled?: boolean }> = {};
+    for (const [extensionId, rawEntry] of Object.entries(record)) {
+        if (!INSTANCE_EXTENSION_ID_PATTERN.test(extensionId)) {
+            throw configInputError(
+                "parse",
+                [...path, extensionId],
+                "config.extensions.idInvalid",
+                `must match ${INSTANCE_EXTENSION_ID_PATTERN.source}`,
+            );
+        }
+        const entry = readRecord(rawEntry, [...path, extensionId]);
+        assertKnownKeys(entry, ["enabled"], [...path, extensionId]);
+        const enabled = readOptionalBoolean(entry.enabled, [
+            ...path,
+            extensionId,
+            "enabled",
+        ]);
+        parsed[extensionId] = enabled === undefined ? {} : { enabled };
+    }
+    return parsed;
+}
+
+function parseInstanceExtensionsPatch(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): Record<string, { enabled?: boolean } | null> {
+    const record = readRecord(value, path);
+    const parsed: Record<string, { enabled?: boolean } | null> = {};
+    for (const [extensionId, rawEntry] of Object.entries(record)) {
+        if (!INSTANCE_EXTENSION_ID_PATTERN.test(extensionId)) {
+            throw configInputError(
+                "parse",
+                [...path, extensionId],
+                "config.extensions.idInvalid",
+                `must match ${INSTANCE_EXTENSION_ID_PATTERN.source}`,
+            );
+        }
+        if (rawEntry === null) {
+            parsed[extensionId] = null;
+            continue;
+        }
+        const entry = readRecord(rawEntry, [...path, extensionId]);
+        assertKnownKeys(entry, ["enabled"], [...path, extensionId]);
+        const enabled = readOptionalBoolean(entry.enabled, [
+            ...path,
+            extensionId,
+            "enabled",
+        ]);
+        parsed[extensionId] = enabled === undefined ? {} : { enabled };
+    }
+    return parsed;
 }
 
 function parseWorkspaceDraft(

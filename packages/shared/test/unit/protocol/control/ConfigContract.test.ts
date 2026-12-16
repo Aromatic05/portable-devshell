@@ -294,18 +294,24 @@ test("instance token auth requires a non-trivial configured secret", () => {
 
 
 
-test("config normalization ignores retired model Extension allowlists", () => {
+test("config normalization preserves per-instance extension toggles and omits empty maps", () => {
     const config = normalizeConfigDraft({
         instances: [
             {
-                extensions: { model: ["instance", "instance", "artifact"] },
+                extensions: {
+                    artifact: { enabled: false },
+                    browser: { enabled: true },
+                },
                 name: "local-one",
                 provider: "local",
             },
         ],
     });
 
-    assert.equal(config.instances[0]?.extensions, undefined);
+    assert.deepEqual(config.instances[0]?.extensions, {
+        artifact: { enabled: false },
+        browser: { enabled: true },
+    });
 
     const defaultInstance = normalizeConfigInstanceDraft({
         name: "default-model-extensions",
@@ -313,12 +319,30 @@ test("config normalization ignores retired model Extension allowlists", () => {
     });
     assert.equal(defaultInstance.extensions, undefined);
 
-    const emptyLegacy = normalizeConfigInstanceDraft({
-        extensions: { model: [] },
-        name: "model-disabled",
+    const emptyOverrides = normalizeConfigInstanceDraft({
+        extensions: {},
+        name: "empty-overrides",
         provider: "local",
     });
-    assert.equal(emptyLegacy.extensions, undefined);
+    assert.equal(emptyOverrides.extensions, undefined);
+
+    // Patching toggles individual overrides, deletes with null, or clears all with null.
+    const patched = normalizeConfigInstanceDraft(
+        applyConfigInstancePatch(config.instances[0]!, {
+            extensions: {
+                artifact: null,
+                computer: { enabled: false },
+            },
+        }),
+    );
+    assert.deepEqual(patched.extensions, {
+        browser: { enabled: true },
+        computer: { enabled: false },
+    });
+    const cleared = normalizeConfigInstanceDraft(
+        applyConfigInstancePatch(patched, { extensions: null }),
+    );
+    assert.equal(cleared.extensions, undefined);
 });
 
 test("execution config parses, clones, and sorts environment entries by order", () => {
@@ -422,19 +446,33 @@ test("instance config rejects the retired mcp.tools policy field", () => {
     );
 });
 
-test("config tolerates and strips legacy model Extension allowlist values during validation", () => {
-    const normalized = normalizeConfigDraft({
-        instances: [
-            {
-                extensions: { model: ["instance", "bad_extension"] },
-                name: "bad-extension",
-                provider: "local",
-            },
-        ],
-    });
-
-    assert.equal(normalized.instances[0]?.extensions, undefined);
-    assert.doesNotThrow(() => validateConfigSemantics(normalized));
+test("config rejects invalid per-instance extension toggle ids during parsing and normalization", () => {
+    assert.throws(
+        () =>
+            parseConfigDraft({
+                instances: [
+                    {
+                        extensions: { bad_extension: { enabled: false } },
+                        name: "bad-extension",
+                        provider: "local",
+                    },
+                ],
+            }),
+        /must match/u,
+    );
+    assert.throws(
+        () =>
+            normalizeConfigDraft({
+                instances: [
+                    {
+                        extensions: { bad_extension: { enabled: false } },
+                        name: "bad-extension",
+                        provider: "local",
+                    },
+                ],
+            }),
+        /must match/u,
+    );
 });
 
 test("provider changes discard stale provider-specific fields before normalization", () => {

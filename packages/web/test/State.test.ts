@@ -522,7 +522,7 @@ describe("WebStore", () => {
         const draft = {
             approvalPolicy: { mode: "disabled" as const },
             enabled: true,
-            extensions: { model: ["instance"] },
+            extensions: { browser: { enabled: false } },
             mcp: {
                 auth: "none" as const,
                 enabled: true,

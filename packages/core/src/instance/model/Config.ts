@@ -1,4 +1,5 @@
 import {
+    listDisabledInstanceExtensions,
     resolveEffectiveInstanceId,
     resolveInstanceControlPermissions,
     resolveRemoteInstanceAcl,
@@ -11,6 +12,8 @@ export interface InstanceConfig {
     readonly controlInstances?: readonly ControlInstanceAdminOperation[];
     readonly createdAt?: string;
     readonly description?: string;
+    /** Extensions explicitly disabled on this instance via `[extensions.<id>] enabled = false`. */
+    readonly disabledExtensions?: readonly string[];
     readonly enabled: boolean;
     /** Stable persistent Instance UUID (or deterministic legacy fallback). */
     readonly id?: string;
@@ -30,6 +33,9 @@ export interface InstanceConfig {
 export function toInstanceConfig(
     config: ControlInstanceConfig,
 ): InstanceConfig {
+    const disabledExtensions = listDisabledInstanceExtensions(
+        config.extensions,
+    );
     return {
         controlInstances: [...resolveInstanceControlPermissions(config.security)],
         ...(config.createdAt === undefined
@@ -38,6 +44,9 @@ export function toInstanceConfig(
         ...(config.description === undefined
             ? {}
             : { description: config.description }),
+        ...(disabledExtensions.length === 0
+            ? {}
+            : { disabledExtensions }),
         enabled: config.enabled,
         id: resolveEffectiveInstanceId(config),
         mcpEnabled: config.mcp.enabled,

@@ -782,7 +782,6 @@ test("start keeps real worker config registered and does not auto-start worker",
         homePaths.instanceConfigFile("demo-local"),
         encodeInstanceConfig({
             enabled: true,
-            extensions: { model: ["instance"] },
             mcp: { enabled: true },
             name: "demo-local",
             provider: "local",

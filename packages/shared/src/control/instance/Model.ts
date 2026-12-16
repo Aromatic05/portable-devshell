@@ -64,9 +64,12 @@ export interface InstanceCreateDraft {
     enabled?: boolean;
     env?: Record<string, string>;
     execution?: ControlExecutionConfig;
-    extensions?: {
-        model?: string[];
-    };
+    extensions?: Record<
+        string,
+        {
+            enabled?: boolean;
+        }
+    >;
     logs?: ControlInstanceLogsConfig;
     mcp?: InstanceMcpDraft;
     name: string;

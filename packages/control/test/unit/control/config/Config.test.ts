@@ -147,6 +147,42 @@ path = "/legacy-ext/mcp"
     assert.equal("extensions" in encoded, false);
 });
 
+test("instance TOML v4 round-trips per-instance [extensions.<id>] toggles while retiring legacy model array", () => {
+    const draft = instanceDocument.decode(toml.decode(`
+version = 4
+name = "toggle-ext"
+provider = "local"
+[extensions]
+model = ["artifact"]
+[extensions.artifact]
+enabled = false
+[extensions.browser]
+enabled = true
+[mcp]
+path = "/toggle-ext/mcp"
+`));
+    assert.deepEqual(draft.extensions, {
+        artifact: { enabled: false },
+        browser: { enabled: true },
+    });
+    const normalized = normalizeConfigInstanceDraft(draft);
+    assert.deepEqual(normalized.extensions, {
+        artifact: { enabled: false },
+        browser: { enabled: true },
+    });
+    const encoded = toml.encode(instanceDocument.encode(normalized));
+    assert.match(encoded, /\[extensions\.artifact\]/u);
+    assert.match(encoded, /enabled = false/u);
+    assert.doesNotMatch(encoded, /\bmodel\s*=/u);
+    const roundTripped = normalizeConfigInstanceDraft(
+        instanceDocument.decode(toml.decode(encoded)),
+    );
+    assert.deepEqual(roundTripped.extensions, {
+        artifact: { enabled: false },
+        browser: { enabled: true },
+    });
+});
+
 test("instance TOML retires the old selector without changing the existing MCP URL or auth", () => {
     const draft = instanceDocument.decode(toml.decode(`
 version = 4

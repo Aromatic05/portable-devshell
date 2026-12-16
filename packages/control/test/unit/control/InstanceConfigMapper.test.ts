@@ -14,7 +14,7 @@ test("instance composition keeps configured security mode and starts with no adm
     try {
         const instance = createInstance(normalizeConfigInstanceDraft({
             enabled: true, name: "demo-local", provider: "local", security: { mode: "workspace" },
-            env: { DEMO: "1" }, extensions: { model: ["instance"] },
+            env: { DEMO: "1" }, extensions: { browser: { enabled: false } },
         }));
         t.after(async () => { await instance.close(); });
         assert.equal(instance.supervision.snapshot().effectiveSecurityMode, "workspace");
@@ -22,6 +22,7 @@ test("instance composition keeps configured security mode and starts with no adm
         assert.equal(instance.supervision.managementMode, "controllerManaged");
         assert.equal(instance.config.mcpPath, "/demo-local/mcp");
         assert.equal(instance.config.modelExtensions, undefined);
+        assert.deepEqual(instance.config.disabledExtensions, ["browser"]);
     } finally {
         if (previousHome === undefined) delete process.env.HOME;
         else process.env.HOME = previousHome;
