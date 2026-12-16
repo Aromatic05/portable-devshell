@@ -216,7 +216,11 @@ export class ControlServer {
             configChanges: options.configChanges,
             ...(options.config === undefined
                 ? {}
-                : { configuredInstances: () => options.config!().instances }),
+                : {
+                      configuredDefaultInstance: () =>
+                          options.config!().control.defaultInstance,
+                      configuredInstances: () => options.config!().instances,
+                  }),
             controlPorts: [createContextRouteModule(options.contexts.api)],
             controlReady: () => this.#ready,
             createMobilePair: () =>

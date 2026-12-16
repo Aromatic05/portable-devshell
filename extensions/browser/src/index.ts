@@ -47,6 +47,7 @@ function resolveTarget(
         boundInstance?: string;
         defaultInstance?: string;
         flagInstance?: string;
+        invalidDefaultInstance?: string;
         profile?: string;
     },
 ): BrowserTarget {
@@ -56,6 +57,7 @@ function resolveTarget(
         command: "browser",
         defaultInstance: options.defaultInstance,
         flag: options.flagInstance,
+        invalidDefaultInstance: options.invalidDefaultInstance,
     });
     const profile = options.profile?.trim() || "default";
     if (options.profile !== undefined && options.profile.trim().length === 0) {
@@ -122,6 +124,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
                         command: "browser",
                         defaultInstance: invocation.defaultInstance,
                         flag: global.instance,
+                        invalidDefaultInstance: invocation.invalidDefaultInstance,
                     });
                     directoryArg = parsed.positionals[0]!;
                 } else {
@@ -147,6 +150,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
                         command: "browser",
                         defaultInstance: invocation.defaultInstance,
                         flag: global.instance,
+                        invalidDefaultInstance: invocation.invalidDefaultInstance,
                     });
                     generation = parsed.positionals[0]!;
                 } else {
@@ -162,6 +166,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
             availableInstances: invocation.availableInstances,
             defaultInstance: invocation.defaultInstance,
             flagInstance: global.instance,
+            invalidDefaultInstance: invocation.invalidDefaultInstance,
             profile: global.profile,
         });
         if (argv[0] === "profile" && argv[1] === "source" && argv.length > 2) {

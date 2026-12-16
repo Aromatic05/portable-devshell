@@ -364,6 +364,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
                         command: "computer",
                         defaultInstance: invocation.defaultInstance,
                         flag: global.instance,
+                        invalidDefaultInstance: invocation.invalidDefaultInstance,
                     });
                     directoryArg = parsed.positionals[0]!;
                 } else {
@@ -391,6 +392,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
                         command: "computer",
                         defaultInstance: invocation.defaultInstance,
                         flag: global.instance,
+                        invalidDefaultInstance: invocation.invalidDefaultInstance,
                     });
                     generation = parsed.positionals[0]!;
                 } else {
@@ -411,6 +413,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
             command: "computer",
             defaultInstance: invocation.defaultInstance,
             flag: global.instance,
+            invalidDefaultInstance: invocation.invalidDefaultInstance,
         });
         if (argv[0] === "takeover") {
             return result(await computer.setControlMode(instance, "human", "cli"));

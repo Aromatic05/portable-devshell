@@ -106,6 +106,7 @@ export function createCoreConfigRegistry(): ConfigRegistry {
         {
             exports: {
                 artifactDirectTransfer: "read",
+                defaultInstance: "read",
                 logLevel: "read",
             },
             id: "control",

@@ -37,6 +37,7 @@ export interface ResolveCliInstanceOptions {
     readonly command?: string;
     readonly defaultInstance?: string;
     readonly flag?: string;
+    readonly invalidDefaultInstance?: string;
 }
 
 /**
@@ -214,7 +215,8 @@ export function extractGnuOptions<const Options extends CliOptionMap>(
  * Resolve target instance for native or model CLI commands.
  * - Model commands always bind to `boundInstance` and reject `--instance`.
  * - Native commands prefer explicit `--instance`, then `defaultInstance` (resolved by
- *   Control from `DEVSHELL_INSTANCE`, the single enabled instance, or the single local instance).
+ *   Control from `DEVSHELL_INSTANCE`, `control.defaultInstance`, live local `createdAt`
+ *   ordering, or a single enabled instance).
  */
 export function resolveCliInstance(options: ResolveCliInstanceOptions): string {
     const label = options.command ? ` ${options.command}` : "";
@@ -236,6 +238,12 @@ export function resolveCliInstance(options: ResolveCliInstanceOptions): string {
     const resolvedDefault = options.defaultInstance?.trim();
     if (resolvedDefault) {
         return resolvedDefault;
+    }
+    const invalidDefault = options.invalidDefaultInstance?.trim();
+    if (invalidDefault) {
+        throw new Error(
+            `Configured control.defaultInstance "${invalidDefault}" is disabled or does not exist; specify --instance <name>, set DEVSHELL_INSTANCE, or update control.defaultInstance.`,
+        );
     }
     const candidates = (options.availableInstances ?? []).filter(
         (name) => name.trim().length > 0,

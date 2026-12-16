@@ -47,6 +47,7 @@ export class ControlGlobalTomlDocument {
             version: 2,
             control: {
                 artifactDirectTransfer: config.control.artifactDirectTransfer,
+                defaultInstance: config.control.defaultInstance,
                 logLevel: config.control.logLevel,
             },
             mcp: {

@@ -174,7 +174,10 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         return this.register(allToolCallInstances, definitions);
     }
 
-    list(instance: string): readonly ToolCallDefinitionEntry[] {
+    list(
+        instance: string,
+        options?: { readonly includeDisabledMcp?: boolean },
+    ): readonly ToolCallDefinitionEntry[] {
         validateInstance(instance);
         const entries: ToolCallDefinitionEntry[] = [];
         for (const registration of this.#registrations.values()) {
@@ -191,7 +194,10 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             }
         }
         const source = this.#bindings.get(instance)?.instance;
-        if (source?.config.mcpEnabled) {
+        if (
+            source !== undefined &&
+            (source.config.mcpEnabled || options?.includeDisabledMcp === true)
+        ) {
             const registered = new Set(entries.map((entry) => entry.definition.name));
             for (const definition of source.toolDefinitions.list()) {
                 if (registered.has(definition.name)) continue;

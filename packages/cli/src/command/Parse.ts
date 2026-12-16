@@ -32,7 +32,7 @@ export type CliParsedCommand =
           input:
               | { kind: "batch"; source: string }
               | { instance: string; kind: "instance"; source: string }
-              | { kind: "mcp" | "web"; source: string };
+              | { kind: "control" | "mcp" | "web"; source: string };
           kind: "config.update";
       }
     | { kind: "approval.list"; instance: string }

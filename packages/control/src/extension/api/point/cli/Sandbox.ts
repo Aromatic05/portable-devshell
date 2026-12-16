@@ -67,6 +67,14 @@ export const cliNativeCommandsSandboxCodec: ExtensionSandboxPointCodec =
                                   "defaultInstance",
                               ),
                           }),
+                    ...(invocation.invalidDefaultInstance === undefined
+                        ? {}
+                        : {
+                              invalidDefaultInstance: readString(
+                                  invocation.invalidDefaultInstance,
+                                  "invalidDefaultInstance",
+                              ),
+                          }),
                     ...(invocation.io === true
                         ? { io: createCliSandboxIo(context) }
                         : {}),
@@ -183,6 +191,12 @@ export function createCliNativeSandboxBinding(
                     ...(invocation.defaultInstance === undefined
                         ? {}
                         : { defaultInstance: invocation.defaultInstance }),
+                    ...(invocation.invalidDefaultInstance === undefined
+                        ? {}
+                        : {
+                              invalidDefaultInstance:
+                                  invocation.invalidDefaultInstance,
+                          }),
                     io: invocation.io !== undefined,
                     localOwner: invocation.localOwner,
                     requestId: invocation.requestId,

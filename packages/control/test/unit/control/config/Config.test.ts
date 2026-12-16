@@ -5,10 +5,13 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { ControlConfigStore } from "../../../../src/config/store/index.ts";
+import { ConfigBatchEditor } from "../../../../src/config/editor/Batch.ts";
+import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import { ControlConfigValidator } from "../../../../src/config/engine/Validator.ts";
 import { ControlGlobalTomlDocument } from "../../../../src/config/store/document/Global.ts";
 import { ControlInstanceTomlDocument } from "../../../../src/config/store/document/Instance.ts";
 import { ControlConfigTomlCodec } from "../../../../src/config/store/TomlCodec.ts";
+import { normalizeInstanceCreateDraft } from "../../../../src/instance/editor/create/Config.ts";
 import { createDefaultControlConfig } from "@portable-devshell/shared";
 import {
     ControlPathHome,
@@ -632,6 +635,86 @@ function encodeInstance(
 ): string {
     return toml.encode(instanceDocument.encode(instance));
 }
+
+test("instance createdAt and control.defaultInstance round-trip, validate, reject forged create timestamps, and update via batch config", async () => {
+    const validator = new ControlConfigValidator();
+    const created = normalizeInstanceCreateDraft({
+        name: "fresh-local",
+        provider: "local",
+    });
+    assert.ok(typeof created.createdAt === "string" && !Number.isNaN(Date.parse(created.createdAt)));
+    assert.throws(
+        () =>
+            normalizeInstanceCreateDraft({
+                createdAt: "2020-01-01T00:00:00.000Z",
+                name: "forged-local",
+                provider: "local",
+            }),
+        /managed by Control/u,
+    );
+
+    const stamped = normalizeConfigInstanceDraft({
+        createdAt: "2026-01-02T03:04:05.000Z",
+        mcp: { enabled: true },
+        name: "demo-local",
+        provider: "local",
+    });
+    const decodedInstance = normalizeConfigInstanceDraft(
+        instanceDocument.decode(toml.decode(encodeInstance(stamped))),
+    );
+    assert.equal(decodedInstance.createdAt, "2026-01-02T03:04:05.000Z");
+
+    const globalConfig = createDefaultControlConfig();
+    globalConfig.control.defaultInstance = "demo-local";
+    const decodedGlobal = globalDocument.decode(
+        toml.decode(toml.encode(globalDocument.encode(globalConfig))),
+    );
+    assert.equal(decodedGlobal.control?.defaultInstance, "demo-local");
+    assert.doesNotThrow(() =>
+        validator.validate({
+            ...globalConfig,
+            instances: [decodedInstance],
+        }),
+    );
+
+    assert.throws(() =>
+        validator.validate({
+            ...createDefaultControlConfig(),
+            instances: [{ ...decodedInstance, createdAt: "not-a-timestamp" }],
+        }),
+    );
+    assert.throws(() =>
+        validator.validate({
+            ...createDefaultControlConfig(),
+            control: {
+                ...createDefaultControlConfig().control,
+                defaultInstance: "invalid",
+            },
+            instances: [decodedInstance],
+        }),
+    );
+
+    let current = {
+        ...createDefaultControlConfig(),
+        instances: [decodedInstance],
+    };
+    const engine = new ConfigEngine({
+        configStore: {
+            async write(next) {
+                current = next;
+            },
+        },
+        getConfig: () => current,
+        setConfig: (next) => {
+            current = next;
+        },
+    });
+    const batch = new ConfigBatchEditor(engine);
+    await batch.updateConfig({ control: { defaultInstance: "demo-local" } });
+    assert.equal(current.control.defaultInstance, "demo-local");
+    await batch.updateConfig({ control: { defaultInstance: null } });
+    assert.equal(current.control.defaultInstance, undefined);
+});
 
 function createInstanceConfig() {
     return normalizeConfigInstanceDraft({

@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
 
 import {
+    controlErrorCodes,
     createProcessTransport,
+    createRemoteError,
     type CodeDescribeRequest,
     type CodeDescribeResult,
     type CodeEvalRequest,
     type CodeEvalResult,
+    type ControlConfig,
     type Endpoint,
     type JsonValue,
 } from "@portable-devshell/shared";
 
+import { resolveDefaultLocalInstance } from "../extension/Public.js";
 import type { InstanceRegistry } from "../instance/Api.js";
 import type {
     CodeEvalOptions,
@@ -32,6 +36,7 @@ import { resolveCodeEvalTimeoutMs } from "./Timeout.js";
 
 export class CodeService implements CodeRuntime {
     readonly #catalog: DescriptorCatalog;
+    readonly #config?: () => ControlConfig;
     readonly #endpoint?: Endpoint;
     readonly #engine: QuickJsEngine;
     readonly #instances?: InstanceRegistry;
@@ -39,6 +44,7 @@ export class CodeService implements CodeRuntime {
 
     constructor(options: CodeServiceOptions = {}) {
         this.#catalog = new DescriptorCatalog(options.providers);
+        this.#config = options.config;
         this.#endpoint = options.endpoint;
         this.#engine = new QuickJsEngine(options.limits);
         this.#instances = options.instances;
@@ -61,7 +67,29 @@ export class CodeService implements CodeRuntime {
         request: CodeDescribeRequest,
         principal: CodeExecutionPrincipal,
     ): CodeDescribeResult {
-        return this.#catalog.describe(request, principal);
+        const resolvedDefault =
+            principal.audience === "native" &&
+            request.instance === undefined &&
+            principal.instance === undefined
+                ? this.#resolveDefaultNativeInstance()
+                : undefined;
+        if (resolvedDefault?.invalidConfiguredDefault !== undefined) {
+            throw createRemoteError({
+                code: controlErrorCodes.invalidTarget,
+                details: {
+                    instance: resolvedDefault.invalidConfiguredDefault,
+                },
+                message: `Configured control.defaultInstance "${resolvedDefault.invalidConfiguredDefault}" is disabled or does not exist. Update control.defaultInstance or pass --instance <name>.`,
+                retryable: false,
+            });
+        }
+        const defaultInstance = resolvedDefault?.defaultInstance;
+        return this.#catalog.describe(
+            defaultInstance === undefined
+                ? request
+                : { ...request, instance: defaultInstance },
+            principal,
+        );
     }
 
     larkGrammar(
@@ -81,16 +109,43 @@ export class CodeService implements CodeRuntime {
     ): Promise<CodeEvalResult> {
         const callId = `code_${randomUUID()}`;
         const principal = options.principal;
-        const activeInstance =
-            principal.audience === "model"
-                ? principal.instance
-                : (request.instance ?? principal.instance);
-        const activeWorkspace =
+        const workingDirectory =
+            request.workingDirectory ?? principal.workingDirectory;
+        let activeInstance: string | undefined;
+        if (principal.audience === "model") {
+            activeInstance = principal.instance;
+        } else {
+            const explicitInstance = request.instance ?? principal.instance;
+            if (explicitInstance !== undefined) {
+                activeInstance = explicitInstance;
+            } else {
+                const defaultResolution = this.#resolveDefaultNativeInstance();
+                if (defaultResolution.invalidConfiguredDefault !== undefined) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.invalidTarget,
+                        details: {
+                            instance:
+                                defaultResolution.invalidConfiguredDefault,
+                        },
+                        message: `Configured control.defaultInstance "${defaultResolution.invalidConfiguredDefault}" is disabled or does not exist. Update control.defaultInstance or pass --instance <name>.`,
+                        retryable: false,
+                    });
+                }
+                activeInstance = defaultResolution.defaultInstance;
+            }
+        }
+        const explicitWorkspace =
             principal.audience === "model"
                 ? principal.workspace
                 : (request.workspace ?? principal.workspace);
-        const workingDirectory =
-            request.workingDirectory ?? principal.workingDirectory;
+        const activeWorkspace =
+            explicitWorkspace ??
+            (principal.audience === "native" &&
+            workingDirectory !== undefined &&
+            activeInstance !== undefined &&
+            this.#targets.isLocalInstance(activeInstance)
+                ? workingDirectory
+                : undefined);
 
         const descriptors = this.#catalog.collect(principal, activeInstance);
         const remoteAccess =
@@ -185,6 +240,9 @@ export class CodeService implements CodeRuntime {
                     : { requestedWorkspace }),
                 ...(instance === undefined ? {} : { resolvedInstance: instance }),
                 signal,
+                ...(workingDirectory === undefined
+                    ? {}
+                    : { workingDirectory }),
             });
             return { instance, workspace };
         };
@@ -209,6 +267,12 @@ export class CodeService implements CodeRuntime {
                 ...(principal.autoRemote === true ? { autoRemote: true } : {}),
                 objects: descriptors,
             }),
+            defaultWorkspace: (label) =>
+                principal.audience === "native" &&
+                workingDirectory !== undefined &&
+                this.#targets.isLocalInstance(label)
+                    ? workingDirectory
+                    : undefined,
             instanceObjects: (label) => buildBootstrapCatalog({
                 audience: principal.audience,
                 objects: objectsFor(label).filter((obj) => obj.scopeLevel === "instance"),
@@ -385,5 +449,20 @@ export class CodeService implements CodeRuntime {
             },
             ...(output.hasValue ? { value: output.value } : {}),
         };
+    }
+
+    #resolveDefaultNativeInstance() {
+        const config = this.#config?.();
+        return resolveDefaultLocalInstance({
+            ...(config?.control.defaultInstance === undefined
+                ? {}
+                : { configuredDefault: config.control.defaultInstance }),
+            ...(config?.instances === undefined
+                ? {}
+                : { configuredInstances: config.instances }),
+            ...(this.#instances === undefined
+                ? {}
+                : { instances: this.#instances }),
+        });
     }
 }

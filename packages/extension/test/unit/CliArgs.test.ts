@@ -95,4 +95,22 @@ test("resolveCliInstance resolves explicit flag, defaultInstance, and actionable
         () => resolveCliInstance({ availableInstances: [], command: "web" }),
         /No default instance available/u,
     );
+    assert.throws(
+        () =>
+            resolveCliInstance({
+                availableInstances: ["box-a", "box-b"],
+                command: "web",
+                invalidDefaultInstance: "missing-local",
+            }),
+        /Configured control\.defaultInstance "missing-local" is disabled or does not exist/u,
+    );
+    assert.equal(
+        resolveCliInstance({
+            availableInstances: ["box-a", "box-b"],
+            command: "web",
+            flag: "box-b",
+            invalidDefaultInstance: "missing-local",
+        }),
+        "box-b",
+    );
 });

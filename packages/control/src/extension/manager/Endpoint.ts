@@ -20,6 +20,7 @@ import type { InstanceRegistry } from "../../instance/Api.js";
 export interface ExtensionRouteControlOptions {
     changes?: ExtensionChangeHub;
     cliCommands?: CliCommandPort;
+    configuredDefault?: () => string | undefined;
     fetchImpl?: typeof fetch;
     hostVersion?: string;
     instances?: InstanceRegistry;
@@ -87,8 +88,12 @@ export function createExtensionRouteModule(
         installFromCatalog: async (request, context) => {
             requireLifecycleManagement(context);
             const input = readInstallFromCatalog(request.payload);
+            const configuredDefault = control?.configuredDefault?.();
             return (await installOfficialExtensionInControl({
                 cliCommands: control?.cliCommands,
+                ...(configuredDefault === undefined
+                    ? {}
+                    : { configuredDefault }),
                 extensionId: input.extensionId,
                 fetchImpl: control?.fetchImpl,
                 hostVersion: control?.hostVersion,

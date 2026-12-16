@@ -77,6 +77,38 @@ test("CliParser parses key=value config set shorthand and optional terminal atta
     assert.deepEqual(
         parser.parse([
             "config",
+            "control",
+            "set",
+            "defaultInstance=demo-local",
+        ]),
+        {
+            input: {
+                kind: "control",
+                source: JSON.stringify({
+                    defaultInstance: "demo-local",
+                }),
+            },
+            kind: "config.update",
+        },
+    );
+    assert.deepEqual(
+        parser.parse([
+            "config",
+            "control",
+            "patch",
+            '{"defaultInstance":null}',
+        ]),
+        {
+            input: {
+                kind: "control",
+                source: '{"defaultInstance":null}',
+            },
+            kind: "config.update",
+        },
+    );
+    assert.deepEqual(
+        parser.parse([
+            "config",
             "mcp",
             "set",
             "enabled=true",

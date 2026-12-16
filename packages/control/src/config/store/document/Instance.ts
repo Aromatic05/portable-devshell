@@ -42,6 +42,7 @@ export class ControlInstanceTomlDocument {
         return compact({
             version: 4,
             name: instance.name,
+            createdAt: instance.createdAt,
             description: instance.description,
             tags: instance.tags,
             enabled: instance.enabled,

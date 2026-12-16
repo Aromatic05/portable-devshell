@@ -1,5 +1,5 @@
 import { configInputError } from "./Error.js";
-import { minimumAuditStorageBytes } from "./Model.js";
+import { isValidInstanceName, minimumAuditStorageBytes } from "./Model.js";
 import type {
     ControlConfig,
     ControlInstanceAlertsConfig,
@@ -42,10 +42,26 @@ export function validateConfigSemantics(config: ControlConfig): ControlConfig {
         }
     }
 
+    validateGlobalControl(config);
     validateGlobalMcp(config);
     validateNetwork(config);
     validateWeb(config);
     return config;
+}
+
+const ISO_TIMESTAMP_PATTERN =
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+function validateGlobalControl(config: ControlConfig): void {
+    const defaultInstance = config.control.defaultInstance;
+    if (defaultInstance !== undefined && !isValidInstanceName(defaultInstance)) {
+        throw configInputError(
+            "semantic",
+            ["control", "defaultInstance"],
+            "config.control.defaultInstanceInvalid",
+            "must contain at least one '-' and only letters, digits, and '-'",
+        );
+    }
 }
 
 function validateInstance(
@@ -53,12 +69,24 @@ function validateInstance(
     index: number,
 ): void {
     const base = ["instances", index] as const;
-    if (!/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$/u.test(instance.name)) {
+    if (!isValidInstanceName(instance.name)) {
         throw configInputError(
             "semantic",
             [...base, "name"],
             "config.instance.nameInvalid",
             "must contain at least one '-' and only letters, digits, and '-'",
+        );
+    }
+    if (
+        instance.createdAt !== undefined &&
+        (!ISO_TIMESTAMP_PATTERN.test(instance.createdAt) ||
+            Number.isNaN(Date.parse(instance.createdAt)))
+    ) {
+        throw configInputError(
+            "semantic",
+            [...base, "createdAt"],
+            "config.instance.createdAtInvalid",
+            "must be a valid ISO-8601 timestamp",
         );
     }
 

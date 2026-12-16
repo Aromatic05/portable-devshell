@@ -96,9 +96,16 @@ export interface ControlExecutionConfig {
 export interface ControlInstanceSshConfig {
     command: string;
 }
+export const INSTANCE_NAME_PATTERN = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$/u;
+
+export function isValidInstanceName(value: string): boolean {
+    return INSTANCE_NAME_PATTERN.test(value);
+}
+
 export interface ControlInstanceConfigBase {
     alerts?: ControlInstanceAlertsConfig;
     approvalPolicy?: ApprovalPolicy;
+    createdAt?: string;
     description?: string;
     enabled: boolean;
     env?: Record<string, string>;
@@ -202,6 +209,7 @@ export interface ControlNetworkConfig {
 export interface ControlGlobalConfig {
     control: {
         artifactDirectTransfer: boolean;
+        defaultInstance?: string;
         logLevel: string;
     };
     mcp: {
@@ -376,6 +384,7 @@ export interface ConfigInstanceDraft {
     alerts?: ControlInstanceAlertsConfig;
     approvalPolicy?: ApprovalPolicy;
     container?: InstanceContainerDraft;
+    createdAt?: string;
     description?: string;
     dockerBinary?: string;
     enabled?: boolean;
@@ -425,6 +434,7 @@ export type ConfigMcpAuthDraft =
 export interface ConfigGlobalDraft {
     control?: {
         artifactDirectTransfer?: boolean;
+        defaultInstance?: string;
         logLevel?: string;
     };
     mcp?: {
@@ -537,7 +547,14 @@ export interface ConfigUpdateWebRequest {
     patch: ConfigWebPatch;
 }
 
+export interface ConfigControlPatch {
+    artifactDirectTransfer?: boolean;
+    defaultInstance?: ConfigNullable<string>;
+    logLevel?: string;
+}
+
 export interface ConfigBatchUpdateRequest {
+    control?: ConfigControlPatch;
     instance?: ConfigUpdateInstanceRequest;
     mcp?: ConfigMcpPatch;
     web?: ConfigWebPatch;

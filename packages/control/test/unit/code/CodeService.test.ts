@@ -12,8 +12,11 @@ import type {
 import { ControlNativeCodeObjectProvider } from "../../../src/code/registry/ControlNativeProvider.js";
 import { CodeService } from "../../../src/code/Service.js";
 import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.js";
+import { ToolCallCodeObjectProvider } from "../../../src/code/registry/ToolCallProvider.js";
 import { schemaToTsType } from "../../../src/code/schema/DtsEmitter.js";
 import { validateMethodInput } from "../../../src/code/schema/Validate.js";
+import { InstanceRegistry } from "../../../src/instance/Registry.js";
+import { ToolCallRegistryState } from "../../../src/toolcall/Registry.js";
 
 function createTestPrincipal(
     overrides: Partial<CodeExecutionPrincipal> = {},
@@ -1169,4 +1172,325 @@ test("inline help does not reference an undeclared type at a recursive schema bo
         type: "object", properties: { child: { $ref: "#/$defs/node" } },
     } } };
     assert.equal(schemaToTsType(input), "{ child?: unknown }");
+});
+
+test("native Code Mode binds the default local instance, resolves cwd for local handles, and rejects invalid defaultInstance", async () => {
+    const { invocations, provider } = createMockProviders();
+    const describedInstances: Array<string | undefined> = [];
+    const instanceAwareProvider: CodeObjectProvider = {
+        ...provider,
+        describe(principal, instance) {
+            describedInstances.push(instance);
+            if (instance === undefined) {
+                return provider.describe(principal, instance).filter((d) => d.scopeLevel === "control");
+            }
+            return provider.describe(principal, instance);
+        },
+    };
+    const instances = new InstanceRegistry([
+        {
+            config: {
+                createdAt: "2026-01-03T00:00:00.000Z",
+                enabled: true,
+                name: "local-newer",
+                provider: "local",
+            },
+            supervision: { snapshot: () => ({ daemonState: "running", ready: true }) },
+        } as never,
+        {
+            config: {
+                createdAt: "2026-01-01T00:00:00.000Z",
+                enabled: true,
+                name: "local-primary",
+                provider: "local",
+            },
+            supervision: { snapshot: () => ({ daemonState: "running", ready: true }) },
+        } as never,
+        {
+            config: {
+                createdAt: "2025-12-01T00:00:00.000Z",
+                enabled: true,
+                name: "remote-server",
+                provider: "ssh",
+            },
+            supervision: { snapshot: () => ({ daemonState: "running", ready: true }) },
+        } as never,
+    ]);
+    const service = new CodeService({
+        instances,
+        providers: [instanceAwareProvider],
+    });
+
+    // describe() without --instance binds the earliest live local instance.
+    const described = service.describe({}, createTestPrincipal());
+    assert.ok(described.namespaces.includes("file"));
+    assert.equal(describedInstances.at(-1), "local-primary");
+
+    // eval() without --instance or --workspace binds local-primary + workingDirectory.
+    await service.eval(
+        {
+            source: 'await devshell.file.glob({ patterns: ["*"] })',
+            workingDirectory: "/home/dev/repo",
+        },
+        { principal: createTestPrincipal({ workingDirectory: "/home/dev/repo" }) },
+    );
+    assert.equal(invocations.at(-1)?.instance, "local-primary");
+    assert.equal(invocations.at(-1)?.workspace, "/home/dev/repo");
+
+    // Switching to another local instance via devshell.instance("local-newer") inherits local cwd and exposes it on .workspace.
+    const secondary = await service.eval(
+        {
+            source: `
+                const target = devshell.instance("local-newer");
+                await target.file.glob({ patterns: ["*"] });
+                return target.workspace;
+            `,
+            workingDirectory: "/home/dev/repo",
+        },
+        { principal: createTestPrincipal({ workingDirectory: "/home/dev/repo" }) },
+    );
+    assert.equal(secondary.value, "/home/dev/repo");
+    assert.equal(invocations.at(-1)?.instance, "local-newer");
+    assert.equal(invocations.at(-1)?.workspace, "/home/dev/repo");
+
+    // Targeting a non-local instance must NOT inherit the local machine workingDirectory as its workspace.
+    await assert.rejects(
+        service.eval(
+            {
+                source: 'await devshell.instance("remote-server").file.glob({ patterns: ["*"] })',
+                workingDirectory: "/home/dev/repo",
+            },
+            { principal: createTestPrincipal({ workingDirectory: "/home/dev/repo" }) },
+        ),
+        /requires a non-empty workspace path/u,
+    );
+
+    // Invalid control.defaultInstance fails explicitly instead of silently falling back to another instance.
+    const invalidDefaultService = new CodeService({
+        config: () => ({
+            control: {
+                artifactDirectTransfer: false,
+                defaultInstance: "missing-local",
+                logLevel: "info",
+            },
+            instances: [],
+            mcp: {
+                enabled: false,
+                listenHost: "127.0.0.1",
+                listenPort: 17890,
+                oauth2: { approval: "token" },
+            },
+            web: {
+                auth: { mode: "none" },
+                enabled: false,
+                listenHost: "127.0.0.1",
+                listenPort: 17890,
+                publicBaseUrl: "http://127.0.0.1:17890",
+            },
+        }),
+        instances,
+        providers: [instanceAwareProvider],
+    });
+    assert.throws(
+        () => invalidDefaultService.describe({}, createTestPrincipal()),
+        /control\.defaultInstance "missing-local"/u,
+    );
+    await assert.rejects(
+        invalidDefaultService.eval(
+            { source: "1 + 1" },
+            { principal: createTestPrincipal() },
+        ),
+        /control\.defaultInstance "missing-local"/u,
+    );
+});
+
+test("native Code Mode exposes worker tools even when the local instance disables MCP", () => {
+    const toolRegistry = new ToolCallRegistryState();
+    const localNoMcp = {
+        config: {
+            enabled: true,
+            mcpEnabled: false,
+            name: "local-only",
+            provider: "local" as const,
+        },
+        supervision: { snapshot: () => ({ daemonState: "running", ready: true }) },
+        toolCallHooks: {
+            addHook: () => () => undefined,
+        },
+        toolDefinitions: {
+            list: () => [
+                {
+                    description: "Match files by glob.",
+                    inputSchema: {
+                        properties: { patterns: { type: "array", items: { type: "string" } } },
+                        required: ["patterns"],
+                        type: "object",
+                    },
+                    name: "file_glob",
+                },
+            ],
+            register: () => ({ dispose() {}, replace() {} }),
+        },
+    };
+    const instances = new InstanceRegistry([localNoMcp as never]);
+    toolRegistry.bind({
+        changes: { onChange: () => () => undefined },
+        instances: {
+            list: () => [localNoMcp as never],
+            onAdding: () => () => undefined,
+        },
+    });
+
+    // MCP catalog listing continues to respect mcpEnabled=false.
+    assert.deepEqual(toolRegistry.list("local-only"), []);
+
+    // Code Mode discovers the worker's tools on the default local instance.
+    const service = new CodeService({
+        instances,
+        providers: [
+            new ToolCallCodeObjectProvider({
+                endpoint: {} as never,
+                toolRegistry,
+            }),
+        ],
+    });
+    const described = service.describe({}, createTestPrincipal());
+    assert.ok(described.namespaces.includes("file"));
+    assert.match(described.dts, /readonly file: \{ \/\* glob \*\/ \}/u);
+    assert.match(
+        service.describe({ target: "file" }, createTestPrincipal()).dts,
+        /glob\(/u,
+    );
+});
+
+test("model Code Mode does not expose or invoke worker tools on a target instance with mcp.enabled=false", async () => {
+    const fileTool = {
+        description: "Find files by glob pattern.",
+        inputSchema: {
+            properties: { pattern: { type: "string" } },
+            required: ["pattern"],
+            type: "object",
+        },
+        name: "file_glob",
+    };
+
+    const enabledEntry = {
+        config: {
+            createdAt: "2026-01-01T00:00:00.000Z",
+            defaultWorkspace: "/srv/entry",
+            enabled: true,
+            mcpEnabled: true,
+            name: "mcp-entry",
+            provider: "local" as const,
+            remoteAcl: ["*"],
+        },
+        supervision: {
+            snapshot: () => ({ daemonState: "running", ready: true }),
+        },
+        toolCallHooks: {
+            addHook: () => () => undefined,
+        },
+        toolDefinitions: {
+            get: (name: string) => (name === "file_glob" ? fileTool : undefined),
+            list: () => [fileTool],
+            register: () => ({ dispose() {}, replace() {} }),
+        },
+    };
+
+    const disabledLocal = {
+        config: {
+            createdAt: "2026-01-02T00:00:00.000Z",
+            defaultWorkspace: "/srv/disabled",
+            enabled: true,
+            mcpEnabled: false,
+            name: "disabled-local",
+            provider: "local" as const,
+        },
+        supervision: {
+            snapshot: () => ({ daemonState: "running", ready: true }),
+        },
+        toolCallHooks: {
+            addHook: () => () => undefined,
+        },
+        toolDefinitions: {
+            get: (name: string) => (name === "file_glob" ? fileTool : undefined),
+            list: () => [fileTool],
+            register: () => ({ dispose() {}, replace() {} }),
+        },
+    };
+
+    const instances = new InstanceRegistry([enabledEntry as never, disabledLocal as never]);
+    const toolRegistry = new ToolCallRegistryState();
+    toolRegistry.bind({
+        changes: { onChange: () => () => undefined },
+        instances: {
+            list: () => [enabledEntry as never, disabledLocal as never],
+            onAdding: () => () => undefined,
+        },
+    });
+
+    const provider = new ToolCallCodeObjectProvider({
+        endpoint: {} as never,
+        toolRegistry,
+    });
+    const service = new CodeService({
+        instances,
+        providers: [
+            new ControlNativeCodeObjectProvider({
+                endpoint: {} as never,
+                instances,
+            }),
+            provider,
+        ],
+    });
+
+    const modelPrincipal = createTestPrincipal({
+        audience: "model",
+        autoRemote: true,
+        instance: "mcp-entry",
+        localOwner: false,
+        workspace: "/srv/entry",
+    });
+
+    assert.equal(provider.owns("file", modelPrincipal, "disabled-local"), false);
+    assert.deepEqual(provider.describe(modelPrincipal, "disabled-local"), []);
+    assert.equal(provider.owns("file", modelPrincipal, "mcp-entry"), true);
+
+    await assert.rejects(
+        provider.invoke(
+            "file",
+            "glob",
+            { pattern: "*" },
+            {
+                audience: "model",
+                instance: "disabled-local",
+                localOwner: false,
+                parentCallId: "call-1",
+                requestId: "req-1",
+                signal: new AbortController().signal,
+                workspace: "/srv/disabled",
+            },
+        ),
+        /Worker method devshell\.file\.glob is unavailable/u,
+    );
+
+    const evalResult = await service.eval(
+        {
+            source: `
+                const remote = devshell.instance("disabled-local");
+                return {
+                    entryHasFile: Object.keys(devshell).includes("file"),
+                    remoteKeys: Object.keys(remote),
+                    remoteHasFile: Object.keys(remote).includes("file"),
+                };
+            `,
+        },
+        { principal: modelPrincipal },
+    );
+
+    assert.deepEqual(evalResult.value, {
+        entryHasFile: true,
+        remoteHasFile: false,
+        remoteKeys: ["name", "workspace", "withWorkspace", "ready"],
+    });
 });

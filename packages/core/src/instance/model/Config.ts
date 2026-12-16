@@ -4,6 +4,7 @@ import {
 } from "@portable-devshell/shared";
 
 export interface InstanceConfig {
+    readonly createdAt?: string;
     readonly description?: string;
     readonly enabled: boolean;
     readonly mcpEnabled: boolean;
@@ -23,6 +24,9 @@ export function toInstanceConfig(
     config: ControlInstanceConfig,
 ): InstanceConfig {
     return {
+        ...(config.createdAt === undefined
+            ? {}
+            : { createdAt: config.createdAt }),
         ...(config.description === undefined
             ? {}
             : { description: config.description }),

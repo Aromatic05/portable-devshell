@@ -5,6 +5,7 @@ import type {
 } from "./Model.js";
 import { configInputError } from "./Error.js";
 import type {
+    ConfigControlPatch,
     ConfigDraft,
     ConfigGlobalDraft,
     ConfigGlobalMcpOAuth2Draft,
@@ -80,6 +81,10 @@ export function normalizeConfigGlobalDraft(
         control: {
             artifactDirectTransfer:
                 draft.control?.artifactDirectTransfer ?? false,
+            ...(draft.control?.defaultInstance === undefined ||
+            draft.control.defaultInstance.length === 0
+                ? {}
+                : { defaultInstance: draft.control.defaultInstance }),
             logLevel: draft.control?.logLevel ?? "info",
         },
         mcp: {
@@ -170,6 +175,9 @@ export function normalizeConfigInstanceDraft(
     const common = {
         approvalPolicy: cloneApprovalPolicy(draft.approvalPolicy),
         alerts: cloneAlerts(draft.alerts),
+        ...(draft.createdAt === undefined || draft.createdAt.length === 0
+            ? {}
+            : { createdAt: draft.createdAt }),
         ...(draft.description === undefined || draft.description.length === 0
             ? {}
             : { description: draft.description }),
@@ -405,6 +413,24 @@ export function applyConfigMcpPatch(
     };
 }
 
+export function applyConfigControlPatch(
+    current: ControlGlobalConfig["control"],
+    patch: ConfigControlPatch,
+): ConfigGlobalDraft["control"] {
+    const defaultInstance =
+        patch.defaultInstance === undefined
+            ? current.defaultInstance
+            : patch.defaultInstance === null
+              ? undefined
+              : patch.defaultInstance;
+    return {
+        artifactDirectTransfer:
+            patch.artifactDirectTransfer ?? current.artifactDirectTransfer,
+        ...(defaultInstance === undefined ? {} : { defaultInstance }),
+        logLevel: patch.logLevel ?? current.logLevel,
+    };
+}
+
 export function applyConfigWebPatch(
     current: ControlGlobalConfig["web"],
     patch: ConfigWebPatch,
@@ -516,6 +542,9 @@ export function toConfigInstanceDraft(
             instance.container === undefined
                 ? undefined
                 : cloneContainer(instance.container),
+        ...(instance.createdAt === undefined
+            ? {}
+            : { createdAt: instance.createdAt }),
         ...(instance.description === undefined
             ? {}
             : { description: instance.description }),

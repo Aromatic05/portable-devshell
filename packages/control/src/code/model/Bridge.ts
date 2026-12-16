@@ -326,7 +326,11 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           (resolvedName !== catalog.activeInstance && !(catalog.audience === "model" && resolvedName === "current"));
         const resolvedWorkspace = "workspace" in targetSpec
           ? targetString(targetSpec.workspace, "workspace")
-          : isRemoteTarget ? undefined : catalog.activeWorkspace;
+          : isRemoteTarget
+            ? (catalog.audience === "native" && resolvedName
+                ? (host.defaultWorkspace(resolvedName) || undefined)
+                : undefined)
+            : catalog.activeWorkspace;
         if (!resolvedName && !handle) {
           throw new _TypeError(
             "devshell.instance(target) requires \\"name\\" (or \\"handle\\" in model mode) when no active instance is bound."

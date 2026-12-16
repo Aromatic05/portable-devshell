@@ -123,7 +123,12 @@ export async function executeWebNativeCommand(
     args: readonly string[],
     invocation: Pick<
         CliNativeCommandInvocationContext,
-        "availableInstances" | "defaultInstance" | "localOwner" | "signal" | "workingDirectory"
+        | "availableInstances"
+        | "defaultInstance"
+        | "invalidDefaultInstance"
+        | "localOwner"
+        | "signal"
+        | "workingDirectory"
     >,
 ): Promise<CliCommandResult> {
     if (!invocation.localOwner) {
@@ -163,6 +168,7 @@ export async function executeWebNativeCommand(
                     command: "web",
                     defaultInstance: invocation.defaultInstance,
                     flag: global.instance,
+                    invalidDefaultInstance: invocation.invalidDefaultInstance,
                 });
                 directoryArg = parsed.positionals[0]!;
             } else {
@@ -189,6 +195,7 @@ export async function executeWebNativeCommand(
                     command: "web",
                     defaultInstance: invocation.defaultInstance,
                     flag: global.instance,
+                    invalidDefaultInstance: invocation.invalidDefaultInstance,
                 });
                 generation = parsed.positionals[0]!;
             } else {
@@ -248,6 +255,7 @@ export async function executeWebNativeCommand(
         command: "web",
         defaultInstance: invocation.defaultInstance,
         flag: global.instance,
+        invalidDefaultInstance: invocation.invalidDefaultInstance,
     });
 
     if (sub === "cache") {

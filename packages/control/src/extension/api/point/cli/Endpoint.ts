@@ -33,6 +33,7 @@ export interface CliCommandPort {
 }
 
 export interface CliRouteModuleOptions {
+    readonly configuredDefault?: () => string | undefined;
     readonly instances?: Pick<InstanceRegistry, "list">;
 }
 
@@ -54,7 +55,12 @@ export function createCliRouteModule(
                     await port.command(
                         input.commandId,
                         input.argv,
-                        invocationContext(input, context, options.instances),
+                        invocationContext(
+                            input,
+                            context,
+                            options.instances,
+                            options.configuredDefault?.(),
+                        ),
                     ),
                     input.commandId,
                 ) as unknown as JsonValue;
@@ -76,7 +82,12 @@ export function createCliRouteModule(
                         await port.command(
                             input.commandId,
                             input.argv,
-                            invocationContext(input, context, options.instances),
+                            invocationContext(
+                                input,
+                                context,
+                                options.instances,
+                                options.configuredDefault?.(),
+                            ),
                             io,
                         ),
                         input.commandId,
@@ -124,9 +135,12 @@ function invocationContext(
     input: ReturnType<typeof readCommand>,
     context: ControlPortContext,
     instances?: Pick<InstanceRegistry, "list">,
+    configuredDefault?: string,
     streamSignal?: AbortSignal,
 ): CliNativeCommandInvocationContext {
-    const resolved = resolveInstanceDefaults(input.defaultInstance, instances);
+    const resolved = resolveInstanceDefaults(input.defaultInstance, instances, {
+        ...(configuredDefault === undefined ? {} : { configuredDefault }),
+    });
     return Object.freeze({
         ...(resolved.availableInstances === undefined
             ? {}
@@ -134,6 +148,9 @@ function invocationContext(
         ...(resolved.defaultInstance === undefined
             ? {}
             : { defaultInstance: resolved.defaultInstance }),
+        ...(resolved.invalidConfiguredDefault === undefined
+            ? {}
+            : { invalidDefaultInstance: resolved.invalidConfiguredDefault }),
         localOwner: isLocalOwnerCli(context),
         requestId: context.requestId,
         signal:

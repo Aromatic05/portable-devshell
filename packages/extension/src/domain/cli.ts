@@ -64,8 +64,10 @@ export interface CliModelCommandContext {
 export interface CliNativeCommandInvocationContext {
     /** Enabled instance names on Control, for actionable disambiguation messages. */
     readonly availableInstances?: readonly string[];
-    /** Default target instance resolved by Control (from DEVSHELL_INSTANCE, single enabled instance, or single local instance). */
+    /** Default target instance resolved by Control (from DEVSHELL_INSTANCE, control.defaultInstance, live local createdAt ordering, or a single enabled non-local instance). */
     readonly defaultInstance?: string;
+    /** Set when `control.defaultInstance` is configured to a missing or disabled instance. */
+    readonly invalidDefaultInstance?: string;
     readonly io?: CliCommandIo;
     /** True only for a request authenticated as the local Control owner. */
     readonly localOwner: boolean;

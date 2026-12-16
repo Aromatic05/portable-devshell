@@ -175,6 +175,7 @@ export interface ControlRouteRegistryOptions {
     instanceChanges?: InstanceChangeHub;
     instanceEditor?: InstanceEditorPort;
     instanceEnvStore?: WorkspaceEnvStore;
+    configuredDefaultInstance?: () => string | undefined;
     configuredInstances?: InstanceConfigRouteModuleOptions["configuredInstances"];
     instances: InstanceRegistry;
     isRuntimeStale?: () => boolean;
@@ -270,6 +271,13 @@ export class ControlRouteRegistry {
                                   {
                                       ...this.#options.extensionState,
                                       cliCommands: this.#options.cliCommands,
+                                      ...(this.#options.configuredDefaultInstance === undefined
+                                          ? {}
+                                          : {
+                                                configuredDefault:
+                                                    this.#options
+                                                        .configuredDefaultInstance,
+                                            }),
                                       instances: this.#options.instances,
                                   },
                               ),
@@ -278,6 +286,13 @@ export class ControlRouteRegistry {
                         ? []
                         : [
                               createCliRouteModule(this.#options.cliCommands, {
+                                  ...(this.#options.configuredDefaultInstance === undefined
+                                      ? {}
+                                      : {
+                                            configuredDefault:
+                                                this.#options
+                                                    .configuredDefaultInstance,
+                                        }),
                                   instances: this.#options.instances,
                               }),
                           ]),

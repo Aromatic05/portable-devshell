@@ -32,6 +32,7 @@ export interface ResolveTargetWorkspaceOptions {
     readonly requestedWorkspace?: string;
     readonly resolvedInstance?: string;
     readonly signal: AbortSignal;
+    readonly workingDirectory?: string;
 }
 
 export class TargetResolver {
@@ -181,6 +182,7 @@ export class TargetResolver {
             requestedWorkspace,
             resolvedInstance,
             signal,
+            workingDirectory,
         } = options;
 
         if (principal.toolCtxId === statelessMcpContextId && requestedWorkspace !== undefined &&
@@ -238,6 +240,12 @@ export class TargetResolver {
             (resolvedInstance === activeInstance ||
             resolvedInstance === undefined
                 ? activeWorkspace
+                : undefined) ??
+            (principal.audience === "native" &&
+            workingDirectory !== undefined &&
+            resolvedInstance !== undefined &&
+            this.isLocalInstance(resolvedInstance)
+                ? workingDirectory
                 : undefined);
 
         if (
@@ -479,6 +487,15 @@ export class TargetResolver {
         }
         throw new Error(
             "In model Code Mode, non-current instances must be referenced by an opaque handle from devshell.instance.list().",
+        );
+    }
+
+    isLocalInstance(name: string): boolean {
+        const fromRegistry = this.#instances?.get(name)?.config.provider;
+        if (fromRegistry !== undefined) return fromRegistry === "local";
+        return (
+            this.#config?.().instances.find((item) => item.name === name)
+                ?.provider === "local"
         );
     }
 

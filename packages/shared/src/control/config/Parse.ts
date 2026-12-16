@@ -8,6 +8,7 @@ import { configInputError, type ConfigPathSegment } from "./Error.js";
 import type { InstanceContainerDraft } from "./Model.js";
 import type {
     ConfigBatchUpdateRequest,
+    ConfigControlPatch,
     ConfigDraft,
     ConfigGlobalDraft,
     ConfigGlobalMcpOAuth2Draft,
@@ -38,6 +39,7 @@ const instanceKeys = [
     "approvalPolicy",
     "alerts",
     "container",
+    "createdAt",
     "description",
     "dockerBinary",
     "enabled",
@@ -57,7 +59,7 @@ const instanceKeys = [
     "workspace",
 ] as const;
 
-const instancePatchKeys = instanceKeys.filter((key) => key !== "name" && key !== "reverseInviteReservation");
+const instancePatchKeys = instanceKeys.filter((key) => key !== "name" && key !== "createdAt" && key !== "reverseInviteReservation");
 
 export function parseConfigDraft(value: unknown): ConfigDraft {
     const record = readRecord(value, []);
@@ -137,6 +139,10 @@ export function parseConfigInstanceDraft(
             record.container === undefined
                 ? undefined
                 : parseContainerDraft(record.container, [...path, "container"]),
+        createdAt: readOptionalTrimmedString(record.createdAt, [
+            ...path,
+            "createdAt",
+        ]),
         description: readOptionalTrimmedString(record.description, [
             ...path,
             "description",
@@ -368,12 +374,47 @@ export function parseConfigUpdateWebRequest(
     return { patch: parseConfigWebPatch(record.patch, ["patch"]) };
 }
 
+export function parseConfigControlPatch(
+    value: unknown,
+    path: readonly ConfigPathSegment[] = [],
+): ConfigControlPatch {
+    const record = readRecord(value, path);
+    assertKnownKeys(
+        record,
+        ["artifactDirectTransfer", "defaultInstance", "logLevel"],
+        path,
+    );
+    return {
+        artifactDirectTransfer: readOptionalBoolean(
+            record.artifactDirectTransfer,
+            [...path, "artifactDirectTransfer"],
+        ),
+        ...(record.defaultInstance === undefined
+            ? {}
+            : {
+                  defaultInstance: readNullable(record.defaultInstance, (entry) =>
+                      readRequiredTrimmedString(entry, [
+                          ...path,
+                          "defaultInstance",
+                      ]),
+                  ),
+              }),
+        logLevel: readOptionalTrimmedString(record.logLevel, [
+            ...path,
+            "logLevel",
+        ]),
+    };
+}
+
 export function parseConfigBatchUpdateRequest(
     value: unknown,
 ): ConfigBatchUpdateRequest {
     const record = readRecord(value, []);
-    assertKnownKeys(record, ["instance", "mcp", "web"], []);
+    assertKnownKeys(record, ["control", "instance", "mcp", "web"], []);
     return {
+        ...(record.control === undefined
+            ? {}
+            : { control: parseConfigControlPatch(record.control, ["control"]) }),
         instance:
             record.instance === undefined
                 ? undefined
@@ -406,12 +447,20 @@ function parseControlDraft(
     path: readonly ConfigPathSegment[],
 ): NonNullable<ConfigGlobalDraft["control"]> {
     const record = readRecord(value, path);
-    assertKnownKeys(record, ["artifactDirectTransfer", "logLevel"], path);
+    assertKnownKeys(
+        record,
+        ["artifactDirectTransfer", "defaultInstance", "logLevel"],
+        path,
+    );
     return {
         artifactDirectTransfer: readOptionalBoolean(
             record.artifactDirectTransfer,
             [...path, "artifactDirectTransfer"],
         ),
+        defaultInstance: readOptionalTrimmedString(record.defaultInstance, [
+            ...path,
+            "defaultInstance",
+        ]),
         logLevel: readOptionalTrimmedString(record.logLevel, [
             ...path,
             "logLevel",

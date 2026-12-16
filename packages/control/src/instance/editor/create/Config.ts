@@ -79,6 +79,9 @@ export function normalizeInstanceCreateDraft(
 ): ControlInstanceConfig {
     try {
         const draft = parseConfigInstanceDraft(params);
+        if (draft.createdAt !== undefined) {
+            throw configInputError("semantic", ["createdAt"], "config.instance.internalField", "is managed by Control");
+        }
         if (draft.reverseInviteReservation !== undefined) {
             throw configInputError("semantic", ["reverseInviteReservation"], "config.instance.internalField", "is assigned by Invite enrollment");
         }
@@ -104,7 +107,10 @@ export function normalizeInstanceCreateDraft(
                       },
                   }
                 : draft;
-        return normalizeConfigInstanceDraft(createDraft);
+        return normalizeConfigInstanceDraft({
+            ...createDraft,
+            createdAt: new Date().toISOString(),
+        });
     } catch (error) {
         if (!(error instanceof ConfigInputError)) throw error;
         throw createRemoteError({
