@@ -134,7 +134,7 @@ test("builtin Recall reads real SQLite ToolCall audit with Control provenance th
         invocation,
     );
     assert.equal(calls.kind, "json");
-    assert.match(calls.text ?? "", /Inspect Recall implementation/u);
+    assert.match(JSON.stringify(calls.value), /Inspect Recall implementation/u);
     const callsValue = calls.value as {
         calls: Array<{
             callId: string;

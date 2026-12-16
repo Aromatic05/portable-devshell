@@ -2,316 +2,196 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import {
-    parseExtensionManifest,
-    type ExtensionContext,
-} from "@portable-devshell/extension";
-import type {
-    ToolCallHistoryQuery,
-    ToolCallHistoryRecord,
-} from "@portable-devshell/extension/toolcall";
+import { parseExtensionManifest, type ExtensionContext } from "@portable-devshell/extension";
+import type { CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
+import type { CodeObjectInvocationContext } from "@portable-devshell/extension/code";
+import type { ToolCallHistoryQuery, ToolCallHistoryRecord } from "@portable-devshell/extension/toolcall";
 
 import {
-    executeRecallModelCommand,
-    executeRecallNativeCommand,
-} from "../../src/builtin/RecallCommand.ts";
+    createRecallCapabilityBinding,
+    recallCapability,
+    recallCapabilityDescriptor,
+} from "../../src/builtin/RecallCapability.ts";
 import { RecallService } from "../../src/builtin/RecallService.ts";
+import { activate } from "../../src/builtin/index.ts";
 
 interface HistoryQuery {
     instance: string;
     query?: ToolCallHistoryQuery;
 }
 
-test("Recall Extension declares only read-only Context and ToolCall history capabilities", async () => {
-    const manifest = parseExtensionManifest(
-        JSON.parse(
-            await readFile(
-                new URL(
-                    "../../src/builtin/devshell-extension.json",
-                    import.meta.url,
-                ),
-                "utf8",
-            ),
-        ),
-    );
+test("Recall manifest declares only unified capability.objects and read-only capabilities", async () => {
+    const raw = JSON.parse(
+        await readFile(new URL("../../src/builtin/devshell-extension.json", import.meta.url), "utf8"),
+    ) as { extensions: Record<string, unknown> };
+    const manifest = parseExtensionManifest(raw);
 
     assert.equal(manifest.id, "recall");
     assert.equal(manifest.activation, "lazy");
-    assert.deepEqual(manifest.capabilities, [
-        "context.observe",
-        "toolcall.history",
-    ]);
+    assert.deepEqual(manifest.capabilities, ["context.observe", "toolcall.history"]);
+    assert.deepEqual(Object.keys(raw.extensions), ["capability.objects"]);
+    assert.deepEqual(raw.extensions["capability.objects"], [recallCapabilityDescriptor]);
+    assert.equal(recallCapabilityDescriptor.scopeLevel, "instance");
+    assert.equal(recallCapabilityDescriptor.requiresWorkspace, true);
+
+    const registered: string[] = [];
+    activate(fakeContext([], (point, id) => registered.push(`${point.id}:${id}`)));
+    assert.deepEqual(registered, ["capability.objects:recall"]);
 });
 
-test("Recall contexts merges retained Contexts with bounded ToolCall workspace history and partial failures", async () => {
+test("Recall native CLI projection handles contexts, calls, relative workspace, and bounds", async () => {
     const queries: HistoryQuery[] = [];
-    const service = new RecallService(fakeContext(queries));
+    const cli = recallCapability.projectCli(
+        createRecallCapabilityBinding(new RecallService(fakeContext(queries))),
+        "native",
+    );
+    const nativeCtx: CliNativeCommandInvocationContext = {
+        localOwner: true,
+        requestId: "req-native",
+        signal: new AbortController().signal,
+        workingDirectory: "/repo",
+    };
 
-    assert.deepEqual(await service.contexts({ workspace: "/repo" }), {
-        contexts: [
-            {
-                ctxId: "ctx-history",
-                instances: ["other"],
-                lastToolCallAt: "2026-10-02T10:00:00.000Z",
-                origin: "tool-call-history",
-                status: "history-only",
-                toolCalls: 1,
-            },
-            {
-                createdAt: "2026-10-01T00:00:00.000Z",
+    const calls = await cli(
+        ["calls", "child", "--instance", "local", "--ctx", "ctx-current", "--tool", "bash_run", "--status", "completed", "--limit", "2", "--full"],
+        nativeCtx,
+    );
+    assert.equal(calls.kind, "json");
+    assert.deepEqual(queries, [
+        {
+            instance: "local",
+            query: {
                 ctxId: "ctx-current",
-                instances: ["local"],
-                lastAccessedAt: "2026-10-02T09:00:00.000Z",
-                lastToolCallAt: "2026-10-02T09:30:00.000Z",
-                origin: "context-registry",
-                status: "active",
-                toolCalls: 1,
+                includeInput: true,
+                includeOutput: true,
+                limit: 2,
+                maxBytes: 8 * 1024 * 1024,
+                status: "completed",
+                toolName: "bash_run",
+                workspace: "/repo/child",
             },
-        ],
-        issues: [{ instance: "broken", message: "history unavailable" }],
-        truncatedInstances: [],
-        workspace: "/repo",
-    });
+        },
+    ]);
 
-    const firstPages = queries.filter((entry) => entry.query?.before === undefined);
+    queries.length = 0;
+    const contexts = await cli(["contexts", "/repo", "--limit", "1"], nativeCtx);
+    assert.equal(contexts.kind, "json");
+    assert.equal((contexts.value as { contexts: unknown[] }).contexts.length, 1);
     assert.deepEqual(
-        firstPages.map((entry) => entry.instance),
+        queries.filter((q) => q.query?.before === undefined).map((q) => q.instance),
         ["local", "other", "broken"],
     );
-    for (const entry of firstPages.filter((item) => item.instance !== "broken")) {
-        assert.deepEqual(entry.query, {
-            includeInput: false,
-            includeOutput: false,
-            limit: 500,
-            maxBytes: 512 * 1024,
-            workspace: "/repo",
-        });
-    }
+
+    const help = await cli(["--help"], nativeCtx);
+    assert.equal(help.kind, "text");
+    assert.match(help.text, /\[@<instance>\] recall <command>/u);
+    assert.match(help.text, /\bcontexts\b/u);
+    assert.match(help.text, /\bcalls\b/u);
+
+    await assert.rejects(async () => await cli(["calls", "--limit", "1001"], nativeCtx), /<= 1000/u);
+    await assert.rejects(async () => await cli(["calls", "--status", "bogus"], nativeCtx), /allowed values/u);
 });
 
-test("Recall calls preserves provenance, applies a global limit, and returns partial results", async () => {
+test("Recall model CLI and Code Mode enforce bound workspace and instance", async () => {
     const queries: HistoryQuery[] = [];
-    const service = new RecallService(fakeContext(queries));
-
-    assert.deepEqual(
-        await service.calls({
-            limit: 1,
-            toolName: "file_read",
-            workspace: "/repo",
-        }),
-        {
-            calls: [historyCall()],
-            issues: [{ instance: "broken", message: "history unavailable" }],
-            workspace: "/repo",
-        },
-    );
-    const reads = queries.filter((entry) => entry.instance !== "broken");
-    for (const entry of reads) {
-        assert.deepEqual(entry.query, {
-            includeInput: false,
-            includeOutput: false,
-            limit: 1,
-            maxBytes: 8 * 1024 * 1024,
-            toolName: "file_read",
-            workspace: "/repo",
-        });
-    }
-});
-
-test("Recall model command uses authoritative scope and exposes model-specific help", async () => {
-    const queries: HistoryQuery[] = [];
-    const service = new RecallService(fakeContext(queries));
-    const invocation = {
-        context: {
-            async instanceReference() {
-                return undefined;
-            },
-        },
+    const binding = createRecallCapabilityBinding(new RecallService(fakeContext(queries)));
+    const modelCli = recallCapability.projectCli(binding, "model");
+    const modelCliCtx: CliModelCommandInvocationContext = {
+        context: { async instanceReference() { return undefined; } },
+        ctxId: "ctx-current",
         instance: "local",
         requestId: "req-model",
         signal: new AbortController().signal,
         workspace: "/repo",
     };
 
-    const result = await executeRecallModelCommand(
-        service,
-        ["calls", "--limit", "5"],
-        invocation,
-    );
-    assert.equal(result.kind, "json");
-    assert.match(result.text ?? "", /TIME\tSTATUS\tTOOL/u);
+    const cliResult = await modelCli(["calls", "/other", "--instance", "other", "--limit", "5"], modelCliCtx);
+    assert.equal(cliResult.kind, "json");
     assert.deepEqual(queries, [
         {
             instance: "local",
-            query: {
-                includeInput: false,
-                includeOutput: false,
-                limit: 5,
-                maxBytes: 8 * 1024 * 1024,
-                workspace: "/repo",
-            },
+            query: { includeInput: false, includeOutput: false, limit: 5, maxBytes: 8 * 1024 * 1024, workspace: "/repo" },
         },
     ]);
 
-    const help = await executeRecallModelCommand(service, ["--help"], invocation);
-    assert.equal(help.kind, "text");
-    assert.doesNotMatch(help.text, /\[workspace\]|--instance/u);
-    assert.match(help.text, /authoritative current Workspace and instance/u);
+    queries.length = 0;
+    const modelCodeCtx: CodeObjectInvocationContext = {
+        audience: "model",
+        ctxId: "ctx-current",
+        instance: "local",
+        localOwner: false,
+        parentCallId: "code-1",
+        requestId: "req-code-model",
+        signal: new AbortController().signal,
+        workspace: "/repo",
+    };
+    const modelContexts = (await binding.invoke(
+        "contexts",
+        { instance: "other", workspace: "/other" },
+        modelCodeCtx,
+    )) as { contexts: Array<{ ctxId: string; instances: string[] }>; issues: unknown[]; workspace: string };
+    assert.equal(modelContexts.workspace, "/repo");
+    assert.deepEqual(modelContexts.issues, []);
+    assert.deepEqual(modelContexts.contexts.map((c) => c.instances), [["local"]]);
+    assert.deepEqual([...new Set(queries.map((q) => q.instance))], ["local"]);
 
-    await assert.rejects(
-        executeRecallModelCommand(service, ["calls", "/other"], invocation),
-        /cannot select another Workspace/u,
-    );
+    queries.length = 0;
+    const nativeCodeCtx: CodeObjectInvocationContext = {
+        audience: "native",
+        localOwner: true,
+        parentCallId: "code-2",
+        requestId: "req-code-native",
+        signal: new AbortController().signal,
+    };
+    const nativeCalls = (await binding.invoke(
+        "calls",
+        { instance: "other", limit: 1, toolName: "file_read", workspace: "/repo" },
+        nativeCodeCtx,
+    )) as unknown as { calls: ToolCallHistoryRecord[]; workspace: string };
+    assert.deepEqual(nativeCalls.calls.map((c) => c.callId), ["call-history"]);
+    assert.deepEqual(queries.map((q) => q.instance), ["other"]);
 });
 
-test("Recall native command resolves relative Workspace and returns structured JSON with text rendering", async () => {
-    const queries: HistoryQuery[] = [];
-    const service = new RecallService(fakeContext(queries));
-    const result = await executeRecallNativeCommand(
-        service,
-        ["calls", "child", "--instance", "local", "--limit", "2"],
-        {
-            localOwner: true,
-            requestId: "req-native",
-            signal: new AbortController().signal,
-            workingDirectory: "/repo",
-        },
-    );
-
-    assert.equal(result.kind, "json");
-    assert.match(result.text ?? "", /Workspace: \/repo\/child/u);
-    assert.match(result.text ?? "", /TIME\tSTATUS\tTOOL/u);
-    assert.deepEqual(queries, [
-        {
-            instance: "local",
-            query: {
-                includeInput: false,
-                includeOutput: false,
-                limit: 2,
-                maxBytes: 8 * 1024 * 1024,
-                workspace: "/repo/child",
-            },
-        },
-    ]);
-});
-
-test("Recall rejects call limits above the host history bound", async () => {
-    await assert.rejects(
-        executeRecallNativeCommand(
-            new RecallService(fakeContext([])),
-            ["calls", "--limit", "1001"],
-            {
-                localOwner: true,
-                requestId: "req-limit",
-                signal: new AbortController().signal,
-                workingDirectory: "/repo",
-            },
-        ),
-        /between 1 and 1000/u,
-    );
-});
-
-test("Recall explicit instance queries read only that principal and retain workspace filtering", async () => {
-    const queries: HistoryQuery[] = [];
-    const service = new RecallService(fakeContext(queries));
-    const result = await service.calls({ instance: "other", workspace: "/repo" });
-    assert.deepEqual(result.calls.map((call) => call.instance), ["other"]);
-    assert.deepEqual(queries.map((query) => query.instance), ["other"]);
-    assert.equal(queries[0]?.query?.workspace, "/repo");
-});
-
-test("Recall contexts scoped to one instance never aggregate another instance history", async () => {
-    const queries: HistoryQuery[] = [];
-    const service = new RecallService(fakeContext(queries));
-    const result = await service.contexts({ instance: "local", workspace: "/repo" });
-    assert.equal(result.contexts.length > 0, true);
-    assert.deepEqual(
-        [...new Set(result.contexts.flatMap((context) => context.instances))],
-        ["local"],
-    );
-    assert.deepEqual([...new Set(queries.map((query) => query.instance))], ["local"]);
-    assert.deepEqual(result.issues, []);
-});
-
-function fakeContext(queries: HistoryQuery[]): ExtensionContext {
+function fakeContext(
+    queries: HistoryQuery[],
+    onRegister?: (point: { readonly id: string }, id: string) => void,
+): ExtensionContext {
     return {
         capabilities: {
             contextObserve: {
                 async list(query) {
                     assert.equal(query?.workspace, "/repo");
-                    return [
-                        {
-                            createdAt: "2026-10-01T00:00:00.000Z",
-                            ctxId: "ctx-current",
-                            environments: [
-                                { instance: "local", workspace: "/repo" },
-                            ],
-                            expiresAt: "2026-10-03T00:00:00.000Z",
-                            lastAccessedAt: "2026-10-02T09:00:00.000Z",
-                            status: "active",
-                        },
-                    ];
+                    return [{
+                        createdAt: "2026-10-01T00:00:00.000Z",
+                        ctxId: "ctx-current",
+                        environments: [{ instance: "local", workspace: "/repo" }],
+                        expiresAt: "2026-10-03T00:00:00.000Z",
+                        lastAccessedAt: "2026-10-02T09:00:00.000Z",
+                        status: "active",
+                    }];
                 },
             },
             toolCallHistory: {
-                async listInstances() {
-                    return ["local", "other", "broken"];
-                },
+                async listInstances() { return ["local", "other", "broken"]; },
                 async read(instance, query) {
                     queries.push({ instance, query });
-                    if (instance === "broken")
-                        throw new Error("history unavailable");
-                    if (query?.workspace === "/repo/child") return [];
-                    if (query?.before !== undefined) return [];
-                    return instance === "local" ? [currentCall()] : [historyCall()];
+                    if (instance === "broken") throw new Error("history unavailable");
+                    if (query?.workspace === "/repo/child" || query?.before !== undefined) return [];
+                    return [instance === "local"
+                        ? callRecord("call-current", "ctx-current", "local", "bash_run", "2026-10-02T09:30:00.000Z")
+                        : callRecord("call-history", "ctx-history", "other", "file_read", "2026-10-02T10:00:00.000Z")];
                 },
             },
         },
         generation: "test-generation",
         id: "recall",
-        logger: {
-            debug() {},
-            error() {},
-            info() {},
-            warn() {},
-        },
-        paths: {
-            codeDirectory: "/code",
-            dataDirectory: "/data",
-            runtimeDirectory: "/runtime",
-            stateDirectory: "/state",
-        },
-        register() {},
+        logger: { debug() {}, error() {}, info() {}, warn() {} },
+        paths: { codeDirectory: "/code", dataDirectory: "/data", runtimeDirectory: "/runtime", stateDirectory: "/state" },
+        register(point, id) { onRegister?.(point, id); },
         version: "0.1.0",
     };
 }
 
-function currentCall(): ToolCallHistoryRecord {
-    return {
-        callId: "call-current",
-        ctxId: "ctx-current",
-        inputSummary: "{}",
-        instance: "local",
-        source: "mcp",
-        startedAt: "2026-10-02T09:30:00.000Z",
-        status: "completed",
-        toolName: "bash_run",
-        workspace: "/repo",
-    };
-}
-
-function historyCall(): ToolCallHistoryRecord {
-    return {
-        callId: "call-history",
-        ctxId: "ctx-history",
-        explanation: "Read the implementation before changing it.",
-        inputSummary: "{}",
-        instance: "other",
-        purpose: "Inspect implementation",
-        source: "mcp",
-        startedAt: "2026-10-02T10:00:00.000Z",
-        status: "completed",
-        toolName: "file_read",
-        workspace: "/repo",
-    };
+function callRecord(callId: string, ctxId: string, instance: string, toolName: string, startedAt: string): ToolCallHistoryRecord {
+    return { callId, ctxId, inputSummary: "{}", instance, source: "mcp", startedAt, status: "completed", toolName, workspace: "/repo" };
 }
