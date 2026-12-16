@@ -39,6 +39,7 @@ export interface CodeMethodDescriptor {
     readonly inputSchema: JsonValue;
     readonly name: string;
     readonly outputSchema?: JsonValue;
+    readonly requiresWorkspace?: boolean;
     readonly summary: string;
 }
 
@@ -70,6 +71,8 @@ export interface CodeMethodInvocationContext {
     /** Immutable entry instance of the originating Context (never overwritten by remote handle targets). */
     readonly entryInstance?: string;
     readonly instance?: string;
+    /** Authoritative stable UUID of the target instance (when resolved by Control). */
+    readonly instanceId?: string;
     readonly localOwner: boolean;
     readonly parentCallId: string;
     readonly remoteAccess?: boolean;

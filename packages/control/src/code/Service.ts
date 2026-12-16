@@ -346,6 +346,23 @@ export class CodeService implements CodeRuntime {
                     method,
                     call.input,
                 );
+                const requiresWorkspace =
+                    method.requiresWorkspace ?? descriptor.requiresWorkspace;
+                if (
+                    requiresWorkspace === true &&
+                    workspace === undefined &&
+                    !(
+                        typeof validatedInput === "object" &&
+                        validatedInput !== null &&
+                        !Array.isArray(validatedInput) &&
+                        typeof (validatedInput as Record<string, unknown>)
+                            .workspace === "string"
+                    )
+                ) {
+                    throw new TypeError(
+                        `Method devshell.${call.objectId}.${call.method} requires an active workspace.`,
+                    );
+                }
                 const provider = this.#catalog.findProvider(
                     call.objectId,
                     principal,

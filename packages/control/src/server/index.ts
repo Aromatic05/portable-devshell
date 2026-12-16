@@ -1,5 +1,7 @@
 import {
     PEER_CONTROL_PORT,
+    isInstanceExtensionEnabled,
+    resolveEffectiveInstanceId,
     isSecurePacket,
     Rpc,
     controlErrorCodes,
@@ -211,6 +213,35 @@ export class ControlServer {
             artifact: options.artifact.service,
             ...(options.code === undefined ? {} : { code: options.code }),
             cliCommands: new CliExtensionCommandService(options.extensions, {
+                ...(options.config === undefined
+                    ? {}
+                    : {
+                          isExtensionEnabled: (instanceName, extensionId) => {
+                              const found = options
+                                  .config!()
+                                  .instances.find(
+                                      (item) => item.name === instanceName,
+                                  );
+                              return found === undefined
+                                  ? true
+                                  : isInstanceExtensionEnabled(
+                                        found.extensions,
+                                        extensionId,
+                                    );
+                          },
+                      }),
+                resolveInstanceId: (instanceName) => {
+                    const runtime = options.instances.get(instanceName);
+                    if (runtime?.config?.id !== undefined) {
+                        return runtime.config.id;
+                    }
+                    const found = options
+                        .config?.()
+                        .instances.find((item) => item.name === instanceName);
+                    return found === undefined
+                        ? undefined
+                        : resolveEffectiveInstanceId(found);
+                },
                 surface: "native",
                 ...(options.secret === undefined ? {} : { secretService: options.secret }),
             }),

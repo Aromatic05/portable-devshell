@@ -1,6 +1,8 @@
 import {
     createEnvironmentTransport,
     createProcessTransport,
+    isInstanceExtensionEnabled,
+    resolveEffectiveInstanceId,
     type ControlConfig,
     type Endpoint,
 } from "@portable-devshell/shared";
@@ -106,8 +108,41 @@ export class ControlState {
                     this.secrets.clearContext(ctxId);
                 }
             });
-        const extensionMcpTools = new McpExtensionService(this.extensions);
+        const isExtensionEnabled =
+            options.config === undefined
+                ? undefined
+                : (instanceName: string, extensionId: string): boolean => {
+                      const found = options
+                          .config!()
+                          .instances.find((item) => item.name === instanceName);
+                      return found === undefined
+                          ? true
+                          : isInstanceExtensionEnabled(
+                                found.extensions,
+                                extensionId,
+                            );
+                  };
+        const resolveInstanceId = (instanceName: string): string | undefined => {
+            const runtime = options.instances.get(instanceName);
+            if (runtime?.config?.id !== undefined) return runtime.config.id;
+            const found = options
+                .config?.()
+                .instances.find((item) => item.name === instanceName);
+            return found === undefined
+                ? undefined
+                : resolveEffectiveInstanceId(found);
+        };
+        const extensionMcpTools = new McpExtensionService(this.extensions, {
+            ...(isExtensionEnabled === undefined
+                ? {}
+                : { isExtensionEnabled }),
+            resolveInstanceId,
+        });
         const modelCliCommands = new CliExtensionCommandService(this.extensions, {
+            ...(isExtensionEnabled === undefined
+                ? {}
+                : { isExtensionEnabled }),
+            resolveInstanceId,
             surface: "model",
             secretService: this.secretService,
         });

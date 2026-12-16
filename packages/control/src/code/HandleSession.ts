@@ -191,7 +191,28 @@ export class HandleSession {
             if (method === undefined) {
                 throw new TypeError(`Unknown handle method devshell.${options.objectId}(...).${options.method}.`);
             }
-            validateMethodInput(options.objectId, method, options.input);
+            const validatedInput = validateMethodInput(
+                options.objectId,
+                method,
+                options.input,
+            );
+            const requiresWorkspace =
+                method.requiresWorkspace ?? liveDescriptor.requiresWorkspace;
+            if (
+                requiresWorkspace === true &&
+                workspace === undefined &&
+                !(
+                    typeof validatedInput === "object" &&
+                    validatedInput !== null &&
+                    !Array.isArray(validatedInput) &&
+                    typeof (validatedInput as Record<string, unknown>)
+                        .workspace === "string"
+                )
+            ) {
+                throw new TypeError(
+                    `Handle method devshell.${options.objectId}(...).${options.method} requires an active workspace.`,
+                );
+            }
         }
         const invocationContext = this.buildInvocationContext({
             ...(instance === undefined ? {} : { instance }),

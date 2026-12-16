@@ -1,5 +1,12 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
+    compileCapabilityToMcpTools,
+    objects as capabilityObjects,
+    projectCapabilityObjectToMcp,
+    type CanonicalCapabilityObjectDescriptor,
+} from "@portable-devshell/extension/capability";
+import type { CodeObjectBinding } from "@portable-devshell/extension/code";
+import {
     tools,
     type McpToolBinding,
     type McpToolDeclaration,
@@ -14,9 +21,13 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { ExtensionHost } from "../../../host/index.js";
+import { type ToolCallRegistry } from "../../../../toolcall/Api.js";
 import {
-    type ToolCallRegistry,
-} from "../../../../toolcall/Api.js";
+    assertInstanceExtensionEnabled,
+    isCanonicalCapabilityRegistration,
+    type InstanceExtensionEnableCheck,
+    type InstanceIdResolver,
+} from "../capability/Guard.js";
 
 export class McpExtensionService {
     readonly #extensions: Pick<
@@ -25,6 +36,8 @@ export class McpExtensionService {
         | "listDeclarations"
         | "onChange"
     >;
+    readonly #isExtensionEnabled?: InstanceExtensionEnableCheck;
+    readonly #resolveInstanceId?: InstanceIdResolver;
 
     constructor(
         extensions: Pick<
@@ -33,8 +46,14 @@ export class McpExtensionService {
             | "listDeclarations"
             | "onChange"
         >,
+        options?: {
+            readonly isExtensionEnabled?: InstanceExtensionEnableCheck;
+            readonly resolveInstanceId?: InstanceIdResolver;
+        },
     ) {
         this.#extensions = extensions;
+        this.#isExtensionEnabled = options?.isExtensionEnabled;
+        this.#resolveInstanceId = options?.resolveInstanceId;
     }
 
     install(hooks: ToolCallRegistry): () => void {
@@ -64,6 +83,13 @@ export class McpExtensionService {
                                     ...(value.context.ctxId === undefined
                                         ? {}
                                         : { ctxId: value.context.ctxId }),
+                                    ...(value.context.entryInstance ===
+                                    undefined
+                                        ? {}
+                                        : {
+                                              entryInstance:
+                                                  value.context.entryInstance,
+                                          }),
                                     instance: value.context.instance,
                                     ...(value.context.requestId === undefined
                                         ? {}
@@ -110,9 +136,118 @@ export class McpExtensionService {
         context: Omit<McpToolInvocationContext, "signal">,
         signal?: AbortSignal,
     ): Promise<McpToolResult> {
+        const assertEnabled = (
+            instance: string,
+            extensionId: string,
+        ): void => {
+            assertInstanceExtensionEnabled({
+                detailKey: "toolName",
+                extensionId,
+                instance,
+                ...(this.#isExtensionEnabled === undefined
+                    ? {}
+                    : { isExtensionEnabled: this.#isExtensionEnabled }),
+                isOwner: false,
+                subjectId: toolName,
+                surfaceLabel: "Tool",
+            });
+        };
+        const directDecl = this.#extensions
+            .listDeclarations(tools.id)
+            .find((entry) => entry.id === toolName);
+        if (directDecl !== undefined) {
+            assertEnabled(context.instance, directDecl.extensionId);
+            const { lease, registration } =
+                await this.#extensions.acquireRegistration(tools.id, toolName);
+            try {
+                // Re-verify after awaiting registration acquisition in case the extension was hot-disabled mid-flight.
+                assertEnabled(context.instance, directDecl.extensionId);
+                if (typeof registration.binding !== "function")
+                    throw new TypeError(
+                        "MCP tool " +
+                            toolName +
+                            " has an invalid Extension binding.",
+                    );
+                return validateToolResult(
+                    await (registration.binding as McpToolBinding)(
+                        input as ExtensionJsonValue,
+                        Object.freeze({
+                            ...context,
+                            signal: signal ?? new AbortController().signal,
+                        }),
+                    ),
+                    toolName,
+                );
+            } finally {
+                lease.release();
+            }
+        }
+        const capMatch = this.#findCapabilityTool(toolName);
+        if (capMatch !== undefined) {
+            if (capMatch.descriptor.scopeLevel === "instance") {
+                assertEnabled(context.instance, capMatch.extensionId);
+            }
+            const { lease, registration } =
+                await this.#extensions.acquireRegistration(
+                    capabilityObjects.id,
+                    capMatch.descriptor.id,
+                );
+            try {
+                // Re-verify after awaiting registration acquisition in case the extension was hot-disabled mid-flight.
+                if (capMatch.descriptor.scopeLevel === "instance") {
+                    assertEnabled(context.instance, capMatch.extensionId);
+                }
+                const rawBinding = registration.binding as CodeObjectBinding;
+                const resolvedInstanceId = this.#resolveInstanceId?.(
+                    context.instance,
+                );
+                const bindingWithInstanceId: CodeObjectBinding =
+                    resolvedInstanceId === undefined
+                        ? rawBinding
+                        : {
+                              invoke: async (method, methodInput, invocation) =>
+                                  await rawBinding.invoke(
+                                      method,
+                                      methodInput,
+                                      invocation.instanceId === undefined
+                                          ? Object.freeze({
+                                                ...invocation,
+                                                instanceId: resolvedInstanceId,
+                                            })
+                                          : invocation,
+                                  ),
+                          };
+                const projected = projectCapabilityObjectToMcp(
+                    capMatch.descriptor,
+                    bindingWithInstanceId,
+                );
+                const handler = projected.get(toolName);
+                if (handler === undefined) {
+                    throw new TypeError(
+                        `Capability MCP tool "${toolName}" has no projected binding.`,
+                    );
+                }
+                return validateToolResult(
+                    await handler(
+                        input as ExtensionJsonValue,
+                        Object.freeze({
+                            ...context,
+                            signal: signal ?? new AbortController().signal,
+                        }),
+                    ),
+                    toolName,
+                );
+            } finally {
+                lease.release();
+            }
+        }
         const { lease, registration } =
             await this.#extensions.acquireRegistration(tools.id, toolName);
         try {
+            const resolvedExtensionId =
+                (registration as { readonly extensionId?: string })
+                    .extensionId ?? toolName;
+            assertEnabled(context.instance, resolvedExtensionId);
             if (typeof registration.binding !== "function")
                 throw new TypeError(
                     "MCP tool " +
@@ -135,14 +270,58 @@ export class McpExtensionService {
     }
 
     #definitions(): ToolDefinition[] {
-        return this.#extensions
-            .listDeclarations(tools.id)
-            .map((registration) =>
+        const seen = new Set<string>();
+        const defs: ToolDefinition[] = [];
+        for (const registration of this.#extensions.listDeclarations(tools.id)) {
+            seen.add(registration.id);
+            defs.push(
                 toolDefinition(
                     registration.extensionId,
                     registration.declaration as McpToolDeclaration,
                 ),
             );
+        }
+        for (const registration of this.#extensions.listDeclarations(
+            capabilityObjects.id,
+        )) {
+            if (!isCanonicalCapabilityRegistration(registration)) continue;
+            for (const mcpTool of compileCapabilityToMcpTools(
+                registration.declaration,
+            )) {
+                if (seen.has(mcpTool.id)) {
+                    throw new Error(
+                        `Duplicate MCP tool name "${mcpTool.id}" declared by extension "${registration.extensionId}".`,
+                    );
+                }
+                seen.add(mcpTool.id);
+                defs.push(toolDefinition(registration.extensionId, mcpTool));
+            }
+        }
+        return defs;
+    }
+
+    #findCapabilityTool(toolName: string):
+        | {
+              readonly descriptor: CanonicalCapabilityObjectDescriptor;
+              readonly extensionId: string;
+          }
+        | undefined {
+        for (const registration of this.#extensions.listDeclarations(
+            capabilityObjects.id,
+        )) {
+            if (!isCanonicalCapabilityRegistration(registration)) continue;
+            if (
+                compileCapabilityToMcpTools(registration.declaration).some(
+                    (entry) => entry.id === toolName,
+                )
+            ) {
+                return {
+                    descriptor: registration.declaration,
+                    extensionId: registration.extensionId,
+                };
+            }
+        }
+        return undefined;
     }
 }
 

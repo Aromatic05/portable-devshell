@@ -45,6 +45,7 @@ test("MCP Extension tools publish definitions and execute through ToolCall hooks
     ];
     const service = new McpExtensionService({
         listDeclarations(pointId: string) {
+            if (pointId === "capability.objects") return [];
             assert.equal(pointId, "mcp.tools");
             return declarations as never;
         },

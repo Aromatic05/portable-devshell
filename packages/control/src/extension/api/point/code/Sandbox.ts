@@ -73,127 +73,132 @@ export const codeObjectsSandboxCodec: ExtensionSandboxPointCodec = Object.freeze
     },
 });
 
-export function createCodeObjectSandboxBinding(
-    descriptor: ExtensionJsonValue,
-    context: ExtensionPointValidationContext,
-    bridge: ExtensionPointSandboxBridge,
-): CodeObjectBinding {
-    const desc = readRecord(
-        descriptor,
-        `Extension ${context.extensionId} ${objects.id}/${context.id} sandbox descriptor`,
-    );
-    if (desc.kind !== "codeObject" || typeof desc.supportsHandles !== "boolean") {
-        throw new TypeError(
-            `Extension ${context.extensionId} ${objects.id}/${context.id} sandbox descriptor is invalid.`,
+export function createCodeObjectSandboxBindingForPoint(pointId: string) {
+    return function createSandboxBinding(
+        descriptor: ExtensionJsonValue,
+        context: ExtensionPointValidationContext,
+        bridge: ExtensionPointSandboxBridge,
+    ): CodeObjectBinding {
+        const desc = readRecord(
+            descriptor,
+            `Extension ${context.extensionId} ${pointId}/${context.id} sandbox descriptor`,
         );
-    }
-    const base: CodeObjectBinding = {
-        invoke: async (
-            method: string,
-            input: ExtensionJsonValue,
-            invocation: CodeObjectInvocationContext,
-        ) =>
-            (await bridge.invokeBinding(
-                objects.id,
-                context.id,
-                {
-                    context: serializeContext(invocation),
-                    input,
-                    method,
-                    op: "invoke",
-                },
-                {
-                    ...(invocation.resolveInstanceTarget === undefined &&
-                    invocation.secretStore === undefined
-                        ? {}
-                        : {
-                              interfacePort: createCodeObjectInterfacePort(
-                                  invocation.resolveInstanceTarget,
-                                  invocation.secretStore,
-                              ),
-                          }),
-                    scope: codeInvocationScope(invocation),
-                    signal: invocation.signal,
-                    timeoutLabel: `Code object ${context.id}.${method}`,
-                },
-            )) as ExtensionJsonValue | undefined,
-        ...(desc.supportsHandles
-            ? {
-                  openHandle: async (
-                      target: ExtensionJsonValue,
-                      invocation: CodeObjectInvocationContext,
-                  ) =>
-                      (await bridge.invokeBinding(
-                          objects.id,
-                          context.id,
-                          {
-                              context: serializeContext(invocation),
-                              op: "openHandle",
-                              target,
-                          },
-                          {
-                              ...(invocation.resolveInstanceTarget === undefined
-                                  ? {}
-                                  : {
-                                        interfacePort:
-                                            createCodeObjectInterfacePort(
-                                                invocation.resolveInstanceTarget,
-                                            ),
-                                    }),
-                              scope: codeInvocationScope(invocation),
-                              signal: invocation.signal,
-                              acceptLateResult: true,
-                              timeoutLabel: `Code object ${context.id}.openHandle`,
-                          },
-                      )) as string,
-                  invokeHandle: async (
-                      handleId: string,
-                      method: string,
-                      input: ExtensionJsonValue,
-                      invocation: CodeObjectInvocationContext,
-                  ) =>
-                      (await bridge.invokeBinding(
-                          objects.id,
-                          context.id,
-                          {
-                              context: serializeContext(invocation),
-                              handleId,
-                              input,
-                              method,
-                              op: "invokeHandle",
-                          },
-                          {
-                              ...(invocation.resolveInstanceTarget === undefined
-                                  ? {}
-                                  : {
-                                        interfacePort:
-                                            createCodeObjectInterfacePort(
-                                                invocation.resolveInstanceTarget,
-                                            ),
-                                    }),
-                              scope: codeInvocationScope(invocation),
-                              signal: invocation.signal,
-                              timeoutLabel: `Code object ${context.id}.${method}`,
-                          },
-                      )) as ExtensionJsonValue | undefined,
-                  closeHandle: async (handleId: string) => {
-                      await bridge.invokeBinding(
-                          objects.id,
-                          context.id,
-                          {
-                              handleId,
-                              op: "closeHandle",
-                          },
-                          {
-                              timeoutLabel: `Code object ${context.id}.closeHandle`,
-                          },
-                      );
-                  },
-              }
-            : {}),
+        if (desc.kind !== "codeObject" || typeof desc.supportsHandles !== "boolean") {
+            throw new TypeError(
+                `Extension ${context.extensionId} ${pointId}/${context.id} sandbox descriptor is invalid.`,
+            );
+        }
+        const base: CodeObjectBinding = {
+            invoke: async (
+                method: string,
+                input: ExtensionJsonValue,
+                invocation: CodeObjectInvocationContext,
+            ) =>
+                (await bridge.invokeBinding(
+                    pointId,
+                    context.id,
+                    {
+                        context: serializeContext(invocation),
+                        input,
+                        method,
+                        op: "invoke",
+                    },
+                    {
+                        ...(invocation.resolveInstanceTarget === undefined &&
+                        invocation.secretStore === undefined
+                            ? {}
+                            : {
+                                  interfacePort: createCodeObjectInterfacePort(
+                                      invocation.resolveInstanceTarget,
+                                      invocation.secretStore,
+                                  ),
+                              }),
+                        scope: codeInvocationScope(invocation),
+                        signal: invocation.signal,
+                        timeoutLabel: `Code object ${context.id}.${method}`,
+                    },
+                )) as ExtensionJsonValue | undefined,
+            ...(desc.supportsHandles
+                ? {
+                      openHandle: async (
+                          target: ExtensionJsonValue,
+                          invocation: CodeObjectInvocationContext,
+                      ) =>
+                          (await bridge.invokeBinding(
+                              pointId,
+                              context.id,
+                              {
+                                  context: serializeContext(invocation),
+                                  op: "openHandle",
+                                  target,
+                              },
+                              {
+                                  ...(invocation.resolveInstanceTarget === undefined
+                                      ? {}
+                                      : {
+                                            interfacePort:
+                                                createCodeObjectInterfacePort(
+                                                    invocation.resolveInstanceTarget,
+                                                ),
+                                        }),
+                                  scope: codeInvocationScope(invocation),
+                                  signal: invocation.signal,
+                                  acceptLateResult: true,
+                                  timeoutLabel: `Code object ${context.id}.openHandle`,
+                              },
+                          )) as string,
+                      invokeHandle: async (
+                          handleId: string,
+                          method: string,
+                          input: ExtensionJsonValue,
+                          invocation: CodeObjectInvocationContext,
+                      ) =>
+                          (await bridge.invokeBinding(
+                              pointId,
+                              context.id,
+                              {
+                                  context: serializeContext(invocation),
+                                  handleId,
+                                  input,
+                                  method,
+                                  op: "invokeHandle",
+                              },
+                              {
+                                  ...(invocation.resolveInstanceTarget === undefined
+                                      ? {}
+                                      : {
+                                            interfacePort:
+                                                createCodeObjectInterfacePort(
+                                                    invocation.resolveInstanceTarget,
+                                                ),
+                                        }),
+                                  scope: codeInvocationScope(invocation),
+                                  signal: invocation.signal,
+                                  timeoutLabel: `Code object ${context.id}.${method}`,
+                              },
+                          )) as ExtensionJsonValue | undefined,
+                      closeHandle: async (handleId: string) => {
+                          await bridge.invokeBinding(
+                              pointId,
+                              context.id,
+                              {
+                                  handleId,
+                                  op: "closeHandle",
+                              },
+                              {
+                                  timeoutLabel: `Code object ${context.id}.closeHandle`,
+                              },
+                          );
+                      },
+                  }
+                : {}),
+        };
+        return Object.freeze(base);
     };
-    return Object.freeze(base);
 }
+
+export const createCodeObjectSandboxBinding =
+    createCodeObjectSandboxBindingForPoint(objects.id);
 
 export function validateCodeObjectBinding(
     binding: unknown,
@@ -235,6 +240,9 @@ function codeInvocationScope(invocation: CodeObjectInvocationContext) {
         ...(invocation.instance === undefined
             ? {}
             : { instance: invocation.instance }),
+        ...(invocation.instanceId === undefined
+            ? {}
+            : { instanceId: invocation.instanceId }),
         localOwner: invocation.localOwner,
         requestId: invocation.requestId,
         ...(invocation.workspace === undefined
@@ -253,6 +261,9 @@ function serializeContext(
         audience: invocation.audience,
         ...(invocation.autoRemote === true ? { autoRemote: true } : {}),
         ...(invocation.ctxId === undefined ? {} : { ctxId: invocation.ctxId }),
+        ...(invocation.entryInstance === undefined
+            ? {}
+            : { entryInstance: invocation.entryInstance }),
         ...(invocation.resolveInstanceTarget === undefined
             ? {}
             : { hasResolveInstanceTarget: true }),
@@ -262,6 +273,9 @@ function serializeContext(
         ...(invocation.instance === undefined
             ? {}
             : { instance: invocation.instance }),
+        ...(invocation.instanceId === undefined
+            ? {}
+            : { instanceId: invocation.instanceId }),
         localOwner: invocation.localOwner,
         parentCallId: invocation.parentCallId,
         ...(invocation.remoteAccess === undefined
@@ -328,7 +342,13 @@ function readInvocationContext(
         audience: audience as CodeObjectAudience,
         ...(record.autoRemote === true ? { autoRemote: true } : {}),
         ...(typeof record.ctxId === "string" ? { ctxId: record.ctxId } : {}),
+        ...(typeof record.entryInstance === "string"
+            ? { entryInstance: record.entryInstance }
+            : {}),
         ...(typeof record.instance === "string" ? { instance: record.instance } : {}),
+        ...(typeof record.instanceId === "string"
+            ? { instanceId: record.instanceId }
+            : {}),
         localOwner: record.localOwner,
         parentCallId: readString(record.parentCallId, "parentCallId"),
         ...(typeof record.remoteAccess === "boolean"

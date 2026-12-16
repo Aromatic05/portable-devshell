@@ -1,4 +1,8 @@
 import {
+    capabilityObjectsExtensionPointDefinition,
+    capabilityObjectsSandboxCodec,
+} from "../api/point/capability/index.js";
+import {
     cliModelCommandsExtensionPointDefinition,
     cliNativeCommandsExtensionPointDefinition,
 } from "../api/point/cli/Declaration.js";
@@ -42,6 +46,7 @@ import { ExtensionPointRegistry } from "./PointRegistry.js";
 
 export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
     const points = new ExtensionPointRegistry([
+        capabilityObjectsExtensionPointDefinition,
         cliModelCommandsExtensionPointDefinition,
         cliNativeCommandsExtensionPointDefinition,
         codeObjectsExtensionPointDefinition,
@@ -67,6 +72,7 @@ export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
 
 export function createControlExtensionSandboxPointRegistry(): ExtensionSandboxPointCodecRegistry {
     return new ExtensionSandboxPointCodecRegistry([
+        capabilityObjectsSandboxCodec,
         cliModelCommandsSandboxCodec,
         cliNativeCommandsSandboxCodec,
         codeObjectsSandboxCodec,

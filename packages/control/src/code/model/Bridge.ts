@@ -5,10 +5,15 @@ export interface CodeBootstrapObjectInfo {
     readonly callable: boolean;
     readonly handleMethods?: readonly {
         readonly name: string;
+        readonly requiresWorkspace: boolean;
         readonly signature: string;
     }[];
     readonly id: string;
-    readonly methods: readonly { readonly name: string; readonly signature: string }[];
+    readonly methods: readonly {
+        readonly name: string;
+        readonly requiresWorkspace: boolean;
+        readonly signature: string;
+    }[];
     readonly requiresWorkspace: boolean;
     readonly scopeLevel: "control" | "instance";
     readonly summary: string;
@@ -38,25 +43,36 @@ export function buildBootstrapCatalog(options: {
             : { activeWorkspace: options.activeWorkspace }),
         audience: options.audience,
         ...(options.autoRemote === true ? { autoRemote: true } : {}),
-        objects: options.objects.map((object) => ({
-            callable: object.callable === true,
-            ...(object.handleMethods === undefined
-                ? {}
-                : {
-                      handleMethods: object.handleMethods.map((method) => ({
-                          name: method.name,
-                          signature: formatMethodSignature(method),
-                      })),
-                  }),
-            id: object.id,
-            methods: object.methods.map((method) => ({
-                name: method.name,
-                signature: formatMethodSignature(method, `devshell.${object.id}`),
-            })),
-            requiresWorkspace: object.requiresWorkspace !== false,
-            scopeLevel: object.scopeLevel,
-            summary: object.summary,
-        })),
+        objects: options.objects.map((object) => {
+            const objectRequiresWorkspace = object.requiresWorkspace !== false;
+            return {
+                callable: object.callable === true,
+                ...(object.handleMethods === undefined
+                    ? {}
+                    : {
+                          handleMethods: object.handleMethods.map((method) => ({
+                              name: method.name,
+                              requiresWorkspace:
+                                  method.requiresWorkspace ??
+                                  objectRequiresWorkspace,
+                              signature: formatMethodSignature(method),
+                          })),
+                      }),
+                id: object.id,
+                methods: object.methods.map((method) => ({
+                    name: method.name,
+                    requiresWorkspace:
+                        method.requiresWorkspace ?? objectRequiresWorkspace,
+                    signature: formatMethodSignature(
+                        method,
+                        `devshell.${object.id}`,
+                    ),
+                })),
+                requiresWorkspace: objectRequiresWorkspace,
+                scopeLevel: object.scopeLevel,
+                summary: object.summary,
+            };
+        }),
     };
 }
 
@@ -103,10 +119,12 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     return obj.handleMethods.map((m) => "  " + m.signature).join("\\n");
   }
 
-  function assertBoundTarget(obj, target, label) {
+  function assertBoundTarget(obj, target, label, methodInfo) {
     if (obj.scopeLevel !== "instance") return;
     const hasTarget = target && (target.instance || target.handle);
-    const needsWorkspace = obj.requiresWorkspace !== false && !(catalog.audience === "model" && (catalog.autoRemote || target.handle));
+    const effectiveRequiresWorkspace =
+      methodInfo !== undefined ? methodInfo.requiresWorkspace !== false : obj.requiresWorkspace !== false;
+    const needsWorkspace = effectiveRequiresWorkspace && !(catalog.audience === "model" && (catalog.autoRemote || target.handle));
     if (!hasTarget || (needsWorkspace && !target.workspace)) {
       throw new _Error(
         "No active instance/workspace is bound for " + label +
@@ -142,9 +160,14 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       });
       let openedPromise;
       let openedId;
-      const ensureOpen = () => {
+      const ensureOpen = (methodInfo, label) => {
         if (openedPromise === undefined) {
-          assertBoundTarget(obj, boundTarget, "devshell." + obj.id + "()");
+          assertBoundTarget(
+            obj,
+            boundTarget,
+            label || ("devshell." + obj.id + "()"),
+            methodInfo,
+          );
           openedPromise = host.openHandle(openRequest);
         }
         return openedPromise;
@@ -164,12 +187,17 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
             );
           }
           return async (input) => {
+            const methodInfo = handleMethodMap ? handleMethodMap.get(methodProp) : undefined;
+            const callLabel = "devshell." + obj.id + "(...)." + _String(methodProp) + "()";
+            if (methodInfo !== undefined) {
+              assertBoundTarget(obj, boundTarget, callLabel, methodInfo);
+            }
             const request = serialize({
               objectId: obj.id,
               method: _String(methodProp),
               input: input === undefined ? {} : input,
             });
-            openedId = await ensureOpen();
+            openedId = await ensureOpen(methodInfo, callLabel);
             return await host.invokeHandle(request, openedId);
           };
         },
@@ -200,7 +228,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         }
         if (methodMap.has(prop)) {
           return (input) => {
-            assertBoundTarget(obj, target, "devshell." + obj.id + "." + prop + "()");
+            assertBoundTarget(obj, target, "devshell." + obj.id + "." + prop + "()", methodMap.get(prop));
             return host.invoke(serialize({
               objectId: obj.id,
               method: prop,
@@ -243,7 +271,16 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     });
     const label = bound.handle || bound.instance;
     const objects = _parse(host.instanceObjects(label));
-    if (requireWorkspace && !objects.some((obj) => obj.requiresWorkspace === false)) {
+    if (
+      requireWorkspace &&
+      !objects.some(
+        (obj) =>
+          obj.requiresWorkspace === false ||
+          obj.methods.some((m) => m.requiresWorkspace === false) ||
+          (_IsArray(obj.handleMethods) &&
+            obj.handleMethods.some((m) => m.requiresWorkspace === false)),
+      )
+    ) {
       throw new _TypeError("devshell.instance(target) requires a non-empty workspace path.");
     }
     const namespaces = new _Map();

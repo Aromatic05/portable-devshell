@@ -41,6 +41,7 @@ export const mcpToolsSandboxCodec: ExtensionSandboxPointCodec = Object.freeze({
                 instance: readString(invocation.instance, "instance"),
                 signal,
                 ...optionalString(invocation, "ctxId"),
+                ...optionalString(invocation, "entryInstance"),
                 ...optionalString(invocation, "requestId"),
                 ...optionalString(invocation, "workspace"),
             }),
@@ -64,6 +65,9 @@ export function createMcpToolSandboxBinding(
             {
                 context: {
                     callId: invocation.callId,
+                    ...(invocation.entryInstance === undefined
+                        ? {}
+                        : { entryInstance: invocation.entryInstance }),
                     instance: invocation.instance,
                     ...(invocation.ctxId === undefined
                         ? {}
@@ -82,7 +86,7 @@ export function createMcpToolSandboxBinding(
                     ...(invocation.ctxId === undefined
                         ? {}
                         : { ctxId: invocation.ctxId }),
-                    entryInstance: invocation.instance,
+                    entryInstance: invocation.entryInstance ?? invocation.instance,
                     instance: invocation.instance,
                     localOwner: false,
                     ...(invocation.requestId === undefined
@@ -169,7 +173,7 @@ function readString(
 
 function optionalString(
     record: Record<string, ExtensionJsonValue>,
-    field: "ctxId" | "requestId" | "workspace",
+    field: "ctxId" | "entryInstance" | "requestId" | "workspace",
 ): Partial<Record<typeof field, string>> {
     const value = record[field];
     return value === undefined ? {} : { [field]: readString(value, field) };
