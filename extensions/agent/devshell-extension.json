@@ -1,49 +1,42 @@
 {
-    "schemaVersion": "1.1.0",
-    "apiVersion": "5.0.0",
-    "activation": "lazy",
-    "id": "agent",
-    "name": "portable-devshell Agent",
-    "version": "0.2.1",
-    "entry": "dist/builtin/index.js",
-    "capabilities": ["worker.delegate", "processes", "database"],
-    "hostDependencies": {
-        "tar-stream": "3.2.0"
-    },
-    "extensions": {
-        "cli.native-commands": [
-            {
-                "id": "agent",
-                "title": "Agent",
-                "summary": "Run and manage Agent providers",
-                "usage": "agent <command>"
-            }
-        ],
-        "cli.model-commands": [
-            {
-                "id": "agent",
-                "title": "Agent",
-                "summary": "Run and interact with Agents in the current model Workspace",
-                "usage": "agent <command>"
-            }
-        ],
-        "web.applications": [
-            {
-                "id": "agent",
-                "title": "Agent"
-            }
-        ],
-        "tui.pages": [
-            {
-                "id": "agent",
-                "title": "Agent"
-            }
-        ],
-        "web.pages": [
-            {
-                "id": "agent",
-                "title": "Agent"
-            }
-        ]
-    }
+  "schemaVersion": "1.1.0",
+  "apiVersion": "5.0.0",
+  "activation": "lazy",
+  "id": "agent",
+  "name": "portable-devshell Agent",
+  "version": "0.2.1",
+  "entry": "dist/builtin/index.js",
+  "capabilities": [
+    "worker.delegate",
+    "processes",
+    "database"
+  ],
+  "hostDependencies": {
+    "tar-stream": "3.2.0"
+  },
+  "extensions": {
+    "capability.objects": [
+      {
+        "id": "agent"
+      }
+    ],
+    "web.applications": [
+      {
+        "id": "agent",
+        "title": "Agent"
+      }
+    ],
+    "tui.pages": [
+      {
+        "id": "agent",
+        "title": "Agent"
+      }
+    ],
+    "web.pages": [
+      {
+        "id": "agent",
+        "title": "Agent"
+      }
+    ]
+  }
 }

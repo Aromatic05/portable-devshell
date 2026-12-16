@@ -23,7 +23,7 @@ test("Secret Extension registers capability.objects, toolcall.rewrite, and skill
 
     const manifest = JSON.parse(
         await readFile(
-            new URL("../../src/builtin/devshell-extension.json", import.meta.url),
+            new URL("../../dist/builtin/devshell-extension.json", import.meta.url),
             "utf8",
         ),
     ) as { extensions?: Record<string, unknown> };

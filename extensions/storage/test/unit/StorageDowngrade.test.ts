@@ -7,7 +7,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { zstdCompressSync } from "node:zlib";
 
-import { executeStorageCommand } from "../../src/builtin/StorageCommand.ts";
+import {
+    createStorageCapabilityBinding,
+    storageCapability,
+    storageCapabilityDescriptor,
+} from "../../src/builtin/StorageCapability.ts";
 import {
     downgradeAuditDatabase,
     downgradeMessageDatabase,
@@ -203,19 +207,21 @@ test("Message downgrade v1 exports legacy Context Comments and preserves Reports
     }
 });
 
-test("Storage native command requires local owner and explicit non-destructive downgrade arguments", async () => {
+test("Storage capability requires owner authority and explicit non-destructive downgrade arguments", async () => {
+    assert.equal(storageCapabilityDescriptor.id, "storage");
+    assert.equal(storageCapabilityDescriptor.scopeLevel, "control");
+    assert.equal(storageCapabilityDescriptor.requiresWorkspace, false);
     const root = await mkdtemp(join(tmpdir(), "devshell-storage-command-"));
     try {
         const source = join(root, "audit.sqlite3");
         createAuditV2(source);
+        const binding = createStorageCapabilityBinding();
+        const cli = storageCapability.projectCli(binding, "native");
         await assert.rejects(
-            executeStorageCommand(
-                ["inspect", source],
-                invocation(undefined, false),
-            ),
-            /local owner/u,
+            cli(["inspect", source], invocation(undefined, false)),
+            /Owner authority/u,
         );
-        const result = await executeStorageCommand(
+        const result = await cli(
             ["inspect", "audit.sqlite3"],
             invocation(root),
         );
@@ -226,12 +232,25 @@ test("Storage native command requires local owner and explicit non-destructive d
             schemaVersion: 2,
         });
         await assert.rejects(
-            executeStorageCommand(
+            cli(
                 ["downgrade", "audit", source, "--to", "1"],
                 invocation(root),
             ),
-            /requires --output/u,
+            /Invalid arguments/u,
         );
+        const downgraded = await cli(
+            ["downgrade", "audit", "audit.sqlite3", "--to", "1", "--output", "audit-v1.sqlite3"],
+            invocation(root),
+        );
+        assert.equal(downgraded.kind, "json");
+        assert.deepEqual(downgraded.value, {
+            fromVersion: 2,
+            kind: "audit",
+            output: join(root, "audit-v1.sqlite3"),
+            records: 2,
+            source,
+            toVersion: 1,
+        });
     } finally {
         await rm(root, { force: true, recursive: true });
     }

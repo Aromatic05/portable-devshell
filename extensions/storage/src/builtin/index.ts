@@ -1,15 +1,19 @@
 import type { ExtensionContext } from "@portable-devshell/extension";
-import { nativeCommands } from "@portable-devshell/extension/cli";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
 
-import { executeStorageCommand } from "./StorageCommand.js";
+import { createStorageCapabilityBinding } from "./StorageCapability.js";
 
-export { executeStorageCommand, STORAGE_USAGE } from "./StorageCommand.js";
+export {
+    createStorageCapabilityBinding,
+    storageCapability,
+    storageCapabilityDescriptor,
+} from "./StorageCapability.js";
+export { STORAGE_USAGE } from "./StorageCommandCore.js";
 
 export function activate(context: ExtensionContext): void {
     context.register(
-        nativeCommands,
+        capabilityObjects,
         "storage",
-        async (argv, invocation) =>
-            await executeStorageCommand(argv, invocation),
+        createStorageCapabilityBinding(),
     );
 }

@@ -22,7 +22,7 @@ interface HistoryQuery {
 
 test("Recall manifest declares only unified capability.objects and read-only capabilities", async () => {
     const raw = JSON.parse(
-        await readFile(new URL("../../src/builtin/devshell-extension.json", import.meta.url), "utf8"),
+        await readFile(new URL("../../dist/builtin/devshell-extension.json", import.meta.url), "utf8"),
     ) as { extensions: Record<string, unknown> };
     const manifest = parseExtensionManifest(raw);
 

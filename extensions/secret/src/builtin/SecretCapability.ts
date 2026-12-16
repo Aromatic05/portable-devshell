@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, matchesGlob, resolve } from "node:path";
 
-import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import { ExtensionError, type ExtensionJsonValue } from "@portable-devshell/extension";
 import { Type, defineCapabilityObject, type TSchema } from "@portable-devshell/extension/capability";
 import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
 import type { ExtensionWorkerExecuteCapability, ExtensionWorkerSession } from "@portable-devshell/extension/worker";
@@ -128,6 +128,7 @@ export function createSecretCapabilityBinding(workerExecute?: ExtensionWorkerExe
         const transport = optString(args.transport) === undefined ? undefined : parseTransport(optString(args.transport)!);
         const mode = op === "putToFile" ? resolveFileMode(args.mode) : undefined;
         const entry = ctx.audience === "model" ? (ctx.entryInstance ?? ctx.instance) : undefined;
+        ctx.signal.throwIfAborted();
         return await store({
             ctxId, ...(entry ? { entryInstance: entry } : {}), instance: target.instance, key,
             ...(mode !== undefined ? { mode } : {}), ...(op === "setFromFile" && args.once === true ? { once: true } : {}),
@@ -236,6 +237,7 @@ async function sendInlineSecret(
     const buf = filePath !== undefined ? await readFile(resolveLocalPath(filePath, ctx)) : undefined;
     const bytes = buf !== undefined ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : await readAllStdin(ctx.io, ctx.signal);
     try {
+        ctx.signal.throwIfAborted();
         return await dispatch(
             Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
             buf !== undefined ? "cli" : "stdin",
@@ -246,7 +248,13 @@ async function sendInlineSecret(
 }
 
 function assertOwner(ctx: CodeObjectInvocationContext, label: string): void {
-    if (ctx.audience !== "native" || !ctx.localOwner) throw new Error(`${label} requires local owner authority.`);
+    if (ctx.audience !== "native" || !ctx.localOwner) {
+        throw new ExtensionError({
+            code: "control.ownerAccessDenied",
+            message: `${label} requires local owner authority.`,
+            retryable: false,
+        });
+    }
 }
 
 function resolveContextId(ctx: CodeObjectInvocationContext, explicitCtx?: string): string {

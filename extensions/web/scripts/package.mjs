@@ -1,8 +1,20 @@
-import { copyFile, cp } from "node:fs/promises";
+import { cp, readFile, writeFile } from "node:fs/promises";
+import { webCapabilityDescriptor } from "../dist/WebCapability.js";
 
-await copyFile(
-    new URL("../devshell-extension.json", import.meta.url),
+const source = JSON.parse(
+    await readFile(new URL("../devshell-extension.json", import.meta.url), "utf8"),
+);
+const distManifest = {
+    ...source,
+    extensions: {
+        ...source.extensions,
+        "capability.objects": [webCapabilityDescriptor],
+    },
+};
+await writeFile(
     new URL("../dist/devshell-extension.json", import.meta.url),
+    `${JSON.stringify(distManifest, null, 2)}\n`,
+    "utf8",
 );
 await cp(
     new URL("../skills/", import.meta.url),

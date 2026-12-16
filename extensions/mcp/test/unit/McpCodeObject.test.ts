@@ -97,7 +97,7 @@ function createFakeClientFactory(options?: { callDelayMs?: number; toolsPayload?
 }
 
 test("MCP manifest declares only unified capability.objects matching McpCapability descriptor", async () => {
-    const raw = JSON.parse(await readFile(new URL("../../src/builtin/devshell-extension.json", import.meta.url), "utf8"));
+    const raw = JSON.parse(await readFile(new URL("../../dist/builtin/devshell-extension.json", import.meta.url), "utf8"));
     const manifest = parseExtensionManifest(raw);
     assert.equal(manifest.id, "mcp");
     assert.equal(manifest.apiVersion, "5.0.0");

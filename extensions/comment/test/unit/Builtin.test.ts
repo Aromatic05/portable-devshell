@@ -3,8 +3,18 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import type { ExtensionContext } from "@portable-devshell/extension";
+import {
+    compileCapabilityToMcpTools,
+    projectCapabilityObjectToMcp,
+} from "@portable-devshell/extension/capability";
 
-import { activate, deactivate } from "../../src/index.ts";
+import {
+    activate,
+    createProgressCapabilityBinding,
+    deactivate,
+    memoryCapabilityDescriptor,
+    progressCapabilityDescriptor,
+} from "../../src/index.ts";
 
 test("Comment Extension declares stable ToolCall hook priorities", () => {
     const manifest = JSON.parse(
@@ -16,6 +26,37 @@ test("Comment Extension declares stable ToolCall hook priorities", () => {
         extensions?: Record<string, Array<{ hook?: string; id?: string }>>;
     };
 
+    assert.deepEqual(manifest.extensions?.["capability.objects"], [
+        { id: "memory" },
+        { id: "progress" },
+    ]);
+    assert.equal(manifest.extensions?.["cli.native-commands"], undefined);
+    assert.equal(manifest.extensions?.["cli.model-commands"], undefined);
+    assert.equal(manifest.extensions?.["mcp.tools"], undefined);
+    assert.equal(memoryCapabilityDescriptor.id, "memory");
+    assert.equal(progressCapabilityDescriptor.id, "progress");
+    assert.deepEqual(
+        compileCapabilityToMcpTools(progressCapabilityDescriptor).map((t) => ({
+            activity: t.activity,
+            destructiveHint: t.destructiveHint,
+            id: t.id,
+            idempotentHint: t.idempotentHint,
+            openWorldHint: t.openWorldHint,
+            readOnlyHint: t.readOnlyHint,
+            title: t.title,
+        })),
+        [
+            {
+                activity: "observation",
+                destructiveHint: false,
+                id: "progress_report",
+                idempotentHint: false,
+                openWorldHint: false,
+                readOnlyHint: false,
+                title: "Message user",
+            },
+        ],
+    );
     assert.deepEqual(manifest.extensions?.["toolcall.review"], [
         { hook: "500-toolcall-gate", id: "toolcall-gate" },
     ]);
@@ -82,7 +123,7 @@ test("Comment Extension activates from observe and event-publish capabilities wi
     t.after(async () => await deactivate());
 
     await activate(context);
-    assert.equal(registrations.length, 15);
+    assert.equal(registrations.length, 14);
     assert.deepEqual(
         registrations.map(({ id, pointId }) => ({ id, pointId })),
         [
@@ -92,8 +133,7 @@ test("Comment Extension activates from observe and event-publish capabilities wi
             { id: "comment-retention", pointId: "toolcall.rewrite" },
             { id: "memory-auto", pointId: "toolcall.rewrite" },
             { id: "mailing-trigger", pointId: "toolcall.rewrite" },
-            { id: "memory", pointId: "cli.model-commands" },
-            { id: "memory", pointId: "cli.native-commands" },
+            { id: "memory", pointId: "capability.objects" },
             { id: "message-subscribe", pointId: "control.streams" },
             { id: "context-message-list", pointId: "control.routes" },
             { id: "context-message-queue", pointId: "control.routes" },
@@ -103,7 +143,7 @@ test("Comment Extension activates from observe and event-publish capabilities wi
                 id: "message-update-preferences",
                 pointId: "control.routes",
             },
-            { id: "progress_report", pointId: "mcp.tools" },
+            { id: "progress", pointId: "capability.objects" },
         ],
     );
     assert.equal(typeof registrations[0]?.binding, "function");
@@ -143,4 +183,32 @@ test("Comment Extension activates from observe and event-publish capabilities wi
         { decision: "continue" },
     );
     assert.equal(lists, 2);
+
+    const reported: Array<{ instance: string; ctxId: string; message: string; callId: string }> = [];
+    const progressMcp = projectCapabilityObjectToMcp(
+        progressCapabilityDescriptor,
+        createProgressCapabilityBinding(
+            { async refresh() {} },
+            {
+                async reportProgress(instance, ctxId, message, callId) {
+                    reported.push({ callId, ctxId, instance, message });
+                },
+            },
+        ),
+    ).get("progress_report");
+    assert.ok(progressMcp);
+    const res = await progressMcp(
+        { message: "  step done  " },
+        {
+            callId: "call-progress-1",
+            ctxId: "ctx-1",
+            instance: "demo",
+            requestId: "req-1",
+            signal: new AbortController().signal,
+        },
+    );
+    assert.deepEqual(res.structuredContent, { reported: true });
+    assert.deepEqual(reported, [
+        { callId: "call-progress-1", ctxId: "ctx-1", instance: "demo", message: "step done" },
+    ]);
 });

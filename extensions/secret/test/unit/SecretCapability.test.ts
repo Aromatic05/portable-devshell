@@ -110,7 +110,10 @@ test("Native CLI dispatches context stdin/ssh/list/delete, persistent vault ops,
             { extensionId: "web", op: "slots" },
         ]);
         await assert.rejects(async () => await cli(["set", "API_KEY", "--ctx", "ctx-1", "--value", "nope"], nativeCtx({ secretStore })), /Invalid arguments/u);
-        await assert.rejects(async () => await cli(["list", "--persistent"], nativeCtx({ localOwner: false, secretStore })), /local owner/u);
+        await assert.rejects(
+            async () => await cli(["list", "--persistent"], nativeCtx({ localOwner: false, secretStore })),
+            (err: unknown) => err instanceof Error && /local owner/u.test(err.message) && (err as { code?: string }).code === "control.ownerAccessDenied",
+        );
         await assert.rejects(async () => await cli(["slots"], nativeCtx({ localOwner: false, secretStore })), /Owner authority/u);
     } finally {
         await rm(root, { force: true, recursive: true });
@@ -245,4 +248,29 @@ test("SecretCapability rejects bytesBase64, preserves explicit --instance vs def
         /stdin aborted/u,
     );
     assert.deepEqual(abortChunk, new Uint8Array(abortChunk.byteLength));
+
+    // 8. Stdin abort during final EOF read zeroes prior chunks and never dispatches secret write
+    const eofAbortCtrl = new AbortController();
+    const eofChunk = new Uint8Array(Buffer.from("secret-before-eof"));
+    let eofReads = 0;
+    const callsBeforeEof = calls.length;
+    await assert.rejects(
+        async () => await cli(["set", "EOF_ABT_KEY", "--ctx", "demo"], nativeCtx({
+            io: {
+                readInput: async () => {
+                    if (++eofReads === 1) return eofChunk;
+                    eofAbortCtrl.abort(new Error("aborted at eof"));
+                    return undefined;
+                },
+                requestInput: async () => {},
+                writeStderr: async () => {},
+                writeStdout: async () => {},
+            },
+            secretStore,
+            signal: eofAbortCtrl.signal,
+        })),
+        /aborted at eof/u,
+    );
+    assert.deepEqual(eofChunk, new Uint8Array(eofChunk.byteLength));
+    assert.equal(calls.length, callsBeforeEof);
 });

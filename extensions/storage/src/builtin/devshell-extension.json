@@ -1,21 +1,18 @@
 {
-    "schemaVersion": "1.2.0",
-    "apiVersion": "5.0.0",
-    "activation": "lazy",
-    "idleTimeoutMs": 60000,
-    "id": "storage",
-    "name": "portable-devshell Storage",
-    "version": "0.1.0",
-    "entry": "index.ts",
-    "capabilities": [],
-    "extensions": {
-        "cli.native-commands": [
-            {
-                "id": "storage",
-                "title": "Storage",
-                "summary": "Inspect and non-destructively downgrade portable-devshell databases",
-                "usage": "storage <command>"
-            }
-        ]
-    }
+  "schemaVersion": "1.2.0",
+  "apiVersion": "5.0.0",
+  "activation": "lazy",
+  "idleTimeoutMs": 60000,
+  "id": "storage",
+  "name": "portable-devshell Storage",
+  "version": "0.1.0",
+  "entry": "index.ts",
+  "capabilities": [],
+  "extensions": {
+    "capability.objects": [
+      {
+        "id": "storage"
+      }
+    ]
+  }
 }

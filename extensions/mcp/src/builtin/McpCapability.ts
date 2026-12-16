@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import { ExtensionError, type ExtensionJsonValue } from "@portable-devshell/extension";
 import { Type, defineCapabilityObject, type TSchema } from "@portable-devshell/extension/capability";
 import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
 
@@ -198,7 +198,13 @@ async function requireProfile(store: McpProfileStore, name: string): Promise<Mcp
 }
 
 function requireNativeLocalOwner(ctx: CodeObjectInvocationContext): void {
-    if (ctx.audience !== "native" || !ctx.localOwner) throw new Error("MCP profile mutations are restricted to the native local owner CLI.");
+    if (ctx.audience !== "native" || !ctx.localOwner) {
+        throw new ExtensionError({
+            code: "control.ownerAccessDenied",
+            message: "MCP profile mutations are restricted to the native local owner CLI.",
+            retryable: false,
+        });
+    }
 }
 
 function parseHandleTarget(target: ExtensionJsonValue): string {

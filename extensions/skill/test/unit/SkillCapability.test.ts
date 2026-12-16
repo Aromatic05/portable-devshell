@@ -97,7 +97,7 @@ const modelCtx = (): CliModelCommandInvocationContext => ({
 });
 
 test("Skill manifest declares only capability.objects and skill.entries matching descriptor", async () => {
-    const manifest = JSON.parse(await readFile(new URL("../../src/builtin/devshell-extension.json", import.meta.url), "utf8")) as {
+    const manifest = JSON.parse(await readFile(new URL("../../dist/builtin/devshell-extension.json", import.meta.url), "utf8")) as {
         extensions: Record<string, unknown>;
     };
     assert.deepEqual(Object.keys(manifest.extensions).sort(), ["capability.objects", "skill.entries"]);
@@ -222,17 +222,34 @@ test("SkillCapability rejects conflicting --instance target selectors on push an
         /Duplicate --instance/u,
     );
     await assert.rejects(
+        async () => await cli(["push", "review", "box-a", "--instance", "box-a"], nativeCtx(root)),
+        /Duplicate --instance/u,
+    );
+    await assert.rejects(
         async () => await cli(["push", "--all", "positional", "--instance", "single"], nativeCtx(root)),
         /cannot combine "all" with a skill "name"/u,
     );
+    await assert.rejects(
+        async () => await cli(["push", "--all", "box-a", "--instance", "box-a"], nativeCtx(root)),
+        /cannot combine "all" with a skill "name"/u,
+    );
+    await assert.rejects(
+        async () => await cli(["push", "--all", "--tag", "group", "--instance", "box-a"], nativeCtx(root)),
+        /cannot combine "tag" with explicit target instances/u,
+    );
+    events.length = 0;
+    assert.equal((await cli(["push", "--all", "--instance", "box-a"], nativeCtx(root))).kind, "json");
+    assert.ok(events.includes("asset.project:box-a:skills:review:true"));
 
-    // 2. Non-owner native caller rejected on catalog operations (list/read)
-    await assert.rejects(async () => await cli(["list"], nativeCtx(root, false)), /requires Owner authority/u);
-    await assert.rejects(async () => await cli(["read", "review", "references/checklist.md"], nativeCtx(root, false)), /requires Owner authority/u);
+    // 2. Non-owner native caller rejected on catalog operations (list/read) with structured ownerAccessDenied code
+    const isOwnerDenied = (err: unknown): boolean =>
+        err instanceof Error && /requires Owner authority/u.test(err.message) && (err as { code?: string }).code === "control.ownerAccessDenied";
+    await assert.rejects(async () => await cli(["list"], nativeCtx(root, false)), isOwnerDenied);
+    await assert.rejects(async () => await cli(["read", "review", "references/checklist.md"], nativeCtx(root, false)), isOwnerDenied);
     const nonOwnerCodeCtx: CodeObjectInvocationContext = {
         audience: "native", localOwner: false, parentCallId: "p1", requestId: "r1",
         signal: new AbortController().signal, workingDirectory: root,
     };
-    await assert.rejects(async () => await binding.invoke("list", {}, nonOwnerCodeCtx), /requires Owner authority/u);
-    await assert.rejects(async () => await binding.invoke("read", { name: "review", path: "references/checklist.md" }, nonOwnerCodeCtx), /requires Owner authority/u);
+    await assert.rejects(async () => await binding.invoke("list", {}, nonOwnerCodeCtx), isOwnerDenied);
+    await assert.rejects(async () => await binding.invoke("read", { name: "review", path: "references/checklist.md" }, nonOwnerCodeCtx), isOwnerDenied);
 });

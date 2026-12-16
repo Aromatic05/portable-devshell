@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 
-import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
+import { ExtensionError, type ExtensionContext, type ExtensionJsonValue } from "@portable-devshell/extension";
 import type { ExtensionAssetCapability } from "@portable-devshell/extension/asset";
 import { Type, defineCapabilityObject, type TSchema } from "@portable-devshell/extension/capability";
 import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
@@ -349,7 +349,15 @@ function resolveNativeWs(req: string | undefined, ctx: CodeObjectInvocationConte
 }
 
 const requireAssets = (e: ExtensionContext): ExtensionAssetCapability => { if (!e.capabilities.assets) throw new Error("Skill Extension requires the assets capability."); return e.capabilities.assets; };
-const requireOwner = (ctx: CodeObjectInvocationContext, m: string): void => { if (ctx.audience !== "native" || !ctx.localOwner) throw new Error(`Method "skill.${m}" requires Owner authority.`); };
+const requireOwner = (ctx: CodeObjectInvocationContext, m: string): void => {
+    if (ctx.audience !== "native" || !ctx.localOwner) {
+        throw new ExtensionError({
+            code: "control.ownerAccessDenied",
+            message: `Method "skill.${m}" requires Owner authority.`,
+            retryable: false,
+        });
+    }
+};
 const parseInstance = (v: string): string => { if (!INSTANCE_RE.test(v)) throw new TypeError("Skill target instance name is invalid."); return v; };
 const stripSourcePath = <T extends { sourcePath: string }>({ sourcePath: _, ...safe }: T): Omit<T, "sourcePath"> => safe;
 const normalizeLf = (s: string): string => s.replaceAll("\r\n", "\n").replaceAll("\r", "\n");

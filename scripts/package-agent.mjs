@@ -426,15 +426,26 @@ async function removeNodeModulesDeploymentMetadata(directory) {
  * web/pi-web-standalone.tar.gz so the .dsext contains zero node_modules paths.
  */
 export async function shapeThinAgentExtensionTree(root) {
-    const builtinManifest = JSON.parse(
-        await readFile(join(root, "devshell-extension.json"), "utf8"),
+    const compiledManifestPath = join(root, "dist", "devshell-extension.json");
+    const compiledManifest = JSON.parse(
+        await readFile(compiledManifestPath, "utf8"),
     );
+    const packagedManifest = {
+        ...compiledManifest,
+        entry: "dist/builtin/index.js",
+    };
+    await writeFile(
+        join(root, "devshell-extension.json"),
+        `${JSON.stringify(packagedManifest, null, 2)}\n`,
+        "utf8",
+    );
+    await rm(compiledManifestPath, { force: true });
     await rm(join(root, "node_modules"), { force: true, recursive: true });
     await rewriteDeploymentPackage(root, {
         dependencies: {},
         entry: "./dist/index.js",
         name: "@portable-devshell/agent-extension",
-        version: builtinManifest.version,
+        version: packagedManifest.version,
     });
 }
 

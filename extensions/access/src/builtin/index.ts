@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@portable-devshell/extension";
-import { nativeCommands } from "@portable-devshell/extension/cli";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
 import {
     pages as tuiPages,
     type TuiPageBinding,
@@ -12,7 +12,7 @@ import {
     type WebPageRow,
 } from "@portable-devshell/extension/web";
 
-import { executeAccessCommand } from "./AccessCommand.js";
+import { createAccessCapabilityBinding } from "./AccessCapability.js";
 import { AccessRuntime } from "./AccessRuntime.js";
 
 let activeRuntime: AccessRuntime | undefined;
@@ -23,10 +23,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
     const runtime = new AccessRuntime(context);
     activeRuntime = runtime;
     context.register(
-        nativeCommands,
+        capabilityObjects,
         "access",
-        async (argv, invocation) =>
-            await executeAccessCommand(runtime, argv, invocation),
+        createAccessCapabilityBinding(runtime),
     );
     context.register(
         applications,
@@ -186,4 +185,8 @@ export async function deactivate(): Promise<void> {
 }
 
 export { AccessRuntime } from "./AccessRuntime.js";
-export { executeAccessCommand, ACCESS_USAGE } from "./AccessCommand.js";
+export {
+    accessCapability,
+    accessCapabilityDescriptor,
+    createAccessCapabilityBinding,
+} from "./AccessCapability.js";

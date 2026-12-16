@@ -1,132 +1,21 @@
 {
-    "schemaVersion": "1.2.0",
-    "apiVersion": "5.0.0",
-    "activation": "lazy",
-    "idleTimeoutMs": 60000,
-    "id": "recall",
-    "name": "portable-devshell Recall",
-    "version": "0.1.0",
-    "entry": "index.ts",
-    "capabilities": [
-        "context.observe",
-        "toolcall.history"
-    ],
-    "extensions": {
-        "capability.objects": [
-            {
-                "cli": {
-                    "summary": "Inspect workspace Contexts and tool-call history",
-                    "title": "Recall"
-                },
-                "id": "recall",
-                "irVersion": 1,
-                "methods": [
-                    {
-                        "audiences": [
-                            "model",
-                            "native"
-                        ],
-                        "cli": {
-                            "optionalInstance": true,
-                            "positionals": [
-                                "workspace"
-                            ]
-                        },
-                        "example": "await devshell.instance(\"local\").recall.contexts({ workspace: \"/repo\" })",
-                        "inputSchema": {
-                            "additionalProperties": false,
-                            "properties": {
-                                "instance": {
-                                    "minLength": 1,
-                                    "type": "string"
-                                },
-                                "limit": {
-                                    "maximum": 1000,
-                                    "minimum": 1,
-                                    "type": "integer"
-                                },
-                                "workspace": {
-                                    "minLength": 1,
-                                    "type": "string"
-                                }
-                            },
-                            "type": "object"
-                        },
-                        "mutating": false,
-                        "name": "contexts",
-                        "requiresWorkspace": true,
-                        "summary": "List retained contexts for a workspace.",
-                        "visibility": "caller"
-                    },
-                    {
-                        "audiences": [
-                            "model",
-                            "native"
-                        ],
-                        "cli": {
-                            "flagNames": {
-                                "ctxId": "ctx",
-                                "toolName": "tool"
-                            },
-                            "optionalInstance": true,
-                            "positionals": [
-                                "workspace"
-                            ]
-                        },
-                        "example": "await devshell.instance(\"local\").recall.calls({ limit: 20, workspace: \"/repo\" })",
-                        "inputSchema": {
-                            "additionalProperties": false,
-                            "properties": {
-                                "ctxId": {
-                                    "minLength": 1,
-                                    "type": "string"
-                                },
-                                "full": {
-                                    "type": "boolean"
-                                },
-                                "instance": {
-                                    "minLength": 1,
-                                    "type": "string"
-                                },
-                                "limit": {
-                                    "maximum": 1000,
-                                    "minimum": 1,
-                                    "type": "integer"
-                                },
-                                "status": {
-                                    "enum": [
-                                        "queued",
-                                        "running",
-                                        "completed",
-                                        "failed",
-                                        "denied",
-                                        "queueTimeout",
-                                        "cancelled"
-                                    ],
-                                    "type": "string"
-                                },
-                                "toolName": {
-                                    "minLength": 1,
-                                    "type": "string"
-                                },
-                                "workspace": {
-                                    "minLength": 1,
-                                    "type": "string"
-                                }
-                            },
-                            "type": "object"
-                        },
-                        "mutating": false,
-                        "name": "calls",
-                        "requiresWorkspace": true,
-                        "summary": "Query retained ToolCall history records for a workspace.",
-                        "visibility": "caller"
-                    }
-                ],
-                "requiresWorkspace": true,
-                "scopeLevel": "instance",
-                "summary": "Inspect retained workspace Contexts and ToolCall audit history."
-            }
-        ]
-    }
+  "schemaVersion": "1.2.0",
+  "apiVersion": "5.0.0",
+  "activation": "lazy",
+  "idleTimeoutMs": 60000,
+  "id": "recall",
+  "name": "portable-devshell Recall",
+  "version": "0.1.0",
+  "entry": "index.ts",
+  "capabilities": [
+    "context.observe",
+    "toolcall.history"
+  ],
+  "extensions": {
+    "capability.objects": [
+      {
+        "id": "recall"
+      }
+    ]
+  }
 }

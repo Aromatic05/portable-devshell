@@ -63,8 +63,9 @@ export async function readAllStdin(
         while (true) {
             signal.throwIfAborted();
             const chunk = await io.readInput();
+            if (chunk !== undefined && chunk.byteLength > 0) chunks.push(chunk);
+            signal.throwIfAborted();
             if (chunk === undefined || chunk.byteLength === 0) break;
-            chunks.push(chunk);
             total += chunk.byteLength;
             if (total > MAX_STDIN_BYTES) {
                 throw new Error(

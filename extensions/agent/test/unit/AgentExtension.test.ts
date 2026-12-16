@@ -11,9 +11,11 @@ import type { ExtensionWorkerSession } from "@portable-devshell/extension/worker
 import type { CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
 
 import {
-    executeAgentCommand,
+    agentCapability,
+    agentCapabilityDescriptor,
+    createAgentCapabilityBinding,
     type AgentProviderCommandPort,
-} from "../../src/builtin/AgentCommand.ts";
+} from "../../src/builtin/AgentCapability.ts";
 import { AgentExtensionRuntime } from "../../src/builtin/AgentRuntime.ts";
 import { activate, deactivate } from "../../src/builtin/index.ts";
 import type {
@@ -43,27 +45,15 @@ test("Agent Extension manifest declares host-managed capabilities and domain Ext
         "database",
     ]);
     assert.deepEqual(manifest.extensions, {
-        "cli.native-commands": [
-            {
-                id: "agent",
-                summary: "Run and manage Agent providers",
-                title: "Agent",
-                usage: "agent <command>",
-            },
-        ],
-        "cli.model-commands": [
-            {
-                id: "agent",
-                summary:
-                    "Run and interact with Agents in the current model Workspace",
-                title: "Agent",
-                usage: "agent <command>",
-            },
-        ],
+        "capability.objects": [{ id: "agent" }],
         "web.applications": [{ id: "agent", title: "Agent" }],
         "tui.pages": [{ id: "agent", title: "Agent" }],
         "web.pages": [{ id: "agent", title: "Agent" }],
     });
+    assert.equal(agentCapabilityDescriptor.id, "agent");
+    assert.equal(agentCapabilityDescriptor.scopeLevel, "control");
+    assert.equal(agentCapabilityDescriptor.requiresWorkspace, false);
+    assert.equal(agentCapabilityDescriptor.cli?.fallbackMethod, "start");
 });
 
 test("Agent Extension start opens one canonical Worker session and owns it until stop", async () => {
@@ -185,43 +175,35 @@ test("Agent Extension retires an Agent when its host-owned Worker session closes
     assert.equal(events.includes("worker.close:/two"), true);
 });
 
-test("Agent Extension command owns the legacy devshell agent grammar", async () => {
+test("Agent Extension capability projects the native devshell agent CLI grammar", async () => {
     const events: string[] = [];
     const runtime = new AgentExtensionRuntime(extensionContext({ events }), {
         providers: [providerFixture([], events)],
     });
     const providers = providerCommandFixture(events);
+    const cli = agentCapability.projectCli(
+        createAgentCapabilityBinding(runtime, providers),
+        "native",
+    );
     const invocation = invocationContext();
 
-    const help = await executeAgentCommand(
-        runtime,
-        providers,
-        ["--help"],
-        invocation,
-    );
+    const help = await cli(["--help"], invocation);
     assert.equal(help.kind, "text");
-    if (help.kind === "text")
-        assert.match(help.text, /devshell agent .*<instance:\/workspace>/u);
-
-    for (const providerHelpArg of ["help", "--help", "-h"]) {
-        const providerHelp = await executeAgentCommand(
-            runtime,
-            providers,
-            ["provider", providerHelpArg],
-            invocation,
-        );
-        assert.equal(providerHelp.kind, "text");
-        if (providerHelp.kind === "text") {
-            assert.match(providerHelp.text, /devshell agent provider list/u);
-            assert.match(providerHelp.text, /devshell agent provider install/u);
-            assert.match(providerHelp.text, /devshell agent provider update/u);
-            assert.match(providerHelp.text, /devshell agent provider default/u);
-        }
+    if (help.kind === "text") {
+        assert.match(help.text, /Usage: devshell agent <command>/u);
+        assert.match(help.text, /providerList/u);
+        assert.match(help.text, /providerInstall/u);
+        assert.match(help.text, /providerUpdate/u);
+        assert.match(help.text, /providerDefault/u);
     }
 
-    const started = await executeAgentCommand(
-        runtime,
-        providers,
+    const providerHelp = await cli(["provider", "--help"], invocation);
+    assert.equal(providerHelp.kind, "text");
+    if (providerHelp.kind === "text") {
+        assert.match(providerHelp.text, /providerList/u);
+    }
+
+    const started = await cli(
         ["--provider", "test", "worker-a:/repo"],
         invocation,
     );
@@ -237,71 +219,23 @@ test("Agent Extension command owns the legacy devshell agent grammar", async () 
     const agentId = String(started.value.agentId);
     assert.equal(started.value.webPath, "extensions/agent/");
 
-    await executeAgentCommand(
-        runtime,
-        providers,
-        ["send", agentId, "continue", "review"],
-        invocation,
-    );
-    await executeAgentCommand(
-        runtime,
-        providers,
-        ["steer", agentId, "focus"],
-        invocation,
-    );
-    await executeAgentCommand(
-        runtime,
-        providers,
-        ["follow-up", agentId, "finish"],
-        invocation,
-    );
-    await executeAgentCommand(
-        runtime,
-        providers,
-        ["abort", agentId],
-        invocation,
-    );
-    await executeAgentCommand(
-        runtime,
-        providers,
-        ["reload", agentId],
-        invocation,
-    );
-    assert.deepEqual(
-        await executeAgentCommand(
-            runtime,
-            providers,
-            ["wait", agentId],
-            invocation,
-        ),
-        {
-            kind: "json",
-            value: { agentId, idle: true, webPath: "extensions/agent/" },
-        },
-    );
-    const listed = await executeAgentCommand(
-        runtime,
-        providers,
-        ["list"],
-        invocation,
-    );
+    await cli(["send", agentId, "continue", "review"], invocation);
+    await cli(["steer", agentId, "focus"], invocation);
+    await cli(["follow-up", agentId, "finish"], invocation);
+    await cli(["abort", agentId], invocation);
+    await cli(["reload", agentId], invocation);
+    assert.deepEqual(await cli(["wait", agentId], invocation), {
+        kind: "json",
+        value: { agentId, idle: true, webPath: "extensions/agent/" },
+    });
+    const listed = await cli(["list"], invocation);
     assert.equal(listed.kind, "json");
-    const web = await executeAgentCommand(
-        runtime,
-        providers,
-        ["web"],
-        invocation,
-    );
+    const web = await cli(["web"], invocation);
     assert.deepEqual(web, {
         kind: "json",
         value: { available: true, webPath: "extensions/agent/" },
     });
-    await executeAgentCommand(
-        runtime,
-        providers,
-        ["stop", agentId],
-        invocation,
-    );
+    await cli(["stop", agentId], invocation);
 
     assert.equal(events.includes("provider.prompt:continue review"), true);
     assert.equal(events.includes("provider.steer:focus"), true);
@@ -310,14 +244,8 @@ test("Agent Extension command owns the legacy devshell agent grammar", async () 
     assert.equal(events.includes("provider.reload"), true);
     assert.equal(events.includes("provider.wait"), true);
     await assert.rejects(
-        () =>
-            executeAgentCommand(
-                runtime,
-                providers,
-                ["--unknown", "worker-a:/repo"],
-                invocation,
-            ),
-        /Unknown agent option/u,
+        () => cli(["--unknown", "worker-a:/repo"], invocation),
+        /Invalid arguments/u,
     );
 });
 
@@ -325,65 +253,64 @@ test("Agent provider mutations require local-owner Extension command authority",
     const events: string[] = [];
     const runtime = new AgentExtensionRuntime(extensionContext({ events }));
     const providers = providerCommandFixture(events);
+    const binding = createAgentCapabilityBinding(runtime, providers);
+    const cli = agentCapability.projectCli(binding, "native");
 
     await assert.rejects(
-        () =>
-            executeAgentCommand(
-                runtime,
-                providers,
-                ["provider", "install", "pi"],
-                invocationContext(false),
-            ),
-        /local owner/u,
+        () => cli(["provider", "install", "pi"], invocationContext(false)),
+        /Owner authority/u,
     );
     await assert.rejects(
-        () =>
-            executeAgentCommand(
-                runtime,
-                providers,
-                ["provider", "update", "pi"],
-                invocationContext(false),
-            ),
+        () => cli(["provider", "update", "pi"], invocationContext(false)),
+        /Owner authority/u,
+    );
+    await assert.rejects(
+        () => cli(["provider", "default", "pi"], invocationContext(false)),
         /local owner/u,
     );
-    const installed = await executeAgentCommand(
-        runtime,
-        providers,
+    assert.deepEqual(
+        await cli(["provider", "default"], invocationContext(false)),
+        { kind: "json", value: { provider: "pi" } },
+    );
+    const installed = await cli(
         ["provider", "install", "pi"],
         invocationContext(true),
     );
     assert.equal(installed.kind, "json");
     assert.equal(events.includes("provider.install:pi"), true);
     assert.deepEqual(
-        await executeAgentCommand(
-            runtime,
-            providers,
-            ["provider", "default"],
-            invocationContext(true),
-        ),
+        await cli(["provider", "default"], invocationContext(true)),
         { kind: "json", value: { provider: "pi" } },
     );
     assert.deepEqual(
-        await executeAgentCommand(
-            runtime,
-            providers,
-            ["provider", "default", "pi"],
-            invocationContext(true),
-        ),
+        await cli(["provider", "default", "pi"], invocationContext(true)),
         { kind: "json", value: { provider: "pi" } },
     );
     assert.equal(events.includes("provider.default:pi"), true);
-    const updated = await executeAgentCommand(
-        runtime,
-        providers,
+    const updated = await cli(
         ["provider", "update", "pi"],
         invocationContext(true),
     );
     assert.equal(updated.kind, "json");
     assert.equal(events.includes("provider.update:pi"), true);
+    await assert.rejects(
+        async () =>
+            await binding.invoke(
+                "providerInstall",
+                { id: "pi" },
+                {
+                    audience: "native",
+                    localOwner: false,
+                    parentCallId: "p1",
+                    requestId: "r1",
+                    signal: new AbortController().signal,
+                },
+            ),
+        /local owner/u,
+    );
 });
 
-test("Agent Extension activation binds separate CLI, Web, and TUI management surfaces", async () => {
+test("Agent Extension activation binds capability object, Web, and TUI management surfaces", async () => {
     const registrations: Array<{
         binding: unknown;
         id: string;
@@ -394,25 +321,16 @@ test("Agent Extension activation binds separate CLI, Web, and TUI management sur
         assert.deepEqual(
             registrations.map(({ id, pointId }) => `${pointId}/${id}`).sort(),
             [
-                "cli.model-commands/agent",
-                "cli.native-commands/agent",
+                "capability.objects/agent",
                 "tui.pages/agent",
                 "web.applications/agent",
                 "web.pages/agent",
             ],
         );
-        assert.equal(
-            typeof registrations.find(
-                ({ pointId }) => pointId === "cli.model-commands",
-            )?.binding,
-            "function",
-        );
-        assert.equal(
-            typeof registrations.find(
-                ({ pointId }) => pointId === "cli.native-commands",
-            )?.binding,
-            "function",
-        );
+        const cap = registrations.find(
+            ({ pointId }) => pointId === "capability.objects",
+        )?.binding as { invoke?: unknown } | undefined;
+        assert.equal(typeof cap?.invoke, "function");
         const web = registrations.find(
             ({ pointId }) => pointId === "web.applications",
         )?.binding as
