@@ -78,12 +78,8 @@ export interface DefinedCapabilityObject {
     parseCliArgs(methodName: string, argv: readonly string[]): Record<string, ExtensionJsonValue>;
     projectCli(binding: CodeObjectBinding, audience: "native", options?: CapabilityCliProjectionOptions): (argv: readonly string[], context: CliNativeCommandInvocationContext) => Promise<CliCommandResult>;
     projectCli(binding: CodeObjectBinding, audience: "model", options?: CapabilityCliProjectionOptions): (argv: readonly string[], context: CliModelCommandInvocationContext) => Promise<CliCommandResult>;
-    projectMcp(binding: CodeObjectBinding): ReadonlyMap<string, McpToolBinding>;
     renderHelp(audience: CodeObjectAudience, methodName?: string): string;
-    toCliCommandDeclaration(audience: CodeObjectAudience): CliCommandDeclaration;
-    toCodeObjectDeclaration(): CodeObjectDeclaration;
     toJson(): ExtensionJsonValue;
-    toMcpToolDeclarations(): readonly McpToolDeclaration[];
     toObjectDefinitionSpec(): CanonicalObjectDefinitionSpec;
     validateInput(methodName: string, input: ExtensionJsonValue): Record<string, ExtensionJsonValue>;
 }
@@ -131,12 +127,8 @@ export function createDefinedCapabilityObject(descriptor: CanonicalCapabilityObj
         parseCliArgs: (methodName, argv) => parseCapabilityCliArgs(argv, resolveMethod(methodName), `${validated.id} ${methodName}`),
         projectCli: ((binding: CodeObjectBinding, audience: CodeObjectAudience, options?: CapabilityCliProjectionOptions) =>
             projectCapabilityObjectToCli(validated, binding, audience as "native", options)) as DefinedCapabilityObject["projectCli"],
-        projectMcp: (binding) => projectCapabilityObjectToMcp(validated, binding),
         renderHelp: (audience, methodName) => renderCapabilityCliHelp(validated, audience, methodName),
-        toCliCommandDeclaration: (audience) => compileCapabilityToCliDeclaration(validated, audience),
-        toCodeObjectDeclaration: () => compileCapabilityToCodeObject(validated),
         toJson: () => canonicalizeJson(validated as unknown as ExtensionJsonValue),
-        toMcpToolDeclarations: () => compileCapabilityToMcpTools(validated),
         toObjectDefinitionSpec: () => compileCapabilityToObjectDefinition(validated),
         validateInput: (methodName, input) => validateCapabilityMethodInput(`${validated.id}.${methodName}`, resolveMethod(methodName).inputSchema, input),
     });

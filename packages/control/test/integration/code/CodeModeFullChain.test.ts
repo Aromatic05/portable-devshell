@@ -23,7 +23,7 @@ import { createToolCallRegistry } from "../../../src/toolcall/index.js";
 
 const mcpExtensionDirectory = () =>
     fileURLToPath(
-        new URL("../../../../../extensions/mcp/src/builtin", import.meta.url),
+        new URL("../../../../../extensions/mcp/dist/builtin", import.meta.url),
     );
 
 interface ExternalMcpServerFixture {

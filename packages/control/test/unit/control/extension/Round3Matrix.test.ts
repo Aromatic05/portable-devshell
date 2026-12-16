@@ -1,510 +1,295 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EXTENSION_API_VERSION, EXTENSION_MANIFEST_SCHEMA_VERSION, type ExtensionManifest } from "@portable-devshell/extension";
-import { nativeCommands, modelCommands, type CliNativeCommandBinding, type CliModelCommandBinding } from "@portable-devshell/extension/cli";
-import type { ControlStreamBinding, ControlRouteBinding } from "@portable-devshell/extension/control";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
+import { routes as controlRoutes, type ControlRouteBinding, type ControlStreamBinding } from "@portable-devshell/extension/control";
 import type { ToolCallRewriteInvocation } from "@portable-devshell/extension/toolcall";
 import { createToolCallRuntime, type ControlPortContext, type MessageStream } from "@portable-devshell/shared";
-import { ExtensionGeneration } from "../../../../src/extension/registration/Generation.ts";
-import { ExtensionRegistrationBuilder, ExtensionRegistrationSet } from "../../../../src/extension/registration/Registration.ts";
-import { createControlExtensionPointRegistry } from "../../../../src/extension/registration/Points.ts";
-import { ControlExtensionRouteService } from "../../../../src/extension/api/point/control/Dispatch.ts";
-import { WebExtensionPageService } from "../../../../src/server/web/extension/page/Service.ts";
-import { ToolCallExtensionBinding } from "../../../../src/extension/api/point/toolcall/index.ts";
-import { createCliNativeSandboxBinding, createCliModelSandboxBinding } from "../../../../src/extension/api/point/cli/Sandbox.ts";
-import type { ExtensionPointSandboxBridge } from "../../../../src/extension/registration/PointRegistry.ts";
 import type { ExtensionRegistrationLease } from "../../../../src/extension/Api.ts";
+import { createCapabilityObjectSandboxBinding } from "../../../../src/extension/api/point/capability/index.ts";
+import { ControlExtensionRouteService } from "../../../../src/extension/api/point/control/Dispatch.ts";
+import { ToolCallExtensionBinding } from "../../../../src/extension/api/point/toolcall/index.ts";
+import { ExtensionGeneration } from "../../../../src/extension/registration/Generation.ts";
+import type { ExtensionPointSandboxBridge } from "../../../../src/extension/registration/PointRegistry.ts";
+import { createControlExtensionPointRegistry } from "../../../../src/extension/registration/Points.ts";
+import { ExtensionRegistrationBuilder, ExtensionRegistrationSet } from "../../../../src/extension/registration/Registration.ts";
+import { WebExtensionPageService } from "../../../../src/server/web/extension/page/Service.ts";
+import { capCtx, capDecl, capManifest, deferred } from "./host/SandboxHarness.ts";
 
-function deferred<T = void>() {
-    let resolve!: (value: T | PromiseLike<T>) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-    return { promise, resolve, reject };
-}
+const streamDecl = { id: "watch", module: "events", operation: "watch", scope: "instance" } as const;
+const manifest = (extensions: Record<string, unknown[]> = {}) => capManifest("matrix", "1.0.0", { extensions: extensions as never, name: "Matrix" });
+const generation = (dispose = async () => {}) => { const r = new ExtensionGeneration({ dispose, generation: "same-hash", manifest: manifest(), registrations: new ExtensionRegistrationSet([]) }); r.activate(); return r; };
+const ctx = (inst: string, signal = new AbortController().signal) =>
+    ({ host: inst, peer: "web", requestId: `request-${inst}`, signal, subject: { id: `user-${inst}`, kind: "web-session" } }) as ControlPortContext;
 
-function manifest(extensions: ExtensionManifest["extensions"] = {}): ExtensionManifest {
-    return {
-        activation: "lazy", apiVersion: EXTENSION_API_VERSION,
-        schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION, capabilities: [],
-        entry: "extension.mjs", extensions, hostDependencies: {},
-        id: "matrix", name: "Matrix", version: "1.0.0",
-    };
-}
-
-function generation(dispose = async () => {}) {
-    const result = new ExtensionGeneration({ generation: "same-hash", manifest: manifest(),
-        registrations: new ExtensionRegistrationSet([]), dispose });
-    result.activate();
-    return result;
-}
-
-const streamDeclaration = { id: "watch", module: "events", operation: "watch", scope: "instance" } as const;
+const streamService = (acquireRegistration: () => Promise<unknown>, onChange: (l: () => void) => () => void = () => () => {}) => new ControlExtensionRouteService({
+    acquireRegistration: acquireRegistration as never,
+    listDeclarations: (p) => p === "control.streams" ? [{ declaration: streamDecl, extensionId: "matrix", generation: "same-hash", id: "watch", pointId: p }] : [],
+    onChange,
+});
 
 function streamHost(binding: ControlStreamBinding, runtime = generation()) {
     const listeners = new Set<() => void>();
     let releases = 0;
-    const service = new ControlExtensionRouteService({
-        listDeclarations: (pointId) => pointId === "control.streams" ? [{
-            declaration: streamDeclaration, extensionId: "matrix", generation: runtime.generation,
-            id: "watch", pointId,
-        }] : [],
-        onChange: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-        acquireRegistration: async () => {
-            const lease = runtime.acquire();
-            return { extensionId: "matrix", lease: { ...lease, release() { releases++; lease.release(); } },
-                registration: { binding, declaration: streamDeclaration, id: "watch", pointId: "control.streams" } };
-        },
-    });
-    return { service, runtime, listeners, releases: () => releases,
-        handle: service.modules("instance")[0]!.streams![0]!.handle };
-}
-
-function context(instance: string, signal = new AbortController().signal) {
-    return { host: instance, peer: "web", requestId: `request-${instance}`, signal,
-        subject: { id: `user-${instance}`, kind: "web-session" } } as ControlPortContext;
+    const service = streamService(async () => {
+        const lease = runtime.acquire();
+        return { extensionId: "matrix", lease: { ...lease, release() { releases++; lease.release(); } }, registration: { binding, declaration: streamDecl, id: "watch", pointId: "control.streams" } };
+    }, (l) => { listeners.add(l); return () => { listeners.delete(l); }; });
+    return { handle: service.modules("instance")[0]!.streams![0]!.handle, listeners, releases: () => releases, runtime, service };
 }
 
 function wire() {
-    const frames: unknown[] = [];
-    const closed = deferred();
-    const cancelled: unknown[] = [];
+    const frames: unknown[] = [], cancelled: unknown[] = [], closed = deferred();
     let closes = 0;
-    return { frames, closed, cancelled, closes: () => closes,
-        stream: { send: async (message: unknown) => { frames.push(message); },
-            close: async () => { closes++; closed.resolve(); },
-            cancel: async (error: unknown) => { cancelled.push(error); closed.resolve(); } } as unknown as MessageStream };
+    return {
+        cancelled, closed, closes: () => closes, frames,
+        stream: { cancel: async (e: unknown) => { cancelled.push(e); closed.resolve(); }, close: async () => { closes++; closed.resolve(); }, send: async (m: unknown) => { frames.push(m); } } as unknown as MessageStream,
+    };
 }
 
-test("round3 stream backpressure retains the retiring runtime until the blocked write completes", { timeout: 5000 }, async () => {
-    const entered = deferred();
-    const write = deferred();
+test("round3 stream backpressure retains retiring runtime, isolates simultaneous instances, and handles cancel/write failure", { timeout: 5000 }, async () => {
+    const entered = deferred(), write = deferred();
     let disposed = 0;
-    const host = streamHost(async (stream, _request, invocation) => {
-        await stream.send({ name: "blocked" });
-        assert.equal(invocation.signal.aborted, true);
-    }, generation(async () => { disposed++; }));
-    const transport = wire();
-    transport.stream.send = async () => { entered.resolve(); await write.promise; };
-    await host.handle(transport.stream, { id: "one", name: "watch" }, context("a"));
+    const h1 = streamHost(async (s, _r, inv) => { await s.send({ name: "blocked" }); assert.equal(inv.signal.aborted, true); }, generation(async () => { disposed++; }));
+    const t1 = wire();
+    t1.stream.send = async () => { entered.resolve(); await write.promise; };
+    await h1.handle(t1.stream, { id: "one", name: "watch" }, ctx("a"));
     await entered.promise;
-    const retiring = host.runtime.retire();
-    assert.equal(host.runtime.state, "draining");
-    assert.equal(host.runtime.inFlight, 1);
-    assert.equal(disposed, 0);
-    assert.equal(host.listeners.size, 1);
+    const retiring = h1.runtime.retire();
+    assert.deepEqual({ disposed, inFlight: h1.runtime.inFlight, listeners: h1.listeners.size, state: h1.runtime.state }, { disposed: 0, inFlight: 1, listeners: 1, state: "draining" });
     write.resolve();
     await retiring;
-    assert.equal(disposed, 1);
-    assert.equal(host.releases(), 1);
-    assert.equal(host.listeners.size, 0);
-    assert.equal(transport.closes(), 1);
-});
+    assert.deepEqual({ closes: t1.closes(), disposed, listeners: h1.listeners.size, releases: h1.releases() }, { closes: 1, disposed: 1, listeners: 0, releases: 1 });
 
-test("round3 simultaneous instance streams isolate subject, cancellation, and listener cleanup", { timeout: 5000 }, async () => {
-    const host = streamHost(async (stream, _request, invocation) => {
-        const aborted = new Promise<void>((resolve) => invocation.signal.addEventListener("abort", () => resolve(), { once: true }));
-        await stream.send({ name: invocation.destination, payload: invocation.subject!.id });
-        await aborted;
+    const h2 = streamHost(async (s, _r, inv) => {
+        const ab = new Promise<void>((r) => inv.signal.addEventListener("abort", () => r(), { once: true }));
+        await s.send({ name: inv.destination, payload: inv.subject!.id });
+        await ab;
     });
-    const a = wire();
-    const b = wire();
-    await host.handle(a.stream, { id: "a", name: "watch" }, context("a"));
-    await host.handle(b.stream, { id: "b", name: "watch" }, context("b"));
-    assert.equal(host.runtime.inFlight, 2);
-    await host.service.retireInstance("a");
+    const a = wire(), b = wire();
+    await h2.handle(a.stream, { id: "a", name: "watch" }, ctx("a"));
+    await h2.handle(b.stream, { id: "b", name: "watch" }, ctx("b"));
+    assert.equal(h2.runtime.inFlight, 2);
+    await h2.service.retireInstance("a");
     assert.deepEqual(a.frames, [{ name: "a", payload: "user-a" }]);
     assert.deepEqual(b.frames, [{ name: "b", payload: "user-b" }]);
-    assert.equal(a.closes(), 1);
-    assert.equal(b.closes(), 0);
-    assert.equal(host.runtime.inFlight, 1);
-    assert.equal(host.listeners.size, 1);
-    await host.service.retireInstance("b");
-    assert.equal(b.closes(), 1);
-    assert.equal(host.releases(), 2);
-    assert.equal(host.listeners.size, 0);
-    await host.runtime.retire();
-});
+    assert.deepEqual({ aCloses: a.closes(), bCloses: b.closes(), inFlight: h2.runtime.inFlight, listeners: h2.listeners.size }, { aCloses: 1, bCloses: 0, inFlight: 1, listeners: 1 });
+    await h2.service.retireInstance("b");
+    assert.deepEqual({ bCloses: b.closes(), listeners: h2.listeners.size, releases: h2.releases() }, { bCloses: 1, listeners: 0, releases: 2 });
+    await h2.runtime.retire();
 
-test("round3 already cancelled stream admission never invokes extension code and unlistens", async () => {
     let calls = 0;
-    const host = streamHost(async () => { calls++; });
+    const h3 = streamHost(async () => { calls++; });
     const abort = new AbortController();
     abort.abort(new Error("peer disconnected before admission"));
-    const transport = wire();
-    await host.handle(transport.stream, { id: "a", name: "watch" }, context("a", abort.signal));
-    await host.service.retireInstance("a");
-    assert.equal(calls, 0);
-    assert.equal(transport.closes(), 1);
-    assert.deepEqual(transport.cancelled, []);
-    assert.equal(host.runtime.inFlight, 0);
-    assert.equal(host.releases(), 1);
-    assert.equal(host.listeners.size, 0);
-    await host.runtime.retire();
-});
+    const t3 = wire();
+    await h3.handle(t3.stream, { id: "a", name: "watch" }, ctx("a", abort.signal));
+    await h3.service.retireInstance("a");
+    assert.deepEqual({ calls, cancelled: t3.cancelled, closes: t3.closes(), inFlight: h3.runtime.inFlight, listeners: h3.listeners.size, releases: h3.releases() }, { calls: 0, cancelled: [], closes: 1, inFlight: 0, listeners: 0, releases: 1 });
+    await h3.runtime.retire();
 
-test("round3 stream write rejection cancels once and removes the change listener before reuse", async () => {
-    const failure = new Error("write rejected");
-    const host = streamHost(async (stream) => { await stream.send({ name: "one" }); });
-    const transport = wire();
-    transport.stream.send = async () => { throw failure; };
-    await host.handle(transport.stream, { id: "a", name: "watch" }, context("a"));
-    await transport.closed.promise;
-    await host.service.retireInstance("a");
-    assert.equal(transport.cancelled.length, 1);
-    assert.equal((transport.cancelled[0] as { message: string }).message, "write rejected");
-    assert.equal(transport.closes(), 0);
-    assert.equal(host.releases(), 1);
-    assert.equal(host.listeners.size, 0);
+    const h4 = streamHost(async (s) => { await s.send({ name: "one" }); });
+    const t4 = wire();
+    t4.stream.send = async () => { throw new Error("write rejected"); };
+    await h4.handle(t4.stream, { id: "a", name: "watch" }, ctx("a"));
+    await t4.closed.promise;
+    await h4.service.retireInstance("a");
+    assert.equal(t4.cancelled.length, 1);
+    assert.equal((t4.cancelled[0] as { message: string }).message, "write rejected");
+    assert.deepEqual({ closes: t4.closes(), listeners: h4.listeners.size, releases: h4.releases() }, { closes: 0, listeners: 0, releases: 1 });
     const next = wire();
-    await host.handle(next.stream, { id: "b", name: "watch" }, context("b"));
+    await h4.handle(next.stream, { id: "b", name: "watch" }, ctx("b"));
     await next.closed.promise;
-    await host.service.retireInstance("b");
+    await h4.service.retireInstance("b");
     assert.deepEqual(next.frames, [{ name: "one" }]);
-    assert.equal(host.releases(), 2);
-    assert.equal(host.listeners.size, 0);
-    await host.runtime.retire();
+    assert.deepEqual({ listeners: h4.listeners.size, releases: h4.releases() }, { listeners: 0, releases: 2 });
+    await h4.runtime.retire();
 });
 
-test("round3 concurrent route failure does not release another instance's in-flight lease", async () => {
-    const gate = deferred();
-    const entered = deferred();
-    const runtime = generation();
-    const failure = new Error("instance a failed");
-    const binding: ControlRouteBinding = async (_request, invocation) => {
-        if (invocation.destination === "a") { entered.resolve(); await gate.promise; throw failure; }
-        return { destination: invocation.destination, user: invocation.subject!.id };
+test("round3 concurrent route failure preserves sibling leases and distinct points require independent bindings", async () => {
+    const gate = deferred(), entered = deferred(), runtime = generation(), failure = new Error("instance a failed");
+    const binding: ControlRouteBinding = async (_req, inv) => {
+        if (inv.destination === "a") { entered.resolve(); await gate.promise; throw failure; }
+        return { destination: inv.destination, user: inv.subject!.id };
     };
     const declaration = { id: "read", module: "settings", operation: "read", scope: "instance" } as const;
     const service = new ControlExtensionRouteService({
-        listDeclarations: (pointId: string) => pointId === "control.routes" ? [{ declaration: {
-            ...declaration,
-        }, id: "read", extensionId: "matrix", generation: "same-hash", pointId }] : [],
+        acquireRegistration: async () => ({ extensionId: "matrix", lease: runtime.acquire(), registration: { binding, declaration, id: "read", pointId: "control.routes" } }),
+        listDeclarations: (p: string) => p === "control.routes" ? [{ declaration, extensionId: "matrix", generation: "same-hash", id: "read", pointId: p }] : [],
         onChange: () => () => {},
-        acquireRegistration: async () => ({ extensionId: "matrix", lease: runtime.acquire(),
-            registration: { binding, declaration, id: "read", pointId: "control.routes" } }),
     } as never);
     const handle = service.modules("instance")[0]!.operations[0]!.handle;
-    const pending = handle({ id: "a", name: "read" }, context("a"));
-    const rejected = assert.rejects(async () => await pending, failure);
+    const pending = handle({ id: "a", name: "read" }, ctx("a")), rejected = assert.rejects(async () => await pending, failure);
     await entered.promise;
-    assert.deepEqual(await handle({ id: "b", name: "read" }, context("b")), { destination: "b", user: "user-b" });
+    assert.deepEqual(await handle({ id: "b", name: "read" }, ctx("b")), { destination: "b", user: "user-b" });
     assert.equal(runtime.inFlight, 1);
-    const retired = runtime.retire();
-    gate.resolve();
-    await rejected;
-    await retired;
+    const retired = runtime.retire(); gate.resolve(); await rejected; await retired;
     assert.equal(runtime.inFlight, 0);
-});
 
-test("round3 native and model commands with the same id require independent bindings", async () => {
     const builder = new ExtensionRegistrationBuilder(manifest({
-        "cli.native-commands": [{ id: "same", title: "Native" }],
-        "cli.model-commands": [{ id: "same", title: "Model" }],
+        [capabilityObjects.id]: [capDecl("same")],
+        [controlRoutes.id]: [{ id: "same", module: "matrix", operation: "read", scope: "control" }],
     }), "/unused", createControlExtensionPointRegistry());
-    const native = async () => ({ kind: "text" as const, text: "native" });
-    const model = async () => ({ kind: "text" as const, text: "model" });
-    builder.register(nativeCommands, "same", native);
+    const cap = { invoke: async () => "cap" }, route = async () => ({ ok: true });
+    builder.register(capabilityObjects, "same", cap);
     await assert.rejects(builder.finalize(), /did not bind it/u);
-    builder.register(modelCommands, "same", model);
-    const registrations = await builder.finalize();
-    assert.equal(registrations.get(nativeCommands.id, "same")!.binding, native);
-    assert.equal(registrations.get(modelCommands.id, "same")!.binding, model);
-    assert.equal(registrations.list().length, 2);
+    builder.register(controlRoutes, "same", route);
+    const regs = await builder.finalize();
+    assert.equal(regs.get(capabilityObjects.id, "same")!.binding, cap);
+    assert.equal(regs.get(controlRoutes.id, "same")!.binding, route);
+    assert.equal(regs.list().length, 2);
 });
 
-test("round3 native CLI IO interface cannot request model context authority", async () => {
+test("round3 capability sandbox interfacePort isolates IO and model context authorities", async () => {
+    const bindCap = (invokeBinding: ExtensionPointSandboxBridge["invokeBinding"]) =>
+        createCapabilityObjectSandboxBinding({ kind: "codeObject", supportsHandles: false }, { codeDirectory: "/unused", extensionId: "matrix", id: "same" }, { invokeBinding });
     let writes = 0;
-    const bridge: ExtensionPointSandboxBridge = {
-        async invokeBinding(pointId, id, _input, options) {
-            assert.equal(pointId, "cli.native-commands");
-            assert.equal(id, "same");
-            await assert.rejects(options!.interfacePort!.request("cli.context.instanceReference", { instance: "b" }), /Unsupported CLI/u);
-            await options!.interfacePort!.request("cli.writeStdout", { chunk: "ok" });
-            return { kind: "text", text: "done" };
-        },
-    };
-    const binding: CliNativeCommandBinding = createCliNativeSandboxBinding({ kind: "command" },
-        { codeDirectory: "/unused", extensionId: "matrix", id: "same" }, bridge);
-    assert.deepEqual(await binding([], { localOwner: false, requestId: "native", signal: new AbortController().signal,
-        io: { readInput: async () => undefined, requestInput: async () => {}, writeStderr: async () => {},
-            writeStdout: async (chunk) => { assert.equal(chunk, "ok"); writes++; } } }), { kind: "text", text: "done" });
+    const ioBinding = bindCap(async (pointId, id, _input, options) => {
+        assert.equal(pointId, capabilityObjects.id); assert.equal(id, "same");
+        await assert.rejects(options!.interfacePort!.request("code.context.instanceReference", { instance: "b" }), /instanceReference is unavailable/u);
+        await assert.rejects(options!.interfacePort!.request("secret.store", {}), /secret\.store interface is unavailable/u);
+        await options!.interfacePort!.request("cli.writeStdout", { chunk: "ok" });
+        return "done";
+    });
+    assert.equal(await ioBinding.invoke("run", {}, capCtx({ localOwner: false, io: { readInput: async () => undefined, requestInput: async () => {}, writeStderr: async () => {}, writeStdout: async (c) => { assert.equal(c, "ok"); writes++; } } })), "done");
     assert.equal(writes, 1);
-});
 
-test("round3 model CLI context interface without IO cannot acquire an IO channel", async () => {
     const references: string[] = [];
-    const bridge: ExtensionPointSandboxBridge = {
-        async invokeBinding(pointId, _id, _input, options) {
-            assert.equal(pointId, "cli.model-commands");
-            assert.deepEqual(await options!.interfacePort!.request("cli.context.instanceReference", { instance: "b" }),
-                { current: false, handle: "b-handle" });
-            await assert.rejects(options!.interfacePort!.request("cli.writeStdout", { chunk: "escape" }), /Unsupported CLI/u);
-            return { kind: "text", text: "done" };
-        },
-    };
-    const binding: CliModelCommandBinding = createCliModelSandboxBinding({ kind: "command" },
-        { codeDirectory: "/unused", extensionId: "matrix", id: "same" }, bridge);
-    await binding([], { instance: "a", workspace: "/a", requestId: "model", signal: new AbortController().signal,
-        context: { instanceReference: async (instance) => { references.push(instance); return { current: false, handle: "b-handle" }; } } });
+    const ctxBinding = bindCap(async (pointId, _id, _input, options) => {
+        assert.equal(pointId, capabilityObjects.id);
+        assert.deepEqual(await options!.interfacePort!.request("code.context.instanceReference", { instance: "b" }), { current: false, handle: "b-handle" });
+        await assert.rejects(options!.interfacePort!.request("cli.writeStdout", { chunk: "escape" }), /CLI I\/O interface is unavailable/u);
+        return "done";
+    });
+    await ctxBinding.invoke("run", {}, capCtx({ audience: "model", instance: "a", localOwner: false, workspace: "/a", instanceReference: async (i) => { references.push(i); return { current: false, handle: "b-handle" }; } }));
     assert.deepEqual(references, ["b"]);
 });
 
-test("round3 page read pins the old same-hash runtime and returns a detached snapshot", async () => {
-    const entered = deferred();
-    const finish = deferred();
-    const disposed: string[] = [];
-    const old = generation(async () => { disposed.push("old"); });
-    const fresh = generation(async () => { disposed.push("fresh"); });
+test("round3 page read pins old same-hash runtime, returns detached snapshot, and releases draining generation on invalid response", async () => {
+    const readReq = (requestId: string) => ({ requestId, signal: new AbortController().signal });
+    const entered = deferred(), finish = deferred(), disposed: string[] = [];
+    const old = generation(async () => { disposed.push("old"); }), fresh = generation(async () => { disposed.push("fresh"); });
     let current = old;
-    const snapshot = { tables: [{ id: "table", columns: [{ id: "col", label: "Column" }],
-        rows: [{ id: "row", cells: { col: { text: "old" } } }] }] };
-    const service = new WebExtensionPageService({
+    const snapshot = { tables: [{ columns: [{ id: "col", label: "Column" }], id: "table", rows: [{ cells: { col: { text: "old" } }, id: "row" }] }] };
+    const svc = new WebExtensionPageService({
+        acquireRegistration: async () => { const sel = current; return { lease: sel.acquire(), registration: { binding: async () => (sel === old ? (entered.resolve(), await finish.promise, snapshot) : { tables: [] }) } }; },
         listDeclarations: () => [],
-        acquireRegistration: async () => {
-            const selected = current;
-            return { lease: selected.acquire(), registration: { binding: async () => {
-                if (selected === old) { entered.resolve(); await finish.promise; return snapshot; }
-                return { tables: [] };
-            } } };
-        },
     } as never);
-    const pending = service.invoke("page", { kind: "read" }, { requestId: "old", signal: new AbortController().signal });
-    await entered.promise;
-    current = fresh;
+    const pending = svc.invoke("page", { kind: "read" }, readReq("old"));
+    await entered.promise; current = fresh;
     const retired = old.retire();
-    assert.deepEqual(await service.invoke("page", { kind: "read" }, { requestId: "fresh", signal: new AbortController().signal }), { tables: [] });
-    assert.equal(old.inFlight, 1);
-    assert.deepEqual(disposed, []);
+    assert.deepEqual(await svc.invoke("page", { kind: "read" }, readReq("fresh")), { tables: [] });
+    assert.equal(old.inFlight, 1); assert.deepEqual(disposed, []);
     finish.resolve();
-    const result = await pending;
-    await retired;
+    const result = await pending; await retired;
     snapshot.tables[0]!.rows[0]!.cells.col.text = "mutated";
     assert.equal(result.tables[0]!.rows[0]!.cells.col!.text, "old");
-    assert.equal(fresh.state, "active");
-    assert.deepEqual(disposed, ["old"]);
+    assert.equal(fresh.state, "active"); assert.deepEqual(disposed, ["old"]);
     await fresh.retire();
-});
 
-test("round3 invalid page response releases a draining generation without disposing its replacement", async () => {
-    const entered = deferred();
-    const finish = deferred();
-    const old = generation();
-    const fresh = generation();
-    const service = new WebExtensionPageService({ listDeclarations: () => [],
-        acquireRegistration: async () => ({ lease: old.acquire(), registration: { binding: async () => {
-            entered.resolve(); await finish.promise;
-            return { tables: [{ id: "bad", columns: [{ id: "col", label: "Column" }],
-                rows: [{ id: "row", cells: { col: { text: "link", href: "javascript:alert(1)" } } }] }] };
-        } } }),
+    const e2 = deferred(), f2 = deferred(), old2 = generation(), fresh2 = generation();
+    const badSvc = new WebExtensionPageService({
+        acquireRegistration: async () => ({ lease: old2.acquire(), registration: { binding: async () => { e2.resolve(); await f2.promise; return { tables: [{ columns: [{ id: "col", label: "Column" }], id: "bad", rows: [{ cells: { col: { href: "javascript:alert(1)", text: "link" } }, id: "row" }] }] }; } } }),
+        listDeclarations: () => [],
     } as never);
-    const pending = service.invoke("page", { kind: "read" }, { requestId: "bad", signal: new AbortController().signal });
-    const rejection = assert.rejects(pending, /cell href protocol/u);
-    await entered.promise;
-    const retired = old.retire();
-    finish.resolve();
-    await rejection;
-    await retired;
-    assert.equal(old.inFlight, 0);
-    assert.equal(old.state, "disposed");
-    assert.equal(fresh.state, "active");
-    await fresh.retire();
+    const rej = assert.rejects(badSvc.invoke("page", { kind: "read" }, readReq("bad")), /cell href protocol/u);
+    await e2.promise; const ret2 = old2.retire(); f2.resolve(); await rej; await ret2;
+    assert.deepEqual({ freshState: fresh2.state, inFlight: old2.inFlight, oldState: old2.state }, { freshState: "active", inFlight: 0, oldState: "disposed" });
+    await fresh2.retire();
 });
 
-test("round3 partial toolcall acquisition failure releases reviews and rewrites in reverse order", async () => {
-    const releases: string[] = [];
-    const failure = new Error("second rewrite activation failed");
+test("round3 partial toolcall acquisition failure releases in reverse order and faulted outbound rewrite is never replayed", async () => {
+    const releases: string[] = [], failure = new Error("second rewrite activation failed");
     let dispatches = 0;
-    const runtime = createToolCallRuntime({ resolveTarget: () => ({ dispatch: async () => { dispatches++; return {}; } }) });
-    const binding = new ToolCallExtensionBinding({
-        listDeclarations: (pointId: string) => (pointId === "toolcall.review" ? ["review"] : ["rewrite-a", "rewrite-b"])
-            .map((id) => ({ id, extensionId: "matrix", declaration: { id, hook: id } })),
-        acquireRegistration: async (_pointId: string, id: string) => {
+    const rt1 = createToolCallRuntime({ resolveTarget: () => ({ dispatch: async () => { dispatches++; return {}; } }) });
+    new ToolCallExtensionBinding({
+        acquireRegistration: async (_p: string, id: string) => {
             if (id === "rewrite-b") throw failure;
-            return { extensionId: "matrix", lease: { release: () => { releases.push(id); } },
-                registration: { binding: async () => ({ decision: "continue" }) } };
+            return { extensionId: "matrix", lease: { release: () => { releases.push(id); } }, registration: { binding: async () => ({ decision: "continue" }) } };
         },
-    } as never);
-    binding.install(runtime.hooks);
+        listDeclarations: (p: string) => (p === "toolcall.review" ? ["review"] : ["rewrite-a", "rewrite-b"]).map((id) => ({ declaration: { hook: id, id }, extensionId: "matrix", id })),
+    } as never).install(rt1.hooks);
     try {
-        await assert.rejects(runtime.api.call("a", "bash_run", {}, { source: "mcp" }), failure);
-        assert.deepEqual(releases, ["rewrite-a", "review"]);
-        assert.equal(dispatches, 0);
-    } finally { runtime.close(); }
-});
+        await assert.rejects(rt1.api.call("a", "bash_run", {}, { source: "mcp" }), failure);
+        assert.deepEqual(releases, ["rewrite-a", "review"]); assert.equal(dispatches, 0);
+    } finally { rt1.close(); }
 
-test("round3 outbound rewrite that faults after starting is never replayed on a fresh binding", async () => {
-    const retired = new AbortController();
-    const entered = deferred();
-    const finish = deferred();
-    const failure = new Error("masking crashed after entering hook");
-    let acquisitions = 0;
-    let outbound = 0;
-    let dispatches = 0;
-    let releases = 0;
-    const runtime = createToolCallRuntime({ resolveTarget: () => ({ dispatch: async (request) => {
-        dispatches++;
-        const result = await request.hooks.rewrite({ callId: request.callId, direction: "outbound",
-            value: { ...request.value, kind: "result", payload: { raw: "secret" } } });
-        return result.payload;
+    const retired = new AbortController(), entered = deferred(), finish = deferred(), crash = new Error("masking crashed after entering hook");
+    let acq = 0, outbound = 0, disp = 0, rel = 0;
+    const rt2 = createToolCallRuntime({ resolveTarget: () => ({ dispatch: async (req) => {
+        disp++;
+        return (await req.hooks.rewrite({ callId: req.callId, direction: "outbound", value: { ...req.value, kind: "result", payload: { raw: "secret" } } })).payload;
     } }) });
     new ToolCallExtensionBinding({
-        listDeclarations: (pointId: string) => pointId === "toolcall.rewrite" ? [{ id: "mask", extensionId: "matrix", declaration: { id: "mask", hook: "100-mask" } }] : [],
         acquireRegistration: async () => {
-            acquisitions++;
-            return { extensionId: "matrix", lease: { retirementSignal: retired.signal, release: () => { releases++; } },
-                registration: { binding: async (input: ToolCallRewriteInvocation) => {
-                    if (input.direction === "outbound") { outbound++; entered.resolve(); await finish.promise; throw failure; }
-                    return input.value;
-                } } };
+            acq++;
+            return { extensionId: "matrix", lease: { release: () => { rel++; }, retirementSignal: retired.signal }, registration: { binding: async (input: ToolCallRewriteInvocation) => {
+                if (input.direction === "outbound") { outbound++; entered.resolve(); await finish.promise; throw crash; }
+                return input.value;
+            } } };
         },
-    } as never).install(runtime.hooks);
+        listDeclarations: (p: string) => p === "toolcall.rewrite" ? [{ declaration: { hook: "100-mask", id: "mask" }, extensionId: "matrix", id: "mask" }] : [],
+    } as never).install(rt2.hooks);
     try {
-        const pending = runtime.api.call("a", "bash_run", {}, { source: "mcp" });
-        const rejection = assert.rejects(pending, failure);
-        await entered.promise;
-        retired.abort();
-        finish.resolve();
-        await rejection;
-        assert.equal(acquisitions, 1);
-        assert.equal(outbound, 1);
-        assert.equal(dispatches, 1);
-        assert.equal(releases, 1);
-    } finally { runtime.close(); }
+        const rej = assert.rejects(rt2.api.call("a", "bash_run", {}, { source: "mcp" }), crash);
+        await entered.promise; retired.abort(); finish.resolve(); await rej;
+        assert.deepEqual({ acq, disp, outbound, rel }, { acq: 1, disp: 1, outbound: 1, rel: 1 });
+    } finally { rt2.close(); }
 });
 
-test("pending admission retirement closes promptly, releases a late old-runtime lease, and preserves fresh and unrelated streams", { timeout: 5000 }, async () => {
-    const acquiring = deferred();
-    const acquired = deferred<ExtensionRegistrationLease>();
-    const old = generation();
-    const fresh = generation();
-    const oldLease = old.acquire();
-    const listeners = new Set<() => void>();
-    const invocations: string[] = [];
+test("pending admission retirement closes promptly, releases late leases, handles failures, and stops post-retirement frames", { timeout: 5000 }, async () => {
+    const acquiring = deferred(), acquired = deferred<ExtensionRegistrationLease>();
+    const old = generation(), fresh = generation(), oldLease = old.acquire();
+    const listeners = new Set<() => void>(), invocations: string[] = [];
     let acquisitions = 0;
-    const binding: ControlStreamBinding = async (_stream, _request, invocation) => {
-        invocations.push(invocation.destination);
-        await new Promise<void>((resolve) => invocation.signal.addEventListener("abort", () => resolve(), { once: true }));
+    const binding: ControlStreamBinding = async (_s, _r, inv) => {
+        invocations.push(inv.destination);
+        await new Promise<void>((r) => inv.signal.addEventListener("abort", () => r(), { once: true }));
     };
-    const registration = { binding, declaration: streamDeclaration, id: "watch", pointId: "control.streams" };
-    const service = new ControlExtensionRouteService({
-        listDeclarations: (pointId) => pointId === "control.streams" ? [{ ...registration, extensionId: "matrix", generation: "same-hash" }] : [],
-        onChange: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-        acquireRegistration: async () => {
-            acquisitions++;
-            if (acquisitions === 1) { acquiring.resolve(); return await acquired.promise; }
-            return { extensionId: "matrix", registration, lease: fresh.acquire() };
-        },
-    });
+    const registration = { binding, declaration: streamDecl, id: "watch", pointId: "control.streams" };
+    const service = streamService(
+        async () => (++acquisitions === 1 ? (acquiring.resolve(), await acquired.promise) : { extensionId: "matrix", lease: fresh.acquire(), registration }),
+        (l) => { listeners.add(l); return () => { listeners.delete(l); }; },
+    );
     const handle = service.modules("instance")[0]!.streams![0]!.handle;
-    const pendingWire = wire();
-    const otherWire = wire();
-    const freshWire = wire();
-    const pending = handle(pendingWire.stream, { id: "old", name: "watch" }, context("a"));
+    const pendingWire = wire(), otherWire = wire(), freshWire = wire();
+    const pending = handle(pendingWire.stream, { id: "old", name: "watch" }, ctx("a"));
     try {
         await acquiring.promise;
-        await handle(otherWire.stream, { id: "other", name: "watch" }, context("b"));
-        await service.retireInstance("a");
-        await pending;
-        assert.equal(pendingWire.closes(), 1);
-        assert.deepEqual(pendingWire.cancelled, []);
-        assert.equal(otherWire.closes(), 0);
-        assert.equal(fresh.inFlight, 1);
-        const retired = old.retire();
-        assert.equal(old.inFlight, 1);
-        acquired.resolve({ extensionId: "matrix", registration, lease: oldLease });
-        await retired;
-        assert.equal(old.inFlight, 0);
-        assert.equal(old.state, "disposed");
-        assert.equal(pendingWire.closes(), 1);
-        assert.deepEqual(invocations, ["b"]);
-        assert.equal(listeners.size, 1);
-        await handle(freshWire.stream, { id: "fresh", name: "watch" }, context("a"));
+        await handle(otherWire.stream, { id: "other", name: "watch" }, ctx("b"));
+        await service.retireInstance("a"); await pending;
+        assert.deepEqual({ cancelled: pendingWire.cancelled, freshInFlight: fresh.inFlight, otherCloses: otherWire.closes(), pendingCloses: pendingWire.closes() }, { cancelled: [], freshInFlight: 1, otherCloses: 0, pendingCloses: 1 });
+        const retired = old.retire(); assert.equal(old.inFlight, 1);
+        acquired.resolve({ extensionId: "matrix", lease: oldLease, registration }); await retired;
+        assert.deepEqual({ invocations, listeners: listeners.size, oldInFlight: old.inFlight, oldState: old.state }, { invocations: ["b"], listeners: 1, oldInFlight: 0, oldState: "disposed" });
+        await handle(freshWire.stream, { id: "fresh", name: "watch" }, ctx("a"));
         assert.deepEqual(invocations, ["b", "a"]);
         await service.retireInstance("a");
-        assert.equal(freshWire.closes(), 1);
-        assert.equal(otherWire.closes(), 0);
-        assert.equal(fresh.inFlight, 1);
+        assert.deepEqual({ freshCloses: freshWire.closes(), otherCloses: otherWire.closes() }, { freshCloses: 1, otherCloses: 0 });
         await service.retireInstance("b");
-        assert.equal(otherWire.closes(), 1);
-        assert.equal(fresh.inFlight, 0);
-        assert.equal(listeners.size, 0);
+        assert.deepEqual({ freshInFlight: fresh.inFlight, listeners: listeners.size, otherCloses: otherWire.closes() }, { freshInFlight: 0, listeners: 0, otherCloses: 1 });
     } finally {
-        acquired.resolve({ extensionId: "matrix", registration, lease: oldLease });
-        await pending;
-        await service.retireInstance("a");
-        await service.retireInstance("b");
-        await old.retire();
-        await fresh.retire();
+        acquired.resolve({ extensionId: "matrix", lease: oldLease, registration });
+        await pending; await service.retireInstance("a"); await service.retireInstance("b"); await old.retire(); await fresh.retire();
     }
-});
 
-test("retired pending admission consumes a late activation failure without cancelling the closed stream", { timeout: 5000 }, async () => {
-    const acquiring = deferred();
-    const acquired = deferred<never>();
-    const returned = deferred();
-    const service = new ControlExtensionRouteService({
-        listDeclarations: (pointId) => pointId === "control.streams" ? [{
-            declaration: streamDeclaration, extensionId: "matrix", generation: "same-hash", id: "watch", pointId,
-        }] : [],
-        onChange: () => { assert.fail("failed admission must not subscribe to changes"); },
-        acquireRegistration: async () => {
-            acquiring.resolve();
-            try { return await acquired.promise; }
-            finally { returned.resolve(); }
-        },
-    });
-    const transport = wire();
-    const pending = service.modules("instance")[0]!.streams![0]!.handle(transport.stream, { id: "old", name: "watch" }, context("a"));
-    await acquiring.promise;
-    await service.retireInstance("a");
-    await pending;
-    assert.equal(transport.closes(), 1);
-    acquired.reject(new Error("activation failed after retirement"));
-    await returned.promise;
-    await service.retireInstance("a");
-    assert.equal(transport.closes(), 1);
-    assert.deepEqual(transport.cancelled, []);
-});
+    const acq2 = deferred(), fail2 = deferred<never>(), ret2 = deferred();
+    const svc2 = streamService(async () => { acq2.resolve(); try { return await fail2.promise; } finally { ret2.resolve(); } }, () => { assert.fail("failed admission must not subscribe"); });
+    const w2 = wire(), p2 = svc2.modules("instance")[0]!.streams![0]!.handle(w2.stream, { id: "old", name: "watch" }, ctx("a"));
+    await acq2.promise; await svc2.retireInstance("a"); await p2; assert.equal(w2.closes(), 1);
+    fail2.reject(new Error("activation failed after retirement")); await ret2.promise; await svc2.retireInstance("a");
+    assert.deepEqual({ cancelled: w2.cancelled, closes: w2.closes() }, { cancelled: [], closes: 1 });
 
-test("an active admission failure reaches its caller and removes the retirement entry", async () => {
-    const failure = new Error("activation unavailable");
-    const service = new ControlExtensionRouteService({
-        listDeclarations: (pointId) => pointId === "control.streams" ? [{ declaration: streamDeclaration, extensionId: "matrix", generation: "same-hash", id: "watch", pointId }] : [],
-        onChange: () => { assert.fail("activation failed"); },
-        acquireRegistration: async () => { throw failure; },
-    });
-    const transport = wire();
-    await assert.rejects(async () => await service.modules("instance")[0]!.streams![0]!.handle(transport.stream, { id: "failed", name: "watch" }, context("a")), failure);
-    await service.retireInstance("a");
-    assert.equal(transport.closes(), 0);
-    assert.deepEqual(transport.cancelled, []);
-});
+    const svc3 = streamService(async () => { throw new Error("activation unavailable"); }, () => { assert.fail("activation failed"); });
+    const w3 = wire();
+    await assert.rejects(async () => await svc3.modules("instance")[0]!.streams![0]!.handle(w3.stream, { id: "failed", name: "watch" }, ctx("a")), /activation unavailable/u);
+    await svc3.retireInstance("a"); assert.deepEqual({ cancelled: w3.cancelled, closes: w3.closes() }, { cancelled: [], closes: 0 });
 
-test("a callback cannot send another frame after retirement and releases its lease after failure", { timeout: 5000 }, async () => {
-    const entered = deferred();
-    const finish = deferred();
-    const host = streamHost(async (stream) => {
-        entered.resolve();
-        await finish.promise;
-        await stream.send({ name: "too-late" });
-    });
-    const transport = wire();
+    const ent4 = deferred(), fin4 = deferred(), w4 = wire();
+    const host4 = streamHost(async (s) => { ent4.resolve(); await fin4.promise; await s.send({ name: "too-late" }); });
     try {
-        await host.handle(transport.stream, { id: "old", name: "watch" }, context("a"));
-        await entered.promise;
-        const retiring = host.service.retireInstance("a");
-        assert.equal(host.runtime.inFlight, 1);
-        finish.resolve();
-        await retiring;
-        assert.deepEqual(transport.frames, []);
-        assert.equal(transport.closes(), 1);
-        assert.deepEqual(transport.cancelled, []);
-        assert.equal(host.releases(), 1);
-        assert.equal(host.runtime.inFlight, 0);
-        assert.equal(host.listeners.size, 0);
-    } finally {
-        finish.resolve();
-        await host.service.retireInstance("a");
-        await host.runtime.retire();
-    }
+        await host4.handle(w4.stream, { id: "old", name: "watch" }, ctx("a")); await ent4.promise;
+        const retiring = host4.service.retireInstance("a"); assert.equal(host4.runtime.inFlight, 1);
+        fin4.resolve(); await retiring;
+        assert.deepEqual({ cancelled: w4.cancelled, closes: w4.closes(), frames: w4.frames, inFlight: host4.runtime.inFlight, listeners: host4.listeners.size, releases: host4.releases() }, { cancelled: [], closes: 1, frames: [], inFlight: 0, listeners: 0, releases: 1 });
+    } finally { fin4.resolve(); await host4.service.retireInstance("a"); await host4.runtime.retire(); }
 });

@@ -1,7 +1,6 @@
-import {
-    defineExtensionPoint,
-    type ExtensionJsonValue,
-    type ExtensionPointDeclaration,
+import type {
+    ExtensionJsonValue,
+    ExtensionPointDeclaration,
 } from "../ExtensionCore.js";
 
 export type McpToolActivity =
@@ -58,8 +57,3 @@ export type McpToolBinding = (
     input: ExtensionJsonValue,
     context: McpToolInvocationContext,
 ) => Promise<McpToolResult> | McpToolResult;
-
-/** Model-visible MCP tool contributed by one Extension generation. */
-export const tools = defineExtensionPoint<McpToolDeclaration, McpToolBinding>(
-    "mcp.tools",
-);

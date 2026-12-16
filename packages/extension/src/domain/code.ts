@@ -1,18 +1,9 @@
-import {
-    defineExtensionPoint,
-    type ExtensionJsonValue,
-    type ExtensionPointDeclaration,
-} from "../ExtensionCore.js";
-import {
-    capabilityDescriptorFromCodeObject,
-    projectCapabilityObjectToCli,
-    type CapabilityMethodVisibility,
-} from "./capability.js";
 import type {
-    CliCommandIo,
-    CliModelCommandBinding,
-    CliNativeCommandBinding,
-} from "./cli.js";
+    ExtensionJsonValue,
+    ExtensionPointDeclaration,
+} from "../ExtensionCore.js";
+import type { CapabilityMethodVisibility } from "./capability.js";
+import type { CliCommandIo } from "./cli.js";
 
 export type CodeObjectScopeLevel = "control" | "instance";
 export type CodeObjectAudience = "model" | "native";
@@ -69,6 +60,9 @@ export interface CodeObjectInvocationContext {
     readonly instance?: string;
     /** Authoritative stable UUID of the target instance (when resolved by Control). */
     readonly instanceId?: string;
+    readonly instanceReference?: (
+        instance: string,
+    ) => Promise<{ readonly current: boolean; readonly handle?: string } | undefined>;
     readonly io?: CliCommandIo;
     readonly localOwner: boolean;
     readonly parentCallId: string;
@@ -76,7 +70,7 @@ export interface CodeObjectInvocationContext {
     readonly requestId: string;
     readonly resolveInstanceTarget?: (
         target: string,
-        options?: { autoAttach?: boolean },
+        options?: { autoAttach?: boolean; includeDisabled?: boolean },
     ) => Promise<CodeInstanceTargetResolution | undefined>;
     /** Host-owned Context secret store bridge, exposed only to the builtin Secret Extension. */
     readonly secretStore?: (
@@ -104,35 +98,4 @@ export interface CodeObjectBinding {
         target: ExtensionJsonValue,
         context: CodeObjectInvocationContext,
     ): Promise<string> | string;
-}
-
-/** Structured programmatic object contributed by one Extension generation. */
-export const objects = defineExtensionPoint<
-    CodeObjectDeclaration,
-    CodeObjectBinding
->("code.objects");
-
-/**
- * Projects a structured `code.objects` declaration and binding into a native
- * or model CLI command binding (`devshell <id> <method> [--key value | <json>]`).
- */
-export function projectCodeObjectToCli(
-    declaration: CodeObjectDeclaration,
-    binding: CodeObjectBinding,
-    audience: "native",
-): CliNativeCommandBinding;
-export function projectCodeObjectToCli(
-    declaration: CodeObjectDeclaration,
-    binding: CodeObjectBinding,
-    audience: "model",
-): CliModelCommandBinding;
-export function projectCodeObjectToCli(
-    declaration: CodeObjectDeclaration,
-    binding: CodeObjectBinding,
-    audience: CodeObjectAudience,
-): CliNativeCommandBinding | CliModelCommandBinding {
-    const descriptor = capabilityDescriptorFromCodeObject(declaration);
-    return audience === "native"
-        ? projectCapabilityObjectToCli(descriptor, binding, "native")
-        : projectCapabilityObjectToCli(descriptor, binding, "model");
 }

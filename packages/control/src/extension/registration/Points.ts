@@ -2,23 +2,11 @@ import {
     capabilityObjectsExtensionPointDefinition,
     capabilityObjectsSandboxCodec,
 } from "../api/point/capability/index.js";
-import {
-    cliModelCommandsExtensionPointDefinition,
-    cliNativeCommandsExtensionPointDefinition,
-} from "../api/point/cli/Declaration.js";
-import {
-    cliModelCommandsSandboxCodec,
-    cliNativeCommandsSandboxCodec,
-} from "../api/point/cli/Sandbox.js";
-import { codeObjectsExtensionPointDefinition } from "../api/point/code/Declaration.js";
-import { codeObjectsSandboxCodec } from "../api/point/code/Sandbox.js";
 import { controlRoutesExtensionPointDefinition } from "../api/point/control/Declaration.js";
 import { controlRoutesSandboxCodec } from "../api/point/control/Sandbox.js";
 import { controlStreamsExtensionPointDefinition, controlStreamsSandboxCodec } from "../api/point/control/Stream.js";
 import { executionEnvironmentExtensionPointDefinition, executionSandboxExtensionPointDefinition } from "../api/point/execution/Declaration.js";
 import { executionEnvironmentSandboxCodec, executionSandboxSandboxCodec } from "../api/point/execution/Sandbox.js";
-import { mcpToolsExtensionPointDefinition } from "../api/point/mcp/Declaration.js";
-import { mcpToolsSandboxCodec } from "../api/point/mcp/Sandbox.js";
 import { servicesProvidesExtensionPointDefinition } from "../api/point/service/Declaration.js";
 import { servicesProvidesSandboxCodec } from "../api/point/service/Sandbox.js";
 import { skillEntriesExtensionPointDefinition } from "../api/point/skill/Declaration.js";
@@ -47,14 +35,10 @@ import { ExtensionPointRegistry } from "./PointRegistry.js";
 export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
     const points = new ExtensionPointRegistry([
         capabilityObjectsExtensionPointDefinition,
-        cliModelCommandsExtensionPointDefinition,
-        cliNativeCommandsExtensionPointDefinition,
-        codeObjectsExtensionPointDefinition,
         controlRoutesExtensionPointDefinition,
         controlStreamsExtensionPointDefinition,
         executionEnvironmentExtensionPointDefinition,
         executionSandboxExtensionPointDefinition,
-        mcpToolsExtensionPointDefinition,
         servicesProvidesExtensionPointDefinition,
         skillEntriesExtensionPointDefinition,
         tuiPagesExtensionPointDefinition,
@@ -73,14 +57,10 @@ export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
 export function createControlExtensionSandboxPointRegistry(): ExtensionSandboxPointCodecRegistry {
     return new ExtensionSandboxPointCodecRegistry([
         capabilityObjectsSandboxCodec,
-        cliModelCommandsSandboxCodec,
-        cliNativeCommandsSandboxCodec,
-        codeObjectsSandboxCodec,
         controlRoutesSandboxCodec,
         controlStreamsSandboxCodec,
         executionEnvironmentSandboxCodec,
         executionSandboxSandboxCodec,
-        mcpToolsSandboxCodec,
         servicesProvidesSandboxCodec,
         skillEntriesSandboxCodec,
         tuiPagesSandboxCodec,

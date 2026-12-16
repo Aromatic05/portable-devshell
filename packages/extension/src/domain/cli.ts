@@ -1,20 +1,11 @@
-import {
-    defineExtensionPoint,
-    type ExtensionJsonValue,
-    type ExtensionPointDeclaration,
+import type {
+    ExtensionJsonValue,
+    ExtensionPointDeclaration,
 } from "../ExtensionCore.js";
 export {
-    extractGnuOptions,
-    parseGnuArgs,
     resolveCliInstance,
-    type CliOptionMap,
-    type CliOptionSpec,
-    type CliOptionValue,
-    type ExtractedGnuOptions,
-    type ParsedCliOptionValues,
-    type ParsedGnuArgs,
     type ResolveCliInstanceOptions,
-} from "../CliArgs.js";
+} from "./capability.js";
 
 export interface CliCommandDeclaration extends ExtensionPointDeclaration {
     readonly id: string;
@@ -116,15 +107,3 @@ export type CliModelCommandBinding = (
     argv: readonly string[],
     context: CliModelCommandInvocationContext,
 ) => CliCommandResult | Promise<CliCommandResult>;
-
-/** Commands that may overlay the native builtin CLI command tree. */
-export const nativeCommands = defineExtensionPoint<
-    CliCommandDeclaration,
-    CliNativeCommandBinding
->("cli.native-commands");
-
-/** Commands visible to the restricted model-facing devshell command state. */
-export const modelCommands = defineExtensionPoint<
-    CliCommandDeclaration,
-    CliModelCommandBinding
->("cli.model-commands");

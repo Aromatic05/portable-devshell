@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { ExtensionSandboxHost } from "../../../../../src/extension/sandbox/bridge/index.ts";
-import { ExtensionHostModuleResolver } from "../../../../../src/extension/discovery/ModuleResolver.ts";
 import { access, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import {
     EXTENSION_API_VERSION,
@@ -12,91 +10,69 @@ import {
     type ExtensionContext,
     type ExtensionPointDeclaration,
 } from "@portable-devshell/extension";
-import type { ExtensionWorkerSession } from "@portable-devshell/extension/worker";
-import { nativeCommands } from "@portable-devshell/extension/cli";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
+import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 import { applications } from "@portable-devshell/extension/web";
+import type { ExtensionWorkerSession } from "@portable-devshell/extension/worker";
 import type { InstanceRuntimeTransport } from "@portable-devshell/shared";
 
-import { createControlExtensionPointRegistry } from "../../../../../src/extension/registration/Points.ts";
-import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
-
-import {
-    ExtensionLoader,
-} from "../../../../../src/extension/discovery/Loader.ts";
 import type { ExtensionWorkerRuntime } from "../../../../../src/extension/api/cap/index.ts";
+import { ExtensionLoader, type ExtensionLoaderOptions } from "../../../../../src/extension/discovery/Loader.ts";
+import { ExtensionHostModuleResolver } from "../../../../../src/extension/discovery/ModuleResolver.ts";
+import { ExtensionHost } from "../../../../../src/extension/host/index.ts";
+import { createControlExtensionPointRegistry } from "../../../../../src/extension/registration/Points.ts";
+import { ExtensionSandboxHost } from "../../../../../src/extension/sandbox/bridge/index.ts";
 import { ExtensionPathLayout } from "../../../../../src/extension/state/Layout.ts";
 import { ExtensionRegistryStore } from "../../../../../src/extension/state/Store.ts";
-import { ExtensionHost } from "../../../../../src/extension/host/index.ts";
+import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
+import { capCtx, capDecl } from "../host/SandboxHarness.ts";
 
+const POINT = capabilityObjects.id;
 const testInstanceRuntime: InstanceRuntimeTransport = {
-    async acquireReference() {
-        return {};
-    },
-    async appendEvent() {},
-    async readEvents() {
-        throw new Error("Unused test instance runtime.");
-    },
-    async releaseReference() {},
-    async subscribeEvents() {
-        throw new Error("Unused test instance runtime.");
-    },
+    acquireReference: async () => ({}),
+    appendEvent: async () => {},
+    readEvents: async () => { throw new Error("Unused test instance runtime."); },
+    releaseReference: async () => {},
+    subscribeEvents: async () => { throw new Error("Unused test instance runtime."); },
 };
 
-interface LoaderHarness {
-    cleanup(): Promise<void>;
-    paths: ExtensionPathLayout;
-    root: string;
-    writeGeneration(input?: {
-        apiVersion?: number | string;
-        capabilities?: string[];
-        config?: ExtensionConfigDeclaration;
-        extensions?: Record<string, readonly ExtensionPointDeclaration[]>;
-        generation?: string;
-        id?: string;
-        manifestId?: string;
-    }): Promise<{ generation: string; id: string }>;
-}
-
-async function createHarness(): Promise<LoaderHarness> {
+async function createHarness(t: TestContext) {
     const root = await createTestTempDirectory("extension-loader");
-    const paths = new ExtensionPathLayout({
-        dataHome: join(root, "data"),
-        homeDirectory: join(root, "home"),
-        runtimeRoot: join(root, "runtime"),
-    });
+    t.after(async () => await rm(root, { force: true, recursive: true }));
+    const paths = new ExtensionPathLayout({ dataHome: join(root, "data"), homeDirectory: join(root, "home"), runtimeRoot: join(root, "runtime") });
     return {
-        cleanup: async () => await rm(root, { force: true, recursive: true }),
+        loader: (overrides: Partial<ExtensionLoaderOptions> = {}) => new ExtensionLoader({
+            instanceRuntime: () => testInstanceRuntime,
+            instances: new InstanceRegistry([]),
+            paths,
+            points: createControlExtensionPointRegistry(),
+            readToolCalls: async () => [],
+            ...overrides,
+        }),
         paths,
         root,
-        async writeGeneration(input = {}) {
-            const id = input.id ?? "example";
-            const generation = input.generation ?? "1.0.0-a";
+        async writeGeneration(input: {
+            apiVersion?: number | string;
+            capabilities?: string[];
+            config?: ExtensionConfigDeclaration;
+            extensions?: Record<string, readonly ExtensionPointDeclaration[]>;
+            generation?: string;
+            id?: string;
+            manifestId?: string;
+        } = {}) {
+            const id = input.id ?? "example", generation = input.generation ?? "1.0.0-a";
             const directory = paths.generationDirectory(id, generation);
             await mkdir(directory, { recursive: true });
-            await writeFile(
-                join(directory, "devshell-extension.json"),
-                `${JSON.stringify({
-                    activation: "lazy",
-                    apiVersion: input.apiVersion ?? EXTENSION_API_VERSION,
-                    capabilities: input.capabilities ?? [],
-                    ...(input.config === undefined
-                        ? {}
-                        : { config: input.config }),
-                    entry: "extension.mjs",
-                    extensions: input.extensions ?? {},
-                    id: input.manifestId ?? id,
-                    name: "Example",
-                    schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
-                    version: "1.0.0",
-                })}\n`,
-                "utf8",
-            );
-            await writeFile(
-                join(directory, "extension.mjs"),
-                "export function activate() {}\n",
-                "utf8",
-            );
+            await writeFile(join(directory, "devshell-extension.json"), `${JSON.stringify({
+                activation: "lazy", apiVersion: input.apiVersion ?? EXTENSION_API_VERSION,
+                capabilities: input.capabilities ?? [],
+                ...(input.config ? { config: input.config } : {}),
+                entry: "extension.mjs", extensions: input.extensions ?? {},
+                id: input.manifestId ?? id, name: "Example",
+                schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION, version: "1.0.0",
+            })}\n`, "utf8");
+            await writeFile(join(directory, "extension.mjs"), "export function activate() {}\n", "utf8");
             return { generation, id };
         },
     };
@@ -104,160 +80,96 @@ async function createHarness(): Promise<LoaderHarness> {
 
 function fakeWorker(events: string[]): ExtensionWorkerRuntime {
     return {
-        async closeAll() {
-            events.push("worker.closeAll");
-        },
+        closeAll: async () => { events.push("worker.closeAll"); },
         async openSession(): Promise<ExtensionWorkerSession> {
             events.push("worker.openSession");
             let resolveClosed!: () => void;
-            const closed = new Promise<void>((resolve) => {
-                resolveClosed = resolve;
-            });
+            const closed = new Promise<void>((r) => { resolveClosed = r; });
             let isClosed = false;
             return {
+                callTool: async () => ({}),
+                async close() { if (isClosed) return; isClosed = true; resolveClosed(); },
                 closed,
-                async callTool() {
-                    return {};
-                },
-                async close() {
-                    if (isClosed) return;
-                    isClosed = true;
-                    resolveClosed();
-                },
-                environment: {
-                    homeDirectory: "/home/test",
-                    platform: { arch: "x64", os: "linux" },
-                },
-                instance: "local",
-                listTools: () => [],
-                workspace: "/repo",
+                environment: { homeDirectory: "/home/test", platform: { arch: "x64", os: "linux" } },
+                instance: "local", listTools: () => [], workspace: "/repo",
             };
         },
-        async retireInstance(instance) {
-            events.push(`worker.retire:${instance}`);
-        },
+        retireInstance: async (instance) => { events.push(`worker.retire:${instance}`); },
     };
 }
 
 test("Extension loader reads and validates a generation manifest without activating code or creating runtime state", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const { id, generation } = await harness.writeGeneration({
-        extensions: {
-            "cli.native-commands": [{ id: "example", title: "Example" }],
-        },
-    });
+    const h = await createHarness(t);
+    const decl = capDecl("example");
+    const { id, generation } = await h.writeGeneration({ extensions: { [POINT]: [decl] } });
     let imports = 0;
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
-        importer: async () => {
-            imports += 1;
-            return { activate() {} };
-        },
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-    });
+    const loader = h.loader({ importer: async () => { imports += 1; return { activate() {} }; } });
 
     const manifest = await loader.readManifest(id, generation);
-
     assert.equal(manifest.id, id);
-    assert.deepEqual(manifest.extensions, {
-        "cli.native-commands": [{ id: "example", title: "Example" }],
-    });
+    assert.deepEqual(manifest.extensions, { [POINT]: [decl] });
     assert.equal(imports, 0);
-    await assert.rejects(
-        access(harness.paths.runtimeDirectory(id, generation)),
-    );
-    await assert.rejects(access(harness.paths.dataDirectory(id)));
-    await assert.rejects(access(harness.paths.stateDirectory(id)));
+    await assert.rejects(access(h.paths.runtimeDirectory(id, generation)));
+    await assert.rejects(access(h.paths.dataDirectory(id)));
+    await assert.rejects(access(h.paths.stateDirectory(id)));
 });
 
 test("explicit no-sandbox runs native ESM on the main thread and retires before same-generation reactivation", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const { id, generation } = await harness.writeGeneration({
-        extensions: { "cli.native-commands": [{ id: "example", title: "Example" }] },
-    });
-    await writeFile(join(harness.paths.generationDirectory(id, generation), "extension.mjs"), `
+    const h = await createHarness(t);
+    const { id, generation } = await h.writeGeneration({ extensions: { [POINT]: [capDecl("example")] } });
+    await writeFile(join(h.paths.generationDirectory(id, generation), "extension.mjs"), `
         import { isMainThread } from "node:worker_threads";
-        import { nativeCommands } from "@portable-devshell/extension/cli";
-        let active = false;
-        let activations = 0;
+        import { objects } from "@portable-devshell/extension/capability";
+        let active = false, activations = 0;
         export function activate(context) {
             if (active) throw new Error("overlapping activation");
-            active = true;
-            activations++;
-            context.register(nativeCommands, "example", async () => ({kind: "json", value: {isMainThread, activations}}));
+            active = true; activations++;
+            context.register(objects, "example", { invoke: async () => ({ activations, isMainThread }) });
         }
         export function deactivate() { active = false; }
     `);
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
+    const loader = h.loader({
         sandboxEnabled: false,
         sandboxFactory: () => { throw new Error("sandbox must not be constructed"); },
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
     });
-    const registry = new ExtensionRegistryStore(harness.paths.registryFile);
+    const registry = new ExtensionRegistryStore(h.paths.registryFile);
     await registry.write({ extensions: { [id]: { enabled: true, selectedGeneration: generation } }, schemaVersion: 1 });
     const host = new ExtensionHost({ loader, registry });
     await host.start();
-    const call = async (registration: { binding: unknown }) =>
-        await (registration.binding as () => Promise<unknown>)();
+    const call = (registration: { binding: unknown }) => (registration.binding as CodeObjectBinding).invoke("run", {}, capCtx());
     try {
-        const first = await host.acquireRegistration("cli.native-commands", id);
+        const first = await host.acquireRegistration(POINT, id);
         try {
-            assert.deepEqual(await call(first.registration), { kind: "json", value: { isMainThread: true, activations: 1 } });
+            assert.deepEqual(await call(first.registration), { activations: 1, isMainThread: true });
             await assert.rejects(host.reload(id), /still in use/u);
             assert.equal(first.lease.retirementSignal.aborted, false);
         } finally { first.lease.release(); }
         await host.reload(id);
-        const second = await host.acquireRegistration("cli.native-commands", id);
+        const second = await host.acquireRegistration(POINT, id);
         try {
-            assert.deepEqual(await call(second.registration), { kind: "json", value: { isMainThread: true, activations: 2 } });
+            assert.deepEqual(await call(second.registration), { activations: 2, isMainThread: true });
             assert.equal(first.lease.retirementSignal.aborted, true);
         } finally { second.lease.release(); }
     } finally { await host.stop(); }
 });
 
 test("Extension loader returns a ready invisible candidate with narrow immutable Extension context", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const { id, generation } = await harness.writeGeneration({
-        capabilities: ["worker.execute"],
-        extensions: {
-            "cli.native-commands": [{ id: "example", title: "Example" }],
-        },
-    });
+    const h = await createHarness(t);
+    const { id, generation } = await h.writeGeneration({ capabilities: ["worker.execute"], extensions: { [POINT]: [capDecl("example")] } });
     const events: string[] = [];
     let seenContext: ExtensionContext | undefined;
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
+    const loader = h.loader({
         importer: async () => ({
-            activate(context: ExtensionContext): void {
+            activate(context: ExtensionContext) {
                 seenContext = context;
-                context.register(nativeCommands, "example", async () => ({
-                    kind: "json",
-                    value: { pong: true },
-                }));
+                context.register(capabilityObjects, "example", { invoke: async () => ({ pong: true }) });
             },
-            deactivate() {
-                events.push("module.deactivate");
-            },
+            deactivate() { events.push("module.deactivate"); },
         }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
         workerExecuteFactory: () => fakeWorker(events),
     });
 
     const candidate = await loader.load(id, generation);
-
     assert.equal(candidate.state, "ready");
     assert.equal(candidate.manifest.id, "example");
     assert.equal(Object.isFrozen(seenContext), true);
@@ -269,49 +181,24 @@ test("Extension loader returns a ready invisible candidate with narrow immutable
     assert.equal(seenContext?.capabilities.assets, undefined);
     assert.equal(seenContext?.capabilities.processes, undefined);
     assert.ok(seenContext?.capabilities.workerExecute);
-    assert.equal(
-        seenContext?.paths.codeDirectory,
-        harness.paths.generationDirectory(id, generation),
-    );
-    assert.equal(
-        seenContext?.paths.stateDirectory,
-        harness.paths.stateDirectory(id),
-    );
-    assert.equal(
-        dirname(seenContext!.paths.runtimeDirectory),
-        harness.paths.runtimeDirectory(id, generation),
-    );
+    assert.equal(seenContext?.paths.codeDirectory, h.paths.generationDirectory(id, generation));
+    assert.equal(seenContext?.paths.stateDirectory, h.paths.stateDirectory(id));
+    assert.equal(dirname(seenContext!.paths.runtimeDirectory), h.paths.runtimeDirectory(id, generation));
+
     candidate.activate();
     const lease = candidate.acquire();
-    const registration = lease.registrations.get(
-        "cli.native-commands",
-        "example",
-    );
+    const registration = lease.registrations.get(POINT, "example");
     assert.ok(registration);
-    assert.deepEqual(
-        await (
-            registration.binding as (
-                argv: readonly string[],
-                context: unknown,
-            ) => Promise<unknown>
-        )([], {}),
-        {
-            kind: "json",
-            value: { pong: true },
-        },
-    );
+    assert.deepEqual(await (registration.binding as CodeObjectBinding).invoke("run", {}, capCtx()), { pong: true });
     lease.release();
     await candidate.retire();
     assert.deepEqual(events, ["module.deactivate", "worker.closeAll"]);
-    const retiredRuntimeDirectory = seenContext!.paths.runtimeDirectory;
-    await assert.rejects(
-        access(retiredRuntimeDirectory),
-    );
-    // A retired run does not own the shared generation root used by its replacement.
-    const runtimeRoot = harness.paths.runtimeDirectory(id, generation);
+    const retiredDir = seenContext!.paths.runtimeDirectory;
+    await assert.rejects(access(retiredDir));
+    const runtimeRoot = h.paths.runtimeDirectory(id, generation);
     await access(runtimeRoot);
     const replacement = await loader.load(id, generation);
-    assert.notEqual(seenContext!.paths.runtimeDirectory, retiredRuntimeDirectory);
+    assert.notEqual(seenContext!.paths.runtimeDirectory, retiredDir);
     await access(seenContext!.paths.runtimeDirectory);
     await replacement.retire();
     await assert.rejects(access(seenContext!.paths.runtimeDirectory));
@@ -319,509 +206,191 @@ test("Extension loader returns a ready invisible candidate with narrow immutable
 });
 
 test("Extension loader binds execute and delegate through independent Worker authority factories", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const { id, generation } = await harness.writeGeneration({
-        capabilities: ["worker.execute", "worker.delegate"],
-    });
+    const h = await createHarness(t);
+    const { id, generation } = await h.writeGeneration({ capabilities: ["worker.execute", "worker.delegate"] });
     const factoryCalls: string[] = [];
     let seenContext: ExtensionContext | undefined;
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
-        importer: async () => ({
-            activate(context: ExtensionContext) {
-                seenContext = context;
-            },
-        }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-        workerDelegateFactory: (input) => {
-            factoryCalls.push(
-                "delegate:" + input.extensionId + ":" + input.generation,
-            );
-            return fakeWorker([]);
-        },
-        workerExecuteFactory: (input) => {
-            factoryCalls.push(
-                "execute:" + input.extensionId + ":" + input.generation,
-            );
-            return fakeWorker([]);
-        },
+    const loader = h.loader({
+        importer: async () => ({ activate(c: ExtensionContext) { seenContext = c; } }),
+        workerDelegateFactory: (i) => { factoryCalls.push(`delegate:${i.extensionId}:${i.generation}`); return fakeWorker([]); },
+        workerExecuteFactory: (i) => { factoryCalls.push(`execute:${i.extensionId}:${i.generation}`); return fakeWorker([]); },
     });
-
     const candidate = await loader.load(id, generation);
-
-    assert.deepEqual(factoryCalls, [
-        "execute:" + id + ":" + generation,
-        "delegate:" + id + ":" + generation,
-    ]);
+    assert.deepEqual(factoryCalls, [`execute:${id}:${generation}`, `delegate:${id}:${generation}`]);
     assert.ok(seenContext?.capabilities.workerExecute);
     assert.ok(seenContext?.capabilities.workerDelegate);
     await candidate.retire();
 });
 
-test("Extension loader validates declared Config and injects context.config", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const declaration: ExtensionConfigDeclaration = {
-        default: { enabled: false },
-        schema: {
-            properties: { enabled: { type: "boolean" } },
-            required: ["enabled"],
-            type: "object",
-        },
-    };
-    const { id, generation } = await harness.writeGeneration({
-        config: declaration,
-    });
-    const calls: string[] = [];
-    let seenContext: ExtensionContext | undefined;
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
-        configFactory: (input) => {
-            assert.deepEqual(input.declaration, declaration);
-            assert.equal(input.extensionId, id);
-            assert.equal(input.generation, generation);
-            assert.equal(
-                input.stateDirectory,
-                harness.paths.stateDirectory(id),
-            );
+test("Extension loader validates declared Config and projects scoped Core Config independently", async (t) => {
+    const h = await createHarness(t);
+    const ownDecl: ExtensionConfigDeclaration = { default: { enabled: false }, schema: { properties: { enabled: { type: "boolean" } }, required: ["enabled"], type: "object" } };
+    const ownTarget = await h.writeGeneration({ config: ownDecl, id: "own" });
+    const ownCalls: string[] = [];
+    let ownCtx: ExtensionContext | undefined;
+    const ownCandidate = await h.loader({
+        configFactory: (i) => {
+            assert.deepEqual(i.declaration, ownDecl);
+            assert.equal(i.extensionId, ownTarget.id);
+            assert.equal(i.generation, ownTarget.generation);
+            assert.equal(i.stateDirectory, h.paths.stateDirectory(ownTarget.id));
             return {
-                close() {
-                    calls.push("close");
-                },
-                owned: {
-                    close() {},
-                    async get(path) {
-                        calls.push(`get:${path}`);
-                        return path === `${id}.enabled` ? false : undefined;
-                    },
-                    onChange() {
-                        return () => undefined;
-                    },
-                    async update() {},
-                    async validate() {},
-                },
-                async validate() {
-                    calls.push("validate");
-                },
+                close() { ownCalls.push("close"); },
+                owned: { close() {}, get: async (p) => { ownCalls.push(`get:${p}`); return p === `${ownTarget.id}.enabled` ? false : undefined; }, onChange: () => () => undefined, update: async () => {}, validate: async () => {} },
+                validate: async () => { ownCalls.push("validate"); },
             };
         },
-        importer: async () => ({
-            async activate(context: ExtensionContext) {
-                seenContext = context;
-                assert.equal(await context.config?.get(`${id}.enabled`), false);
-            },
-        }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-    });
+        importer: async () => ({ async activate(c: ExtensionContext) { ownCtx = c; assert.equal(await c.config?.get(`${ownTarget.id}.enabled`), false); } }),
+    }).load(ownTarget.id, ownTarget.generation);
+    assert.equal(ownCandidate.state, "ready");
+    assert.ok(ownCtx?.config);
+    assert.deepEqual(ownCalls, ["validate", `get:${ownTarget.id}.enabled`]);
+    await ownCandidate.retire();
+    assert.deepEqual(ownCalls, ["validate", `get:${ownTarget.id}.enabled`, "close"]);
 
-    const candidate = await loader.load(id, generation);
-    assert.equal(candidate.state, "ready");
-    assert.ok(seenContext?.config);
-    assert.deepEqual(calls, ["validate", `get:${id}.enabled`]);
-    await candidate.retire();
-    assert.deepEqual(calls, ["validate", `get:${id}.enabled`, "close"]);
-});
-
-test("Extension loader projects scoped Core Config without owning a Config domain", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const declaration: ExtensionConfigDeclaration = {
-        coreAccess: { "mcp.listenPort": "read" },
-    };
-    const { id, generation } = await harness.writeGeneration({
-        capabilities: ["config.core"],
-        config: declaration,
-    });
-    const calls: string[] = [];
-    let seenContext: ExtensionContext | undefined;
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
-        configFactory: (input) => {
-            assert.deepEqual(input.declaration, declaration);
+    const coreDecl: ExtensionConfigDeclaration = { coreAccess: { "mcp.listenPort": "read" } };
+    const coreTarget = await h.writeGeneration({ capabilities: ["config.core"], config: coreDecl, id: "core" });
+    const coreCalls: string[] = [];
+    let coreCtx: ExtensionContext | undefined;
+    const coreCandidate = await h.loader({
+        configFactory: (i) => {
+            assert.deepEqual(i.declaration, coreDecl);
             return {
-                close() {
-                    calls.push("close");
-                },
-                core: {
-                    close() {},
-                    async get(path) {
-                        calls.push(`get:${path}`);
-                        return path === "mcp.listenPort" ? 8080 : undefined;
-                    },
-                    onChange() {
-                        return () => undefined;
-                    },
-                    async update() {},
-                    async validate() {},
-                },
-                async validate() {
-                    calls.push("validate");
-                },
+                close() { coreCalls.push("close"); },
+                core: { close() {}, get: async (p) => { coreCalls.push(`get:${p}`); return p === "mcp.listenPort" ? 8080 : undefined; }, onChange: () => () => undefined, update: async () => {}, validate: async () => {} },
+                validate: async () => { coreCalls.push("validate"); },
             };
         },
-        importer: async () => ({
-            async activate(context: ExtensionContext) {
-                seenContext = context;
-                assert.equal(
-                    await context.capabilities.configCore?.get(
-                        "mcp.listenPort",
-                    ),
-                    8080,
-                );
-            },
-        }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-    });
-
-    const candidate = await loader.load(id, generation);
-    assert.equal(candidate.state, "ready");
-    assert.equal(seenContext?.config, undefined);
-    assert.ok(seenContext?.capabilities.configCore);
-    assert.deepEqual(calls, ["validate", "get:mcp.listenPort"]);
-    await candidate.retire();
-    assert.deepEqual(calls, ["validate", "get:mcp.listenPort", "close"]);
+        importer: async () => ({ async activate(c: ExtensionContext) { coreCtx = c; assert.equal(await c.capabilities.configCore?.get("mcp.listenPort"), 8080); } }),
+    }).load(coreTarget.id, coreTarget.generation);
+    assert.equal(coreCandidate.state, "ready");
+    assert.equal(coreCtx?.config, undefined);
+    assert.ok(coreCtx?.capabilities.configCore);
+    assert.deepEqual(coreCalls, ["validate", "get:mcp.listenPort"]);
+    await coreCandidate.retire();
+    assert.deepEqual(coreCalls, ["validate", "get:mcp.listenPort", "close"]);
 });
 
 test("Extension loader isolates runtime directories for overlapping loads of the same code generation", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const { id, generation } = await harness.writeGeneration();
-    const runtimeDirectories: string[] = [];
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
+    const h = await createHarness(t);
+    const { id, generation } = await h.writeGeneration();
+    const dirs: string[] = [];
+    const loader = h.loader({
         importer: async () => ({
-            async activate(context: ExtensionContext): Promise<void> {
-                runtimeDirectories.push(context.paths.runtimeDirectory);
-                await writeFile(
-                    join(context.paths.runtimeDirectory, "marker.txt"),
-                    context.paths.runtimeDirectory,
-                    "utf8",
-                );
+            async activate(context: ExtensionContext) {
+                dirs.push(context.paths.runtimeDirectory);
+                await writeFile(join(context.paths.runtimeDirectory, "marker.txt"), context.paths.runtimeDirectory, "utf8");
             },
         }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
     });
-
     const first = await loader.load(id, generation);
-    const firstRuntime = runtimeDirectories[0]!;
     const second = await loader.load(id, generation);
-    const secondRuntime = runtimeDirectories[1]!;
-
-    assert.notEqual(firstRuntime, secondRuntime);
-    assert.equal(
-        dirname(firstRuntime),
-        harness.paths.runtimeDirectory(id, generation),
-    );
-    assert.equal(
-        dirname(secondRuntime),
-        harness.paths.runtimeDirectory(id, generation),
-    );
-    await access(join(firstRuntime, "marker.txt"));
-    await access(join(secondRuntime, "marker.txt"));
-
+    const [d1, d2] = dirs as [string, string];
+    assert.notEqual(d1, d2);
+    assert.equal(dirname(d1), h.paths.runtimeDirectory(id, generation));
+    assert.equal(dirname(d2), h.paths.runtimeDirectory(id, generation));
+    await access(join(d1, "marker.txt"));
+    await access(join(d2, "marker.txt"));
     await first.retire();
-    await assert.rejects(access(firstRuntime));
-    await access(join(secondRuntime, "marker.txt"));
-
+    await assert.rejects(access(d1));
+    await access(join(d2, "marker.txt"));
     await second.retire();
-    await assert.rejects(access(secondRuntime));
-    const runtimeRoot = harness.paths.runtimeDirectory(id, generation);
-    await access(runtimeRoot);
-    assert.deepEqual(await readdir(runtimeRoot), []);
+    await assert.rejects(access(d2));
+    assert.deepEqual(await readdir(h.paths.runtimeDirectory(id, generation)), []);
 });
 
-test("Extension loader rejects incompatible API without owning the CLI command namespace", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
+test("Extension loader rejects incompatible API and manifest identity mismatch without importing code", async (t) => {
+    const h = await createHarness(t);
     const [apiMajor, apiMinor] = EXTENSION_API_VERSION.split(".").map(Number);
-    const incompatible = await harness.writeGeneration({
-        apiVersion: `${apiMajor}.${apiMinor + 1}.0`,
-    });
-    const cliNamedExtension = await harness.writeGeneration({ id: "status" });
+    const incompatible = await h.writeGeneration({ apiVersion: `${apiMajor}.${apiMinor! + 1}.0` });
+    const cliNamed = await h.writeGeneration({ id: "status" });
+    const mismatched = await h.writeGeneration({ id: "mismatch", manifestId: "other" });
     let imports = 0;
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
-        importer: async () => {
-            imports += 1;
-            return {};
-        },
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-    });
+    const loader = h.loader({ importer: async () => { imports += 1; return { activate() {} }; } });
 
-    await assert.rejects(
-        loader.load(incompatible.id, incompatible.generation),
-        /Unsupported Extension apiVersion/u,
-    );
-    assert.equal(
-        (
-            await loader.readManifest(
-                cliNamedExtension.id,
-                cliNamedExtension.generation,
-            )
-        ).id,
-        "status",
-    );
+    await assert.rejects(loader.load(incompatible.id, incompatible.generation), /Unsupported Extension apiVersion/u);
+    assert.equal((await loader.readManifest(cliNamed.id, cliNamed.generation)).id, "status");
+    await assert.rejects(loader.load(mismatched.id, mismatched.generation), /declares id other/u);
     assert.equal(imports, 0);
 });
 
-test("Extension loader rejects manifest identity mismatch", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const target = await harness.writeGeneration({ manifestId: "other" });
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
-        importer: async () => ({ activate() {} }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-    });
+test("Extension loader rolls back resources on activation failure, undeclared binding, and Web path escape", async (t) => {
+    const h = await createHarness(t);
+    const t1 = await h.writeGeneration({ capabilities: ["worker.execute"], id: "actfail" });
+    const e1: string[] = [];
+    await assert.rejects(h.loader({
+        importer: async () => ({ async activate(c: ExtensionContext) { await c.capabilities.workerExecute!.openSession({ workspace: "/repo" }); throw new Error("activation failed"); } }),
+        workerExecuteFactory: () => fakeWorker(e1),
+    }).load(t1.id, t1.generation), /activation failed/u);
+    assert.deepEqual(e1, ["worker.openSession", "worker.closeAll"]);
+    assert.deepEqual(await readdir(h.paths.runtimeDirectory(t1.id, t1.generation)), []);
 
-    await assert.rejects(
-        loader.load(target.id, target.generation),
-        /declares id other/u,
-    );
-});
-
-test("Extension loader rolls back Worker resources and runtime directory when activate throws", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const target = await harness.writeGeneration({
-        capabilities: ["worker.execute"],
-    });
-    const events: string[] = [];
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
+    const t2 = await h.writeGeneration({ id: "undeclared" });
+    const e2: string[] = [];
+    await assert.rejects(h.loader({
         importer: async () => ({
-            async activate(context: ExtensionContext) {
-                await context.capabilities.workerExecute!.openSession({
-                    workspace: "/repo",
-                });
-                throw new Error("activation failed");
-            },
+            activate(c: ExtensionContext) { c.register(capabilityObjects, "undeclared", { invoke: async () => "nope" }); },
+            deactivate() { e2.push("module.deactivate"); },
         }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-        workerExecuteFactory: () => fakeWorker(events),
-    });
+        workerExecuteFactory: () => fakeWorker(e2),
+    }).load(t2.id, t2.generation), /registered undeclared capability\.objects\/undeclared/u);
+    assert.deepEqual(e2, ["module.deactivate"]);
 
-    await assert.rejects(
-        loader.load(target.id, target.generation),
-        /activation failed/u,
-    );
-    assert.deepEqual(events, ["worker.openSession", "worker.closeAll"]);
-    const runtimeRoot = harness.paths.runtimeDirectory(
-        target.id,
-        target.generation,
-    );
-    await access(runtimeRoot);
-    assert.deepEqual(await readdir(runtimeRoot), []);
-});
-
-test("Extension loader deactivates a module before rejecting an undeclared runtime binding", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const target = await harness.writeGeneration();
-    const events: string[] = [];
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
+    const t3 = await h.writeGeneration({ extensions: { "web.applications": [{ id: "escape", title: "Escape" }] }, id: "escape" });
+    const e3: string[] = [];
+    await assert.rejects(h.loader({
         importer: async () => ({
-            activate(context: ExtensionContext) {
-                context.register(nativeCommands, "example", async () => ({
-                    kind: "text",
-                    text: "should not register",
-                }));
-            },
-            deactivate() {
-                events.push("module.deactivate");
-            },
+            activate(c: ExtensionContext) { c.register(applications, "escape", { source: { directory: "../outside", kind: "files" } }); },
+            deactivate() { e3.push("module.deactivate"); },
         }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-        workerExecuteFactory: () => fakeWorker(events),
-    });
-
-    await assert.rejects(
-        loader.load(target.id, target.generation),
-        /registered undeclared cli\.native-commands\/example/u,
-    );
-    assert.deepEqual(events, ["module.deactivate"]);
+        workerExecuteFactory: () => fakeWorker(e3),
+    }).load(t3.id, t3.generation), /escapes the Extension code directory/u);
+    assert.deepEqual(e3, ["module.deactivate"]);
 });
 
-test("Extension loader separates Instance generation notification from host-managed Worker cleanup", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const target = await harness.writeGeneration({
-        capabilities: ["worker.execute"],
-    });
+test("Extension loader separates Instance and Context retirement hooks from host-managed Worker cleanup", async (t) => {
+    const h = await createHarness(t);
+    const { id, generation } = await h.writeGeneration({ capabilities: ["worker.execute"] });
     const events: string[] = [];
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
+    const candidate = await h.loader({
         importer: async () => ({
             activate() {},
-            instanceGenerationRetired(event: { instance: string }) {
-                events.push(`module.retire:${event.instance}`);
-            },
+            contextEnvironmentRetired(i: { ctxId: string; instance: string; reason: "disabled" | "expired" }) { events.push(`module.retire-context:${i.instance}:${i.ctxId}:${i.reason}`); },
+            instanceGenerationRetired(e: { instance: string }) { events.push(`module.retire:${e.instance}`); },
         }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
         workerExecuteFactory: () => fakeWorker(events),
-    });
-    const candidate = await loader.load(target.id, target.generation);
+    }).load(id, generation);
     candidate.activate();
 
     await candidate.instanceGenerationRetired({ instance: "local" });
     assert.deepEqual(events, ["module.retire:local"]);
-
+    await candidate.contextEnvironmentRetired({ ctxId: "ctx-one", instance: "local", reason: "disabled" });
+    assert.deepEqual(events, ["module.retire:local", "module.retire-context:local:ctx-one:disabled"]);
     await candidate.retireInstanceHostResources("local");
-    assert.deepEqual(events, ["module.retire:local", "worker.retire:local"]);
+    assert.deepEqual(events, ["module.retire:local", "module.retire-context:local:ctx-one:disabled", "worker.retire:local"]);
     await candidate.retire();
-});
-
-test("Extension loader notifies retired Context environments without touching Worker lifetime", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const target = await harness.writeGeneration({
-        capabilities: ["worker.execute"],
-    });
-    const events: string[] = [];
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
-        importer: async () => ({
-            activate() {},
-            contextEnvironmentRetired(input: {
-                ctxId: string;
-                instance: string;
-                reason: "disabled" | "expired";
-            }) {
-                events.push(
-                    "module.retire-context:" +
-                        input.instance +
-                        ":" +
-                        input.ctxId +
-                        ":" +
-                        input.reason,
-                );
-            },
-        }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-        workerExecuteFactory: () => fakeWorker(events),
-    });
-    const candidate = await loader.load(target.id, target.generation);
-    candidate.activate();
-
-    await candidate.contextEnvironmentRetired({
-        ctxId: "ctx-one",
-        instance: "local",
-        reason: "disabled",
-    });
-
-    assert.deepEqual(events, ["module.retire-context:local:ctx-one:disabled"]);
-    await candidate.retire();
-});
-
-test("Extension loader rejects Web file bindings escaping the immutable generation", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const target = await harness.writeGeneration({
-        extensions: {
-            "web.applications": [{ id: "example", title: "Example" }],
-        },
-    });
-    const events: string[] = [];
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [],
-        importer: async () => ({
-            activate(context: ExtensionContext) {
-                context.register(applications, "example", {
-                    source: { directory: "../outside", kind: "files" },
-                });
-            },
-            deactivate() {
-                events.push("module.deactivate");
-            },
-        }),
-        instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]),
-        paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-        workerExecuteFactory: () => fakeWorker(events),
-    });
-
-    await assert.rejects(
-        loader.load(target.id, target.generation),
-        /escapes the Extension code directory/u,
-    );
-    assert.deepEqual(events, ["module.deactivate"]);
 });
 
 for (const stage of ["validate", "configFactory", "workerDelegateFactory"] as const) {
     test(`Loader rolls back ${stage} failure without deleting a live sibling run`, async (t) => {
-        const harness = await createHarness();
-        t.after(harness.cleanup);
-        const { id, generation } = await harness.writeGeneration({
-            config: { default: {}, schema: { type: "object" } },
-            capabilities: ["worker.execute", "worker.delegate"],
-        });
-        const events: string[] = [];
-        let fail = false;
-        let imports = 0;
-        const failure = new Error(`${stage} failed`);
-        const loader = new ExtensionLoader({
-            readToolCalls: async () => [],
-            importer: async () => { imports++; return { activate() {} }; },
-            instanceRuntime: () => testInstanceRuntime,
-            instances: new InstanceRegistry([]), paths: harness.paths,
-            points: createControlExtensionPointRegistry(),
+        const h = await createHarness(t);
+        const { id, generation } = await h.writeGeneration({ capabilities: ["worker.execute", "worker.delegate"], config: { default: {}, schema: { type: "object" } } });
+        const events: string[] = [], failure = new Error(`${stage} failed`);
+        let fail = true, imports = 0;
+        const loader = h.loader({
             configFactory: () => {
                 if (fail && stage === "configFactory") throw failure;
-                return {
-                    close: () => { events.push("config.close"); },
-                    validate: async () => { if (fail && stage === "validate") throw failure; },
-                };
+                return { close: () => { events.push("config.close"); }, validate: async () => { if (fail && stage === "validate") throw failure; } };
             },
+            importer: async () => { imports++; return { activate() {} }; },
+            workerDelegateFactory: () => { if (fail && stage === "workerDelegateFactory") throw failure; return fakeWorker(events); },
             workerExecuteFactory: () => fakeWorker(events),
-            workerDelegateFactory: () => {
-                if (fail && stage === "workerDelegateFactory") throw failure;
-                return fakeWorker(events);
-            },
         });
-        // First failure must leave an empty generation root, including validation.
-        fail = true;
         await assert.rejects(loader.load(id, generation), failure);
-        const runtimeRoot = harness.paths.runtimeDirectory(id, generation);
+        const runtimeRoot = h.paths.runtimeDirectory(id, generation);
         assert.deepEqual(await readdir(runtimeRoot), []);
         assert.equal(imports, 0);
-        const expected: Record<typeof stage, string[]> = {
-            validate: ["config.close"], configFactory: [],
-            workerDelegateFactory: ["worker.closeAll", "config.close"],
-        };
-        assert.deepEqual(events, expected[stage]);
+        assert.deepEqual(events, { configFactory: [], validate: ["config.close"], workerDelegateFactory: ["worker.closeAll", "config.close"] }[stage]);
         fail = false;
         const live = await loader.load(id, generation);
         const entries = await readdir(runtimeRoot);
@@ -836,111 +405,82 @@ for (const stage of ["validate", "configFactory", "workerDelegateFactory"] as co
     });
 }
 
-test("Loader constructs the logger before allocating capability or runtime resources", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const { id, generation } = await harness.writeGeneration({ config: { default: {}, schema: { type: "object" } }, capabilities: ["worker.execute", "worker.delegate"] });
-    const failure = new Error("logger factory failed");
+test("Loader constructs logger first, preserves validation+cleanup errors, and isolates sandbox run directories", async (t) => {
+    const h = await createHarness(t);
+    const t1 = await h.writeGeneration({ capabilities: ["worker.execute", "worker.delegate"], config: { default: {}, schema: { type: "object" } }, id: "logfirst" });
+    const logErr = new Error("logger factory failed");
     let configs = 0;
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [], instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]), paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-        loggerFactory: () => { throw failure; },
+    await assert.rejects(h.loader({
         configFactory: () => { configs++; return { close() {}, validate: async () => {} }; },
-    });
-    await assert.rejects(loader.load(id, generation), failure);
+        loggerFactory: () => { throw logErr; },
+    }).load(t1.id, t1.generation), logErr);
     assert.equal(configs, 0);
-    await assert.rejects(access(harness.paths.runtimeDirectory(id, generation)), { code: "ENOENT" });
-});
+    await assert.rejects(access(h.paths.runtimeDirectory(t1.id, t1.generation)), { code: "ENOENT" });
 
-test("Loader preserves validation and cleanup errors and still removes its run", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const { id, generation } = await harness.writeGeneration({ config: { default: {}, schema: { type: "object" } }, capabilities: ["worker.execute", "worker.delegate"] });
-    const validation = new Error("invalid config");
-    const cleanup = new Error("config close failed");
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [], instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]), paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
+    const t2 = await h.writeGeneration({ capabilities: ["worker.execute", "worker.delegate"], config: { default: {}, schema: { type: "object" } }, id: "aggerr" });
+    const validation = new Error("invalid config"), cleanup = new Error("config close failed");
+    await assert.rejects(h.loader({
         configFactory: () => ({ close() { throw cleanup; }, validate: async () => { throw validation; } }),
-    });
-    await assert.rejects(loader.load(id, generation), (error) => {
+    }).load(t2.id, t2.generation), (error) => {
         assert.ok(error instanceof AggregateError);
         assert.deepEqual(error.errors, [validation, cleanup]);
         return true;
     });
-    assert.deepEqual(await readdir(harness.paths.runtimeDirectory(id, generation)), []);
-});
+    assert.deepEqual(await readdir(h.paths.runtimeDirectory(t2.id, t2.generation)), []);
 
-test("Sandbox activation failure and disposal remove only their own run directories", async (t) => {
-    const harness = await createHarness();
-    t.after(harness.cleanup);
-    const { id, generation } = await harness.writeGeneration();
-    const loader = new ExtensionLoader({
-        readToolCalls: async () => [], instanceRuntime: () => testInstanceRuntime,
-        instances: new InstanceRegistry([]), paths: harness.paths,
-        points: createControlExtensionPointRegistry(),
-    });
-    const live = await loader.load(id, generation);
+    const t3 = await h.writeGeneration({ id: "sbxfail" });
+    const sbxLoader = h.loader();
+    const live = await sbxLoader.load(t3.id, t3.generation);
     t.after(async () => await live.retire());
-    const runtimeRoot = harness.paths.runtimeDirectory(id, generation);
-    const entries = await readdir(runtimeRoot);
-    assert.equal(entries.length, 1);
-    await writeFile(join(runtimeRoot, entries[0]!, "marker"), "live");
-    await writeFile(join(harness.paths.generationDirectory(id, generation), "extension.mjs"),
-        'export function activate() { throw new Error("sandbox activation failed"); }\n');
-    await assert.rejects(loader.load(id, generation), /sandbox activation failed/);
-    assert.deepEqual(await readdir(runtimeRoot), entries);
-    await access(join(runtimeRoot, entries[0]!, "marker"));
+    const root3 = h.paths.runtimeDirectory(t3.id, t3.generation);
+    const runs = await readdir(root3);
+    assert.equal(runs.length, 1);
+    await writeFile(join(root3, runs[0]!, "marker"), "live");
+    await writeFile(join(h.paths.generationDirectory(t3.id, t3.generation), "extension.mjs"), 'export function activate() { throw new Error("sandbox activation failed"); }\n');
+    await assert.rejects(sbxLoader.load(t3.id, t3.generation), /sandbox activation failed/);
+    assert.deepEqual(await readdir(root3), runs);
+    await access(join(root3, runs[0]!, "marker"));
     await live.retire();
-    assert.deepEqual(await readdir(runtimeRoot), []);
+    assert.deepEqual(await readdir(root3), []);
 });
 
 for (const stage of ["sandboxFactory", "hostModuleResolver"] as const) {
     test(`Loader owns assembled resources when ${stage} throws`, async (t) => {
-        const harness = await createHarness();
-        t.after(harness.cleanup);
-        const { id, generation } = await harness.writeGeneration({ config: { default: {}, schema: { type: "object" } }, capabilities: ["worker.execute", "worker.delegate"] });
-        const events: string[] = [];
-        const failure = new Error("preactivation failed");
-        let fail = true;
-        let databaseCloses = 0; let processCloses = 0;
+        const h = await createHarness(t);
+        const { id, generation } = await h.writeGeneration({ capabilities: ["worker.execute", "worker.delegate"], config: { default: {}, schema: { type: "object" } } });
+        const events: string[] = [], failure = new Error("preactivation failed");
+        let fail = true, databaseCloses = 0, processCloses = 0;
         const resolver = new ExtensionHostModuleResolver();
         t.after(() => resolver.dispose());
-        const register = resolver.register.bind(resolver);
-        resolver.register = (...args) => { if (fail) throw failure; return register(...args); };
-        const loader = new ExtensionLoader({
-            readToolCalls: async () => [], instanceRuntime: () => testInstanceRuntime,
-            instances: new InstanceRegistry([]), paths: harness.paths, points: createControlExtensionPointRegistry(),
+        const origRegister = resolver.register.bind(resolver);
+        resolver.register = (...args) => { if (fail) throw failure; return origRegister(...args); };
+        const loader = h.loader({
             configFactory: () => ({ close: () => { events.push("config.close"); }, validate: async () => {} }),
-            workerExecuteFactory: () => fakeWorker(events), workerDelegateFactory: () => fakeWorker(events),
-            ...(stage === "sandboxFactory" ? { sandboxFactory: (options) => {
-                if (fail) {
-                    const database = options.database!;
-                    const closeDatabase = database.closeAll.bind(database);
-                    database.closeAll = () => { databaseCloses++; closeDatabase(); };
-                    const processes = options.processes as unknown as { closeAll(): Promise<void> };
-                    const closeProcesses = processes.closeAll.bind(processes);
-                    processes.closeAll = async () => { processCloses++; await closeProcesses(); };
-                    throw failure;
-                }
-                return new ExtensionSandboxHost(options);
-            } }
-                : { importer: async () => ({ activate() {} }), hostModuleResolver: resolver }),
+            workerDelegateFactory: () => fakeWorker(events),
+            workerExecuteFactory: () => fakeWorker(events),
+            ...(stage === "sandboxFactory" ? {
+                sandboxFactory: (options) => {
+                    if (fail) {
+                        const db = options.database!, closeDb = db.closeAll.bind(db);
+                        db.closeAll = () => { databaseCloses++; closeDb(); };
+                        const procs = options.processes as unknown as { closeAll(): Promise<void> }, closeProcs = procs.closeAll.bind(procs);
+                        procs.closeAll = async () => { processCloses++; await closeProcs(); };
+                        throw failure;
+                    }
+                    return new ExtensionSandboxHost(options);
+                },
+            } : { hostModuleResolver: resolver, importer: async () => ({ activate() {} }) }),
         });
         await assert.rejects(loader.load(id, generation), failure);
         assert.deepEqual(events, ["config.close", "worker.closeAll", "worker.closeAll"]);
-        const root = harness.paths.runtimeDirectory(id, generation);
+        const root = h.paths.runtimeDirectory(id, generation);
         assert.deepEqual(await readdir(root), []);
         fail = false;
         const sibling = await loader.load(id, generation);
         const runs = await readdir(root);
         assert.equal(runs.length, 1);
         await writeFile(join(root, runs[0]!, "marker"), "live");
-        fail = true;
-        events.length = 0;
+        fail = true; events.length = 0;
         await assert.rejects(loader.load(id, generation), failure);
         assert.deepEqual(events, ["config.close", "worker.closeAll", "worker.closeAll"]);
         assert.deepEqual(await readdir(root), runs);
@@ -954,24 +494,21 @@ for (const stage of ["sandboxFactory", "hostModuleResolver"] as const) {
 
 for (const activationFails of [false, true]) {
     test(`synchronous deactivate throw preserves cleanup after activation failure=${activationFails}`, async (t) => {
-        const harness = await createHarness(); t.after(harness.cleanup);
-        const { id, generation } = await harness.writeGeneration({ config: { default: {}, schema: { type: "object" } }, capabilities: ["worker.execute", "worker.delegate"] });
-        const events: string[] = [];
-        const deactivate = new Error("sync deactivate failed");
-        const activate = new Error("activate failed");
-        const loader = new ExtensionLoader({
-            readToolCalls: async () => [], instanceRuntime: () => testInstanceRuntime,
-            instances: new InstanceRegistry([]), paths: harness.paths, points: createControlExtensionPointRegistry(),
+        const h = await createHarness(t);
+        const { id, generation } = await h.writeGeneration({ capabilities: ["worker.execute", "worker.delegate"], config: { default: {}, schema: { type: "object" } } });
+        const events: string[] = [], deactivateErr = new Error("sync deactivate failed"), activateErr = new Error("activate failed");
+        const loader = h.loader({
             configFactory: () => ({ close: () => { events.push("config.close"); }, validate: async () => {} }),
-            workerExecuteFactory: () => fakeWorker(events), workerDelegateFactory: () => fakeWorker(events),
-            importer: async () => ({ activate() { if (activationFails) throw activate; }, deactivate() { events.push("deactivate"); throw deactivate; } }),
+            importer: async () => ({ activate() { if (activationFails) throw activateErr; }, deactivate() { events.push("deactivate"); throw deactivateErr; } }),
+            workerDelegateFactory: () => fakeWorker(events),
+            workerExecuteFactory: () => fakeWorker(events),
         });
-        const failure = activationFails ? loader.load(id, generation) : (await loader.load(id, generation)).retire();
-        await assert.rejects(failure, (error: unknown) => {
-            assert.deepEqual(error instanceof AggregateError ? error.errors : [error], activationFails ? [activate, deactivate] : [deactivate]);
+        const p = activationFails ? loader.load(id, generation) : (await loader.load(id, generation)).retire();
+        await assert.rejects(p, (error: unknown) => {
+            assert.deepEqual(error instanceof AggregateError ? error.errors : [error], activationFails ? [activateErr, deactivateErr] : [deactivateErr]);
             return true;
         });
         assert.deepEqual(events, ["deactivate", "config.close", "worker.closeAll", "worker.closeAll"]);
-        assert.deepEqual(await readdir(harness.paths.runtimeDirectory(id, generation)), []);
+        assert.deepEqual(await readdir(h.paths.runtimeDirectory(id, generation)), []);
     });
 }

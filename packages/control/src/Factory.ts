@@ -24,10 +24,6 @@ import {
     objects as capabilityObjectPoint,
     type CanonicalCapabilityObjectDescriptor,
 } from "@portable-devshell/extension/capability";
-import {
-    objects as codeObjectPoint,
-    type CodeObjectDeclaration,
-} from "@portable-devshell/extension/code";
 import { ReverseConnections } from "@portable-devshell/core";
 import { createExtensionRuntime } from "./extension/index.js";
 import { CodeExtensionObjectService } from "./extension/Public.js";
@@ -35,17 +31,11 @@ import type { ExtensionRuntime } from "./extension/Api.js";
 import { ExtensionArtifactCapabilityControl } from "./extension/api/cap/artifact/index.js";
 import { ExtensionAssetCapabilityControl } from "./extension/api/cap/asset/index.js";
 import { ExtensionWorkerCapabilityControl } from "./extension/api/cap/worker/index.js";
-import {
-    ExtensionInstanceManageCapabilityControl,
-    ExtensionInstanceObserveCapabilityControl,
-} from "./extension/api/cap/instance/index.js";
+import { ExtensionInstanceManageCapabilityControl, ExtensionInstanceObserveCapabilityControl } from "./extension/api/cap/instance/index.js";
 import { ExtensionContextObserveCapabilityControl } from "./extension/api/cap/context/index.js";
 import { ExtensionSecretCapabilityControl } from "./extension/api/cap/secret/index.js";
 import { PersistentSecretStore } from "./secret/Public.js";
-import {
-    readBuiltinExtensionSources,
-    type BuiltinExtensionSource,
-} from "./extension/install/BuiltinSource.js";
+import { readBuiltinExtensionSources, type BuiltinExtensionSource } from "./extension/install/BuiltinSource.js";
 import type { ExtensionInstallLimits } from "./extension/install/Policy.js";
 import { ExtensionConfigControl } from "./extension/api/cap/config/index.js";
 import { McpRuntimeFactory } from "./server/mcp/Runtime.js";
@@ -91,10 +81,7 @@ export class ControlFactory {
     readonly #extensionSandbox: boolean;
 
     constructor(options: ControlFactoryOptions = {}) {
-        this.#builtinExtensionSources = Object.freeze([
-            ...(options.builtinExtensionSources ??
-                readBuiltinExtensionSources()),
-        ]);
+        this.#builtinExtensionSources = Object.freeze([...(options.builtinExtensionSources ?? readBuiltinExtensionSources())]);
         this.#mcpFactory = options.mcpFactory ?? new McpRuntimeFactory();
         this.#extensionSandbox = options.extensionSandbox !== false;
     }
@@ -107,43 +94,29 @@ export class ControlFactory {
         instances: ControlInstances;
         socketPath: string;
     }): Promise<{ state: ControlState; server: ControlServer }> {
-        const controlPaths = new ControlPathHome(
-            options.homeDirectory ?? homedir(),
-        );
-        const isExtensionEnabledOnInstance = (
-            instanceName: string,
-            extensionId: string,
-        ): boolean => {
-            const configured = options.config
-                .require()
-                .instances.find((item) => item.name === instanceName);
-            return configured === undefined
-                ? true
-                : isInstanceExtensionEnabled(
-                      configured.extensions,
-                      extensionId,
-                  );
+        const controlPaths = new ControlPathHome(options.homeDirectory ?? homedir());
+        const getConfig = () => options.config.require();
+        const findConfiguredInstance = (name: string) => getConfig().instances.find((item) => item.name === name);
+        const isExtensionEnabledOnInstance = (instanceName: string, extensionId: string): boolean => {
+            const configured = findConfiguredInstance(instanceName);
+            return configured === undefined ? true : isInstanceExtensionEnabled(configured.extensions, extensionId);
         };
-        const resolveConfiguredInstanceId = (
-            instanceName: string,
-        ): string | undefined => {
+        const resolveConfiguredInstanceId = (instanceName: string): string | undefined => {
             const runtime = options.instances.registry.get(instanceName);
             if (runtime?.config?.id !== undefined) return runtime.config.id;
-            const configured = options.config
-                .require()
-                .instances.find((item) => item.name === instanceName);
-            return configured === undefined
-                ? undefined
-                : resolveEffectiveInstanceId(configured);
+            const configured = findConfiguredInstance(instanceName);
+            return configured === undefined ? undefined : resolveEffectiveInstanceId(configured);
         };
-        const toolRegistry = createToolCallRegistry({
-            isExtensionEnabled: isExtensionEnabledOnInstance,
-        });
+        const toolRegistry = createToolCallRegistry({ isExtensionEnabled: isExtensionEnabledOnInstance });
         const requestLog = new ControlLogger(options.homeDirectory);
         let requestLogTail = Promise.resolve();
+        const enqueueLog = (line: string, label: string): void => {
+            requestLogTail = requestLogTail.catch(() => undefined).then(() => requestLog.info(line));
+            void requestLogTail.catch((error) => console.warn(`${label} logging failed:`, error));
+        };
         const http = new ControlHttpServer();
         const artifact = createArtifactRuntime({
-            config: () => options.config.require(),
+            config: getConfig,
             controlPaths,
             homeDirectory: options.homeDirectory,
             instances: options.instances.registry,
@@ -155,138 +128,87 @@ export class ControlFactory {
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
         const objectCore = createObjectCore({
-            onAuthAudit: (event) => {
-                requestLogTail = requestLogTail
-                    .catch(() => undefined)
-                    .then(() =>
-                        requestLog.info(`AUTH_AUDIT ${JSON.stringify(event)}`),
-                    );
-                void requestLogTail.catch((error) =>
-                    console.warn("Auth audit logging failed:", error),
-                );
-            },
+            onAuthAudit: (event) => enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`, "Auth audit"),
         });
         registerBuiltInObjectCoreDefinitions(objectCore);
         const objectCoreCleanups: Array<() => void> = [];
         const syncObjectCoreInstancesNow = () => {
             syncObjectCoreConfiguredInstances(
                 objectCore,
-                options.config.require().instances,
+                getConfig().instances,
                 (instance) => resolveInstanceControlPermissions(instance.security),
-                (instance) =>
-                    !instance.enabled
-                        ? "disabled"
-                        : options.instances.registry.get(instance.name) !==
-                            undefined
-                          ? "active"
-                          : "stopped",
+                (instance) => !instance.enabled ? "disabled" : options.instances.registry.get(instance.name) !== undefined ? "active" : "stopped",
             );
-            for (const entry of objectCore.registry.listInstances()) {
-                objectCore.registry.ensureStatelessContext(entry.id);
-            }
+            for (const entry of objectCore.registry.listInstances()) objectCore.registry.ensureStatelessContext(entry.id);
         };
         syncObjectCoreInstancesNow();
         objectCoreCleanups.push(
-            options.config.changes.onChange(() => {
-                syncObjectCoreInstancesNow();
-            }),
-            options.instances.changes.onChange(() => {
-                syncObjectCoreInstancesNow();
-            }),
+            options.config.changes.onChange(syncObjectCoreInstancesNow),
+            options.instances.changes.onChange(syncObjectCoreInstancesNow),
         );
         try {
             const instanceEnvStore = new WorkspaceEnvStore(options.homeDirectory, (name) =>
-                options.config.require().instances.some(({ name: instance, provider }) =>
-                    instance === name && provider === "local",
-                ),
+                getConfig().instances.some(({ name: instance, provider }) => instance === name && provider === "local"),
             );
             const internalEndpoint = new Endpoint({
-                connectChannel: (signal) =>
-                    connectControlChannel(
-                        { socketPath: options.socketPath },
-                        signal,
-                    ),
+                connectChannel: (signal) => connectControlChannel({ socketPath: options.socketPath }, signal),
                 initializeConnection: async (connect) => {
                     const rpc = new Rpc(connect("@control", "server"));
                     try {
-                        await rpc.request("hello", {
-                            clientKind: "cli",
-                            protocolRange: CONTROL_PROTOCOL_RANGE,
-                        });
+                        await rpc.request("hello", { clientKind: "cli", protocolRange: CONTROL_PROTOCOL_RANGE });
                     } finally {
                         rpc.close();
                     }
                 },
             });
             closeInternalEndpoint = () => internalEndpoint.close();
+            const envTransport = (name: string) => createEnvironmentTransport(internalEndpoint, name);
+            const procTransport = (name: string) => createProcessTransport(internalEndpoint, name);
+            const runtimeTransport = (name: string) => createInstanceRuntimeTransport(internalEndpoint, name);
             const contexts = createContextRuntime({
                 contextFile: controlPaths.contextsFile,
                 environmentRetired: async (event) => {
-                    if (composedState === undefined)
-                        throw new Error("Control composition is unavailable for Context retirement.");
+                    if (composedState === undefined) throw new Error("Control composition is unavailable for Context retirement.");
                     await composedState.retireContextEnvironment(event);
                 },
-                environment: (name) =>
-                    createEnvironmentTransport(internalEndpoint, name),
+                environment: envTransport,
                 leaseInstance: (name) => {
                     const descriptor = options.instances.registry.get(name);
-                    if (descriptor === undefined)
-                        throw new Error(`Instance ${name} is unavailable.`);
+                    if (descriptor === undefined) throw new Error(`Instance ${name} is unavailable.`);
                     return descriptor.lifecycle.acquireLease();
                 },
-                process: (name) =>
-                    createProcessTransport(internalEndpoint, name),
-                remoteAcl: (name) =>
-                    options.config
-                        .require()
-                        .instances.find((entry) => entry.name === name)
-                        ?.security.remote ??
-                    readInstanceRemoteAcl(options.instances.registry, name),
-                runtime: (name) =>
-                    createInstanceRuntimeTransport(internalEndpoint, name),
+                process: procTransport,
+                remoteAcl: (name) => findConfiguredInstance(name)?.security.remote ?? readInstanceRemoteAcl(options.instances.registry, name),
+                runtime: runtimeTransport,
             });
             const mcp = new McpControlModule({
                 http,
-                config: options.config.require(),
+                config: getConfig(),
                 contextChanges: contexts.api.registry.changes,
                 contextRecords: () => contexts.api.registry.list(),
                 context: {
                     resolve: (input) => contexts.api.resolve(input),
-                    validateForInstance: (ctxId, instance) =>
-                        contexts.api.registry.validateForInstance(ctxId, instance),
+                    validateForInstance: (ctxId, instance) => contexts.api.registry.validateForInstance(ctxId, instance),
                 },
                 controlPaths,
                 endpoint: internalEndpoint,
                 factory: this.#mcpFactory,
                 instances: options.instances.registry,
                 toolRegistry,
-                requestLogger: (line) => {
-                    requestLogTail = requestLogTail.catch(() => undefined)
-                        .then(() => requestLog.info(`MCP HTTP ${line}`));
-                    void requestLogTail.catch((error) => console.warn("MCP HTTP logging failed:", error));
-                },
+                requestLogger: (line) => enqueueLog(`MCP HTTP ${line}`, "MCP HTTP"),
             });
             mcpOwner = mcp;
             const configEngine = new ConfigEngine({
                 configStore: options.config.store,
-                getConfig: () => options.config.require(),
-                getRestartControlRequired: () =>
-                    options.config.restartRequired,
+                getConfig,
+                getRestartControlRequired: () => options.config.restartRequired,
                 homeDirectory: options.homeDirectory,
-                markRestartControlRequired: () =>
-                    options.config.markRestartRequired(),
+                markRestartControlRequired: () => options.config.markRestartRequired(),
                 changeHub: options.config.changes,
                 mutationRunner: options.config.mutations,
                 registry: options.config.registry,
                 runtimeApply: {
-                    apply: async (previous, next, changes) =>
-                        server === undefined
-                            ? false
-                            : await server.applyRuntimeConfig(
-                                  previous,
-                                  next,
-                                  changes,
-                              ),
+                    apply: async (previous, next, changes) => server === undefined ? false : await server.applyRuntimeConfig(previous, next, changes),
                 },
                 runtimePreflight: new HttpEndpointPreflight(),
                 setConfig: (config) => options.config.set(config),
@@ -296,91 +218,57 @@ export class ControlFactory {
                 finalizeRuntimeInstance: (descriptor) => descriptor.close(),
                 cleanupDebtFile: controlPaths.lifecycleCleanupFile,
                 engine: configEngine,
-                detachContextInstance: async (instance) => {
-                    await contexts.api.detachInstance(instance);
-                },
-                reconcileContextInstanceCleanup: async (instance, target) =>
-                    await contexts.api.cleanup.reconcileInstance(instance, target),
+                detachContextInstance: async (instance) => { await contexts.api.detachInstance(instance); },
+                reconcileContextInstanceCleanup: async (instance, target) => await contexts.api.cleanup.reconcileInstance(instance, target),
                 instanceRegistry: options.instances.registry,
                 instanceChanges: options.instances.changes,
-                isPreviousLifecycleRecoveryPending: (name) =>
-                    options.instances.isRecovering(name),
+                isPreviousLifecycleRecoveryPending: (name) => options.instances.isRecovering(name),
                 mcp: mcp.instancePort,
             });
             const instanceCreate = new InstanceCreateCoordinator({
                 createRuntimeInstance: (config) => options.instances.createRuntimeInstance(config),
                 engine: configEngine,
                 finalizeRuntimeInstance: (descriptor) => descriptor.close(),
-                assertCleanupSettled: async (instance, reconcile) =>
-                    await instanceEditor.assertInstanceCleanupSettled(instance, reconcile),
+                assertCleanupSettled: async (instance, reconcile) => await instanceEditor.assertInstanceCleanupSettled(instance, reconcile),
                 instanceChanges: options.instances.changes,
                 instanceRegistry: options.instances.registry,
                 mcp: mcp.instancePort,
             });
-            const configEditor = new ConfigEditorCoordinator({
-                engine: configEngine,
-                instances: instanceEditor,
-            });
-            const validateWorkerContext = async (
-                ctxId: string,
-                instance: string,
-                workspace: string,
-            ): Promise<void> => {
+            const configEditor = new ConfigEditorCoordinator({ engine: configEngine, instances: instanceEditor });
+            const validateWorkerContext = async (ctxId: string, instance: string, workspace: string): Promise<void> => {
                 const record = await contexts.api.registry.validateForInstance(ctxId, instance);
-                if (!record.environments.some((environment) =>
-                    environment.instance === instance && environment.workspace === workspace)) {
+                if (!record.environments.some((env) => env.instance === instance && env.workspace === workspace)) {
                     throw new Error("Worker Context is not bound to the selected Instance and Workspace.");
                 }
             };
-            const persistentSecrets = new PersistentSecretStore({
-                directory: join(controlPaths.controlHomeDir, "secrets"),
-            });
+            const persistentSecrets = new PersistentSecretStore({ directory: join(controlPaths.controlHomeDir, "secrets") });
+            const workerBase = {
+                endpoint: internalEndpoint,
+                instances: options.instances.registry,
+                recording: "caller" as const,
+                validateContext: validateWorkerContext,
+            };
             const extensions = createExtensionRuntime({
-                onPurgeExtension: (id) => {
-                    persistentSecrets.deleteScope(`extension:${id}`);
-                },
-                secretsFactory: ({ allowed, extensionId }) =>
-                    new ExtensionSecretCapabilityControl({
-                        allowed,
-                        extensionId,
-                        vault: persistentSecrets,
-                    }),
+                onPurgeExtension: (id) => { persistentSecrets.deleteScope(`extension:${id}`); },
+                secretsFactory: ({ allowed, extensionId }) => new ExtensionSecretCapabilityControl({ allowed, extensionId, vault: persistentSecrets }),
                 sandboxEnabled: this.#extensionSandbox,
                 configRegistry: options.config.registry,
-                pathOptions: {
-                    homeDirectory: options.homeDirectory,
-                },
-                artifactFactory: ({ allowed, extensionId }) =>
-                    new ExtensionArtifactCapabilityControl({
-                        allowed,
-                        extensionId,
-                        service: artifact.service,
-                    }),
+                pathOptions: { homeDirectory: options.homeDirectory },
+                artifactFactory: ({ allowed, extensionId }) => new ExtensionArtifactCapabilityControl({ allowed, extensionId, service: artifact.service }),
                 assetsFactory: ({ allowed, dataDirectory, extensionId, runtimeAssets }) =>
                     new ExtensionAssetCapabilityControl({
                         allowed,
                         dataDirectory,
                         extensionId,
-                        limits: resolveControlExtensionAssetLimits(
-                            extensionId,
-                            runtimeAssets,
-                        ),
+                        limits: resolveControlExtensionAssetLimits(extensionId, runtimeAssets),
                         project: async (input) => {
-                            const prepared =
-                                await createEnvironmentTransport(
-                                    internalEndpoint,
-                                    input.target.instance,
-                                ).prepareExtensionResource({
-                                    collection: input.target.collection,
-                                    extensionId,
-                                });
+                            const prepared = await envTransport(input.target.instance).prepareExtensionResource({
+                                collection: input.target.collection,
+                                extensionId,
+                            });
                             const completed = await artifact.transferHostPath(
                                 input.sourcePath,
-                                {
-                                    instance: input.target.instance,
-                                    path: './' + input.target.key,
-                                    workspace: prepared.directory,
-                                },
+                                { instance: input.target.instance, path: `./${input.target.key}`, workspace: prepared.directory },
                                 input.overwrite,
                                 input.signal,
                             );
@@ -390,150 +278,83 @@ export class ControlFactory {
                             };
                         },
                     }),
-                configFactory: ({
-                    declaration,
-                    extensionId,
-                    generation,
-                    stateDirectory,
-                }) =>
+                configFactory: ({ declaration, extensionId, generation, stateDirectory }) =>
                     new ExtensionConfigControl({
                         changeHub: options.config.changes,
                         declaration,
                         extensionId,
                         generation,
                         mutationRunner: options.config.mutations,
-                        readCoreConfig: () => options.config.require(),
+                        readCoreConfig: getConfig,
                         registry: options.config.registry,
                         stateDirectory,
-                        updateCoreConfig: async (patch) =>
-                            await configEditor.updateCorePaths(patch),
+                        updateCoreConfig: async (patch) => await configEditor.updateCorePaths(patch),
                     }),
                 contextObserveFactory: ({ allowed, extensionId }) =>
                     new ExtensionContextObserveCapabilityControl({
                         allowed,
                         extensionId,
-                        listContexts: async (query) =>
-                            await contexts.api.registry.list(query),
+                        listContexts: async (query) => await contexts.api.registry.list(query),
                     }),
-                instanceFactory: ({
-                    extensionId,
-                    manageAllowed,
-                    observeAllowed,
-                }) => ({
+                instanceFactory: ({ extensionId, manageAllowed, observeAllowed }) => ({
                     manage: new ExtensionInstanceManageCapabilityControl({
                         allowed: manageAllowed,
                         create: instanceCreate,
                         editor: instanceEditor,
                         extensionId,
-                        process: (name) =>
-                            createProcessTransport(internalEndpoint, name),
+                        process: procTransport,
                     }),
                     observe: new ExtensionInstanceObserveCapabilityControl({
                         allowed: observeAllowed,
                         extensionId,
                         listConfigured: () =>
-                            options.config
-                                .require()
-                                .instances.map((instance) => ({
-                                    ...(instance.description === undefined
-                                        ? {}
-                                        : { description: instance.description }),
-                                    enabled: instance.enabled,
-                                    mcpEnabled: instance.mcp.enabled,
-                                    name: instance.name,
-                                    provider: instance.provider,
-                                    ...(instance.tags === undefined ||
-                                    instance.tags.length === 0
-                                        ? {}
-                                        : { tags: [...instance.tags] }),
-                                })),
+                            getConfig().instances.map((instance) => ({
+                                ...(instance.description === undefined ? {} : { description: instance.description }),
+                                enabled: instance.enabled,
+                                mcpEnabled: instance.mcp.enabled,
+                                name: instance.name,
+                                provider: instance.provider,
+                                ...(instance.tags === undefined || instance.tags.length === 0 ? {} : { tags: [...instance.tags] }),
+                            })),
                         listEnvs: async () => await instanceEnvStore.list(),
-                        process: (name) =>
-                            createProcessTransport(internalEndpoint, name),
-                        resolveEnv: async (instance, workspace) =>
-                            await instanceEnvStore.resolve(instance, workspace),
-                        runtime: (name) =>
-                            createInstanceRuntimeTransport(internalEndpoint, name),
+                        process: procTransport,
+                        resolveEnv: async (instance, workspace) => await instanceEnvStore.resolve(instance, workspace),
+                        runtime: runtimeTransport,
                     }),
                 }),
-                instanceRuntime: (name) =>
-                    createInstanceRuntimeTransport(internalEndpoint, name),
+                instanceRuntime: runtimeTransport,
                 instances: options.instances.registry,
-                isInstanceMasked: (ctxId, instance) =>
-                    contexts.api.registry.isInstanceMasked?.(ctxId, instance) ===
-                    true,
+                isInstanceMasked: (ctxId, instance) => contexts.api.registry.isInstanceMasked?.(ctxId, instance) === true,
                 resolveInstancePolicy: (entryInstance) => {
                     const runtime = options.instances.registry.get(entryInstance);
                     if (runtime === undefined) return undefined;
-                    const configured = options.config
-                        .require()
-                        .instances.find((item) => item.name === entryInstance);
-                    const disabledExtensions =
-                        configured !== undefined
-                            ? listDisabledInstanceExtensions(
-                                  configured.extensions,
-                              )
-                            : runtime.config.disabledExtensions;
+                    const configured = findConfiguredInstance(entryInstance);
+                    const disabledExtensions = configured !== undefined ? listDisabledInstanceExtensions(configured.extensions) : runtime.config.disabledExtensions;
+                    const instanceId = configured !== undefined ? resolveEffectiveInstanceId(configured) : runtime.config.id;
                     return {
-                        controlInstances:
-                            configured !== undefined
-                                ? [
-                                      ...resolveInstanceControlPermissions(
-                                          configured.security,
-                                      ),
-                                  ]
-                                : (runtime.config.controlInstances ??
-                                  resolveInstanceControlPermissions({
-                                      remote: runtime.config.remoteAcl,
-                                  })),
-                        ...(disabledExtensions === undefined ||
-                        disabledExtensions.length === 0
-                            ? {}
-                            : { disabledExtensions }),
-                        ...(configured !== undefined
-                            ? {
-                                  instanceId:
-                                      resolveEffectiveInstanceId(configured),
-                              }
-                            : runtime.config.id === undefined
-                              ? {}
-                              : { instanceId: runtime.config.id }),
+                        controlInstances: configured !== undefined
+                            ? [...resolveInstanceControlPermissions(configured.security)]
+                            : (runtime.config.controlInstances ?? resolveInstanceControlPermissions({ remote: runtime.config.remoteAcl })),
+                        ...(disabledExtensions === undefined || disabledExtensions.length === 0 ? {} : { disabledExtensions }),
+                        ...(instanceId === undefined ? {} : { instanceId }),
                         leases: objectCore.leases,
                         registry: objectCore.registry,
-                        remoteAcl:
-                            configured?.security.remote ??
-                            runtime.config.remoteAcl,
+                        remoteAcl: configured?.security.remote ?? runtime.config.remoteAcl,
                     };
                 },
                 readToolCalls: async (name, query) => {
-                    const descriptor = options.instances.registry.get(name);
-                    if (descriptor === undefined) throw new Error(`Instance ${name} is unavailable.`);
-                    return await createToolTransport(
-                        internalEndpoint,
-                        name,
-                    ).listCalls(query);
+                    if (options.instances.registry.get(name) === undefined) throw new Error(`Instance ${name} is unavailable.`);
+                    return await createToolTransport(internalEndpoint, name).listCalls(query);
                 },
                 toolCallDecorator: mcp.toolProvenance,
                 workerDelegateFactory: ({ allowed, extensionId }) =>
                     new ExtensionWorkerCapabilityControl({
-                        endpoint: internalEndpoint,
+                        ...workerBase,
                         allowed,
                         extensionId,
-                        instances: options.instances.registry,
-                        recording: "caller",
                         ensureAutoContext: async (instance, workspace) =>
-                            (
-                                await contexts.api.ensureAutoSession!({
-                                    instance,
-                                    principal: "local",
-                                    workspace,
-                                })
-                            ).ctxId,
-                        resolveAutoRemote: async (
-                            ctxId,
-                            entryInstance,
-                            targetInstance,
-                        ) => {
+                            (await contexts.api.ensureAutoSession!({ instance, principal: "local", workspace })).ctxId,
+                        resolveAutoRemote: async (ctxId, entryInstance, targetInstance) => {
                             const resolved = await contexts.api.resolve({
                                 autoAttachRemote: true,
                                 ctxId,
@@ -542,9 +363,7 @@ export class ControlFactory {
                                 principal: "local",
                                 touch: true,
                             });
-                            const env = resolved.environments.find(
-                                (item) => item.instance === targetInstance,
-                            );
+                            const env = resolved.environments.find((item) => item.instance === targetInstance);
                             if (env?.workspace === undefined) {
                                 throw createRemoteError({
                                     code: controlErrorCodes.invalidTarget,
@@ -555,34 +374,22 @@ export class ControlFactory {
                             }
                             return env.workspace;
                         },
-                        validateContext: validateWorkerContext,
                     }),
                 workerExecuteFactory: ({ allowed, extensionId }) =>
-                    new ExtensionWorkerCapabilityControl({
-                        endpoint: internalEndpoint,
-                        allowed,
-                        extensionId,
-                        instances: options.instances.registry,
-                        recording: "caller",
-                        validateContext: validateWorkerContext,
-                    }),
+                    new ExtensionWorkerCapabilityControl({ ...workerBase, allowed, extensionId }),
             });
             extensionsOwner = extensions;
             const web = new ControlWebRuntime({
                 http,
-                config: options.config.require(),
+                config: getConfig(),
                 extensions,
-                ...(options.homeDirectory === undefined
-                    ? {}
-                    : { homeDirectory: options.homeDirectory }),
+                ...(options.homeDirectory === undefined ? {} : { homeDirectory: options.homeDirectory }),
                 mcp,
                 oauthDirectory: join(controlPaths.oauthDir, "web"),
             });
             webOwner = web;
-            const reverseConfig = options.config.require();
-            const hasReverseInstance = reverseConfig.instances.some(
-                (instance) => instance.provider === "reverse",
-            );
+            const reverseConfig = getConfig();
+            const hasReverseInstance = reverseConfig.instances.some((instance) => instance.provider === "reverse");
             const reversePublicBaseUrl = reverseConfig.mcp.publicBaseUrl;
             let reverseConnections: ReverseConnections | undefined;
             let reverseCredentials: ReverseCredentials | undefined;
@@ -592,39 +399,30 @@ export class ControlFactory {
                 if (hasReverseInstance) {
                     throw createRemoteError({
                         code: controlErrorCodes.configValidationFailed,
-                        message:
-                            "Reverse instances require the public HTTP endpoint to be enabled and mcp.publicBaseUrl to be set.",
+                        message: "Reverse instances require the public HTTP endpoint to be enabled and mcp.publicBaseUrl to be set.",
                         retryable: false,
                     });
                 }
             } else {
-                const connections = new ReverseConnections({
-                    instances: options.instances.registry,
-                });
+                const connections = new ReverseConnections({ instances: options.instances.registry });
                 reverseConnections = connections;
                 reverseCredentials = new ReverseCredentials({
-                    credentialStore: new ReverseCredentialStore(
-                        options.homeDirectory,
-                    ),
+                    credentialStore: new ReverseCredentialStore(options.homeDirectory),
                     lookupInviteInstance: async (name) => await configEngine.runExclusive(async () => {
-                        const instance = configEngine.current.instances.find(entry => entry.name === name);
+                        const instance = configEngine.current.instances.find((entry) => entry.name === name);
                         return instance === undefined ? undefined : {
                             provider: instance.provider,
                             ...(instance.provider === "reverse" ? { allocationId: instance.reverseInviteReservation } : {}),
                         };
                     }),
                     createReverseInstance: async (name, allocationId) => {
-                        await instanceCreate.createInstance({
-                            enabled: true,
-                            name,
-                            provider: "reverse",
-                        }, allocationId);
+                        await instanceCreate.createInstance({ enabled: true, name, provider: "reverse" }, allocationId);
                     },
                     deleteReverseInstance: async (name, allocationId) => {
                         await instanceEditor.deleteInstance({ instanceName: name }, allocationId);
                     },
                     homeDirectory: options.homeDirectory,
-                    configuredReverseNames: () => configEngine.current.instances.filter(entry => entry.provider === "reverse").map(entry => entry.name),
+                    configuredReverseNames: () => configEngine.current.instances.filter((entry) => entry.provider === "reverse").map((entry) => entry.name),
                     projectEnrollment: async (name, state, credentialId) => {
                         const instance = options.instances.registry.get(name);
                         if (instance?.config.provider === "reverse") {
@@ -636,141 +434,52 @@ export class ControlFactory {
                     publicBaseUrl: reversePublicBaseUrl,
                 });
                 await reverseCredentials.restoreEnrollmentStates();
-                reverseCredentials.setDisconnectHandler((instance) =>
-                    connections.disconnect(instance),
-                );
-                reverseIngress = new ReverseIngress({
-                    connections,
-                    credentials: reverseCredentials,
-                    publicBaseUrl: reversePublicBaseUrl,
-                });
-                const ingressForMigration = reverseIngress;
-                reverseCredentials.setMigrationBroadcaster((message, targets) => {
-                    ingressForMigration.broadcastMigration(message, targets);
-                });
-                const networkConfig = reverseConfig.network;
-                if (networkConfig?.direct === true) {
-                    const ingress = reverseIngress;
+                reverseCredentials.setDisconnectHandler((instance) => connections.disconnect(instance));
+                reverseIngress = new ReverseIngress({ connections, credentials: reverseCredentials, publicBaseUrl: reversePublicBaseUrl });
+                const ingress = reverseIngress;
+                reverseCredentials.setMigrationBroadcaster((message, targets) => { ingress.broadcastMigration(message, targets); });
+                if (reverseConfig.network?.direct === true) {
                     reverseDirectHost = new ReverseDirectHost({
-                        config: networkConfig,
+                        config: reverseConfig.network,
                         homeDirectory: options.homeDirectory,
-                        onUpgrade: (request, socket, head) =>
-                            ingress.handleDirectWebSocketUpgrade(request, socket, head),
+                        onUpgrade: (request, socket, head) => ingress.handleDirectWebSocketUpgrade(request, socket, head),
                     });
-                    ingress.setDirectEndpointsProvider((options) =>
-                        reverseDirectHost?.createEndpointsMessage(options),
-                    );
+                    ingress.setDirectEndpointsProvider((endpointOptions) => reverseDirectHost?.createEndpointsMessage(endpointOptions));
                 }
             }
-            instanceEditor.registerInstanceDeleteRetirement(async (instance) => {
-                if (instance.provider !== "reverse") return;
-                await reverseCredentials?.retireInstance(instance.name);
+            const retireReverse = async (instance: { readonly name: string; readonly provider: string }) => {
+                if (instance.provider === "reverse") await reverseCredentials?.retireInstance(instance.name);
+            };
+            instanceEditor.registerInstanceDeleteRetirement(retireReverse);
+            instanceEditor.registerInstanceDisableRetirement(retireReverse);
+            instanceEditor.registerInstanceGenerationRetirement(async (instance) => {
+                await artifact.service.retireInstance(instance.name, resolveEffectiveInstanceId(instance));
             });
-            instanceEditor.registerInstanceDisableRetirement(async (instance) => {
-                if (instance.provider !== "reverse") return;
-                await reverseCredentials?.retireInstance(instance.name);
-            });
-            instanceEditor.registerInstanceGenerationRetirement(
-                async (instance) => {
-                    await artifact.service.retireInstance(
-                        instance.name,
-                        resolveEffectiveInstanceId(instance),
-                    );
-                },
-            );
             const syncObjectCoreContextsNow = () => {
-                syncObjectCoreContexts(
-                    objectCore,
-                    contexts.api.registry.snapshotObjectCoreContexts?.() ?? [],
-                );
+                syncObjectCoreContexts(objectCore, contexts.api.registry.snapshotObjectCoreContexts?.() ?? []);
             };
             const syncObjectCoreCapabilitiesNow = () => {
-                const seenCapabilityIds = new Set<string>();
-                const capabilities: Array<{
-                    readonly capabilityId: string;
-                    readonly definition: ReturnType<
-                        typeof compileCapabilityToObjectDefinition
-                    >;
-                    readonly extensionId: string;
-                }> = [];
-                for (const registration of extensions.listDeclarations(
-                    capabilityObjectPoint.id,
-                )) {
-                    const decl =
-                        registration.declaration as CanonicalCapabilityObjectDescriptor;
-                    if (decl.scopeLevel !== "instance") continue;
-                    seenCapabilityIds.add(decl.id);
-                    capabilities.push({
-                        capabilityId: decl.id,
-                        definition: compileCapabilityToObjectDefinition(decl),
-                        extensionId: registration.extensionId,
-                    });
-                }
-                for (const registration of extensions.listDeclarations(
-                    codeObjectPoint.id,
-                )) {
-                    const decl =
-                        registration.declaration as CodeObjectDeclaration;
-                    if (
-                        decl.scopeLevel !== "instance" ||
-                        seenCapabilityIds.has(decl.id)
-                    ) {
-                        continue;
-                    }
-                    seenCapabilityIds.add(decl.id);
-                    capabilities.push({
-                        capabilityId: decl.id,
-                        definition: {
-                            id: decl.id,
-                            kind: "capability",
-                            methods: decl.methods.map((method) => ({
-                                ...(method.maintenanceWhenDisabled === true
-                                    ? { maintenanceWhenDisabled: true }
-                                    : {}),
-                                ...(method.mutating === true
-                                    ? { mutating: true }
-                                    : {}),
-                                name: method.name,
-                                ...((method.requiresWorkspace ??
-                                    decl.requiresWorkspace) === true
-                                    ? { requiresWorkspace: true }
-                                    : {}),
-                                visibility:
-                                    method.visibility ??
-                                    (method.audiences.includes("model")
-                                        ? "caller"
-                                        : "owner"),
-                            })),
-                            scope: "instance",
-                        },
-                        extensionId: registration.extensionId,
-                    });
-                }
-                syncObjectCoreInstanceCapabilities(
-                    objectCore,
-                    options.config.require().instances,
-                    capabilities,
-                );
+                const capabilities = extensions.listDeclarations(capabilityObjectPoint.id).flatMap((registration) => {
+                    const decl = registration.declaration as CanonicalCapabilityObjectDescriptor;
+                    return decl.scopeLevel === "instance"
+                        ? [{ capabilityId: decl.id, definition: compileCapabilityToObjectDefinition(decl), extensionId: registration.extensionId }]
+                        : [];
+                });
+                syncObjectCoreInstanceCapabilities(objectCore, getConfig().instances, capabilities);
             };
             syncObjectCoreContextsNow();
             syncObjectCoreCapabilitiesNow();
             objectCoreCleanups.push(
-                contexts.api.registry.changes.onChange(() => {
-                    syncObjectCoreContextsNow();
-                }),
+                contexts.api.registry.changes.onChange(syncObjectCoreContextsNow),
                 options.config.changes.onChange(() => {
                     syncObjectCoreCapabilitiesNow();
                     toolRegistry.refreshCatalog?.();
                 }),
-                options.instances.changes.onChange(() => {
-                    syncObjectCoreCapabilitiesNow();
-                }),
-                extensions.onChange(() => {
-                    syncObjectCoreCapabilitiesNow();
-                }),
+                options.instances.changes.onChange(syncObjectCoreCapabilitiesNow),
+                extensions.onChange(syncObjectCoreCapabilitiesNow),
             );
             const code = createCodeRuntime({
-                config: () => options.config.require(),
+                config: getConfig,
                 contexts: contexts.api,
                 endpoint: internalEndpoint,
                 extensionControl: extensions.control,
@@ -779,14 +488,10 @@ export class ControlFactory {
                 instances: options.instances.registry,
                 objectCore,
                 providers: [
-                    new CodeExtensionObjectService(
-                        extensions,
-                        () => composedState?.secretService,
-                        {
-                            isExtensionEnabled: isExtensionEnabledOnInstance,
-                            resolveInstanceId: resolveConfiguredInstanceId,
-                        },
-                    ),
+                    new CodeExtensionObjectService(extensions, () => composedState?.secretService, {
+                        isExtensionEnabled: isExtensionEnabledOnInstance,
+                        resolveInstanceId: resolveConfiguredInstanceId,
+                    }),
                 ],
                 toolRegistry,
             });
@@ -794,36 +499,28 @@ export class ControlFactory {
                 artifact,
                 builtinExtensionSources: this.#builtinExtensionSources,
                 code,
-                config: () => options.config.require(),
+                config: getConfig,
                 contexts,
                 extensions,
-                ...(options.homeDirectory === undefined
-                    ? {}
-                    : { homeDirectory: options.homeDirectory }),
+                ...(options.homeDirectory === undefined ? {} : { homeDirectory: options.homeDirectory }),
                 instanceChanges: options.instances.changes,
                 instanceEnvStore,
                 instances: options.instances.registry,
                 internalEndpoint,
                 objectCore,
-                onClose: () => {
-                    for (const cleanup of objectCoreCleanups.splice(0)) {
-                        cleanup();
-                    }
-                },
+                onClose: () => { for (const cleanup of objectCoreCleanups.splice(0)) cleanup(); },
                 persistentSecrets,
                 toolRegistry,
             });
             composedState = state;
-            instanceEditor.registerInstanceGenerationRetirement(
-                async (instance) => {
-                    await state.extensions.retireInstanceGeneration(instance.name);
-                },
-            );
+            instanceEditor.registerInstanceGenerationRetirement(async (instance) => {
+                await state.extensions.retireInstanceGeneration(instance.name);
+            });
             const composedServer = new ControlServer({
                 http,
                 artifact: state.artifact,
                 code,
-                config: () => options.config.require(),
+                config: getConfig,
                 configChanges: options.config.changes,
                 configEditor,
                 contexts: state.contexts,
@@ -837,37 +534,26 @@ export class ControlFactory {
                 instanceChanges: options.instances.changes,
                 instanceLoadFailures: () => options.config.instanceLoadFailures,
                 instances: options.instances.registry,
-                onConnectionDetached: (connectionId) =>
-                    options.instances.connectionClosed(connectionId),
-                internalControl: {
-                    endpoint: internalEndpoint,
-                },
+                onConnectionDetached: (connectionId) => options.instances.connectionClosed(connectionId),
+                internalControl: { endpoint: internalEndpoint },
                 mcp,
                 modelCommands: state.modelCommands,
                 objectCore,
                 restart: options.restart,
-                reverse: {
-                    credentials: reverseCredentials,
-                    directHost: reverseDirectHost,
-                    ingress: reverseIngress,
-                },
+                reverse: { credentials: reverseCredentials, directHost: reverseDirectHost, ingress: reverseIngress },
                 shutdown: options.shutdown,
                 socketPath: options.socketPath,
                 syncObjectCore: syncObjectCoreContextsNow,
                 web,
             });
             server = composedServer;
-            instanceEditor.registerInstanceGenerationRetirement(
-                async (instance) => {
-                    await composedServer.retireInstanceGeneration(instance.name);
-                },
-            );
+            instanceEditor.registerInstanceGenerationRetirement(async (instance) => {
+                await composedServer.retireInstanceGeneration(instance.name);
+            });
             options.instances.attachRuntime({
                 editor: instanceEditor,
                 toolCallEndpoint: internalEndpoint,
-                ...(reverseConnections === undefined
-                    ? {}
-                    : { reverseConnections }),
+                ...(reverseConnections === undefined ? {} : { reverseConnections }),
             });
             return { server: composedServer, state };
         } catch (error) {
@@ -882,17 +568,16 @@ export class ControlFactory {
                 try { closeInternalEndpoint?.(); } catch (failure) { cleanupFailures.push(failure); }
             }
             if (composedState === undefined) {
-                for (const cleanup of objectCoreCleanups.splice(0)) {
-                    cleanup();
-                }
+                for (const cleanup of objectCoreCleanups.splice(0)) cleanup();
                 objectCore.dispose();
                 await extensionsOwner?.stop().catch((failure) => cleanupFailures.push(failure));
                 await artifact.stop().catch((failure) => cleanupFailures.push(failure));
             } else {
                 await composedState.close().catch((failure) => cleanupFailures.push(failure));
             }
-            if (cleanupFailures.length > 0)
+            if (cleanupFailures.length > 0) {
                 throw new AggregateError([error, ...cleanupFailures], "Control composition failed and cleanup was incomplete.");
+            }
             throw error;
         }
     }
@@ -902,11 +587,13 @@ export function resolveControlExtensionAssetLimits(
     extensionId: string,
     runtimeAssets = false,
 ): Partial<ExtensionInstallLimits> | undefined {
-    if (runtimeAssets) return {
-        maxCompressedBytes: 256 * 1024 * 1024,
-        maxFileBytes: 384 * 1024 * 1024,
-        maxLogicalBytes: 1024 * 1024 * 1024,
-    };
+    if (runtimeAssets) {
+        return {
+            maxCompressedBytes: 256 * 1024 * 1024,
+            maxFileBytes: 384 * 1024 * 1024,
+            maxLogicalBytes: 1024 * 1024 * 1024,
+        };
+    }
     if (extensionId !== "agent") return undefined;
     return {
         maxCompressedBytes: 128 * 1024 * 1024,

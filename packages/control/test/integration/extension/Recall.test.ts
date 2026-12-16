@@ -26,7 +26,7 @@ import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
 const RECALL_SOURCE = fileURLToPath(
-    new URL("../../../../../extensions/recall/src/builtin/", import.meta.url),
+    new URL("../../../../../extensions/recall/dist/builtin/", import.meta.url),
 );
 
 test("builtin Recall reads real SQLite ToolCall audit with Control provenance through the sandbox", async (t) => {

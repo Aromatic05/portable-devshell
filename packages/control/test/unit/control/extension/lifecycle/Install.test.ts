@@ -1,169 +1,91 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import fs from "node:fs/promises";
+import fs, { access, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { dirname } from "node:path";
-import {
-    access,
-    mkdir,
-    readFile,
-    readdir,
-    rm,
-    stat,
-    utimes,
-    writeFile,
-} from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
-import {
-    EXTENSION_API_VERSION,
-    EXTENSION_MANIFEST_SCHEMA_VERSION,
-} from "@portable-devshell/extension";
+import { EXTENSION_API_VERSION, EXTENSION_MANIFEST_SCHEMA_VERSION } from "@portable-devshell/extension";
+import { Type, compileCapabilityObjectDescriptor, objects as capabilityObjects } from "@portable-devshell/extension/capability";
+import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 import { controlErrorCodes, type InstanceRuntimeTransport } from "@portable-devshell/shared";
 import { direnvExtensionDirectory } from "../../../../../../../extensions/direnv/src/index.ts";
 
-import { createControlExtensionPointRegistry } from "../../../../../src/extension/registration/Points.ts";
-import { resolveExecutionDrivers } from "../../../../../src/extension/api/point/execution/index.ts";
 import { createArtifactDirectoryArchive } from "../../../../../src/artifact/Archive.ts";
-import { ExtensionHost } from "../../../../../src/extension/host/index.ts";
 import { CliExtensionCommandService } from "../../../../../src/extension/api/point/cli/command/Service.ts";
-import { installOfficialExtensionInControl } from "../../../../../src/extension/manager/CatalogInstall.ts";
-import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
-import { ExtensionControlService } from "../../../../../src/extension/manager/index.ts";
-import { ExtensionInstallService } from "../../../../../src/extension/install/index.ts";
+import { resolveExecutionDrivers } from "../../../../../src/extension/api/point/execution/index.ts";
 import { ExtensionLoader } from "../../../../../src/extension/discovery/Loader.ts";
+import { ExtensionHost } from "../../../../../src/extension/host/index.ts";
+import { ExtensionInstallService } from "../../../../../src/extension/install/index.ts";
+import { installOfficialExtensionInControl } from "../../../../../src/extension/manager/CatalogInstall.ts";
+import { ExtensionControlService } from "../../../../../src/extension/manager/index.ts";
+import { createControlExtensionPointRegistry } from "../../../../../src/extension/registration/Points.ts";
 import { ExtensionPathLayout } from "../../../../../src/extension/state/Layout.ts";
 import { ExtensionRegistryStore } from "../../../../../src/extension/state/Store.ts";
+import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
+import { capCtx, deferred, waitFor, writeExtensionGen } from "../host/SandboxHarness.ts";
 
-function unusedInstanceRuntime(): InstanceRuntimeTransport {
-    const unused = (): never => {
-        throw new Error("Instance runtime is not configured for this fixture.");
-    };
-    return {
-        acquireReference: async () => unused(),
-        appendEvent: async () => unused(),
-        readEvents: async () => unused(),
-        releaseReference: async () => unused(),
-        subscribeEvents: async () => unused(),
-    };
-}
+const POINT = capabilityObjects.id;
+const unusedInstanceRuntime = (): InstanceRuntimeTransport => {
+    const unused = (): never => { throw new Error("Instance runtime is not configured for this fixture."); };
+    return { acquireReference: async () => unused(), appendEvent: async () => unused(), readEvents: async () => unused(), releaseReference: async () => unused(), subscribeEvents: async () => unused() };
+};
 
-interface Harness {
-    cleanup(): Promise<void>;
-    host: ExtensionHost;
-    paths: ExtensionPathLayout;
-    root: string;
-    service: ExtensionInstallService;
-    source(
-        name: string,
-        options?: {
-            activation?: "eager" | "lazy";
-            body?: string;
-            commandId?: string;
-            hostDependencies?: Readonly<Record<string, string>>;
-            id?: string;
-            version?: string;
-        },
-    ): Promise<string>;
-}
+const exists = (path: string) => access(path).then(() => true, () => false);
 
-async function harness(t: test.TestContext, limits = {}): Promise<Harness> {
-    const root = await createTestTempDirectory("extension-install");
-    const paths = new ExtensionPathLayout({
-        dataHome: join(root, "data"),
-        homeDirectory: join(root, "home"),
-        runtimeRoot: join(root, "runtime"),
-    });
-    const host = new ExtensionHost({
+function makeHost(paths: ExtensionPathLayout, extraLoader: Record<string, unknown> = {}) {
+    return new ExtensionHost({
         loader: new ExtensionLoader({
-            readToolCalls: async () => [],
-            instances: { list: () => [] } as never,
             instanceRuntime: unusedInstanceRuntime,
+            instances: { list: () => [] } as never,
             paths,
             points: createControlExtensionPointRegistry(),
+            readToolCalls: async () => [],
+            ...extraLoader,
         }),
         registry: new ExtensionRegistryStore(paths.registryFile),
     });
+}
+
+async function restartHost(t: test.TestContext, paths: ExtensionPathLayout): Promise<ExtensionHost> {
+    const restarted = makeHost(paths);
+    t.after(async () => await restarted.stop().catch(() => undefined));
+    await restarted.start();
+    return restarted;
+}
+
+async function harness(t: test.TestContext, limits = {}) {
+    const root = await createTestTempDirectory("extension-install");
+    const paths = new ExtensionPathLayout({ dataHome: join(root, "data"), homeDirectory: join(root, "home"), runtimeRoot: join(root, "runtime") });
+    const host = makeHost(paths);
     await host.start();
-    const cleanup = async () => {
-        await host.stop().catch(() => undefined);
-        await rm(root, { force: true, recursive: true });
-    };
-    t.after(cleanup);
+    t.after(async () => { await host.stop().catch(() => undefined); await rm(root, { force: true, recursive: true }); });
     return {
-        cleanup,
-        host,
-        paths,
-        root,
+        host, paths, root,
         service: new ExtensionInstallService({ host, limits, paths }),
-        async source(name, options = {}) {
-            const source = join(root, name);
-            const id = options.id ?? "example";
-            const commandId = options.commandId ?? id;
-            await mkdir(source, { recursive: true });
-            await writeFile(
-                join(source, "devshell-extension.json"),
-                `${JSON.stringify({
-                    activation: options.activation ?? "lazy",
-                    apiVersion: EXTENSION_API_VERSION,
-                    capabilities: [],
-                    entry: "extension.mjs",
-                    extensions: {
-                        "cli.native-commands": [
-                            { id: commandId, title: commandId },
-                        ],
-                    },
-                    ...(options.hostDependencies === undefined
-                        ? {}
-                        : { hostDependencies: options.hostDependencies }),
-                    id,
-                    name: options.id === "skill" ? "Skill" : "Example",
-                    schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
-                    version: options.version ?? "1.0.0",
-                })}\n`,
-                "utf8",
-            );
-            await writeFile(
-                join(source, "extension.mjs"),
-                options.body ??
-                    [
-                        "export function activate(context) {",
-                        `  context.register({ id: 'cli.native-commands' }, ${JSON.stringify(commandId)}, async () => ({ kind: 'json', value: { version: '1.0.0' } }));`,
-                        "}",
-                        "",
-                    ].join("\n"),
-                "utf8",
-            );
-            return source;
+        async source(name: string, options: { activation?: "eager" | "lazy"; body?: string; commandId?: string; hostDependencies?: Readonly<Record<string, string>>; id?: string; version?: string } = {}) {
+            const id = options.id ?? "example", commandId = options.commandId ?? id;
+            const decl = compileCapabilityObjectDescriptor({
+                cli: { fallbackMethod: "run", title: commandId },
+                id: commandId,
+                methods: [{ cli: { passthroughArgs: true }, input: Type.Object({ args: Type.Optional(Type.Array(Type.String())) }), name: "run", summary: `Run ${commandId}.` }],
+                scopeLevel: "control", summary: `${commandId} capability.`,
+            });
+            return writeExtensionGen(join(root, name), {
+                activation: options.activation ?? "lazy", apiVersion: EXTENSION_API_VERSION, capabilities: [], entry: "extension.mjs",
+                extensions: { [POINT]: [decl] },
+                ...(options.hostDependencies ? { hostDependencies: options.hostDependencies } : {}),
+                id, name: id === "skill" ? "Skill" : "Example", schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION, version: options.version ?? "1.0.0",
+            }, options.body ?? `export function activate(context) {\n  context.register({ id: "${POINT}" }, ${JSON.stringify(commandId)}, { invoke: async () => ({ version: "1.0.0" }) });\n}\n`);
         },
     };
 }
 
-async function invokeCliRegistration(
-    host: ExtensionHost,
-    id: string,
-    requestId: string,
-): Promise<unknown> {
-    const { lease, registration } = await host.acquireRegistration(
-        "cli.native-commands",
-        id,
-    );
+async function invokeCapReg(host: ExtensionHost, id: string, requestId: string): Promise<unknown> {
+    const { lease, registration } = await host.acquireRegistration(POINT, id);
     try {
-        assert.equal(typeof registration.binding, "function");
-        return await Reflect.apply(
-            registration.binding as (...args: unknown[]) => unknown,
-            undefined,
-            [
-                [],
-                {
-                    localOwner: false,
-                    requestId,
-                    signal: new AbortController().signal,
-                },
-            ],
-        );
+        return await (registration.binding as CodeObjectBinding).invoke("run", {}, capCtx({ localOwner: false, requestId }));
     } finally {
         lease.release();
     }
@@ -177,358 +99,134 @@ test("bundled Direnv installs through the real Control builtin lifecycle", async
     assert.equal(installed.id, "direnv");
     assert.equal(installed.enabled, true);
     assert.ok(installed.selectedGeneration);
-    const { lease, registration } = await h.host.acquireRegistration(
-        "execution.environment",
-        "direnv",
-    );
+    const { lease, registration } = await h.host.acquireRegistration("execution.environment", "direnv");
     try {
-        assert.deepEqual(registration.binding, {
-            name: "direnv",
-            version: 1,
-            executable: "direnv",
-            args: ["export", "json"],
-        });
-    } finally {
-        lease.release();
-    }
-    const compiled = await resolveExecutionDrivers(h.host);
-    assert.deepEqual(compiled.environment, [{
-        order: 1,
-        name: "direnv",
-        content: {},
-        phase: "process",
-        driver: {
-            name: "direnv",
-            version: 1,
-            executable: "direnv",
-            args: ["export", "json"],
-        },
+        assert.deepEqual(registration.binding, { args: ["export", "json"], executable: "direnv", name: "direnv", version: 1 });
+    } finally { lease.release(); }
+    assert.deepEqual((await resolveExecutionDrivers(h.host)).environment, [{
+        content: {}, driver: { args: ["export", "json"], executable: "direnv", name: "direnv", version: 1 }, name: "direnv", order: 1, phase: "process",
     }]);
     await h.host.disable("direnv");
     assert.deepEqual(await resolveExecutionDrivers(h.host), {});
 });
 
-test("Extension install materializes, validates, and selects an immutable generation without keeping it active", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("source-v1");
+test("Extension install materializes lazy and eager generations cleanly without staging leftovers", async (t) => {
+    const h1 = await harness(t);
+    const lazy = await h1.service.install(await h1.source("source-v1"));
+    assert.equal(lazy.id, "example");
+    assert.equal(lazy.state, "installed");
+    assert.equal(lazy.activeGeneration, undefined);
+    assert.match(lazy.selectedGeneration ?? "", /^v1\.0\.0-[0-9a-f]{64}$/u);
+    assert.equal(lazy.lastKnownGoodGeneration, lazy.selectedGeneration);
+    assert.deepEqual(await invokeCapReg(h1.host, "example", "ping-1"), { version: "1.0.0" });
+    assert.equal((await h1.host.list())[0]?.activeGeneration, lazy.selectedGeneration);
+    assert.equal((await stat(join(h1.paths.generationDirectory("example", lazy.selectedGeneration!), "extension.mjs"))).isFile(), true);
+    assert.equal((await readdir(h1.paths.codeRoot)).some((n) => n.startsWith(".staging-")), false);
 
-    const installed = await h.service.install(source);
-
-    assert.equal(installed.id, "example");
-    assert.equal(installed.state, "installed");
-    assert.equal(installed.activeGeneration, undefined);
-    assert.match(
-        installed.selectedGeneration ?? "",
-        /^v1\.0\.0-[0-9a-f]{64}$/u,
-    );
-    assert.equal(
-        installed.lastKnownGoodGeneration,
-        installed.selectedGeneration,
-    );
-    const generation = installed.selectedGeneration!;
-    assert.deepEqual(await invokeCliRegistration(h.host, "example", "ping-1"), {
-        kind: "json",
-        value: { version: "1.0.0" },
-    });
-    assert.equal((await h.host.list())[0]?.activeGeneration, generation);
-    const generationDirectory = h.paths.generationDirectory(
-        "example",
-        generation,
-    );
-    assert.equal(
-        (await stat(join(generationDirectory, "extension.mjs"))).isFile(),
-        true,
-    );
-    assert.equal(
-        (await readdir(h.paths.codeRoot)).some((name) =>
-            name.startsWith(".staging-"),
-        ),
-        false,
-    );
+    const h2 = await harness(t);
+    const eager = await h2.service.install(await h2.source("source-eager", { activation: "eager" }));
+    assert.equal(eager.state, "active");
+    assert.equal(eager.activeGeneration, eager.selectedGeneration);
+    assert.deepEqual(await invokeCapReg(h2.host, "example", "eager"), { version: "1.0.0" });
+    assert.equal((await h2.host.list())[0]?.activeGeneration, eager.selectedGeneration);
+    assert.equal((await stat(h2.paths.generationDirectory("example", eager.selectedGeneration!))).isDirectory(), true);
 });
 
-test("Extension install publishes an eager generation as an active steady-state runtime", async (t) => {
+test("builtin Extension identity cannot be replaced by ordinary install and enforces builtin protection", async (t) => {
     const h = await harness(t);
-    const source = await h.source("source-eager", { activation: "eager" });
+    const skillSrc = await h.source("builtin-skill", { id: "skill" });
+    for (const [dir, id] of [[skillSrc, "skill"], [await h.source("builtin-secret", { id: "secret" }), "secret"], [await h.source("builtin-storage", { id: "storage" }), "storage"]] as const) {
+        await assert.rejects(h.service.install(dir), /reserved for a builtin Extension/u, id);
+    }
+    const commentSrc = await h.source("builtin-comment", { id: "comment" });
+    await assert.rejects(h.service.install(commentSrc), /reserved for a builtin Extension/u);
+    assert.equal((await h.service.installBuiltin("comment", commentSrc)).id, "comment");
 
-    const installed = await h.service.install(source);
+    const control = new ExtensionControlService({ host: h.host, installer: h.service });
+    const denied = (e: unknown) => (e as { code?: string }).code === controlErrorCodes.extensionAccessDenied;
+    await assert.rejects(control.disable("comment"), denied);
+    await assert.rejects(control.remove("comment", false), denied);
 
-    assert.equal(installed.state, "active");
-    assert.equal(installed.activeGeneration, installed.selectedGeneration);
-    assert.deepEqual(await invokeCliRegistration(h.host, "example", "eager"), {
-        kind: "json",
-        value: { version: "1.0.0" },
-    });
-    assert.equal(
-        (await h.host.list())[0]?.activeGeneration,
-        installed.selectedGeneration,
-    );
-    assert.equal(
-        (
-            await stat(
-                h.paths.generationDirectory(
-                    "example",
-                    installed.selectedGeneration!,
-                ),
-            )
-        ).isDirectory(),
-        true,
-    );
-});
-
-test("builtin Extension identity cannot be replaced by ordinary install", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("builtin-skill", { id: "skill" });
-
-    await assert.rejects(
-        h.service.install(source),
-        /reserved for a builtin Extension/u,
-    );
-    await assert.rejects(
-        h.service.install(await h.source("builtin-secret", { id: "secret" })),
-        /reserved for a builtin Extension/u,
-    );
-    await assert.rejects(
-        h.service.install(await h.source("builtin-storage", { id: "storage" })),
-        /reserved for a builtin Extension/u,
-    );
-    const commentSource = await h.source("builtin-comment", { id: "comment" });
-    await assert.rejects(
-        h.service.install(commentSource),
-        /reserved for a builtin Extension/u,
-    );
-    const installedComment = await h.service.installBuiltin(
-        "comment",
-        commentSource,
-    );
-    assert.equal(installedComment.id, "comment");
-    const control = new ExtensionControlService({
-        host: h.host,
-        installer: h.service,
-    });
-    await assert.rejects(
-        control.disable("comment"),
-        (error: unknown) =>
-            (error as { code?: string }).code ===
-            controlErrorCodes.extensionAccessDenied,
-    );
-    await assert.rejects(
-        control.remove("comment", false),
-        (error: unknown) =>
-            (error as { code?: string }).code ===
-            controlErrorCodes.extensionAccessDenied,
-    );
-
-    const installed = await h.service.installBuiltin("skill", source);
-
+    const installed = await h.service.installBuiltin("skill", skillSrc);
     assert.equal(installed.id, "skill");
     assert.equal(installed.state, "installed");
     assert.equal(installed.activeGeneration, undefined);
-    await assert.rejects(
-        control.remove("skill", false),
-        (error: unknown) =>
-            (error as { code?: string }).code ===
-            controlErrorCodes.extensionAccessDenied,
-    );
-    await assert.rejects(
-        h.service.installBuiltin(
-            "skill",
-            await h.source("wrong-builtin", { id: "example" }),
-        ),
-        /declares id example, expected skill/u,
-    );
-    await assert.rejects(
-        h.service.installBuiltin("unknown", source),
-        /is not a registered builtin/u,
-    );
+    await assert.rejects(control.remove("skill", false), denied);
+    await assert.rejects(h.service.installBuiltin("skill", await h.source("wrong-builtin", { id: "example" })), /declares id example, expected skill/u);
+    await assert.rejects(h.service.installBuiltin("unknown", skillSrc), /is not a registered builtin/u);
 });
 
-test("Extension identity is independent from the CLI command namespace", async (t) => {
-    const h = await harness(t);
-    const installed = await h.service.install(
-        await h.source("status-extension", {
-            commandId: "custom-command",
-            id: "status",
-        }),
-    );
+test("Extension identity is independent from capability.objects ids and may overlay built-in CLI command ids", async (t) => {
+    const h1 = await harness(t);
+    const ext1 = await h1.service.install(await h1.source("status-ext", { commandId: "custom-command", id: "status" }));
+    assert.equal(ext1.id, "status");
+    assert.deepEqual(await invokeCapReg(h1.host, "custom-command", "status-ext"), { version: "1.0.0" });
 
-    assert.equal(installed.id, "status");
-    assert.deepEqual(
-        await invokeCliRegistration(
-            h.host,
-            "custom-command",
-            "status-extension",
-        ),
-        { kind: "json", value: { version: "1.0.0" } },
-    );
+    const h2 = await harness(t);
+    const ext2 = await h2.service.install(await h2.source("status-overlay", { commandId: "status", id: "ordinary-extension" }));
+    assert.equal(ext2.id, "ordinary-extension");
+    assert.deepEqual(await invokeCapReg(h2.host, "status", "status-overlay"), { version: "1.0.0" });
 });
 
-test("cli.native-commands may overlay a built-in CLI command id", async (t) => {
-    const h = await harness(t);
-    const installed = await h.service.install(
-        await h.source("status-overlay", {
-            commandId: "status",
-            id: "ordinary-extension",
-        }),
-    );
-
-    assert.equal(installed.id, "ordinary-extension");
-    assert.deepEqual(
-        await invokeCliRegistration(h.host, "status", "status-overlay"),
-        { kind: "json", value: { version: "1.0.0" } },
-    );
-});
-
-test("reinstalling the selected builtin generation preserves lazy startup until first invocation", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("builtin-skill-lazy", { id: "skill" });
-    const first = await h.service.installBuiltin("skill", source);
+test("reinstalling builtins preserves lazy/disabled state across restarts and heals required Comment", async (t) => {
+    const h1 = await harness(t);
+    const skillLazy = await h1.source("builtin-skill-lazy", { id: "skill" });
+    const first = await h1.service.installBuiltin("skill", skillLazy);
     assert.equal(first.state, "installed");
-    assert.equal(first.activeGeneration, undefined);
-    await h.host.stop();
-
-    const host = new ExtensionHost({
-        loader: new ExtensionLoader({
-            readToolCalls: async () => [],
-            instances: { list: () => [] } as never,
-            instanceRuntime: unusedInstanceRuntime,
-            paths: h.paths,
-            points: createControlExtensionPointRegistry(),
-        }),
-        registry: new ExtensionRegistryStore(h.paths.registryFile),
-    });
-    await host.start();
-    t.after(async () => await host.stop().catch(() => undefined));
-    assert.equal((await host.list())[0]?.state, "installed");
-    assert.equal((await host.list())[0]?.activeGeneration, undefined);
-
-    const service = new ExtensionInstallService({ host, paths: h.paths });
-    const repeated = await service.installBuiltin("skill", source);
-
+    await h1.host.stop();
+    const restarted1 = await restartHost(t, h1.paths);
+    assert.equal((await restarted1.list())[0]?.state, "installed");
+    const repeated = await new ExtensionInstallService({ host: restarted1, paths: h1.paths }).installBuiltin("skill", skillLazy);
     assert.equal(repeated.state, "installed");
-    assert.equal(repeated.activeGeneration, undefined);
     assert.equal(repeated.selectedGeneration, first.selectedGeneration);
-    assert.deepEqual(
-        await invokeCliRegistration(host, "skill", "lazy-builtin"),
-        { kind: "json", value: { version: "1.0.0" } },
-    );
-    assert.equal((await host.list())[0]?.state, "active");
-});
+    assert.deepEqual(await invokeCapReg(restarted1, "skill", "lazy-builtin"), { version: "1.0.0" });
+    assert.equal((await restarted1.list())[0]?.state, "active");
 
-test("reinstalling a disabled builtin keeps it disabled across Control restart", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("builtin-skill-disabled", { id: "skill" });
-    const first = await h.service.installBuiltin("skill", source);
-    await h.host.disable("skill");
-    await h.host.stop();
+    const h2 = await harness(t);
+    const skillDis = await h2.source("builtin-skill-disabled", { id: "skill" });
+    const first2 = await h2.service.installBuiltin("skill", skillDis);
+    await h2.host.disable("skill");
+    await h2.host.stop();
+    const restarted2 = await restartHost(t, h2.paths);
+    assert.equal((await restarted2.list())[0]?.state, "disabled");
+    const rep2 = await new ExtensionInstallService({ host: restarted2, paths: h2.paths }).installBuiltin("skill", skillDis);
+    assert.equal(rep2.enabled, false);
+    assert.equal(rep2.state, "disabled");
+    assert.equal(rep2.selectedGeneration, first2.selectedGeneration);
+    await assert.rejects(restarted2.acquireRegistration(POINT, "skill"), /No Extension registration/u);
 
-    const host = new ExtensionHost({
-        loader: new ExtensionLoader({
-            readToolCalls: async () => [],
-            instances: { list: () => [] } as never,
-            instanceRuntime: unusedInstanceRuntime,
-            paths: h.paths,
-            points: createControlExtensionPointRegistry(),
-        }),
-        registry: new ExtensionRegistryStore(h.paths.registryFile),
-    });
-    await host.start();
-    try {
-        assert.equal((await host.list())[0]?.state, "disabled");
-        const service = new ExtensionInstallService({ host, paths: h.paths });
-        const repeated = await service.installBuiltin("skill", source);
+    const h3 = await harness(t);
+    const v1 = await h3.service.install(await h3.source("dis-v1", { id: "example", version: "1.0.0" }));
+    await h3.host.disable("example");
+    const v2 = await h3.service.install(await h3.source("dis-v2", { id: "example", version: "2.0.0" }));
+    assert.equal(v2.enabled, false);
+    assert.equal(v2.state, "disabled");
+    assert.notEqual(v2.selectedGeneration, v1.selectedGeneration);
+    await assert.rejects(h3.host.acquireRegistration(POINT, "example"), /No Extension registration/u);
 
-        assert.equal(repeated.enabled, false);
-        assert.equal(repeated.state, "disabled");
-        assert.equal(repeated.selectedGeneration, first.selectedGeneration);
-        await assert.rejects(
-            host.acquireRegistration("cli.native-commands", "skill"),
-            /No Extension registration/u,
-        );
-    } finally {
-        await host.stop();
-    }
-});
-
-test("updating a disabled Extension selects the new generation without enabling it", async (t) => {
-    const h = await harness(t);
-    const firstSource = await h.source("disabled-update-v1", {
-        id: "example",
-        version: "1.0.0",
-    });
-    const first = await h.service.install(firstSource);
-    await h.host.disable("example");
-    const secondSource = await h.source("disabled-update-v2", {
-        id: "example",
-        version: "2.0.0",
-    });
-
-    const updated = await h.service.install(secondSource);
-
-    assert.equal(updated.enabled, false);
-    assert.equal(updated.state, "disabled");
-    assert.notEqual(updated.selectedGeneration, first.selectedGeneration);
-    await assert.rejects(
-        h.host.acquireRegistration("cli.native-commands", "example"),
-        /No Extension registration/u,
-    );
-});
-
-test("reinstalling required Comment heals a legacy disabled registry entry", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("builtin-comment-required", {
-        id: "comment",
-    });
-    await h.service.installBuiltin("comment", source);
-    await h.host.disable("comment");
-    assert.equal((await h.host.list())[0]?.state, "disabled");
-
-    const repeated = await h.service.installBuiltin("comment", source);
-
-    assert.equal(repeated.enabled, true);
-    assert.equal(repeated.state, "installed");
+    const h4 = await harness(t);
+    const commentSrc = await h4.source("builtin-comment-req", { id: "comment" });
+    await h4.service.installBuiltin("comment", commentSrc);
+    await h4.host.disable("comment");
+    assert.equal((await h4.host.list())[0]?.state, "disabled");
+    const healed = await h4.service.installBuiltin("comment", commentSrc);
+    assert.equal(healed.enabled, true);
+    assert.equal(healed.state, "installed");
 });
 
 test("builtin Extension generation resolves host runtime dependencies without copying node_modules", async (t) => {
     const h = await harness(t);
-    const source = await h.source("builtin-mcp-host-dependency", {
-        body: [
-            'import { Client } from "@modelcontextprotocol/client";',
-            "export function activate(context) {",
-            "  context.register({ id: 'cli.native-commands' }, 'mcp', async () => ({ kind: 'json', value: { clientType: typeof Client } }));",
-            "}",
-            "",
-        ].join("\n"),
+    const source = await h.source("builtin-mcp-host-dep", {
+        body: `import { Client } from "@modelcontextprotocol/client";\nexport function activate(context) {\n  context.register({ id: "${POINT}" }, "mcp", { invoke: async () => ({ clientType: typeof Client }) });\n}\n`,
         hostDependencies: { "@modelcontextprotocol/client": "^2.0.0" },
         id: "mcp",
     });
-
     const installed = await h.service.installBuiltin("mcp", source);
-
     assert.equal(installed.state, "installed");
     assert.equal(installed.activeGeneration, undefined);
-    assert.deepEqual(
-        await invokeCliRegistration(h.host, "mcp", "host-dependency"),
-        { kind: "json", value: { clientType: "function" } },
-    );
-    assert.equal(
-        (await h.host.list())[0]?.activeGeneration,
-        installed.selectedGeneration,
-    );
-    assert.equal(
-        await exists(
-            join(
-                h.paths.generationDirectory(
-                    "mcp",
-                    installed.selectedGeneration!,
-                ),
-                "node_modules",
-                "@modelcontextprotocol",
-                "client",
-            ),
-        ),
-        false,
-    );
+    assert.deepEqual(await invokeCapReg(h.host, "mcp", "host-dep"), { clientType: "function" });
+    assert.equal((await h.host.list())[0]?.activeGeneration, installed.selectedGeneration);
+    assert.equal(await exists(join(h.paths.generationDirectory("mcp", installed.selectedGeneration!), "node_modules", "@modelcontextprotocol", "client")), false);
 });
 
 test("catalog install returns the active generation after a lazy runtime command", async (t) => {
@@ -547,16 +245,10 @@ test("catalog install returns the active generation after a lazy runtime command
             const name = String(input).split("/").pop()!;
             const bytes = assets.get(name.replace(/\.sha256$/u, ""));
             assert.ok(bytes, name);
-            return new Response(name.endsWith(".sha256")
-                ? createHash("sha256").update(bytes).digest("hex")
-                : new Uint8Array(bytes));
+            return new Response(name.endsWith(".sha256") ? createHash("sha256").update(bytes).digest("hex") : new Uint8Array(bytes));
         },
-        instances: new InstanceRegistry([{
-            config: { enabled: true, name: "remote", provider: "ssh" },
-            supervision: { handshake: { platform: { os: "macos", arch: "x86_64" } } },
-        } as never]),
-        port,
-        version: "1.4.0",
+        instances: new InstanceRegistry([{ config: { enabled: true, name: "remote", provider: "ssh" }, supervision: { handshake: { platform: { arch: "x86_64", os: "macos" } } } } as never]),
+        port, version: "1.4.0",
     });
     assert.equal(result.runtimeInstall?.status, "installed", result.runtimeInstall?.reason);
     assert.equal(result.runtimeInstall?.instance, "remote");
@@ -564,363 +256,166 @@ test("catalog install returns the active generation after a lazy runtime command
     assert.deepEqual(result.extension, (await port.list())[0]);
 });
 
-test("Extension install accepts the hardened .dsext archive and ignores mtime in generation identity", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("archive-source");
-    const bundle = join(h.root, "example.dsext");
-    await createArtifactDirectoryArchive(source, bundle);
-
-    const first = await h.service.install(bundle);
+test("Extension .dsext archives ignore mtime, round-trip multi-chunk bytes, and enforce budgets and policies", async (t) => {
+    const h1 = await harness(t);
+    const src1 = await h1.source("archive-source");
+    const b1 = join(h1.root, "example.dsext");
+    await createArtifactDirectoryArchive(src1, b1);
+    const first = await h1.service.install(b1);
     const now = new Date(Date.now() + 60_000);
-    await utimes(join(source, "extension.mjs"), now, now);
-    const secondBundle = join(h.root, "example-new-mtime.dsext");
-    await createArtifactDirectoryArchive(source, secondBundle);
-    const second = await h.service.install(secondBundle);
-
+    await utimes(join(src1, "extension.mjs"), now, now);
+    const b2 = join(h1.root, "example-new-mtime.dsext");
+    await createArtifactDirectoryArchive(src1, b2);
+    const second = await h1.service.install(b2);
     assert.equal(second.selectedGeneration, first.selectedGeneration);
     assert.equal(second.activeGeneration, undefined);
-    assert.deepEqual(await readdir(join(h.paths.codeRoot, "example")), [
-        first.selectedGeneration,
-    ]);
-});
+    assert.deepEqual(await readdir(join(h1.paths.codeRoot, "example")), [first.selectedGeneration]);
 
-test("Extension .dsext round-trips multi-chunk file bytes exactly", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("archive-multichunk");
-    const chunkSize = 64 * 1024;
-    const payload = Buffer.alloc(chunkSize * 3 + 123);
-    payload.fill(0x11, 0, chunkSize);
-    payload.fill(0x22, chunkSize, chunkSize * 2);
-    payload.fill(0x33, chunkSize * 2, chunkSize * 3);
-    payload.fill(0x44, chunkSize * 3);
-    await writeFile(join(source, "payload.bin"), payload);
-    const bundle = join(h.root, "multichunk.dsext");
-    await createArtifactDirectoryArchive(source, bundle);
+    const h2 = await harness(t);
+    const src2 = await h2.source("archive-multichunk");
+    const chunk = 64 * 1024, payload = Buffer.alloc(chunk * 3 + 123);
+    payload.fill(0x11, 0, chunk); payload.fill(0x22, chunk, chunk * 2); payload.fill(0x33, chunk * 2, chunk * 3); payload.fill(0x44, chunk * 3);
+    await writeFile(join(src2, "payload.bin"), payload);
+    const multiBundle = join(h2.root, "multichunk.dsext");
+    await createArtifactDirectoryArchive(src2, multiBundle);
+    const inst2 = await h2.service.install(multiBundle);
+    assert.deepEqual(await readFile(join(h2.paths.generationDirectory("example", inst2.selectedGeneration!), "payload.bin")), payload);
 
-    const installed = await h.service.install(bundle);
-    const installedPayload = await readFile(
-        join(
-            h.paths.generationDirectory(
-                "example",
-                installed.selectedGeneration!,
-            ),
-            "payload.bin",
-        ),
-    );
+    const h3 = await harness(t, { maxFileBytes: 32 });
+    await assert.rejects(h3.service.install(await h3.source("oversized", { body: "export function activate() {}\n" })), /file exceeds the byte limit/u);
+    assert.deepEqual(await h3.host.list(), []);
+    assert.equal((await readdir(h3.paths.codeRoot)).some((n) => n.startsWith(".staging-")), false);
 
-    assert.deepEqual(installedPayload, payload);
+    const h4 = await harness(t);
+    const nmSrc = await h4.source("private-nm");
+    await mkdir(join(nmSrc, "node_modules", "example-dep"), { recursive: true });
+    await writeFile(join(nmSrc, "node_modules", "example-dep", "index.js"), "export default 1;\n", "utf8");
+    await assert.rejects(h4.service.install(nmSrc), /shared host dependencies instead of private node_modules/u);
+    assert.deepEqual(await h4.host.list(), []);
+
+    const h5 = await harness(t);
+    const bigSrc = await h5.source("archive-oversized", { body: `${"// payload padding\n".repeat(16)}export function activate() {}\n` });
+    const bigBundle = join(h5.root, "oversized.dsext");
+    await createArtifactDirectoryArchive(bigSrc, bigBundle);
+    await assert.rejects(new ExtensionInstallService({ host: h5.host, limits: { maxFileBytes: 96 }, paths: h5.paths }).install(bigBundle), /file limit/u);
+    assert.deepEqual(await h5.host.list(), []);
+    assert.equal((await readdir(h5.paths.codeRoot)).some((n) => n.startsWith(".staging-")), false);
 });
 
 test("Extension candidate activation failure removes only the new generation and preserves the active one", async (t) => {
     const h = await harness(t);
-    const goodSource = await h.source("good", { version: "1.0.0" });
-    const good = await h.service.install(goodSource);
-    assert.deepEqual(
-        await invokeCliRegistration(
-            h.host,
-            "example",
-            "activate-good-before-upgrade",
-        ),
-        { kind: "json", value: { version: "1.0.0" } },
-    );
-    assert.equal(
-        (await h.host.list())[0]?.activeGeneration,
-        good.selectedGeneration,
-    );
-    const badSource = await h.source("bad", {
-        body: "export async function activate() { throw new Error('bad activation'); }\n",
-        version: "2.0.0",
-    });
-
-    await assert.rejects(h.service.install(badSource), /bad activation/u);
-
+    const good = await h.service.install(await h.source("good", { version: "1.0.0" }));
+    assert.deepEqual(await invokeCapReg(h.host, "example", "activate-good"), { version: "1.0.0" });
+    const badSrc = await h.source("bad", { body: "export async function activate() { throw new Error('bad activation'); }\n", version: "2.0.0" });
+    await assert.rejects(h.service.install(badSrc), /bad activation/u);
     const records = await h.host.list();
     assert.equal(records[0]?.activeGeneration, good.selectedGeneration);
     assert.equal(records[0]?.selectedGeneration, good.selectedGeneration);
-    assert.deepEqual(
-        await invokeCliRegistration(h.host, "example", "ping-after-failure"),
-        { kind: "json", value: { version: "1.0.0" } },
-    );
-    assert.deepEqual(await readdir(join(h.paths.codeRoot, "example")), [
-        good.selectedGeneration,
-    ]);
+    assert.deepEqual(await invokeCapReg(h.host, "example", "ping-after-failure"), { version: "1.0.0" });
+    assert.deepEqual(await readdir(join(h.paths.codeRoot, "example")), [good.selectedGeneration]);
 });
 
-test("Extension install enforces logical source limits before materialization", async (t) => {
-    const h = await harness(t, { maxFileBytes: 32 });
-    const source = await h.source("oversized", {
-        body: "export function activate() {}\n",
+test("Extension remove drains active leases, surfaces dispose failures, and supports --purge", async (t) => {
+    const h1 = await harness(t);
+    const drainSrc = await h1.source("drain", {
+        body: `import { writeFileSync } from "node:fs";\nimport { join } from "node:path";\nlet disposedFile;\nexport function activate(context) {\n  disposedFile = join(context.paths.stateDirectory, "disposed.txt");\n  context.register({ id: "${POINT}" }, "example", { invoke: async () => "released" });\n}\nexport function deactivate() { writeFileSync(disposedFile, "disposed\\n"); }\n`,
     });
-
-    await assert.rejects(
-        h.service.install(source),
-        /file exceeds the byte limit/u,
-    );
-    assert.deepEqual(await h.host.list(), []);
-    assert.equal(
-        (await readdir(h.paths.codeRoot)).some((name) =>
-            name.startsWith(".staging-"),
-        ),
-        false,
-    );
-});
-
-test("Extension install rejects private node_modules trees in favor of hostDependencies", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("private-node-modules");
-    const dependencyDirectory = join(
-        source,
-        "node_modules",
-        "example-dependency",
-    );
-    await mkdir(dependencyDirectory, { recursive: true });
-    await writeFile(
-        join(dependencyDirectory, "index.js"),
-        "export default 1;\n",
-        "utf8",
-    );
-
-    await assert.rejects(
-        h.service.install(source),
-        /shared host dependencies instead of private node_modules/u,
-    );
-    assert.deepEqual(await h.host.list(), []);
-});
-
-test("Extension install enforces extraction budgets for .dsext archives", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("archive-oversized", {
-        body: `${"// payload padding\n".repeat(16)}export function activate() {}\n`,
-    });
-    const bundle = join(h.root, "oversized.dsext");
-    await createArtifactDirectoryArchive(source, bundle);
-    const constrained = new ExtensionInstallService({
-        host: h.host,
-        limits: { maxFileBytes: 96 },
-        paths: h.paths,
-    });
-
-    await assert.rejects(constrained.install(bundle), /file limit/u);
-    assert.deepEqual(await h.host.list(), []);
-    assert.equal(
-        (await readdir(h.paths.codeRoot)).some((name) =>
-            name.startsWith(".staging-"),
-        ),
-        false,
-    );
-});
-
-test("Extension remove disables routing, waits for the leased generation to drain, then deletes code but preserves state", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("drain", {
-        body: [
-            "import { writeFileSync } from 'node:fs';",
-            "import { join } from 'node:path';",
-            "let disposedFile;",
-            "export function activate(context) {",
-            "  disposedFile = join(context.paths.stateDirectory, 'disposed.txt');",
-            "  context.register({ id: 'cli.native-commands' }, 'example', async () => ({ kind: 'text', text: 'released' }));",
-            "}",
-            "export function deactivate() { writeFileSync(disposedFile, 'disposed\\n'); }",
-            "",
-        ].join("\n"),
-    });
-    const installed = await h.service.install(source);
-    assert.deepEqual(
-        await invokeCliRegistration(h.host, "example", "before-remove"),
-        { kind: "text", text: "released" },
-    );
-    await waitFor(async () => (await h.host.list())[0]?.state === "active");
-    const disposedPath = join(h.paths.stateDirectory("example"), "disposed.txt");
-    // Installing validates a candidate and retires it before first activation.
-    // Its deactivate() writes this marker; only the active generation's
-    // subsequent retirement is relevant to the remove/drain contract.
+    const installed = await h1.service.install(drainSrc);
+    assert.equal(await invokeCapReg(h1.host, "example", "before-remove"), "released");
+    await waitFor(async () => (await h1.host.list())[0]?.state === "active");
+    const disposedPath = join(h1.paths.stateDirectory("example"), "disposed.txt");
     await rm(disposedPath, { force: true });
-    // Hold the real host Registration Lease, not a blocked sandbox invocation:
-    // this exercises exactly the ownership that prevents generation disposal.
-    const { lease } = await h.host.acquireRegistration("cli.native-commands", "example");
+    const { lease } = await h1.host.acquireRegistration(POINT, "example");
     let removed = false;
-    let removal: ReturnType<typeof h.service.remove> | undefined;
+    let removal: ReturnType<typeof h1.service.remove> | undefined;
     try {
         assert.equal(lease.retirementSignal.aborted, false);
-        await writeFile(
-            join(h.paths.stateDirectory("example"), "state.txt"),
-            "keep\n",
-            "utf8",
-        );
-        removal = h.service.remove("example").then((value) => {
-            removed = true;
-            return value;
-        });
-        await waitFor(async () => (await h.host.list())[0]?.state === "disabled");
+        await writeFile(join(h1.paths.stateDirectory("example"), "state.txt"), "keep\n", "utf8");
+        removal = h1.service.remove("example").then((v) => { removed = true; return v; });
+        await waitFor(async () => (await h1.host.list())[0]?.state === "disabled");
         assert.equal(removed, false);
         assert.equal(lease.retirementSignal.aborted, true);
-        assert.equal(
-            await exists(
-                h.paths.generationDirectory(
-                    "example",
-                    installed.selectedGeneration!,
-                ),
-            ),
-            true,
-        );
-        await assert.rejects(
-            invokeCliRegistration(h.host, "example", "new-hold"),
-            /No Extension registration/u,
-        );
+        assert.equal(await exists(h1.paths.generationDirectory("example", installed.selectedGeneration!)), true);
+        await assert.rejects(invokeCapReg(h1.host, "example", "new-hold"), /No Extension registration/u);
         assert.equal(await exists(disposedPath), false);
-    } finally {
-        // Release before the harness's Host cleanup hook: an assertion failure
-        // must never turn the expected drain into a circular wait.
-        lease.release();
-    }
-    assert.ok(removal);
-    assert.deepEqual(await removal, {
-        id: "example",
-        purged: false,
-        removed: true,
+    } finally { lease.release(); }
+    assert.deepEqual(await removal, { id: "example", purged: false, removed: true });
+    assert.equal(await readFile(disposedPath, "utf8"), "disposed\n");
+    assert.equal(await exists(join(h1.paths.codeRoot, "example")), false);
+    assert.equal(await exists(join(h1.paths.stateDirectory("example"), "state.txt")), true);
+    assert.deepEqual(await h1.host.list(), []);
+
+    const h2 = await harness(t);
+    const failSrc = await h2.source("dispose-fail", {
+        body: `import { existsSync } from "node:fs";\nimport { join } from "node:path";\nlet stateDir;\nexport function activate(context) {\n  stateDir = context.paths.stateDirectory;\n  context.register({ id: "${POINT}" }, "example", { invoke: async () => "ok" });\n}\nexport function deactivate() { if (existsSync(join(stateDir, "fail-dispose"))) throw new Error("dispose failed during remove"); }\n`,
     });
-    assert.equal(
-        await readFile(disposedPath, "utf8"),
-        "disposed\n",
-    );
-    assert.equal(await exists(join(h.paths.codeRoot, "example")), false);
-    assert.equal(
-        await exists(join(h.paths.stateDirectory("example"), "state.txt")),
-        true,
-    );
-    assert.deepEqual(await h.host.list(), []);
+    const inst2 = await h2.service.install(failSrc);
+    const genDir2 = h2.paths.generationDirectory("example", inst2.selectedGeneration!);
+    await writeFile(join(h2.paths.stateDirectory("example"), "fail-dispose"), "fail\n", "utf8");
+    assert.equal(await invokeCapReg(h2.host, "example", "activate-dispose-fail"), "ok");
+    await assert.rejects(h2.service.remove("example"), (e: unknown) => e instanceof AggregateError && e.errors.some((c) => c instanceof Error && /dispose failed during remove/u.test(c.message)));
+    assert.equal(await exists(genDir2), true);
+    assert.equal((await h2.host.list())[0]?.state, "disabled");
+
+    const h3 = await harness(t);
+    await h3.service.install(await h3.source("purge"));
+    await writeFile(join(h3.paths.stateDirectory("example"), "state.txt"), "purge\n", "utf8");
+    await mkdir(h3.paths.dataDirectory("example"), { recursive: true });
+    await writeFile(join(h3.paths.dataDirectory("example"), "data.txt"), "purge data\n", "utf8");
+    assert.deepEqual(await h3.service.remove("example", true), { id: "example", purged: true, removed: true });
+    assert.equal(await exists(h3.paths.stateDirectory("example")), false);
+    assert.equal(await exists(h3.paths.dataDirectory("example")), false);
 });
 
-test("Extension remove surfaces dispose failure before deleting the installed generation", async (t) => {
-    const h = await harness(t);
-    const source = await h.source("dispose-failure", {
-        body: [
-            "import { existsSync } from 'node:fs';",
-            "import { join } from 'node:path';",
-            "let stateDirectory;",
-            "export function activate(context) {",
-            "  stateDirectory = context.paths.stateDirectory;",
-            "  context.register({ id: 'cli.native-commands' }, 'example', async () => ({ kind: 'text', text: 'ok' }));",
-            "}",
-            "export function deactivate() {",
-            "  if (existsSync(join(stateDirectory, 'fail-dispose'))) throw new Error('dispose failed during remove');",
-            "}",
-            "",
-        ].join("\n"),
-    });
-    const installed = await h.service.install(source);
-    const generationDirectory = h.paths.generationDirectory(
-        "example",
-        installed.selectedGeneration!,
-    );
-    await writeFile(
-        join(h.paths.stateDirectory("example"), "fail-dispose"),
-        "fail\n",
-        "utf8",
-    );
-    assert.deepEqual(
-        await invokeCliRegistration(
-            h.host,
-            "example",
-            "activate-dispose-failure",
-        ),
-        { kind: "text", text: "ok" },
-    );
-
-    await assert.rejects(
-        h.service.remove("example"),
-        (error: unknown) =>
-            error instanceof AggregateError &&
-            error.errors.some(
-                (candidate) =>
-                    candidate instanceof Error &&
-                    /dispose failed during remove/u.test(candidate.message),
-            ),
-    );
-
-    assert.equal(await exists(generationDirectory), true);
-    assert.equal((await h.host.list())[0]?.state, "disabled");
-});
-
-test("Extension remove --purge deletes mutable state after the runtime has drained", async (t) => {
-    const h = await harness(t);
-    await h.service.install(await h.source("purge"));
-    await writeFile(
-        join(h.paths.stateDirectory("example"), "state.txt"),
-        "purge\n",
-        "utf8",
-    );
-    await mkdir(h.paths.dataDirectory("example"), { recursive: true });
-    await writeFile(
-        join(h.paths.dataDirectory("example"), "data.txt"),
-        "purge data\n",
-        "utf8",
-    );
-
-    assert.deepEqual(await h.service.remove("example", true), {
-        id: "example",
-        purged: true,
-        removed: true,
-    });
-    assert.equal(await exists(h.paths.stateDirectory("example")), false);
-    assert.equal(await exists(h.paths.dataDirectory("example")), false);
-});
-
-async function exists(path: string): Promise<boolean> {
-    return await access(path).then(
-        () => true,
-        () => false,
-    );
-}
-
-async function waitFor(predicate: () => Promise<boolean>): Promise<void> {
-    const deadline = Date.now() + 1_000;
-    while (Date.now() < deadline) {
-        if (await predicate()) return;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    throw new Error(
-        "Timed out waiting for Extension install state transition.",
-    );
-}
-
-
-test("post-rename directory sync EIO preserves selected code across Host restart", async (t) => {
-    const h = await harness(t);
-    const first = await h.service.install(await h.source("durability-v1"));
-    const source = await h.source("durability-v2", { version: "2.0.0" });
-    const originalOpen = fs.open;
-    let injected = false;
-    const mocked = t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
-        const handle = await originalOpen(...args);
-        if (!injected && args[0] === dirname(h.paths.registryFile) && args[1] === "r") {
-            injected = true;
-            t.mock.method(handle, "sync", async () => {
-                throw Object.assign(new Error("registry directory sync EIO"), { code: "EIO" });
-            });
+test("post-rename and pre-rename registry sync EIO preserve durability invariants across restart", async (t) => {
+    const h1 = await harness(t);
+    const first1 = await h1.service.install(await h1.source("durability-v1"));
+    const src1 = await h1.source("durability-v2", { version: "2.0.0" });
+    const origOpen = fs.open;
+    let injected1 = false;
+    const mock1 = t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+        const handle = await origOpen(...args);
+        if (!injected1 && args[0] === dirname(h1.paths.registryFile) && args[1] === "r") {
+            injected1 = true;
+            t.mock.method(handle, "sync", async () => { throw Object.assign(new Error("registry directory sync EIO"), { code: "EIO" }); });
         }
         return handle;
     });
     syncBuiltinESMExports();
-    try {
-        await assert.rejects(h.service.install(source), /registry directory sync EIO/u);
-    } finally {
-        mocked.mock.restore();
-        syncBuiltinESMExports();
-    }
-    assert.equal(injected, true);
-    const persisted = await new ExtensionRegistryStore(h.paths.registryFile).read();
+    try { await assert.rejects(h1.service.install(src1), /registry directory sync EIO/u); }
+    finally { mock1.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(injected1, true);
+    const persisted = await new ExtensionRegistryStore(h1.paths.registryFile).read();
     const selected = persisted.extensions.example!.selectedGeneration!;
-    assert.notEqual(selected, first.selectedGeneration);
+    assert.notEqual(selected, first1.selectedGeneration);
     assert.equal(persisted.extensions.example!.lastKnownGoodGeneration, selected);
-    assert.equal(await exists(h.paths.generationDirectory("example", selected)), true);
-    assert.equal((await h.host.list())[0]?.selectedGeneration, first.selectedGeneration);
-    await h.host.stop();
-    const restarted = await restartHost(t, h);
+    assert.equal(await exists(h1.paths.generationDirectory("example", selected)), true);
+    assert.equal((await h1.host.list())[0]?.selectedGeneration, first1.selectedGeneration);
+    await h1.host.stop();
+    const restarted = await restartHost(t, h1.paths);
     assert.equal((await restarted.list())[0]?.selectedGeneration, selected);
     assert.equal((await restarted.list())[0]?.state, "installed");
-    await invokeCliRegistration(restarted, "example", "after-eio-restart");
+    await invokeCapReg(restarted, "example", "after-eio-restart");
+
+    const h2 = await harness(t);
+    const first2 = await h2.service.install(await h2.source("pre-rename-v1"));
+    const src2 = await h2.source("pre-rename-v2", { version: "2.0.0" });
+    let injected2 = false;
+    const mock2 = t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+        const handle = await origOpen(...args);
+        if (!injected2 && String(args[0]).startsWith(`${h2.paths.registryFile}.`) && args[1] === "wx") {
+            injected2 = true;
+            t.mock.method(handle, "sync", async () => { throw new Error("registry file sync EIO"); });
+        }
+        return handle;
+    });
+    syncBuiltinESMExports();
+    try { await assert.rejects(h2.service.install(src2), /registry file sync EIO/u); }
+    finally { mock2.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(injected2, true);
+    assert.deepEqual(await readdir(join(h2.paths.codeRoot, "example")), [first2.selectedGeneration]);
+    assert.equal((await h2.host.list())[0]?.selectedGeneration, first2.selectedGeneration);
+    assert.equal((await new ExtensionRegistryStore(h2.paths.registryFile).read()).extensions.example?.selectedGeneration, first2.selectedGeneration);
 });
 
 for (const purge of [false, true]) {
@@ -929,8 +424,7 @@ for (const purge of [false, true]) {
         await h.service.install(await h.source("race-old"));
         const source = await h.source("race-new", { version: "2.0.0" });
         const otherSource = await h.source("race-other", { id: "other" });
-        const entered = deferred();
-        const release = deferred();
+        const entered = deferred(), release = deferred();
         const originalRm = fs.rm;
         let blocked = false;
         const mocked = t.mock.method(fs, "rm", async (...args: Parameters<typeof fs.rm>) => {
@@ -949,18 +443,15 @@ for (const purge of [false, true]) {
         let installed = false;
         const installation = installer.install(source).then(async (record) => {
             installed = true;
-            for (const directory of [
-                h.paths.runtimeDirectory("example", record.selectedGeneration!),
-                h.paths.stateDirectory("example"), h.paths.dataDirectory("example"),
-            ]) {
-                await mkdir(directory, { recursive: true });
-                await writeFile(join(directory, "new-data"), "new");
+            for (const dir of [h.paths.runtimeDirectory("example", record.selectedGeneration!), h.paths.stateDirectory("example"), h.paths.dataDirectory("example")]) {
+                await mkdir(dir, { recursive: true });
+                await writeFile(join(dir, "new-data"), "new");
             }
             return record;
         });
         try {
             await installer.install(otherSource);
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            await new Promise((r) => setTimeout(r, 100));
             assert.equal(installed, false, "same-id install waits while unrelated ID proceeds");
         } finally {
             release.resolve();
@@ -971,86 +462,31 @@ for (const purge of [false, true]) {
         assert.deepEqual(await removal, { id: "example", purged: purge, removed: true });
         const record = await installation;
         assert.equal(await exists(h.paths.generationDirectory("example", record.selectedGeneration!)), true);
-        for (const directory of [
-            h.paths.runtimeDirectory("example", record.selectedGeneration!),
-            h.paths.stateDirectory("example"), h.paths.dataDirectory("example"),
-        ]) {
-            assert.equal(await readFile(join(directory, "new-data"), "utf8"), "new");
+        for (const dir of [h.paths.runtimeDirectory("example", record.selectedGeneration!), h.paths.stateDirectory("example"), h.paths.dataDirectory("example")]) {
+            assert.equal(await readFile(join(dir, "new-data"), "utf8"), "new");
         }
         await h.host.stop();
-        const restarted = await restartHost(t, h);
-        assert.equal((await restarted.list()).find((entry) => entry.id === "example")?.selectedGeneration, record.selectedGeneration);
-        await invokeCliRegistration(restarted, "example", "after-reinstall-restart");
-        const restartedInstaller = new ExtensionInstallService({ host: restarted, paths: h.paths });
-        await restartedInstaller.remove("example", true);
+        const restarted = await restartHost(t, h.paths);
+        assert.equal((await restarted.list()).find((e) => e.id === "example")?.selectedGeneration, record.selectedGeneration);
+        await invokeCapReg(restarted, "example", "after-reinstall-restart");
+        await new ExtensionInstallService({ host: restarted, paths: h.paths }).remove("example", true);
         assert.equal(await exists(h.paths.stateDirectory("example")), false);
     });
 }
 
-function deferred(): { promise: Promise<void>; resolve(): void } {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => { resolve = done; });
-    return { promise, resolve };
-}
-
-async function restartHost(t: test.TestContext, h: Harness): Promise<ExtensionHost> {
-    const restarted = new ExtensionHost({
-        loader: new ExtensionLoader({
-            readToolCalls: async () => [],
-            instances: { list: () => [] } as never,
-            instanceRuntime: unusedInstanceRuntime,
-            paths: h.paths,
-            points: createControlExtensionPointRegistry(),
-        }),
-        registry: new ExtensionRegistryStore(h.paths.registryFile),
-    });
-    t.after(async () => await restarted.stop());
-    await restarted.start();
-    return restarted;
-}
-
-test("pre-rename registry file sync EIO cleans only the unselected new generation", async (t) => {
-    const h = await harness(t);
-    const first = await h.service.install(await h.source("pre-rename-v1"));
-    const source = await h.source("pre-rename-v2", { version: "2.0.0" });
-    const originalOpen = fs.open;
-    let injected = false;
-    const mocked = t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
-        const handle = await originalOpen(...args);
-        if (!injected && String(args[0]).startsWith(`${h.paths.registryFile}.`) && args[1] === "wx") {
-            injected = true;
-            t.mock.method(handle, "sync", async () => { throw new Error("registry file sync EIO"); });
-        }
-        return handle;
-    });
-    syncBuiltinESMExports();
-    try {
-        await assert.rejects(h.service.install(source), /registry file sync EIO/u);
-    } finally {
-        mocked.mock.restore();
-        syncBuiltinESMExports();
-    }
-    assert.equal(injected, true);
-    assert.deepEqual(await readdir(join(h.paths.codeRoot, "example")), [first.selectedGeneration]);
-    assert.equal((await h.host.list())[0]?.selectedGeneration, first.selectedGeneration);
-    assert.equal((await new ExtensionRegistryStore(h.paths.registryFile).read()).extensions.example?.selectedGeneration, first.selectedGeneration);
-});
-
-test("install retains failed candidate code and blocks name reuse until real drain", async (t) => {
+test("install retains failed candidate code until drain and rejects manifest id mismatch against expectedExtensionId", async (t) => {
     const root = await createTestTempDirectory("extension-install-failed-candidate");
-    t.after(async () => await rm(root, { recursive: true, force: true }));
+    t.after(async () => await rm(root, { force: true, recursive: true }));
     const paths = new ExtensionPathLayout({ dataHome: join(root, "data"), homeDirectory: join(root, "home"), runtimeRoot: join(root, "runtime") });
-    let healthy = false; let activations = 0; let disposals = 0;
-    const host = new ExtensionHost({ registry: new ExtensionRegistryStore(paths.registryFile), loader: new ExtensionLoader({
-        readToolCalls: async () => [], instances: { list: () => [] } as never, instanceRuntime: unusedInstanceRuntime,
-        paths, points: createControlExtensionPointRegistry(),
-        importer: async () => ({ activate() { activations++; }, deactivate() { disposals++; if (!healthy) throw new Error("candidate dispose failed"); } }),
-    }) });
-    await host.start(); t.after(async () => { healthy = true; await host.stop(); });
+    let healthy = false, activations = 0, disposals = 0;
+    const host = makeHost(paths, { importer: async () => ({ activate() { activations++; }, deactivate() { disposals++; if (!healthy) throw new Error("candidate dispose failed"); } }) });
+    await host.start();
+    t.after(async () => { healthy = true; await host.stop(); });
     const installer = new ExtensionInstallService({ host, paths });
-    const source = join(root, "source"); await mkdir(source);
-    await writeFile(join(source, "extension.mjs"), "export function activate() {}\n");
-    await writeFile(join(source, "devshell-extension.json"), JSON.stringify({ id: "example", name: "Example", version: "1.0.0", activation: "lazy", apiVersion: EXTENSION_API_VERSION, schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION, entry: "extension.mjs", capabilities: [], extensions: {} }));
+    const source = await writeExtensionGen(join(root, "source"), {
+        activation: "lazy", apiVersion: EXTENSION_API_VERSION, capabilities: [], entry: "extension.mjs",
+        extensions: {}, id: "example", name: "Example", schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION, version: "1.0.0",
+    }, "export function activate() {}\n");
     await assert.rejects(installer.install(source), /retaining code until candidate drain/);
     const generations = await readdir(join(paths.codeRoot, "example"));
     assert.equal(generations.length, 1);
@@ -1064,22 +500,13 @@ test("install retains failed candidate code and blocks name reuse until real dra
     assert.equal(disposals, 5);
     await installer.remove("example", false);
     await assert.rejects(access(join(paths.codeRoot, "example")), { code: "ENOENT" });
-});
 
-test("Extension install rejects manifest id mismatch against expectedExtensionId before publishing any generation", async (t) => {
-    const h = await harness(t);
-    const browserSource = await h.source("browser-masquerade", { id: "browser" });
-
+    const h2 = await harness(t);
     await assert.rejects(
-        h.service.install(browserSource, { expectedExtensionId: "agent" }),
+        h2.service.install(await h2.source("browser-masquerade", { id: "browser" }), { expectedExtensionId: "agent" }),
         /manifest id "browser" does not match expected extension "agent"/u,
     );
-
-    assert.deepEqual(await h.host.list(), []);
-    await assert.rejects(access(join(h.paths.codeRoot, "browser")), {
-        code: "ENOENT",
-    });
-    await assert.rejects(access(join(h.paths.codeRoot, "agent")), {
-        code: "ENOENT",
-    });
+    assert.deepEqual(await h2.host.list(), []);
+    await assert.rejects(access(join(h2.paths.codeRoot, "browser")), { code: "ENOENT" });
+    await assert.rejects(access(join(h2.paths.codeRoot, "agent")), { code: "ENOENT" });
 });

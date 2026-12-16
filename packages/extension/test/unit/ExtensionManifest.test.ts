@@ -28,7 +28,7 @@ test("Extension manifest accepts only the resource capability taxonomy and stati
                 (capability) => capability !== "config.core",
             ),
             extensions: {
-                "cli.native-commands": [
+                "capability.objects": [
                     {
                         id: "example",
                         summary: "Run the example",
@@ -58,7 +58,7 @@ test("Extension manifest accepts only the resource capability taxonomy and stati
                 "worker.process",
             ],
             extensions: {
-                "cli.native-commands": [
+                "capability.objects": [
                     {
                         id: "example",
                         summary: "Run the example",
@@ -293,8 +293,8 @@ test("Extension manifest validates Extension Point identities while preserving p
     assert.equal(
         parseExtensionManifest({
             ...base,
-            extensions: { "mcp.tools": [{ id: "progress_report" }] },
-        }).extensions["mcp.tools"]?.[0]?.id,
+            extensions: { "capability.objects": [{ id: "progress_report" }] },
+        }).extensions["capability.objects"]?.[0]?.id,
         "progress_report",
     );
     assert.throws(
@@ -302,7 +302,7 @@ test("Extension manifest validates Extension Point identities while preserving p
             parseExtensionManifest({
                 ...base,
                 extensions: {
-                    "cli.native-commands": [
+                    "capability.objects": [
                         { id: "example" },
                         { id: "example" },
                     ],
@@ -314,7 +314,7 @@ test("Extension manifest validates Extension Point identities while preserving p
         () =>
             parseExtensionManifest({
                 ...base,
-                extensions: { "cli.native-commands": { id: "example" } },
+                extensions: { "capability.objects": { id: "example" } },
             }),
         /must be an array/u,
     );

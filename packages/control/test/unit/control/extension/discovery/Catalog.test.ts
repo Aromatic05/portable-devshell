@@ -1,185 +1,96 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    EXTENSION_API_VERSION,
-    EXTENSION_MANIFEST_SCHEMA_VERSION,
-    type ExtensionManifest,
-} from "@portable-devshell/extension";
+import type { ExtensionManifest } from "@portable-devshell/extension";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
 
-import { createControlExtensionPointRegistry } from "../../../../../src/extension/registration/Points.ts";
 import { ExtensionCatalog } from "../../../../../src/extension/discovery/Catalog.ts";
+import { createControlExtensionPointRegistry } from "../../../../../src/extension/registration/Points.ts";
+import { capDecl, capManifest } from "../host/SandboxHarness.ts";
 
-function manifest(
-    id: string,
-    generation: string,
-    extensions: ExtensionManifest["extensions"],
-): ExtensionManifest {
-    return {
-        activation: "lazy",
-        apiVersion: EXTENSION_API_VERSION,
-        capabilities: [],
-        entry: "extension.mjs",
-        extensions,
-        hostDependencies: {},
-        id,
-        name: `${id}-${generation}`,
-        schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
-        version: generation,
-    };
-}
+const POINT = capabilityObjects.id;
+const manifest = (id: string, generation: string, extensions: ExtensionManifest["extensions"]): ExtensionManifest =>
+    capManifest(id, generation, { extensions, name: `${id}-${generation}` });
 
 test("Extension catalog validates domain declarations without runtime bindings", () => {
     const catalog = new ExtensionCatalog(createControlExtensionPointRegistry());
-    const current = manifest("example", "a", {
-        "cli.native-commands": [
-            { id: "example", summary: "Run example", title: "Example" },
-        ],
+    const exampleCap = capDecl("example", { summary: "Run example." });
+    catalog.replace("example", "a", manifest("example", "a", {
+        [POINT]: [exampleCap],
         "web.applications": [{ id: "example-web", title: "Example Web" }],
-    });
-
-    catalog.replace("example", "a", current);
+    }));
 
     assert.equal(catalog.getExtension("example")?.manifest.name, "example-a");
-    assert.deepEqual(catalog.get("cli.native-commands", "example"), {
-        declaration: {
-            id: "example",
-            summary: "Run example",
-            title: "Example",
-        },
-        extensionId: "example",
-        generation: "a",
-        id: "example",
-        pointId: "cli.native-commands",
+    assert.deepEqual(catalog.get(POINT, "example"), {
+        declaration: exampleCap, extensionId: "example", generation: "a", id: "example", pointId: POINT,
     });
-    assert.deepEqual(
-        catalog.get("web.applications", "example-web")?.declaration,
-        {
-            id: "example-web",
-            title: "Example Web",
-        },
-    );
+    assert.deepEqual(catalog.get("web.applications", "example-web")?.declaration, {
+        id: "example-web", title: "Example Web",
+    });
 });
 
 test("Extension catalog rejects unsupported or invalid point declarations before activation", () => {
     const catalog = new ExtensionCatalog(createControlExtensionPointRegistry());
-
     assert.throws(
-        () =>
-            catalog.replace(
-                "example",
-                "a",
-                manifest("example", "a", {
-                    "future.unknown": [{ id: "future" }],
-                }),
-            ),
+        () => catalog.replace("example", "a", manifest("example", "a", { "future.unknown": [{ id: "future" }] })),
         /unsupported Extension Point future\.unknown/u,
     );
     assert.throws(
-        () =>
-            catalog.replace(
-                "example",
-                "a",
-                manifest("example", "a", {
-                    "cli.native-commands": [{ id: "example", title: "" }],
-                }),
-            ),
+        () => catalog.replace("example", "a", manifest("example", "a", { "web.applications": [{ id: "example", title: "" }] })),
         /title must be a non-empty trimmed string/u,
+    );
+    assert.throws(
+        () => catalog.replace("example", "a", manifest("example", "a", { [POINT]: [{ id: "example", irVersion: 1, methods: [], scopeLevel: "control", summary: "" }] })),
+        /requires a non-empty summary/u,
     );
     assert.equal(catalog.getExtension("example"), undefined);
 });
 
-test("Extension catalog permits native builtin overlays and independent model commands with the same id", () => {
+test("Extension catalog permits independent points with the same id", () => {
     const catalog = new ExtensionCatalog(createControlExtensionPointRegistry());
-    catalog.replace(
-        "overlay",
-        "a",
-        manifest("overlay", "a", {
-            "cli.model-commands": [{ id: "status", title: "Model status" }],
-            "cli.native-commands": [{ id: "status", title: "Native status" }],
-        }),
-    );
-
-    assert.equal(
-        catalog.get("cli.native-commands", "status")?.declaration.title,
-        "Native status",
-    );
-    assert.equal(
-        catalog.get("cli.model-commands", "status")?.declaration.title,
-        "Model status",
-    );
+    catalog.replace("overlay", "a", manifest("overlay", "a", {
+        [POINT]: [capDecl("status", { summary: "Status capability." })],
+        "web.applications": [{ id: "status", title: "Status Web" }],
+    }));
+    assert.equal(catalog.get(POINT, "status")?.declaration.id, "status");
+    assert.equal(catalog.get("web.applications", "status")?.declaration.title, "Status Web");
 });
 
 test("Extension catalog detects conflicts across inactive Extensions and keeps replacement atomic", () => {
     const catalog = new ExtensionCatalog(createControlExtensionPointRegistry());
-    catalog.replace(
-        "first",
-        "a",
-        manifest("first", "a", {
-            "cli.native-commands": [{ id: "shared", title: "First" }],
-        }),
-    );
+    catalog.replace("first", "a", manifest("first", "a", { [POINT]: [capDecl("shared")] }));
 
     assert.throws(
-        () =>
-            catalog.replace(
-                "second",
-                "a",
-                manifest("second", "a", {
-                    "cli.native-commands": [{ id: "shared", title: "Second" }],
-                }),
-            ),
-        /registration conflict for cli\.native-commands\/shared: second and first/u,
+        () => catalog.replace("second", "a", manifest("second", "a", { [POINT]: [capDecl("shared")] })),
+        /registration conflict for capability\.objects\/shared: second and first/u,
     );
-    assert.equal(
-        catalog.get("cli.native-commands", "shared")?.extensionId,
-        "first",
-    );
+    assert.equal(catalog.get(POINT, "shared")?.extensionId, "first");
 
     assert.throws(
-        () =>
-            catalog.replace(
-                "first",
-                "b",
-                manifest("first", "b", {
-                    "cli.native-commands": [{ id: "shared", title: "" }],
-                }),
-            ),
-        /title must be a non-empty trimmed string/u,
+        () => catalog.replace("first", "b", manifest("first", "b", { [POINT]: [{ id: "shared", irVersion: 1, methods: [], scopeLevel: "control", summary: "" }] })),
+        /requires a non-empty summary/u,
     );
     assert.equal(catalog.getExtension("first")?.generation, "a");
-    assert.equal(catalog.get("cli.native-commands", "shared")?.generation, "a");
+    assert.equal(catalog.get(POINT, "shared")?.generation, "a");
 });
 
 test("Extension catalog replacement and removal update static routing without bindings", () => {
     const catalog = new ExtensionCatalog(createControlExtensionPointRegistry());
-    catalog.replace(
-        "example",
-        "a",
-        manifest("example", "a", {
-            "cli.native-commands": [{ id: "old", title: "Old" }],
-        }),
-    );
-    catalog.replace(
-        "example",
-        "b",
-        manifest("example", "b", {
-            "cli.native-commands": [{ id: "new", title: "New" }],
-        }),
-    );
+    catalog.replace("example", "a", manifest("example", "a", { [POINT]: [capDecl("old")] }));
+    catalog.replace("example", "b", manifest("example", "b", { [POINT]: [capDecl("new")] }));
 
-    assert.equal(catalog.get("cli.native-commands", "old"), undefined);
-    assert.equal(catalog.get("cli.native-commands", "new")?.generation, "b");
+    assert.equal(catalog.get(POINT, "old"), undefined);
+    assert.equal(catalog.get(POINT, "new")?.generation, "b");
 
     catalog.remove("example");
     assert.equal(catalog.getExtension("example"), undefined);
-    assert.equal(catalog.get("cli.native-commands", "new"), undefined);
+    assert.equal(catalog.get(POINT, "new"), undefined);
 });
 
 for (const pointId of ["control.routes", "control.streams"]) {
     test(`Catalog rejects distinct IDs at the same address across ${pointId} and operations`, () => {
         const catalog = new ExtensionCatalog(createControlExtensionPointRegistry());
-        const address = { scope: "instance", module: "messages", operation: "read" };
+        const address = { module: "messages", operation: "read", scope: "instance" };
         catalog.replace("first", "a", manifest("first", "a", { "control.routes": [{ ...address, id: "first" }] }));
         const conflict = manifest("second", "b", { [pointId]: [{ ...address, id: "second" }] });
         assert.throws(() => catalog.assertCanReplace("second", "b", conflict), /registered more than once/);
@@ -189,14 +100,12 @@ for (const pointId of ["control.routes", "control.streams"]) {
         assert.throws(() => catalog.replace("first", "b", manifest("first", "b", {
             [pointId]: [{ ...address, id: "one" }, { ...address, id: "two" }],
         })), /registered more than once/);
-        catalog.replace("first", "b", manifest("first", "b", {
-            [pointId]: [{ ...address, id: "replacement" }],
-        }));
+        catalog.replace("first", "b", manifest("first", "b", { [pointId]: [{ ...address, id: "replacement" }] }));
         catalog.replace("second", "b", manifest("second", "b", {
             [pointId]: [
-                { ...address, scope: "control", id: "control" },
-                { ...address, module: "settings", id: "settings" },
-                { ...address, operation: "write", id: "write" },
+                { ...address, id: "control", scope: "control" },
+                { ...address, id: "settings", module: "settings" },
+                { ...address, id: "write", operation: "write" },
             ],
         }));
         assert.equal(catalog.getExtension("first")!.generation, "b");
