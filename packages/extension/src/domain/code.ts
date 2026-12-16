@@ -9,6 +9,7 @@ import {
     type CapabilityMethodVisibility,
 } from "./capability.js";
 import type {
+    CliCommandIo,
     CliModelCommandBinding,
     CliNativeCommandBinding,
 } from "./cli.js";
@@ -68,6 +69,7 @@ export interface CodeObjectInvocationContext {
     readonly instance?: string;
     /** Authoritative stable UUID of the target instance (when resolved by Control). */
     readonly instanceId?: string;
+    readonly io?: CliCommandIo;
     readonly localOwner: boolean;
     readonly parentCallId: string;
     readonly remoteAccess?: boolean;

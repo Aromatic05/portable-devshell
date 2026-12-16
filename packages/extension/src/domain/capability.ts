@@ -104,7 +104,10 @@ export type CapabilityMethodHandler = (
 ) => Promise<ExtensionJsonValue | undefined> | ExtensionJsonValue | undefined;
 
 export interface DefinedCapabilityObject {
-    bind(handlers: Readonly<Record<string, CapabilityMethodHandler>>): CodeObjectBinding;
+    bind(
+        handlers: Readonly<Record<string, CapabilityMethodHandler>>,
+        handles?: Pick<CodeObjectBinding, "closeHandle" | "invokeHandle" | "openHandle">,
+    ): CodeObjectBinding;
     readonly descriptor: CanonicalCapabilityObjectDescriptor;
     parseCliArgs(methodName: string, argv: readonly string[]): Record<string, ExtensionJsonValue>;
     projectCli(binding: CodeObjectBinding, audience: "native", options?: CapabilityCliProjectionOptions): CliNativeCommandBinding;
@@ -136,7 +139,7 @@ export function createDefinedCapabilityObject(descriptor: CanonicalCapabilityObj
     };
 
     const defined: DefinedCapabilityObject = {
-        bind: (handlers) => {
+        bind: (handlers, handles) => {
             const bound = new Map<string, CapabilityMethodHandler>();
             for (const m of validated.methods) {
                 assert(Object.hasOwn(handlers, m.name) && typeof handlers[m.name] === "function", `Capability "${validated.id}" binding is missing handler for "${m.name}".`);
@@ -147,6 +150,9 @@ export function createDefinedCapabilityObject(descriptor: CanonicalCapabilityObj
                     const m = resolveMethod(methodName);
                     return await bound.get(m.name)!(validateCapabilityMethodInput(`${validated.id}.${m.name}`, m.inputSchema, input), context);
                 },
+                ...(handles?.openHandle !== undefined ? { openHandle: handles.openHandle } : {}),
+                ...(handles?.invokeHandle !== undefined ? { invokeHandle: handles.invokeHandle } : {}),
+                ...(handles?.closeHandle !== undefined ? { closeHandle: handles.closeHandle } : {}),
             };
             return Object.freeze(binding);
         },
@@ -471,14 +477,14 @@ function buildCliInvocationContext(
     if (audience === "native") {
         const c = invocation as CliNativeCommandInvocationContext;
         return Object.freeze(pickDefined<CodeObjectInvocationContext>({
-            audience: "native", instance: nativeInstance, localOwner: c.localOwner, parentCallId: c.requestId,
+            audience: "native", instance: nativeInstance, io: c.io, localOwner: c.localOwner, parentCallId: c.requestId,
             requestId: c.requestId, secretStore: c.secretStore, signal: c.signal, workingDirectory: c.workingDirectory,
         }));
     }
     const c = invocation as CliModelCommandInvocationContext;
     return Object.freeze(pickDefined<CodeObjectInvocationContext>({
         allowedExtensions: c.allowedExtensions, audience: "model", ctxId: c.ctxId, entryInstance: c.entryInstance,
-        instance: c.instance, localOwner: false, parentCallId: c.requestId, remoteAccess: c.remoteAccess,
+        instance: c.instance, io: c.io, localOwner: false, parentCallId: c.requestId, remoteAccess: c.remoteAccess,
         requestId: c.requestId, resolveInstanceTarget: c.context.resolveInstanceTarget,
         secretStore: c.secretStore, signal: c.signal, workspace: c.workspace,
     }));

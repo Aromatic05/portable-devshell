@@ -217,6 +217,7 @@ test("Full-chain Code Mode + real mcp extension + external HTTP MCP + code_eval 
         {
             principal: {
                 audience: "native",
+                instance: "local",
                 localOwner: true,
                 requestId: "req-native-1",
             },
