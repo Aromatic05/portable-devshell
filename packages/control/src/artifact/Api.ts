@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import type { InstanceRegistry } from "../instance/Api.js";
+import type { RevocationLease } from "../object/Api.js";
 import type {
     ArtifactDirectoryCommitInput,
     ArtifactDirectoryRecord,
@@ -66,6 +67,7 @@ export interface ArtifactImageApi {
 
 export interface ArtifactOwnershipOptions {
     readonly createdByContextId?: string;
+    readonly lease?: RevocationLease;
     readonly ownerInstanceId?: string;
     readonly targetInstanceId?: string;
 }

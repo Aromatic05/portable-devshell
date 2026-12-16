@@ -37,6 +37,8 @@ export interface WorkerArtifactApi {
     beginArtifactReceive(
         input: {
             descriptor: ArtifactPayloadDescriptor;
+            leaseTtlMs?: number;
+            operationLeaseId?: string;
             overwrite: boolean;
             targetPath: string;
             workspace: string;
@@ -51,7 +53,10 @@ export interface WorkerArtifactApi {
         receivedBytes: number;
         receiveId: string;
     }>;
-    finishArtifactReceive(receiveId: string): Promise<{
+    finishArtifactReceive(
+        receiveId: string,
+        options?: { operationLeaseId?: string; signal?: AbortSignal },
+    ): Promise<{
         blake3: string;
         bytes: number;
         receiveId: string;
@@ -74,4 +79,6 @@ export interface WorkerArtifactApi {
         payloadId: string;
         urls: string[];
     }): Promise<{ nextOffsetBytes: number; pushedBytes: number }>;
+    renewOperationLease?(leaseId: string, ttlMs: number): Promise<void>;
+    revokeOperationLease?(leaseId: string): Promise<void>;
 }

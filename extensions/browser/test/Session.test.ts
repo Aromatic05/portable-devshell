@@ -341,4 +341,114 @@ describe("BrowserSession", () => {
 
         await session.close();
     });
+
+    it("exits frames() immediately on abort during pending cast(true) and sends cast(false) once it settles", async () => {
+        const proc = new MockWorkerProcess();
+        const castStart = deferred<number>(), castStop = deferred<void>();
+        const castCalls: unknown[] = [];
+        proc.onWrite = m => {
+            if (m.op === "cast") { castCalls.push(m.args); if (m.args === true) castStart.resolve(m.id); else { proc.pushMessage({ id: m.id, result: null }); castStop.resolve(); } }
+            else if (m.op === "close") proc.pushMessage({ id: m.id, result: null });
+        };
+        const session = new BrowserSession(proc, async () => {}, () => {});
+        const ac = new AbortController();
+        const pending = session.frames(ac.signal).next();
+        const castId = await castStart.promise;
+        ac.abort();
+        assert.equal((await pending).done, true);
+        proc.pushMessage({ id: castId, result: null });
+        await castStop.promise;
+        assert.deepEqual(castCalls, [true, false]);
+        await session.close();
+    });
+
+    it("sends cast(false) and resets castActive when single viewer aborts right after cast(true) resolves", async () => {
+        const proc = new MockWorkerProcess();
+        const castStart = deferred<number>();
+        const castStop = deferred<void>();
+        const castCalls: unknown[] = [];
+        let failNextCastStart = false;
+        proc.onWrite = m => {
+            if (m.op === "cast") {
+                castCalls.push(m.args);
+                if (m.args === true) {
+                    if (failNextCastStart) {
+                        proc.pushMessage({ id: m.id, error: "cast start failed" });
+                    } else {
+                        castStart.resolve(m.id);
+                    }
+                } else {
+                    proc.pushMessage({ id: m.id, result: null });
+                    castStop.resolve();
+                }
+            } else if (m.op === "close") {
+                proc.pushMessage({ id: m.id, result: null });
+            }
+        };
+        const session = new BrowserSession(proc, async () => {}, () => {});
+        const ac = new AbortController();
+        const stream = session.frames(ac.signal);
+        const pending = stream.next();
+        const castId = await castStart.promise;
+
+        // Resolve cast(true), flush microtasks so #castActive becomes true before frames() resumes, then abort.
+        proc.pushMessage({ id: castId, result: null });
+        await Promise.resolve();
+        await Promise.resolve();
+        ac.abort();
+
+        assert.equal((await pending).done, true);
+        await castStop.promise;
+        assert.deepEqual(castCalls, [true, false]);
+
+        // Verify #castActive returned to false: a subsequent failing cast(true) must NOT send cast(false).
+        failNextCastStart = true;
+        await assert.rejects(session.frames(new AbortController().signal).next(), /cast start failed/);
+        assert.deepEqual(castCalls, [true, false, true]);
+        await session.close();
+    });
+
+    it("sends cast(false) and resets castActive on two-viewer exit-order race", async () => {
+        const proc = new MockWorkerProcess();
+        const castCalls: unknown[] = [];
+        let failNextCastStart = false;
+        proc.onWrite = m => {
+            if (m.op === "cast") {
+                castCalls.push(m.args);
+                if (m.args === true) {
+                    if (failNextCastStart) {
+                        proc.pushMessage({ id: m.id, error: "cast start failed" });
+                    } else {
+                        proc.pushMessage({ id: m.id, result: null });
+                        proc.pushFrame(100, 100, new Uint8Array([1, 2, 3]));
+                    }
+                } else {
+                    proc.pushMessage({ id: m.id, result: null });
+                }
+            } else if (m.op === "close") {
+                proc.pushMessage({ id: m.id, result: null });
+            }
+        };
+        const session = new BrowserSession(proc, async () => {}, () => {});
+        const ac1 = new AbortController();
+        const v1 = session.frames(ac1.signal);
+        assert.equal((await v1.next()).done, false);
+
+        // Attach viewer 2, exit viewer 1 while viewer 2 is still awaiting #awaitCast, then abort viewer 2.
+        const ac2 = new AbortController();
+        const v2 = session.frames(ac2.signal);
+        const v2Next = v2.next();
+        const v1Done = v1.return(undefined);
+        ac2.abort();
+
+        await v1Done;
+        assert.equal((await v2Next).done, true);
+        assert.deepEqual(castCalls, [true, false]);
+
+        // Verify #castActive returned to false: a subsequent failing cast(true) must NOT send cast(false).
+        failNextCastStart = true;
+        await assert.rejects(session.frames(new AbortController().signal).next(), /cast start failed/);
+        assert.deepEqual(castCalls, [true, false, true]);
+        await session.close();
+    });
 });

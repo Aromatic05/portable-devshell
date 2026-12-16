@@ -177,10 +177,13 @@ class MemoryArtifactEndpoint implements WorkerArtifactApi {
         };
     }
 
-    async finishArtifactReceive(receiveId: string, signal?: AbortSignal) {
+    async finishArtifactReceive(
+        receiveId: string,
+        options?: { operationLeaseId?: string; signal?: AbortSignal },
+    ) {
         this.finishStarted.resolve();
         if (this.#finishGate !== undefined) {
-            await waitWithAbort(this.#finishGate.promise, signal, () =>
+            await waitWithAbort(this.#finishGate.promise, options?.signal, () =>
                 this.finishAborted.resolve(),
             );
         }

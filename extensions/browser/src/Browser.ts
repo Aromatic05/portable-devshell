@@ -264,7 +264,8 @@ export class BrowserRuntime {
         }
     }
 
-    async input(target: BrowserTarget, args: ExtensionJsonValue | undefined): Promise<ExtensionJsonValue> {
+    async input(target: BrowserTarget, args: ExtensionJsonValue | undefined, signal?: AbortSignal): Promise<ExtensionJsonValue> {
+        signal?.throwIfAborted();
         const session = await this.existing(target);
         if (!session) throw new Error("Open the browser first.");
         if (!args || typeof args !== "object" || Array.isArray(args) || typeof args.type !== "string")
@@ -272,7 +273,7 @@ export class BrowserRuntime {
         const action = "viewer:" + args.type;
         const log = args.type !== "move";
         try {
-            const result = await session.request("input", args);
+            const result = await session.request("input", args, signal === undefined ? undefined : { signal });
             if (log) await this.store.action(target, action, true);
             return result;
         } catch (error) {
@@ -338,10 +339,10 @@ export class BrowserRuntime {
         return { path: destination, bytes: completed.transferredBytes };
     }
 
-    async shareFile(target: BrowserTarget, name: string): Promise<ExtensionJsonValue> {
+    async shareFile(target: BrowserTarget, name: string, signal?: AbortSignal): Promise<ExtensionJsonValue> {
         const artifacts = requireCapability(this.context.capabilities.artifacts, "artifacts");
         const share = await artifacts.createShare({
-            authorityInstance: target.instance, source: await this.#source(target, name), expiresInSeconds: 300,
+            authorityInstance: target.instance, source: await this.#source(target, name, signal), expiresInSeconds: 300,
         });
         return { url: share.url, name: share.downloadName };
     }

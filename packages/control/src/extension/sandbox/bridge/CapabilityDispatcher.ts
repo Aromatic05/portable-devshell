@@ -23,6 +23,7 @@ import type { ToolCallHistoryCapability, ToolCallHistoryQuery } from "@portable-
 import type { ExtensionWorkerProcessStartInput, ExtensionWorkerResourcePath } from "@portable-devshell/extension/worker";
 
 import type { ArtifactOwnershipOptions } from "../../../artifact/Api.js";
+import type { ObjectRegistry, RevocationLeaseManager } from "../../../object/Api.js";
 import { statelessContextIdForInstance } from "../../../object/Public.js";
 import type { ExtensionDatabaseCapabilityControl } from "../../api/cap/database/index.js";
 import type { ExtensionPointSandboxInvocationScope } from "../../registration/PointRegistry.js";
@@ -43,6 +44,8 @@ export interface SandboxInstanceControlPolicy {
     readonly controlInstances: readonly ControlInstanceAdminOperation[];
     readonly disabledExtensions?: readonly string[];
     readonly instanceId?: string;
+    readonly leases?: RevocationLeaseManager;
+    readonly registry?: ObjectRegistry;
     readonly remoteAcl?: readonly string[];
 }
 
@@ -57,7 +60,9 @@ export interface SandboxCapabilityDispatcherOptions {
     instanceManage: ExtensionInstanceManageCapability;
     instanceObserve: ExtensionInstanceObserveCapability;
     isInstanceMasked?: (ctxId: string, instance: string) => boolean;
+    leases?: RevocationLeaseManager;
     processes: ExtensionSandboxProcessBridge;
+    registry?: ObjectRegistry;
     resolveInstancePolicy?: (entryInstance: string) => SandboxInstanceControlPolicy | undefined;
     resolveInvocationToken?: (token: string) => ResolvedSandboxInvocationToken | undefined;
     secrets?: ExtensionSecretCapability;
@@ -453,6 +458,7 @@ export class SandboxCapabilityDispatcher {
             },
             "artifacts.startTransfer": async (ctx, input) => {
                 const parsed = parseArtifactTransferInput(input);
+                const scope = resolveArtifactScope(ctx, "artifacts.startTransfer");
                 const ownership = authorizeArtifactWrite(
                     ctx,
                     "artifacts.startTransfer",
@@ -461,9 +467,99 @@ export class SandboxCapabilityDispatcher {
                     parsed.authorityInstance,
                     parsed.target.instance,
                 );
-                return ownership === undefined
-                    ? await options.artifacts.startTransfer(parsed)
-                    : await scopedArtifacts.startTransfer(parsed, ownership);
+                if (ownership === undefined) {
+                    return await options.artifacts.startTransfer(parsed);
+                }
+                const leaseManager =
+                    scope.kind === "model" ? (options.leases ?? scope.entryPolicy.leases) : undefined;
+                if (scope.kind !== "model" || leaseManager === undefined) {
+                    return await scopedArtifacts.startTransfer(parsed, ownership);
+                }
+                const registry = options.registry ?? scope.entryPolicy.registry ?? leaseManager.registry;
+                const entryId = scope.entryPolicy.instanceId?.trim().toLowerCase();
+                const sourceId = ownership.ownerInstanceId?.trim().toLowerCase();
+                const targetId = ownership.targetInstanceId?.trim().toLowerCase();
+                const trackedCtxId =
+                    scope.ctxId !== undefined && registry.getContext(scope.ctxId) !== undefined
+                        ? scope.ctxId
+                        : undefined;
+                const trackedInstances = new Set<string>();
+                const trackedArtifactCaps = new Set<string>();
+                for (const id of [entryId, sourceId, targetId]) {
+                    if (id === undefined) continue;
+                    if (registry.getInstanceById(id) !== undefined) trackedInstances.add(id);
+                    if (registry.getCapability(id, "artifact") !== undefined) trackedArtifactCaps.add(id);
+                }
+                const isRegistryValid = (id: string | undefined): boolean => {
+                    if (id === undefined) return true;
+                    const regInst = registry.getInstanceById(id);
+                    if (regInst === undefined ? trackedInstances.has(id) : (!regInst.enabled || regInst.status !== "active")) {
+                        return false;
+                    }
+                    const regCap = registry.getCapability(id, "artifact");
+                    if (regCap === undefined ? trackedArtifactCaps.has(id) : regCap.status !== "active") {
+                        return false;
+                    }
+                    return true;
+                };
+                const isEndpointLive = (
+                    liveEntry: SandboxInstanceControlPolicy,
+                    instanceName: string,
+                    expectedId: string | undefined,
+                ): boolean => {
+                    if (instanceName === "host") return false;
+                    if (!isRemoteInstanceAllowed(scope.entryInstance, instanceName, liveEntry.remoteAcl)) return false;
+                    if (isMasked(scope.ctxId, instanceName)) return false;
+                    const livePolicy = options.resolveInstancePolicy?.(instanceName);
+                    if (livePolicy === undefined) return false;
+                    if (expectedId !== undefined && livePolicy.instanceId?.trim().toLowerCase() !== expectedId) return false;
+                    if (livePolicy.disabledExtensions?.includes("artifact") === true) return false;
+                    return isRegistryValid(expectedId);
+                };
+                const allEndpointIdsResolved =
+                    entryId !== undefined && sourceId !== undefined && targetId !== undefined;
+                const instanceIds = allEndpointIdsResolved
+                    ? [...new Set([sourceId, targetId, entryId])]
+                    : undefined;
+                let transferId: string | undefined;
+                let revokedBeforeStart = false;
+                const lease = leaseManager.create({
+                    dependencies: {
+                        ...(scope.ctxId === undefined ? {} : { ctxId: scope.ctxId }),
+                        extensionIds: ["artifact"],
+                        ...(instanceIds === undefined ? {} : { instanceIds }),
+                        policyScope: true,
+                    },
+                    onRevoke: async () => {
+                        if (transferId !== undefined) {
+                            await options.artifacts.cancelTransfer(transferId).catch(() => undefined);
+                        } else {
+                            revokedBeforeStart = true;
+                        }
+                    },
+                    revalidate: () => {
+                        const liveEntry = options.resolveInstancePolicy?.(scope.entryInstance);
+                        if (liveEntry === undefined) return false;
+                        if (entryId !== undefined && liveEntry.instanceId?.trim().toLowerCase() !== entryId) return false;
+                        if (!isRegistryValid(entryId)) return false;
+                        if (trackedCtxId !== undefined && registry.getContext(trackedCtxId)?.status !== "active") return false;
+                        return (
+                            isEndpointLive(liveEntry, parsed.source.instance, sourceId) &&
+                            isEndpointLive(liveEntry, parsed.target.instance, targetId)
+                        );
+                    },
+                });
+                try {
+                    const result = await scopedArtifacts.startTransfer(parsed, { ...ownership, lease });
+                    transferId = result.transfer.transferId;
+                    if (revokedBeforeStart || lease.signal.aborted) {
+                        await options.artifacts.cancelTransfer(transferId).catch(() => undefined);
+                    }
+                    return result;
+                } catch (error) {
+                    lease.dispose();
+                    throw error;
+                }
             },
             "artifacts.waitForTransfer": transferById("waitForTransfer"),
 

@@ -487,6 +487,8 @@ export class ControlFactory {
                             : runtime.config.id === undefined
                               ? {}
                               : { instanceId: runtime.config.id }),
+                        leases: objectCore.leases,
+                        registry: objectCore.registry,
                         remoteAcl:
                             configured?.security.remote ??
                             runtime.config.remoteAcl,

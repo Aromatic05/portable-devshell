@@ -24,7 +24,7 @@ import type { ExtensionWorkerProcess } from "@portable-devshell/extension/worker
 import { BrowserRuntime } from "../src/Browser.js";
 import { BrowserStore } from "../src/Store.js";
 import { WireDecoder, decodeMessage, encodeMessage } from "../src/Wire.js";
-import { activate, deactivate } from "../src/index.js";
+import { activate, contextEnvironmentRetired, deactivate, instanceGenerationRetired } from "../src/index.js";
 
 interface Deferred<T = void> {
     promise: Promise<T>;
@@ -552,5 +552,108 @@ describe("Browser extension index.ts handlers", () => {
             signal,
         });
         assert.equal(profiles.kind, "json");
+    });
+
+    it("scopes contextEnvironmentRetired to (instance, ctxId) while keeping Owner WebUI and other contexts alive", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-browser-ctx-"));
+        tempDirs.push(dir);
+        const conn = createSqliteConnection();
+        const store = new BrowserStore(conn);
+        await store.initialize();
+        for (const instance of ["box-a", "box-b"]) await store.setRuntime({ executable: "bin/node", generation: "g1", instance });
+        const procs = new Map<string, FakeHelperProcess>();
+        const slowStarted = new Map<string, Deferred<void>>();
+        const releaseSlow = new Map<string, Deferred<void>>();
+        const { context, getBinding } = createMockContext(dir, {
+            database: { open: async () => conn },
+            workerProcesses: {
+                start: async (req) => {
+                    const profileArg = req.args?.[1] as { key?: string } | undefined;
+                    const key = `${req.instance}:${profileArg?.key ?? "default"}`;
+                    const p = new FakeHelperProcess((m, r) => {
+                        if (m.op === "cli" && Array.isArray(m.args) && m.args[0] === "snapshot") {
+                            const tag = String(m.args[1] ?? "default");
+                            slowStarted.get(tag)?.resolve();
+                            const gate = releaseSlow.get(tag);
+                            if (gate) {
+                                void gate.promise.then(() => r({ id: m.id, result: { ok: tag } }));
+                                return;
+                            }
+                        } else if (m.op === "cancel") {
+                            const id = (m.args as { id: number }).id;
+                            r({ id, error: "Browser request cancelled before execution." });
+                            return;
+                        }
+                        r({ id: m.id, result: { active: 0, tabs: [] } });
+                    });
+                    procs.set(key, p);
+                    return p;
+                },
+            },
+        });
+        await activate(context);
+        const route = getBinding<(req: { payload?: ExtensionJsonValue }, inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } }) => Promise<ExtensionJsonValue>>(routes, "browser-request");
+        const stream = getBinding<(s: { write(b: Uint8Array): Promise<void> }, req: { payload?: ExtensionJsonValue }, inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } }) => Promise<void>>(streams, "browser-frames");
+        const model = getBinding<(args: readonly string[], inv: { ctxId?: string; instance: string; workspace?: string; signal: AbortSignal }) => Promise<{ kind: string; value?: ExtensionJsonValue }>>(modelCommands, "browser");
+        const binding = getBinding<CodeObjectBinding>(codeObjects, "browser");
+        const signal = new AbortController().signal;
+
+        // Owner WebUI opens box-a:default and attaches a frame stream.
+        await route({ payload: { op: "command", instance: "box-a", profile: "default", args: ["open"] } }, { peer: "web", signal });
+        const ownerStream = stream({ async write() {} }, { payload: { instance: "box-a", profile: "default" } }, { peer: "web", signal });
+
+        // ctx-1 also uses box-a:default (context-bound stream + handle + in-flight command), owns box-a:isolated alone, and uses box-b:default.
+        const ctx1Stream = stream(
+            { async write() {} },
+            { payload: { instance: "box-a", profile: "default" } },
+            { peer: "web", signal, subject: { id: "ctx-1", kind: "context" } },
+        );
+        await model(["--profile", "isolated", "open"], { ctxId: "ctx-1", instance: "box-a", signal });
+        await model(["open"], { ctxId: "ctx-1", instance: "box-b", signal });
+        const ctx1Handle = await binding.openHandle!("default", {
+            audience: "model", ctxId: "ctx-1", instance: "box-a", localOwner: false, parentCallId: "c1", requestId: "r1", signal,
+        });
+        const ctx2Handle = await binding.openHandle!("default", {
+            audience: "model", ctxId: "ctx-2", instance: "box-a", localOwner: false, parentCallId: "c2", requestId: "r2", signal,
+        });
+
+        slowStarted.set("ctx1", deferred());
+        releaseSlow.set("ctx1", deferred());
+        slowStarted.set("ctx2", deferred());
+        releaseSlow.set("ctx2", deferred());
+        const ctx1InFlight = model(["snapshot", "ctx1"], { ctxId: "ctx-1", instance: "box-a", signal });
+        const ctx2InFlight = model(["snapshot", "ctx2"], { ctxId: "ctx-2", instance: "box-a", signal });
+        await Promise.all([slowStarted.get("ctx1")!.promise, slowStarted.get("ctx2")!.promise]);
+
+        // Retiring (box-a, ctx-1) must abort ctx-1 ops/stream/handle and close ctx-1-only isolated profile,
+        // while keeping Owner WebUI, ctx-2 on box-a, and ctx-1 on box-b alive.
+        await contextEnvironmentRetired({ ctxId: "ctx-1", instance: "box-a", reason: "expired" });
+        await ctx1Stream;
+        await assert.rejects(ctx1InFlight, /cancelled/u);
+        await assert.rejects(
+            Promise.resolve(binding.invokeHandle!(ctx1Handle, "source", {}, {
+                audience: "model", ctxId: "ctx-1", instance: "box-a", localOwner: false, parentCallId: "c3", requestId: "r3", signal,
+            })),
+            /is not open\./u,
+        );
+        assert.equal(procs.get("box-a:isolated")?.closed, true);
+        assert.equal(procs.get("box-a:default")?.closed, false);
+        assert.equal(procs.get("box-b:default")?.closed, false);
+
+        // ctx-2 on box-a remains fully operational.
+        releaseSlow.get("ctx2")!.resolve();
+        assert.deepEqual(await ctx2InFlight, { kind: "json", value: { ok: "ctx2" } });
+        assert.deepEqual(
+            await binding.invokeHandle!(ctx2Handle, "source", {}, {
+                audience: "model", ctxId: "ctx-2", instance: "box-a", localOwner: false, parentCallId: "c4", requestId: "r4", signal,
+            }),
+            { kind: "managed" },
+        );
+
+        // Full instanceGenerationRetired still retires Owner WebUI sessions & streams on box-a while sparing box-b.
+        await instanceGenerationRetired({ instance: "box-a" });
+        await ownerStream;
+        assert.equal(procs.get("box-a:default")?.closed, true);
+        assert.equal(procs.get("box-b:default")?.closed, false);
     });
 });

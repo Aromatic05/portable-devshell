@@ -34,9 +34,9 @@ export function guardArtifact(
             assertReady();
             await artifact.closeArtifactPayload(payloadId);
         },
-        finishArtifactReceive: async (receiveId) => {
+        finishArtifactReceive: async (receiveId, options) => {
             assertReady();
-            return await artifact.finishArtifactReceive(receiveId);
+            return await artifact.finishArtifactReceive(receiveId, options);
         },
         openArtifactPayload: async (input, signal) => {
             assertReady();
@@ -75,6 +75,22 @@ export function guardArtifact(
                   pushArtifactPayloadDirect: async (input) => {
                       assertReady();
                       return await artifact.pushArtifactPayloadDirect!(input);
+                  },
+              }),
+        ...(artifact.renewOperationLease === undefined
+            ? {}
+            : {
+                  renewOperationLease: async (leaseId, ttlMs) => {
+                      assertReady();
+                      await artifact.renewOperationLease!(leaseId, ttlMs);
+                  },
+              }),
+        ...(artifact.revokeOperationLease === undefined
+            ? {}
+            : {
+                  revokeOperationLease: async (leaseId) => {
+                      assertReady();
+                      await artifact.revokeOperationLease!(leaseId);
                   },
               }),
     };

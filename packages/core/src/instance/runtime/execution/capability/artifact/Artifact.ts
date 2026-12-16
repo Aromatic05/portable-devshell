@@ -4,37 +4,12 @@ import {
     type WorkerArtifactApi,
 } from "@portable-devshell/shared";
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 export function createWorkerArtifact(
     endpoint: Endpoint,
     workerHost: string,
 ): WorkerArtifactApi {
     const port = createPortClient(endpoint, workerHost, "artifact");
+    const corePort = createPortClient(endpoint, workerHost, "core");
     return {
         commitDirectory: async (input) =>
             await port.request("artifact.bundle.commit", {
@@ -164,8 +139,15 @@ export function createWorkerArtifact(
                 };
             }
         },
-        finishArtifactReceive: async (receiveId) =>
-            await port.request("artifact.receive.finish", { receiveId }),
+        finishArtifactReceive: async (receiveId, options) =>
+            await port.request(
+                "artifact.receive.finish",
+                options?.operationLeaseId === undefined
+                    ? { receiveId }
+                    : { operationLeaseId: options.operationLeaseId, receiveId },
+                options?.signal,
+                { awaitCancellationReply: true },
+            ),
         abortArtifactReceive: async (receiveId) => {
             await port.request("artifact.receive.abort", { receiveId });
         },
@@ -180,6 +162,17 @@ export function createWorkerArtifact(
         },
         pushArtifactPayloadDirect: async (input) =>
             await port.request("artifact.payload.direct.push", input),
+        renewOperationLease: async (leaseId, ttlMs) => {
+            await corePort.request("worker.operationLease.renew", {
+                leaseId,
+                ttlMs,
+            });
+        },
+        revokeOperationLease: async (leaseId) => {
+            await corePort.request("worker.operationLease.revoke", {
+                leaseId,
+            });
+        },
     };
 }
 

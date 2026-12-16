@@ -10,6 +10,7 @@ import {
 } from "@portable-devshell/shared";
 import type {
     ArtifactEventType,
+    ArtifactPayloadDescriptor,
     ArtifactTransferRecord,
     ArtifactTransferResult,
     ArtifactTransferStartInput,
@@ -26,6 +27,7 @@ import {
 } from "./RecordStore.js";
 import type { ArtifactOwnershipOptions } from "./Api.js";
 import type { ArtifactEventRecorder } from "./EventLog.js";
+import type { RevocationLease } from "../object/Api.js";
 import {
     readSourceInstance,
     readTransferPayloadSourceInput,
@@ -34,9 +36,12 @@ import {
     validateTransferStart,
 } from "./Source.js";
 
-interface ArtifactTransferServiceOptions {
+export interface ArtifactTransferServiceOptions {
     chunkBytes: number;
+    commitProbeTimeoutMs?: number;
     directTransfer?: boolean;
+    leaseRenewIntervalMs?: number;
+    leaseTtlMs?: number;
     recordEvent: ArtifactEventRecorder;
     recordStore: ArtifactRecordStore;
     resolveEndpoint: (
@@ -51,6 +56,32 @@ interface ArtifactTransferServiceOptions {
 
 const MAX_ARTIFACT_CHUNK_BYTES = 1024 * 1024;
 const ARTIFACT_TRANSFER_PAYLOAD_TTL_MS = 24 * 60 * 60 * 1000;
+const COMMIT_PROBE_TTL_MS = 30_000;
+const COMMIT_PROBE_TIMEOUT_MS = 10_000;
+const DEFAULT_TRANSFER_LEASE_TTL_MS = 30_000;
+const DEFINITIVE_COMMIT_REJECTION_CODES = new Set<string>([
+    "artifact.directoryUnsafe",
+    "artifact.hostPathDenied",
+    "artifact.invalidReceiveId",
+    "artifact.leaseExpired",
+    "artifact.payloadInvalid",
+    "artifact.quotaExceeded",
+    "artifact.receiveAborted",
+    "artifact.receiveFailed",
+    "artifact.receiveNotFound",
+    "artifact.receiveOffsetMismatch",
+    "artifact.receiveStateConflict",
+    "artifact.storageFailed",
+    "artifact.targetChanged",
+    "artifact.targetExists",
+    "permission_denied",
+    "rpc.invalidContext",
+    "rpc.invalidParams",
+    "tool.cancelled",
+    "worker.leaseExpired",
+    "worker.leaseRegistryFailed",
+    "worker.stopping",
+]);
 
 interface InFlightTransferStart {
     readonly authorityInstance: string;
@@ -66,6 +97,7 @@ interface InFlightTransferStart {
 export class ArtifactTransferService {
     readonly #activeStarts = new Set<InFlightTransferStart>();
     readonly #cancelledStarts = new Set<string>();
+    readonly #leases = new Map<string, RevocationLease>();
     readonly #options: ArtifactTransferServiceOptions;
     readonly #transferExecutor: ArtifactTransferExecutor;
     readonly #transfers = new Map<string, StoredArtifactTransfer>();
@@ -78,18 +110,26 @@ export class ArtifactTransferService {
         if (!Number.isInteger(options.chunkBytes) || options.chunkBytes <= 0) {
             throw new TypeError("Artifact chunkBytes must be a positive integer.");
         }
+        const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_TRANSFER_LEASE_TTL_MS;
+        const leaseRenewIntervalMs =
+            options.leaseRenewIntervalMs ?? Math.max(100, Math.floor(leaseTtlMs / 3));
         this.#options = options;
         this.#transferExecutor = new ArtifactTransferExecutor({
             chunkBytes: options.chunkBytes,
+            commitProbeTimeoutMs: options.commitProbeTimeoutMs ?? COMMIT_PROBE_TIMEOUT_MS,
             directTransfer: options.directTransfer ?? false,
             emitTransferEvent: async (transfer, type) =>
                 await this.#emitTransferEvent(transfer, type),
+            getLease: (transferId) => this.#leases.get(transferId),
             getTransfer: (transferId) => this.#transfers.get(transferId),
             isRunActive: (generation) =>
                 this.#initialized && this.#generation === generation,
+            leaseRenewIntervalMs,
+            leaseTtlMs,
             onTerminal: async (record) => await this.#finalizeTerminal(record),
             persistTransfer: async (transfer) =>
                 await this.#options.recordStore.persistTransfer(transfer),
+            releaseLease: (transferId) => this.#releaseLease(transferId),
             resolveEndpoint: options.resolveEndpoint,
             resolveLiveInstanceName: (recordedName, recordedId, legacyUnbound) =>
                 resolveLiveInstanceName(
@@ -185,6 +225,13 @@ export class ArtifactTransferService {
             for (const transfer of this.#transfers.values()) {
                 const recovered = recoverArtifactTransferStatus(transfer.record.status);
                 if (recovered === "queued") {
+                    if (transfer.requiresAuthorizationLease === true) {
+                        await this.#markInterrupted(
+                            transfer,
+                            "Artifact transfer authorization lease was lost across control restart.",
+                        );
+                        continue;
+                    }
                     if (!this.#areTransferParticipantsLive(transfer)) {
                         const now = new Date().toISOString();
                         await this.#mutateAndPersist(transfer, () => {
@@ -234,6 +281,7 @@ export class ArtifactTransferService {
                 "Artifact transfer was interrupted by control shutdown.",
             );
         }
+        for (const transferId of [...this.#leases.keys()]) this.#releaseLease(transferId);
         this.#cleanupPending = false;
     }
 
@@ -291,9 +339,24 @@ export class ArtifactTransferService {
             ...(ownerInstanceId !== undefined ? { ownerInstanceId } : {}),
             record,
             request: { ...input },
+            ...(ownership?.lease !== undefined ? { requiresAuthorizationLease: true } : {}),
             ...(targetInstanceId !== undefined ? { targetInstanceId } : {}),
             version: ARTIFACT_RECORD_VERSION,
         };
+
+        const lease = ownership?.lease;
+        const isLeaseAborted = () => lease?.signal.aborted === true;
+        if (isLeaseAborted()) {
+            lease?.dispose();
+            throw createRemoteError({
+                code: artifactErrorCodes.transferInterrupted,
+                message:
+                    lease?.revocationReason ??
+                    "Artifact transfer authorization lease was revoked before start.",
+                retryable: false,
+                details: { transferId },
+            });
+        }
 
         const startGen = this.#generation;
         const inFlight: InFlightTransferStart = {
@@ -309,11 +372,13 @@ export class ArtifactTransferService {
         this.#activeStarts.add(inFlight);
         try {
             await this.#options.recordStore.persistTransfer(stored);
+            const leaseAborted = isLeaseAborted();
             if (
                 inFlight.retired ||
                 !this.#initialized ||
                 this.#generation !== startGen ||
-                !this.#areTransferParticipantsLive(stored)
+                !this.#areTransferParticipantsLive(stored) ||
+                leaseAborted
             ) {
                 this.#cancelledStarts.add(transferId);
                 const cancelledAt = new Date().toISOString();
@@ -336,11 +401,26 @@ export class ArtifactTransferService {
                     this.#transfers.set(transferId, stored);
                     await this.#finalizeTerminal(stored.record).catch(() => undefined);
                 }
+                if (leaseAborted) {
+                    throw createRemoteError({
+                        code: artifactErrorCodes.transferInterrupted,
+                        message:
+                            ownership?.lease?.revocationReason ??
+                            "Artifact transfer authorization lease was revoked before start.",
+                        retryable: false,
+                        details: { transferId },
+                    });
+                }
                 throw instanceNotFound(defaultInstance);
             }
             this.#transfers.set(transferId, stored);
+            if (ownership?.lease !== undefined) this.#leases.set(transferId, ownership.lease);
             this.#scheduleTransfer(transferId);
             return { operation: "start", transfer: this.#projectTransferRecord(stored) };
+        } catch (error) {
+            ownership?.lease?.dispose();
+            this.#leases.delete(transferId);
+            throw error;
         } finally {
             this.#activeStarts.delete(inFlight);
         }
@@ -473,7 +553,15 @@ export class ArtifactTransferService {
         for (const resolve of waiters) resolve(projected);
     }
 
+    #releaseLease(transferId: string): void {
+        const lease = this.#leases.get(transferId);
+        if (lease === undefined) return;
+        this.#leases.delete(transferId);
+        lease.dispose();
+    }
+
     async #finalizeTerminal(record: ArtifactTransferRecord): Promise<void> {
+        this.#releaseLease(record.transferId);
         await this.#compactTerminalHistory();
         this.#resolveTransferWaiters(record);
     }
@@ -609,15 +697,20 @@ function instanceNotFound(instance: string) {
 
 interface ArtifactTransferExecutorOptions {
     chunkBytes: number;
+    commitProbeTimeoutMs: number;
     directTransfer: boolean;
     emitTransferEvent: (
         transfer: StoredArtifactTransfer,
         type: ArtifactEventType,
     ) => Promise<void>;
+    getLease?: (transferId: string) => RevocationLease | undefined;
     getTransfer: (transferId: string) => StoredArtifactTransfer | undefined;
     isRunActive: (generation: number) => boolean;
+    leaseRenewIntervalMs: number;
+    leaseTtlMs: number;
     onTerminal: (record: ArtifactTransferRecord) => Promise<void>;
     persistTransfer: (transfer: StoredArtifactTransfer) => Promise<void>;
+    releaseLease?: (transferId: string) => void;
     resolveEndpoint: (
         instance: string,
         authorityInstance?: string,
@@ -636,6 +729,12 @@ class ArtifactTransferCancelledError extends Error {
 
 class ArtifactServiceStoppedError extends Error {
     constructor() { super("Artifact service generation is no longer active."); }
+}
+
+class AmbiguousCommitOutcomeError extends Error {
+    constructor() {
+        super("Artifact transfer commit confirmation was lost and target state could not be verified.");
+    }
 }
 
 export class ArtifactTransferExecutor {
@@ -716,13 +815,77 @@ export class ArtifactTransferExecutor {
         this.#runningTransfers.add(transferId);
         const controller = new AbortController();
         this.#controllers.set(transferId, controller);
+        const lease = this.#options.getLease?.(transferId);
         const signal = controller.signal;
         let sourceEndpoint: WorkerArtifactApi | undefined;
         let targetEndpoint: WorkerArtifactApi | undefined;
         let commitBarrier: Promise<void> | undefined;
         let resolveCommitBarrier: (() => void) | undefined;
+        let committed = false;
+        let emittedCompleted = false;
+        let terminalNotified = false;
+        let workerLeaseRegistered = false;
+        let renewInFlight = false;
+        const onLeaseAbort =
+            lease === undefined
+                ? undefined
+                : () => {
+                      controller.abort(
+                          lease.revocationReason ??
+                              lease.signal.reason ??
+                              "Artifact transfer lease revoked.",
+                      );
+                      if (targetEndpoint !== undefined) {
+                          void targetEndpoint
+                              .revokeOperationLease?.(lease.id)
+                              .catch(() => undefined);
+                      }
+                  };
+        if (lease !== undefined && onLeaseAbort !== undefined) {
+            if (lease.signal.aborted) onLeaseAbort();
+            else lease.signal.addEventListener("abort", onLeaseAbort, { once: true });
+        }
+        const renewTimer =
+            lease === undefined
+                ? undefined
+                : setInterval(() => {
+                      if (committed || signal.aborted) return;
+                      const renewed = lease.renew(this.#options.leaseTtlMs);
+                      if (!renewed.allowed) {
+                          controller.abort(
+                              renewed.reason ??
+                                  lease.revocationReason ??
+                                  "Artifact transfer lease renewal denied.",
+                          );
+                          return;
+                      }
+                      if (
+                          renewInFlight ||
+                          !workerLeaseRegistered ||
+                          targetEndpoint?.renewOperationLease === undefined
+                      ) {
+                          return;
+                      }
+                      renewInFlight = true;
+                      void targetEndpoint
+                          .renewOperationLease(lease.id, this.#options.leaseTtlMs)
+                          .catch((err: unknown) => {
+                              const code = toRemoteErrorBody(err)?.code;
+                              if (
+                                  code === "worker.leaseExpired" ||
+                                  code === "artifact.leaseExpired"
+                              ) {
+                                  controller.abort("Worker operation lease expired.");
+                                  void lease.revoke("Worker operation lease expired.");
+                              }
+                          })
+                          .finally(() => {
+                              renewInFlight = false;
+                          });
+                  }, this.#options.leaseRenewIntervalMs);
+        renewTimer?.unref?.();
         try {
-            this.#throwIfCancelled(transfer);
+            this.#throwIfCancelled(transfer, lease, signal);
             const { liveAuthority, liveSource, liveTarget } = this.#resolveLiveNames(transfer);
             if (liveAuthority === undefined) throw instanceNotFound(transfer.defaultInstance);
             if (liveSource === undefined) throw instanceNotFound(transfer.record.source.instance);
@@ -756,15 +919,22 @@ export class ArtifactTransferExecutor {
             transfer.record.updatedAt = new Date().toISOString();
             await this.#options.persistTransfer(transfer);
             this.#assertRunActive(generation);
-            this.#throwIfCancelled(transfer);
+            this.#throwIfCancelled(transfer, lease, signal);
 
             const receiveInput = {
                 descriptor: opened.descriptor,
+                ...(lease === undefined
+                    ? {}
+                    : {
+                          leaseTtlMs: this.#options.leaseTtlMs,
+                          operationLeaseId: lease.id,
+                      }),
                 overwrite: transfer.request.overwrite ?? false,
                 targetPath: transfer.request.targetPath,
                 workspace: transfer.request.targetWorkspace,
             };
             const receive = await targetEndpoint.beginArtifactReceive(receiveInput, signal);
+            workerLeaseRegistered = lease !== undefined;
             transfer.receiveId = receive.receiveId;
             this.#assertRunActive(generation);
             transfer.record.status = "transferring";
@@ -794,7 +964,7 @@ export class ArtifactTransferExecutor {
                         throw new Error("Artifact direct receiver returned invalid state.");
                     }
                     while (offsetBytes < totalBytes) {
-                        this.#throwIfCancelled(transfer);
+                        this.#throwIfCancelled(transfer, lease, signal);
                         const pushed = await sourceEndpoint.pushArtifactPayloadDirect({
                             maxBytes: this.#nextChunkBytes(totalBytes, offsetBytes),
                             offsetBytes,
@@ -815,7 +985,7 @@ export class ArtifactTransferExecutor {
                     }
                     directComplete = true;
                 } catch {
-                    this.#throwIfCancelled(transfer);
+                    this.#throwIfCancelled(transfer, lease, signal);
                     this.#assertRunActive(generation);
                     if (receiverId !== undefined) {
                         await targetEndpoint
@@ -841,7 +1011,7 @@ export class ArtifactTransferExecutor {
 
             if (!directComplete) {
                 while (offsetBytes < totalBytes) {
-                    this.#throwIfCancelled(transfer);
+                    this.#throwIfCancelled(transfer, lease, signal);
                     const chunk = await sourceEndpoint.readArtifactPayload(
                         {
                             maxBytes: this.#nextChunkBytes(totalBytes, offsetBytes),
@@ -876,43 +1046,97 @@ export class ArtifactTransferExecutor {
             }
 
             for (const status of ["verifying", "committing"] as const) {
-                this.#throwIfCancelled(transfer);
+                this.#throwIfCancelled(transfer, lease, signal);
                 this.#assertRunActive(generation);
                 transfer.record.status = status;
                 transfer.record.updatedAt = new Date().toISOString();
                 await this.#options.persistTransfer(transfer);
             }
-            this.#throwIfCancelled(transfer);
+            this.#throwIfCancelled(transfer, lease, signal);
             this.#assertRunActive(generation);
             if (this.#resolveLiveNames(transfer).liveAuthority === undefined) {
                 throw new ArtifactTransferCancelledError();
             }
             commitBarrier = new Promise<void>((resolve) => { resolveCommitBarrier = resolve; });
             this.#commitBarriers.add(commitBarrier);
-            const finished = await targetEndpoint.finishArtifactReceive(receiveId);
-            if (
-                finished.bytes !== totalBytes ||
-                finished.blake3 !== opened.descriptor.payloadBlake3
-            ) {
-                throw createRemoteError({
-                    code: artifactErrorCodes.payloadInvalid,
-                    message:
-                        "Artifact receiver verification result does not match the source payload.",
-                    retryable: false,
-                    details: { transferId },
-                });
+            let finished: { blake3: string; bytes: number; receiveId: string; targetPath: string };
+            try {
+                finished =
+                    lease === undefined
+                        ? await targetEndpoint.finishArtifactReceive(receiveId)
+                        : await targetEndpoint.finishArtifactReceive(receiveId, {
+                              operationLeaseId: lease.id,
+                              signal,
+                          });
+                if (
+                    finished.bytes !== totalBytes ||
+                    finished.blake3 !== opened.descriptor.payloadBlake3
+                ) {
+                    throw createRemoteError({
+                        code: artifactErrorCodes.payloadInvalid,
+                        message:
+                            "Artifact receiver verification result does not match the source payload.",
+                        retryable: false,
+                        details: { transferId },
+                    });
+                }
+                committed = true;
+            } catch (commitError) {
+                if (isDefinitiveCommitRejection(commitError)) throw commitError;
+                const outcome = await this.#reconcileAmbiguousCommit(
+                    targetEndpoint,
+                    transfer,
+                    opened.descriptor,
+                );
+                if (outcome === "committed") {
+                    committed = true;
+                    finished = {
+                        blake3: opened.descriptor.payloadBlake3,
+                        bytes: totalBytes,
+                        receiveId,
+                        targetPath: transfer.request.targetPath,
+                    };
+                } else if (outcome === "not-committed") {
+                    throw commitError;
+                } else {
+                    throw new AmbiguousCommitOutcomeError();
+                }
             }
-            await this.#closePayload(transfer, sourceEndpoint);
-
+            if (renewTimer !== undefined) clearInterval(renewTimer);
             transfer.receiveId = undefined;
             transfer.record.status = "completed";
             transfer.record.completedAt = new Date().toISOString();
             transfer.record.updatedAt = transfer.record.completedAt;
             transfer.record.transferredBytes = totalBytes;
+            transfer.record.failure = undefined;
+            await this.#closePayload(transfer, sourceEndpoint);
             await this.#options.persistTransfer(transfer);
+            emittedCompleted = true;
             await this.#options.emitTransferEvent(transfer, "artifact.transferCompleted");
+            terminalNotified = true;
             await this.#options.onTerminal(transfer.record);
         } catch (error) {
+            if (committed) {
+                transfer.receiveId = undefined;
+                transfer.record.status = "completed";
+                transfer.record.completedAt ??= new Date().toISOString();
+                transfer.record.updatedAt = transfer.record.completedAt;
+                transfer.record.transferredBytes =
+                    transfer.record.totalBytes ?? transfer.record.transferredBytes;
+                transfer.record.failure = undefined;
+                await this.#closePayload(transfer, sourceEndpoint);
+                if (!emittedCompleted) {
+                    emittedCompleted = true;
+                    await this.#options
+                        .emitTransferEvent(transfer, "artifact.transferCompleted")
+                        .catch(() => undefined);
+                }
+                if (!terminalNotified) {
+                    terminalNotified = true;
+                    await this.#options.onTerminal(transfer.record).catch(() => undefined);
+                }
+                return;
+            }
             if (
                 !this.#options.isRunActive(generation) ||
                 error instanceof ArtifactServiceStoppedError
@@ -920,14 +1144,74 @@ export class ArtifactTransferExecutor {
                 await this.cleanupResources(transfer);
                 return;
             }
-            await this.#handleFailure(transfer, error, sourceEndpoint, targetEndpoint);
+            await this.#handleFailure(transfer, error, sourceEndpoint, targetEndpoint, lease);
         } finally {
+            if (renewTimer !== undefined) clearInterval(renewTimer);
+            if (lease !== undefined && onLeaseAbort !== undefined) {
+                lease.signal.removeEventListener("abort", onLeaseAbort);
+            }
             await this.#closePayload(transfer, sourceEndpoint);
             this.#runningTransfers.delete(transferId);
             this.#controllers.delete(transferId);
             if (commitBarrier !== undefined) {
                 this.#commitBarriers.delete(commitBarrier);
                 resolveCommitBarrier?.();
+            }
+            lease?.dispose();
+            this.#options.releaseLease?.(transferId);
+        }
+    }
+
+    async #reconcileAmbiguousCommit(
+        targetEndpoint: WorkerArtifactApi,
+        transfer: StoredArtifactTransfer,
+        expected: ArtifactPayloadDescriptor,
+    ): Promise<"committed" | "not-committed" | "unknown"> {
+        const deadline = Date.now() + this.#options.commitProbeTimeoutMs;
+        let probed: Awaited<ReturnType<WorkerArtifactApi["openArtifactPayload"]>> | undefined;
+        try {
+            const openRemaining = Math.max(1, deadline - Date.now());
+            probed = await targetEndpoint.openArtifactPayload(
+                {
+                    expiresAtMs: Date.now() + COMMIT_PROBE_TTL_MS,
+                    path: transfer.request.targetPath,
+                    workspace: transfer.request.targetWorkspace,
+                },
+                AbortSignal.timeout(openRemaining),
+            );
+            if (expected.type === "directoryArchive") {
+                return probed.descriptor.type === "directoryArchive" &&
+                    probed.descriptor.manifestBlake3 === expected.manifestBlake3 &&
+                    probed.descriptor.entryCount === expected.entryCount &&
+                    probed.descriptor.logicalBytes === expected.logicalBytes
+                    ? "committed"
+                    : "not-committed";
+            }
+            return probed.descriptor.type !== "directoryArchive" &&
+                probed.descriptor.payloadBytes === expected.payloadBytes &&
+                probed.descriptor.payloadBlake3 === expected.payloadBlake3
+                ? "committed"
+                : "not-committed";
+        } catch {
+            return "unknown";
+        } finally {
+            if (probed !== undefined) {
+                const closeRemaining = Math.max(0, deadline - Date.now());
+                const closePromise = targetEndpoint
+                    .closeArtifactPayload(probed.payloadId)
+                    .catch(() => undefined);
+                if (closeRemaining > 0) {
+                    let timer: ReturnType<typeof setTimeout> | undefined;
+                    await Promise.race([
+                        closePromise,
+                        new Promise<void>((resolve) => {
+                            timer = setTimeout(resolve, closeRemaining);
+                            timer.unref?.();
+                        }),
+                    ]).finally(() => {
+                        if (timer !== undefined) clearTimeout(timer);
+                    });
+                }
             }
         }
     }
@@ -944,18 +1228,32 @@ export class ArtifactTransferExecutor {
         error: unknown,
         sourceEndpoint?: WorkerArtifactApi,
         targetEndpoint?: WorkerArtifactApi,
+        lease?: RevocationLease,
     ): Promise<void> {
         if (transfer.receiveId !== undefined && targetEndpoint !== undefined) {
             await targetEndpoint.abortArtifactReceive(transfer.receiveId).catch(() => undefined);
             transfer.receiveId = undefined;
         }
         const now = new Date().toISOString();
+        const ambiguous = error instanceof AmbiguousCommitOutcomeError;
         const cancelled =
-            error instanceof ArtifactTransferCancelledError || transfer.cancelRequested;
+            !ambiguous &&
+            (error instanceof ArtifactTransferCancelledError ||
+                transfer.cancelRequested ||
+                lease?.signal.aborted === true);
         transfer.record.status = cancelled ? "cancelled" : "failed";
         transfer.record.completedAt = now;
         transfer.record.updatedAt = now;
-        transfer.record.failure = cancelled ? undefined : failureFromError(error);
+        transfer.record.failure = cancelled
+            ? undefined
+            : ambiguous
+              ? {
+                    code: artifactErrorCodes.transferInterrupted,
+                    message:
+                        "Artifact transfer commit confirmation was lost and target state could not be verified.",
+                    retryable: true,
+                }
+              : failureFromError(error);
         await this.#options.persistTransfer(transfer);
         await this.#options.emitTransferEvent(
             transfer,
@@ -979,8 +1277,17 @@ export class ArtifactTransferExecutor {
         }
     }
 
-    #throwIfCancelled(transfer: StoredArtifactTransfer): void {
-        if (transfer.cancelRequested || transfer.record.status === "cancelling") {
+    #throwIfCancelled(
+        transfer: StoredArtifactTransfer,
+        lease?: RevocationLease,
+        signal?: AbortSignal,
+    ): void {
+        if (
+            transfer.cancelRequested ||
+            transfer.record.status === "cancelling" ||
+            lease?.signal.aborted === true ||
+            signal?.aborted === true
+        ) {
             throw new ArtifactTransferCancelledError();
         }
     }
@@ -1007,6 +1314,11 @@ function validatePayloadChunk(
             retryable: true,
         });
     }
+}
+
+function isDefinitiveCommitRejection(error: unknown): boolean {
+    const body = toRemoteErrorBody(error);
+    return body !== undefined && DEFINITIVE_COMMIT_REJECTION_CODES.has(body.code);
 }
 
 function failureFromError(error: unknown) {

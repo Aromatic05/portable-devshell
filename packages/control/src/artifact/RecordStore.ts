@@ -39,6 +39,7 @@ export interface StoredArtifactTransfer {
     receiveId?: string;
     record: ArtifactTransferRecord;
     request: ArtifactTransferStartInput;
+    requiresAuthorizationLease?: boolean;
     sourceLegacyUnbound?: boolean;
     targetInstanceId?: string;
     targetLegacyUnbound?: boolean;

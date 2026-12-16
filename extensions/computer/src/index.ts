@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
+import type { ExtensionContextEnvironmentRetiredEvent } from "@portable-devshell/extension/context";
+import type { ExtensionInstanceGenerationRetiredEvent } from "@portable-devshell/extension/instance";
 import {
     extractGnuOptions,
     modelCommands,
@@ -9,8 +11,8 @@ import {
     resolveCliInstance,
     type CliCommandResult,
 } from "@portable-devshell/extension/cli";
-import { objects as codeObjects } from "@portable-devshell/extension/code";
-import { routes, streams } from "@portable-devshell/extension/control";
+import { objects as codeObjects, type CodeObjectBinding } from "@portable-devshell/extension/code";
+import { routes, streams, type ControlRouteInvocationContext } from "@portable-devshell/extension/control";
 import { entries as skillEntries } from "@portable-devshell/extension/skill";
 import { applications } from "@portable-devshell/extension/web";
 import { ComputerRuntime } from "./Computer.js";
@@ -55,7 +57,116 @@ async function readTrustedWebRtcConfig(context: ExtensionContext): Promise<{
     };
 }
 
+type ContextCleanup = (reason: Error, sessionClosing: boolean) => Promise<void> | void;
+const OWNER_HOLDER = Symbol("owner");
+type SessionHolder = string | typeof OWNER_HOLDER;
+
+class ContextScopeTracker {
+    readonly #cleanups = new Map<string, { instance: string; entries: Set<ContextCleanup> }>();
+    readonly #holders = new Map<string, Set<SessionHolder>>();
+
+    #key(instance: string, ctxId: string): string {
+        return JSON.stringify([instance, ctxId]);
+    }
+
+    track(instance: string, ctxId: string, cleanup: ContextCleanup): () => void {
+        const key = this.#key(instance, ctxId);
+        let bucket = this.#cleanups.get(key);
+        if (bucket === undefined) {
+            bucket = { entries: new Set(), instance };
+            this.#cleanups.set(key, bucket);
+        }
+        bucket.entries.add(cleanup);
+        return () => {
+            bucket.entries.delete(cleanup);
+            if (bucket.entries.size === 0 && this.#cleanups.get(key) === bucket) {
+                this.#cleanups.delete(key);
+            }
+        };
+    }
+
+    async run<T>(
+        instance: string,
+        ctxId: string | undefined,
+        parent: AbortSignal,
+        operation: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T> {
+        if (ctxId === undefined) return await operation(parent);
+        const controller = new AbortController();
+        if (parent.aborted) {
+            controller.abort(parent.reason);
+            return await operation(controller.signal);
+        }
+        const onParentAbort = () => controller.abort(parent.reason);
+        parent.addEventListener("abort", onParentAbort, { once: true });
+        const untrack = this.track(instance, ctxId, (reason) => controller.abort(reason));
+        try {
+            return await operation(controller.signal);
+        } finally {
+            parent.removeEventListener("abort", onParentAbort);
+            untrack();
+        }
+    }
+
+    attachSession(instance: string, ctxId: string | undefined): void {
+        let holders = this.#holders.get(instance);
+        if (holders === undefined) {
+            holders = new Set();
+            this.#holders.set(instance, holders);
+        }
+        holders.add(ctxId ?? OWNER_HOLDER);
+    }
+
+    clearSession(instance: string): void {
+        this.#holders.delete(instance);
+    }
+
+    async retireContext(
+        instance: string,
+        ctxId: string,
+        reason: Error,
+        closeSession: (instance: string) => Promise<void>,
+    ): Promise<void> {
+        const key = this.#key(instance, ctxId);
+        const bucket = this.#cleanups.get(key);
+        this.#cleanups.delete(key);
+        if (bucket !== undefined) {
+            await Promise.allSettled([...bucket.entries].map((cleanup) => cleanup(reason, false)));
+        }
+        const holders = this.#holders.get(instance);
+        if (holders !== undefined && holders.delete(ctxId) && holders.size === 0) {
+            this.#holders.delete(instance);
+            await closeSession(instance);
+        }
+    }
+
+    async retireInstance(instance: string | undefined, reason: Error): Promise<void> {
+        const cleanups: ContextCleanup[] = [];
+        for (const [key, bucket] of this.#cleanups) {
+            if (instance === undefined || bucket.instance === instance) {
+                this.#cleanups.delete(key);
+                cleanups.push(...bucket.entries);
+            }
+        }
+        if (instance === undefined) {
+            this.#holders.clear();
+        } else {
+            this.#holders.delete(instance);
+        }
+        if (cleanups.length > 0) {
+            await Promise.allSettled(cleanups.map((cleanup) => cleanup(reason, true)));
+        }
+    }
+}
+
+function routeCtxId(invocation: Pick<ControlRouteInvocationContext, "subject">): string | undefined {
+    return invocation.subject?.kind === "context" && invocation.subject.id.length > 0
+        ? invocation.subject.id
+        : undefined;
+}
+
 let runtime: ComputerRuntime | undefined;
+let scopes: ContextScopeTracker | undefined;
 
 const usage = [
     "devshell computer <command> [--instance <name>] [options]",
@@ -328,7 +439,47 @@ export async function activate(context: ExtensionContext): Promise<void> {
     const store = new ComputerStore(await database.open("computer"));
     await store.initialize();
     const computer = (runtime = new ComputerRuntime(context, store));
-    const codeObject = createComputerCodeObject(computer);
+    const scopeTracker = (scopes = new ContextScopeTracker());
+    const baseCodeObject = createComputerCodeObject(computer);
+    const handleMeta = new Map<string, { instance: string; untrack?: () => void }>();
+    const webrtcCleanups = new Map<string, () => void>();
+    const codeObject: CodeObjectBinding = Object.freeze<CodeObjectBinding>({
+        invoke: async (method, input, inv) => {
+            const instance = typeof inv.instance === "string" && inv.instance.length > 0 ? inv.instance : undefined;
+            if (instance === undefined) return await baseCodeObject.invoke(method, input, inv);
+            return await scopeTracker.run(instance, inv.ctxId, inv.signal, async (signal) => {
+                if (method !== "status") scopeTracker.attachSession(instance, inv.ctxId);
+                return await baseCodeObject.invoke(method, input, { ...inv, signal });
+            });
+        },
+        openHandle: (target, inv) => {
+            const handleId = baseCodeObject.openHandle!(target, inv) as string;
+            const instance = inv.instance!;
+            const untrack = inv.ctxId === undefined
+                ? undefined
+                : scopeTracker.track(instance, inv.ctxId, () => {
+                    handleMeta.delete(handleId);
+                    baseCodeObject.closeHandle?.(handleId);
+                });
+            handleMeta.set(handleId, { instance, ...(untrack === undefined ? {} : { untrack }) });
+            return handleId;
+        },
+        invokeHandle: async (handleId, method, input, inv) => {
+            const meta = handleMeta.get(handleId);
+            const instance = meta?.instance ?? (typeof inv.instance === "string" && inv.instance.length > 0 ? inv.instance : undefined);
+            if (instance === undefined) return await baseCodeObject.invokeHandle!(handleId, method, input, inv);
+            return await scopeTracker.run(instance, inv.ctxId, inv.signal, async (signal) => {
+                scopeTracker.attachSession(instance, inv.ctxId);
+                return await baseCodeObject.invokeHandle!(handleId, method, input, { ...inv, signal });
+            });
+        },
+        closeHandle: (handleId) => {
+            const meta = handleMeta.get(handleId);
+            handleMeta.delete(handleId);
+            meta?.untrack?.();
+            baseCodeObject.closeHandle?.(handleId);
+        },
+    });
 
     context.register(nativeCommands, "computer", async (args, invocation) => {
         if (!invocation.localOwner) {
@@ -432,10 +583,14 @@ export async function activate(context: ExtensionContext): Promise<void> {
         }
         if (argv[0] === "close") {
             await computer.close(instance);
+            scopeTracker.clearSession(instance);
             return result({ closed: true, instance });
         }
+        if (argv[0] !== undefined && argv[0] !== "help" && argv[0] !== "status") {
+            scopeTracker.attachSession(instance, undefined);
+        }
         return result(
-            await dispatchCliOperation(computer, codeObject, instance, [...argv], {
+            await dispatchCliOperation(computer, baseCodeObject, instance, [...argv], {
                 actor: "cli",
                 requestId: invocation.requestId,
                 signal: invocation.signal,
@@ -466,11 +621,16 @@ export async function activate(context: ExtensionContext): Promise<void> {
             throw new Error("Computer runtime and control-mode management require the user.");
         }
         return result(
-            await dispatchCliOperation(computer, codeObject, instance, [...argv], {
-                actor: "model",
-                requestId: invocation.requestId,
-                signal: invocation.signal,
-                ...(invocation.workspace === undefined ? {} : { workspace: invocation.workspace }),
+            await scopeTracker.run(instance, invocation.ctxId, invocation.signal, async (signal) => {
+                if (argv[0] !== undefined && argv[0] !== "help" && argv[0] !== "status") {
+                    scopeTracker.attachSession(instance, invocation.ctxId);
+                }
+                return await dispatchCliOperation(computer, baseCodeObject, instance, [...argv], {
+                    actor: "model",
+                    requestId: invocation.requestId,
+                    signal,
+                    ...(invocation.workspace === undefined ? {} : { workspace: invocation.workspace }),
+                });
             }),
         );
     });
@@ -483,6 +643,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
         if (invocation.peer !== "web") {
             throw new Error("Computer Viewer requests require WebUI.");
         }
+        const ctxId = routeCtxId(invocation);
         const body = payload(request.payload);
         if (body.op === "runtimes") {
             const instanceObserve = requireCapability(
@@ -509,23 +670,31 @@ export async function activate(context: ExtensionContext): Promise<void> {
         }
         const instance = requireString(body.instance, "instance");
         if (body.op === "useRuntime") {
-            return await computer.useRuntime(
-                instance,
-                requireString(body.generation, "generation"),
-                invocation.signal,
+            return await scopeTracker.run(instance, ctxId, invocation.signal, (signal) =>
+                computer.useRuntime(
+                    instance,
+                    requireString(body.generation, "generation"),
+                    signal,
+                ),
             );
         }
         if (body.op === "status") return await computer.status(instance);
         if (body.op === "windows") {
-            return await computer.invoke(instance, "windows", {}, {
-                actor: "human",
-                signal: invocation.signal,
+            return await scopeTracker.run(instance, ctxId, invocation.signal, async (signal) => {
+                scopeTracker.attachSession(instance, ctxId);
+                return await computer.invoke(instance, "windows", {}, {
+                    actor: "human",
+                    signal,
+                });
             });
         }
         if (body.op === "doctor") {
-            return await computer.invoke(instance, "doctor", {}, {
-                actor: "human",
-                signal: invocation.signal,
+            return await scopeTracker.run(instance, ctxId, invocation.signal, async (signal) => {
+                scopeTracker.attachSession(instance, ctxId);
+                return await computer.invoke(instance, "doctor", {}, {
+                    actor: "human",
+                    signal,
+                });
             });
         }
         if (body.op === "mode") {
@@ -536,33 +705,58 @@ export async function activate(context: ExtensionContext): Promise<void> {
             return await computer.setControlMode(instance, mode, "human");
         }
         if (body.op === "input") {
-            return await computer.input(instance, body.args, invocation.signal);
+            return await scopeTracker.run(instance, ctxId, invocation.signal, async (signal) => {
+                scopeTracker.attachSession(instance, ctxId);
+                return await computer.input(instance, body.args, signal);
+            });
         }
         if (body.op === "type") {
-            return await computer.invoke(
-                instance,
-                "type",
-                { text: requireString(body.text, "text") },
-                { actor: "human", signal: invocation.signal },
-            );
+            return await scopeTracker.run(instance, ctxId, invocation.signal, async (signal) => {
+                scopeTracker.attachSession(instance, ctxId);
+                return await computer.invoke(
+                    instance,
+                    "type",
+                    { text: requireString(body.text, "text") },
+                    { actor: "human", signal },
+                );
+            });
         }
         if (body.op === "webrtcOffer") {
             const trusted = await readTrustedWebRtcConfig(context);
-            return await computer.webrtcOffer(
-                instance,
-                {
-                    sdp: requireString(body.sdp, "sdp"),
-                    stunServers: trusted.stunServers,
-                    viewerId: requireString(body.viewerId, "viewerId"),
-                },
-                invocation.signal,
-            );
+            const viewerId = requireString(body.viewerId, "viewerId");
+            return await scopeTracker.run(instance, ctxId, invocation.signal, async (signal) => {
+                scopeTracker.attachSession(instance, ctxId);
+                const answer = await computer.webrtcOffer(
+                    instance,
+                    {
+                        sdp: requireString(body.sdp, "sdp"),
+                        stunServers: trusted.stunServers,
+                        viewerId,
+                    },
+                    signal,
+                );
+                const viewerKey = JSON.stringify([instance, viewerId]);
+                webrtcCleanups.get(viewerKey)?.();
+                webrtcCleanups.delete(viewerKey);
+                if (ctxId !== undefined) {
+                    const untrack = scopeTracker.track(instance, ctxId, async (_reason, sessionClosing) => {
+                        webrtcCleanups.delete(viewerKey);
+                        if (!sessionClosing) {
+                            await computer.webrtcClose(instance, viewerId).catch(() => undefined);
+                        }
+                    });
+                    webrtcCleanups.set(viewerKey, untrack);
+                }
+                return answer;
+            });
         }
         if (body.op === "webrtcClose") {
-            return await computer.webrtcClose(
-                instance,
-                requireString(body.viewerId, "viewerId"),
-                invocation.signal,
+            const viewerId = requireString(body.viewerId, "viewerId");
+            const viewerKey = JSON.stringify([instance, viewerId]);
+            webrtcCleanups.get(viewerKey)?.();
+            webrtcCleanups.delete(viewerKey);
+            return await scopeTracker.run(instance, ctxId, invocation.signal, (signal) =>
+                computer.webrtcClose(instance, viewerId, signal),
             );
         }
         if (body.op === "actions") {
@@ -570,6 +764,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
         }
         if (body.op === "close") {
             await computer.close(instance);
+            scopeTracker.clearSession(instance);
             return null;
         }
         throw new Error(`Unknown Computer Viewer operation: ${String(body.op)}`);
@@ -579,17 +774,49 @@ export async function activate(context: ExtensionContext): Promise<void> {
         if (invocation.peer !== "web") {
             throw new Error("Computer frame stream requires WebUI.");
         }
+        const ctxId = routeCtxId(invocation);
         const body = payload(request.payload);
         const instance = requireString(body.instance, "instance");
-        const session = await computer.session(instance);
-        for await (const frame of session.frames(invocation.signal)) {
-            await stream.write(frame);
-        }
+        await scopeTracker.run(instance, ctxId, invocation.signal, async (signal) => {
+            scopeTracker.attachSession(instance, ctxId);
+            const session = await computer.session(instance, signal);
+            for await (const frame of session.frames(signal)) {
+                await stream.write(frame);
+            }
+        });
     });
 }
 
 export async function deactivate(): Promise<void> {
     const computer = runtime;
+    const scopeTracker = scopes;
     runtime = undefined;
+    scopes = undefined;
+    await scopeTracker?.retireInstance(undefined, new Error("Computer extension deactivated."));
     await computer?.retire();
+}
+
+export async function instanceGenerationRetired(
+    event: ExtensionInstanceGenerationRetiredEvent,
+): Promise<void> {
+    await scopes?.retireInstance(
+        event.instance,
+        new Error(`Instance ${event.instance} generation was retired.`),
+    );
+    await runtime?.retire(event.instance);
+}
+
+export async function contextEnvironmentRetired(
+    event: ExtensionContextEnvironmentRetiredEvent,
+): Promise<void> {
+    const computer = runtime;
+    if (computer === undefined || scopes === undefined) return;
+    await scopes.retireContext(
+        event.instance,
+        event.ctxId,
+        new Error(`Context ${event.ctxId} was ${event.reason}.`),
+        async (instance) => {
+            await computer.close(instance);
+        },
+    );
 }

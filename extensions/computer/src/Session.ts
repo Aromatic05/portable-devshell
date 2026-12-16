@@ -265,15 +265,30 @@ export class ComputerSession {
         return result;
     }
 
+    #awaitCast(signal: AbortSignal): Promise<void> {
+        return new Promise<void>((resolve, reject) => {
+            if (signal.aborted || this.#closed) return resolve();
+            const onAbort = () => resolve();
+            signal.addEventListener("abort", onAbort, { once: true });
+            this.#cast.then(
+                () => { signal.removeEventListener("abort", onAbort); resolve(); },
+                (error) => { signal.removeEventListener("abort", onAbort); if (signal.aborted || this.#closed) resolve(); else reject(error); },
+            );
+        });
+    }
+
     async *frames(signal: AbortSignal): AsyncGenerator<Uint8Array> {
         signal.throwIfAborted();
         this.#viewers++;
-        let castStarted = false;
         if (this.#viewers === 1) {
             this.#cast = this.#cast
                 .catch(() => null)
                 .then(async () => {
                     const value = await this.request("cast", { enabled: true });
+                    if (this.#viewers === 0) {
+                        if (!this.#closed) await this.request("cast", { enabled: false }).catch(() => undefined);
+                        return value;
+                    }
                     this.#castActive = true;
                     this.#castAcked =
                         typeof value === "object" &&
@@ -284,8 +299,7 @@ export class ComputerSession {
                 });
         }
         try {
-            await this.#cast;
-            castStarted = true;
+            await this.#awaitCast(signal);
             let sequence = 0;
             while (!this.#closed && !signal.aborted) {
                 if (this.#frame !== undefined && this.#frame.sequence > sequence) {
@@ -313,7 +327,7 @@ export class ComputerSession {
         } finally {
             if (--this.#viewers === 0) {
                 this.#frame = undefined;
-                if (castStarted && this.#castActive && !this.#closed) {
+                if (this.#castActive && !this.#closed) {
                     this.#castActive = false;
                     this.#castAcked = false;
                     const stopCast = this.#cast

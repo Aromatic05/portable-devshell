@@ -13,7 +13,7 @@ import type {
 } from "@portable-devshell/extension";
 import { modelCommands, nativeCommands } from "@portable-devshell/extension/cli";
 import { objects as codeObjects, type CodeObjectBinding } from "@portable-devshell/extension/code";
-import { routes } from "@portable-devshell/extension/control";
+import { routes, streams } from "@portable-devshell/extension/control";
 import type {
     ExtensionDatabaseConnection,
     ExtensionSqlRow,
@@ -29,9 +29,15 @@ import {
     encodeFrame,
     encodeMessage,
 } from "../src/Wire.js";
+import { ComputerRuntime } from "../src/Computer.js";
 import { ComputerStore } from "../src/Store.js";
 import { ComputerSession } from "../src/Session.js";
-import { activate, deactivate } from "../src/index.js";
+import {
+    activate,
+    contextEnvironmentRetired,
+    deactivate,
+    instanceGenerationRetired,
+} from "../src/index.js";
 
 function createSqliteConnection(): ExtensionDatabaseConnection {
     const db = new DatabaseSync(":memory:");
@@ -367,6 +373,99 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
             await session.close();
         }
     });
+
+    it("sends cast(false) and resets castActive when single viewer aborts right after cast(true) resolves", async () => {
+        let resolveCastId!: (id: number) => void;
+        const castStart = new Promise<number>((resolve) => { resolveCastId = resolve; });
+        let resolveCastStop!: () => void;
+        const castStop = new Promise<void>((resolve) => { resolveCastStop = resolve; });
+        const castCalls: unknown[] = [];
+        let failNextCastStart = false;
+        const helper = new FakeHelperProcess((req, push) => {
+            if (req.op === "cast") {
+                castCalls.push(req.args);
+                const enabled = (req.args as { enabled?: boolean } | undefined)?.enabled === true;
+                if (enabled) {
+                    if (failNextCastStart) {
+                        push(encodeMessage({ id: req.id, error: "cast start failed" }));
+                    } else {
+                        resolveCastId(req.id!);
+                    }
+                } else {
+                    push(encodeMessage({ id: req.id, result: { enabled: false } }));
+                    resolveCastStop();
+                }
+                return;
+            }
+            push(encodeMessage({ id: req.id, result: null }));
+        });
+        const session = new ComputerSession(helper, () => {});
+        try {
+            const ac = new AbortController();
+            const pending = session.frames(ac.signal).next();
+            const castId = await castStart;
+
+            helper.push(encodeMessage({ id: castId, result: { enabled: true } }));
+            await Promise.resolve();
+            await Promise.resolve();
+            ac.abort();
+
+            assert.equal((await pending).done, true);
+            await castStop;
+            assert.deepEqual(castCalls, [{ enabled: true }, { enabled: false }]);
+
+            failNextCastStart = true;
+            await assert.rejects(session.frames(new AbortController().signal).next(), /cast start failed/);
+            assert.deepEqual(castCalls, [{ enabled: true }, { enabled: false }, { enabled: true }]);
+        } finally {
+            await session.close();
+        }
+    });
+
+    it("sends cast(false) and resets castActive on two-viewer exit-order race", async () => {
+        const castCalls: unknown[] = [];
+        let failNextCastStart = false;
+        const helper = new FakeHelperProcess((req, push) => {
+            if (req.op === "cast") {
+                castCalls.push(req.args);
+                const enabled = (req.args as { enabled?: boolean } | undefined)?.enabled === true;
+                if (enabled) {
+                    if (failNextCastStart) {
+                        push(encodeMessage({ id: req.id, error: "cast start failed" }));
+                    } else {
+                        push(encodeMessage({ id: req.id, result: { enabled: true } }));
+                        push(encodeFrame(640, 480, new Uint8Array([1, 2, 3]), { scale: 1 }));
+                    }
+                } else {
+                    push(encodeMessage({ id: req.id, result: { enabled: false } }));
+                }
+                return;
+            }
+            push(encodeMessage({ id: req.id, result: null }));
+        });
+        const session = new ComputerSession(helper, () => {});
+        try {
+            const ac1 = new AbortController();
+            const v1 = session.frames(ac1.signal);
+            assert.equal((await v1.next()).done, false);
+
+            const ac2 = new AbortController();
+            const v2 = session.frames(ac2.signal);
+            const v2Next = v2.next();
+            const v1Done = v1.return(undefined);
+            ac2.abort();
+
+            await v1Done;
+            assert.equal((await v2Next).done, true);
+            assert.deepEqual(castCalls, [{ enabled: true }, { enabled: false }]);
+
+            failNextCastStart = true;
+            await assert.rejects(session.frames(new AbortController().signal).next(), /cast start failed/);
+            assert.deepEqual(castCalls, [{ enabled: true }, { enabled: false }, { enabled: true }]);
+        } finally {
+            await session.close();
+        }
+    });
 });
 
 describe("Computer extension code.objects and CLI run JS sandbox", () => {
@@ -698,5 +797,195 @@ describe("Computer extension code.objects and CLI run JS sandbox", () => {
         });
         assert.equal(runtimeFiltered.kind, "json");
         assert.equal(Array.isArray(runtimeFiltered.value) && runtimeFiltered.value.length, 1);
+    });
+
+    it("sends webrtcClose and skips registering viewer when webrtcOffer aborts right after reply resolves", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-computer-webrtc-abort-"));
+        tempDirs.push(dir);
+        const db = createSqliteConnection();
+        const store = new ComputerStore(db);
+        await store.initialize();
+        await store.setRuntime({
+            executable: "bin/devshell-computer-helper",
+            generation: "g1",
+            instance: "niri-box",
+        });
+
+        let resolveOfferId!: (id: number) => void;
+        const offerReceived = new Promise<number>((resolve) => { resolveOfferId = resolve; });
+        let resolveCloseSent!: () => void;
+        const closeSent = new Promise<void>((resolve) => { resolveCloseSent = resolve; });
+        const helper = new FakeHelperProcess((req, push) => {
+            if (req.op === "webrtcOffer") {
+                resolveOfferId(req.id!);
+                return;
+            }
+            if (req.op === "webrtcClose") {
+                push(encodeMessage({ id: req.id, result: { closed: true } }));
+                resolveCloseSent();
+                return;
+            }
+            push(encodeMessage({ id: req.id, result: { ok: true } }));
+        });
+
+        const { context } = createMockContext(dir, {
+            database: { async open() { return db; } },
+            workerProcesses: { async start() { return helper; } },
+        });
+        const comp = new ComputerRuntime(context, store);
+        try {
+            const ac = new AbortController();
+            const pending = comp.webrtcOffer(
+                "niri-box",
+                { sdp: "v=0\r\n", viewerId: "v-late" },
+                ac.signal,
+            );
+            const offerId = await offerReceived;
+
+            // Resolve webrtcOffer RPC, then abort in the microtask window before addWebRtcViewer runs.
+            helper.push(encodeMessage({ id: offerId, result: { sdp: "v=0\r\n", sessionId: 7, viewerId: "v-late" } }));
+            await Promise.resolve();
+            ac.abort(new Error("late offer abort"));
+
+            await assert.rejects(pending, /late offer abort/);
+            await closeSent;
+            assert.deepEqual(
+                helper.received.filter((r) => r.op === "webrtcClose").map((r) => r.args),
+                [{ viewerId: "v-late" }],
+            );
+            assert.equal(((await comp.status("niri-box")) as { viewers: number }).viewers, 0);
+        } finally {
+            await comp.retire();
+            await db.close();
+        }
+    });
+
+    it("scopes contextEnvironmentRetired to (instance, ctxId) while instanceGenerationRetired closes the instance", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-computer-retire-"));
+        tempDirs.push(dir);
+        const db = createSqliteConnection();
+        const store = new ComputerStore(db);
+        await store.initialize();
+        for (const instance of ["box-a", "box-b"]) {
+            await store.setRuntime({ executable: "bin/devshell-computer-helper", generation: "g1", instance });
+        }
+        const helpers = new Map<string, FakeHelperProcess>();
+        const slowStarted = new Map<string, () => void>();
+        const slowPromises = new Map<string, Promise<void>>();
+        const slowReleasers = new Map<string, () => void>();
+        const slowGates = new Map<string, Promise<void>>();
+        for (const tag of ["ctx1", "ctx2"]) {
+            slowPromises.set(tag, new Promise<void>((r) => { slowStarted.set(tag, r); }));
+            slowGates.set(tag, new Promise<void>((r) => { slowReleasers.set(tag, r); }));
+        }
+        const { context, getBinding } = createMockContext(dir, {
+            database: { open: async () => db },
+            workerProcesses: {
+                start: async (req) => {
+                    const h = new FakeHelperProcess((m, push) => {
+                        if (m.op === "observe") {
+                            const tag = String((m.args as Record<string, unknown> | undefined)?.windowId ?? "");
+                            if (slowStarted.has(tag)) {
+                                slowStarted.get(tag)!();
+                                void slowGates.get(tag)!.then(() =>
+                                    push(encodeMessage({ id: m.id, result: { nodes: [], window: tag } })),
+                                );
+                                return;
+                            }
+                        }
+                        push(
+                            encodeMessage({
+                                id: m.id,
+                                result: m.op === "webrtcOffer" ? { sdp: "v=0\r\n" } : { ok: true },
+                            }),
+                        );
+                    });
+                    helpers.set(req.instance, h);
+                    return h;
+                },
+            },
+        });
+        await activate(context);
+        const route = getBinding<
+            (
+                req: { payload: Record<string, unknown> },
+                inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } },
+            ) => Promise<unknown>
+        >(routes, "computer-request");
+        const stream = getBinding<
+            (
+                s: { write(b: Uint8Array): Promise<void> },
+                req: { payload: Record<string, unknown> },
+                inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } },
+            ) => Promise<void>
+        >(streams, "computer-frames");
+        const binding = getBinding<CodeObjectBinding>(codeObjects, "computer");
+        const signal = new AbortController().signal;
+
+        // Owner WebUI attaches WebRTC viewer and frame stream on box-a.
+        await route({ payload: { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-owner" } }, { peer: "web", signal });
+        const ownerStream = stream({ async write() {} }, { payload: { instance: "box-a" } }, { peer: "web", signal });
+
+        // ctx-1 attaches context-bound WebRTC viewer, frame stream, handle, and in-flight observe on box-a, plus sole session on box-b.
+        await route(
+            { payload: { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-ctx1" } },
+            { peer: "web", signal, subject: { id: "ctx-1", kind: "context" } },
+        );
+        const ctx1Stream = stream(
+            { async write() {} },
+            { payload: { instance: "box-a" } },
+            { peer: "web", signal, subject: { id: "ctx-1", kind: "context" } },
+        );
+        const ctx1Handle = await binding.openHandle!("ctx1", {
+            audience: "model", ctxId: "ctx-1", instance: "box-a", localOwner: false, parentCallId: "c1", requestId: "r1", signal,
+        });
+        const ctx2Handle = await binding.openHandle!("ctx2", {
+            audience: "model", ctxId: "ctx-2", instance: "box-a", localOwner: false, parentCallId: "c2", requestId: "r2", signal,
+        });
+        await binding.invoke("doctor", {}, {
+            audience: "model", ctxId: "ctx-1", instance: "box-b", localOwner: false, parentCallId: "cb", requestId: "rb", signal,
+        });
+
+        const ctx1Observe = binding.invokeHandle!(ctx1Handle, "observe", {}, {
+            audience: "model", ctxId: "ctx-1", instance: "box-a", localOwner: false, parentCallId: "c3", requestId: "r3", signal,
+        });
+        const ctx2Observe = binding.invokeHandle!(ctx2Handle, "observe", {}, {
+            audience: "model", ctxId: "ctx-2", instance: "box-a", localOwner: false, parentCallId: "c4", requestId: "r4", signal,
+        });
+        await Promise.all([slowPromises.get("ctx1")!, slowPromises.get("ctx2")!]);
+
+        // Retire (box-a, ctx-1): aborts ctx-1 ops/stream/handle and closes v-ctx1, while preserving Owner WebUI, ctx-2, and box-b.
+        await contextEnvironmentRetired({ ctxId: "ctx-1", instance: "box-a", reason: "expired" });
+        await ctx1Stream;
+        await assert.rejects(Promise.resolve(ctx1Observe), /Context ctx-1 was expired\./u);
+        await assert.rejects(
+            Promise.resolve(binding.invokeHandle!(ctx1Handle, "observe", {}, {
+                audience: "model", ctxId: "ctx-1", instance: "box-a", localOwner: false, parentCallId: "c5", requestId: "r5", signal,
+            })),
+            /is not open\./u,
+        );
+        assert.equal(helpers.get("box-a")?.closed, false);
+        assert.equal(helpers.get("box-b")?.closed, false);
+        assert.deepEqual(
+            helpers.get("box-a")?.received.filter((r) => r.op === "webrtcClose").map((r) => r.args),
+            [{ viewerId: "v-ctx1" }],
+        );
+        // Owner WebRTC viewer + Owner frame stream remain attached (viewers === 2).
+        assert.equal(((await route({ payload: { instance: "box-a", op: "status" } }, { peer: "web", signal })) as { viewers: number }).viewers, 2);
+
+        // ctx-2 on box-a completes normally.
+        slowReleasers.get("ctx2")!();
+        assert.deepEqual(await ctx2Observe, { nodes: [], revision: 1, window: "ctx2" });
+
+        // Retiring (box-b, ctx-1) closes box-b because ctx-1 was its sole holder.
+        await contextEnvironmentRetired({ ctxId: "ctx-1", instance: "box-b", reason: "disabled" });
+        assert.equal(helpers.get("box-b")?.closed, true);
+        assert.equal(helpers.get("box-a")?.closed, false);
+
+        // Full instanceGenerationRetired retires Owner WebUI session, WebRTC viewer, and frame stream on box-a.
+        await instanceGenerationRetired({ instance: "box-a" });
+        await ownerStream;
+        assert.equal(helpers.get("box-a")?.closed, true);
+        assert.equal(((await route({ payload: { instance: "box-a", op: "status" } }, { peer: "web", signal })) as { viewers: number }).viewers, 0);
     });
 });

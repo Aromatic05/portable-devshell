@@ -171,19 +171,20 @@ export class ComputerRuntime {
         }
     }
 
-    session(instance: string): Promise<ComputerSession> {
-        return this.#transition(instance, () => this.#session(instance));
+    session(instance: string, signal?: AbortSignal): Promise<ComputerSession> {
+        return this.#transition(instance, () => this.#session(instance, signal));
     }
 
-    async #session(instance: string): Promise<ComputerSession> {
+    async #session(instance: string, signal?: AbortSignal): Promise<ComputerSession> {
+        signal?.throwIfAborted();
         let pending = this.#sessions.get(instance);
         if (pending !== undefined) {
             const existing = await pending;
             if (!existing.closed) return existing;
             if (this.#sessions.get(instance) === pending) this.#sessions.delete(instance);
-            return this.#session(instance);
+            return this.#session(instance, signal);
         }
-        pending = this.#start(instance);
+        pending = this.#start(instance, signal);
         this.#sessions.set(instance, pending);
         try {
             return await pending;
@@ -202,6 +203,7 @@ export class ComputerRuntime {
 
     async #ensureRuntime(
         instance: string,
+        signal?: AbortSignal,
     ): Promise<{ executable: string; generation: string }> {
         const bound = await this.store.runtime(instance);
         if (bound !== undefined) return bound;
@@ -209,11 +211,12 @@ export class ComputerRuntime {
         const assets = this.context.capabilities.assets;
         if (assets !== undefined) {
             const bundles = await assets.listBundles().catch(() => []);
-            const signal = new AbortController().signal;
+            const effectiveSignal = signal ?? new AbortController().signal;
             for (let i = bundles.length - 1; i >= 0; i -= 1) {
+                effectiveSignal.throwIfAborted();
                 const candidate = bundles[i]!;
                 try {
-                    await this.#projectRuntime(instance, candidate.generation, signal, false);
+                    await this.#projectRuntime(instance, candidate.generation, effectiveSignal, false);
                     const projected = await this.store.runtime(instance);
                     if (projected !== undefined) return projected;
                 } catch {
@@ -225,22 +228,26 @@ export class ComputerRuntime {
         throw new Error("Install a Computer runtime for this instance first.");
     }
 
-    async #start(instance: string): Promise<ComputerSession> {
-        const runtime = await this.#ensureRuntime(instance);
+    async #start(instance: string, signal?: AbortSignal): Promise<ComputerSession> {
+        signal?.throwIfAborted();
+        const runtime = await this.#ensureRuntime(instance, signal);
         const mode = await this.store.controlMode(instance);
         const workerProcesses = requireCapability(
             this.context.capabilities.workerProcesses,
             "workerProcesses",
         );
-        const process = await workerProcesses.start({
-            args: ["--stdio-wire"],
-            executable: {
-                collection: "runtime",
-                key: runtime.generation,
-                path: runtime.executable,
+        const process = await workerProcesses.start(
+            {
+                args: ["--stdio-wire"],
+                executable: {
+                    collection: "runtime",
+                    key: runtime.generation,
+                    path: runtime.executable,
+                },
+                instance,
             },
-            instance,
-        });
+            signal,
+        );
         return new ComputerSession(
             process,
             (error) => this.context.logger.error(`Computer process failed: ${String(error)}`),
@@ -299,10 +306,11 @@ export class ComputerRuntime {
         if (op === "status") {
             return await this.status(instance);
         }
+        options.signal?.throwIfAborted();
         const args = asRecord(rawArgs);
         const isWrite = isWriteOperation(op, args);
         const execute = async (): Promise<ExtensionJsonValue> => {
-            const session = await this.session(instance);
+            const session = await this.session(instance, options.signal);
         const expectedRevision =
             typeof args.expectedRevision === "number" ? args.expectedRevision : undefined;
 
@@ -404,8 +412,9 @@ export class ComputerRuntime {
         if (typeof record.type !== "string" || record.type.length === 0) {
             throw new Error("Invalid computer viewer input.");
         }
+        signal?.throwIfAborted();
         const execute = async (): Promise<ExtensionJsonValue> => {
-            const session = await this.session(instance);
+            const session = await this.session(instance, signal);
             session.assertWriteAllowed({ actor: "human" });
             const log = record.type !== "move";
             try {
@@ -450,17 +459,31 @@ export class ComputerRuntime {
         },
         signal?: AbortSignal,
     ): Promise<ExtensionJsonValue> {
-        const session = await this.session(instance);
-        const reply = await session.request(
-            "webrtcOffer",
-            {
-                ...(args.advertiseIps === undefined ? {} : { advertiseIps: args.advertiseIps }),
-                sdp: args.sdp,
-                ...(args.stunServers === undefined ? {} : { stunServers: args.stunServers }),
-                viewerId: args.viewerId,
-            },
-            signal === undefined ? {} : { signal },
-        );
+        const session = await this.session(instance, signal);
+        let reply: ExtensionJsonValue;
+        try {
+            reply = await session.request(
+                "webrtcOffer",
+                {
+                    ...(args.advertiseIps === undefined ? {} : { advertiseIps: args.advertiseIps }),
+                    sdp: args.sdp,
+                    ...(args.stunServers === undefined ? {} : { stunServers: args.stunServers }),
+                    viewerId: args.viewerId,
+                },
+                signal === undefined ? {} : { signal },
+            );
+        } catch (error) {
+            if (signal?.aborted && !session.closed) {
+                void session.request("webrtcClose", { viewerId: args.viewerId }).catch(() => undefined);
+            }
+            throw error;
+        }
+        if (signal?.aborted) {
+            if (!session.closed) {
+                void session.request("webrtcClose", { viewerId: args.viewerId }).catch(() => undefined);
+            }
+            signal.throwIfAborted();
+        }
         const sessionId =
             typeof reply === "object" &&
             reply !== null &&
@@ -505,8 +528,11 @@ export class ComputerRuntime {
         }
     }
 
-    async retire(): Promise<void> {
-        const instances = [...new Set([...this.#sessions.keys(), ...this.#transitions.keys()])];
-        await Promise.allSettled(instances.map((instance) => this.close(instance)));
+    async retire(instance?: string): Promise<void> {
+        const keys = [...new Set([...this.#sessions.keys(), ...this.#transitions.keys()])];
+        const instances = instance === undefined ? keys : keys.filter((key) => key === instance);
+        await Promise.allSettled(
+            instances.map((name) => this.#transition(name, () => this.#close(name))),
+        );
     }
 }
