@@ -55,6 +55,7 @@ import {
     syncObjectCoreControlCapabilities,
     syncObjectCoreInstanceCapabilities,
 } from "./object/Public.js";
+import type { ObjectAuthAuditEvent } from "./object/Api.js";
 import { createToolCallRegistry } from "./toolcall/index.js";
 import { createContextRuntime } from "./context/index.js";
 import { McpControlModule } from "./server/mcp/Module.js";
@@ -69,6 +70,18 @@ import { ReverseCredentials } from "./instance/reverse/Credentials.js";
 import { ReverseCredentialStore } from "./instance/reverse/credential/Store.js";
 import { ReverseIngress } from "./server/reverse/Ingress.js";
 import { ReverseDirectHost } from "./server/reverse/DirectHost.js";
+
+const QUIET_OWNER_ROOT_AUDIT_CALLS = new Set([
+    "/control/auth#status",
+    "/control/overview#get",
+    "/control/server#status",
+]);
+
+export function shouldLogAuthAuditEvent(event: ObjectAuthAuditEvent): boolean {
+    if (event.decision !== "allow") return true;
+    if (event.actor.kind !== "owner" || event.effectiveSpace.kind !== "root") return true;
+    return !QUIET_OWNER_ROOT_AUDIT_CALLS.has(`${event.path}#${event.method ?? ""}`);
+}
 
 export interface ControlFactoryOptions {
     builtinExtensionSources?: readonly BuiltinExtensionSource[];
@@ -141,7 +154,9 @@ export class ControlFactory {
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
         const objectCore = createObjectCore({
-            onAuthAudit: (event) => enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`),
+            onAuthAudit: (event) => {
+                if (shouldLogAuthAuditEvent(event)) enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`);
+            },
         });
         registerBuiltInObjectCoreDefinitions(objectCore);
         const objectCoreCleanups: Array<() => void> = [];
