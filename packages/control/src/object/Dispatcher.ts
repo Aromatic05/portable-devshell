@@ -1,4 +1,4 @@
-import { isRemoteInstanceAllowed, type JsonValue } from "@portable-devshell/shared";
+import { isRemoteInstanceAllowed, type ControlPortContext, type JsonValue } from "@portable-devshell/shared";
 import type { ProjectedCapabilityMount, ProjectedControlMount, ProjectedInstanceMount, ProjectedSpaceView, SpaceProjection } from "./Projection.js";
 import type { ObjectRegistry } from "./Registry.js";
 import {
@@ -8,7 +8,7 @@ import {
     type ObjectHandle, type ObjectMethodDescriptor, type ObjectMethodHandler, type Principal, type VisibleMethodEntry, type VisibleObjectEntry,
 } from "./Types.js";
 
-export interface ObjectInvokeOptions { readonly signal?: AbortSignal; }
+export interface ObjectInvokeOptions { readonly portContext?: ControlPortContext; readonly signal?: AbortSignal; }
 export interface ObjectDispatcherOptions { readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void; readonly projection: SpaceProjection; readonly registry: ObjectRegistry; }
 export type CapabilityMethodAccessResult = { readonly allowed: true } | { readonly allowed: false; readonly layer: "status" | "visibility"; readonly reason: string };
 
@@ -74,7 +74,12 @@ export class ObjectDispatcher {
         const handler = this.#handlers.get(handle.definitionId);
         if (handler === undefined) throw reject(notFound("path", `No handler registered for object definition "${handle.definitionId}".`, { method, path: displayPath, targetUuid: handle.uuid }), displayPath, handle.uuid);
         this.#audit(principal, decision, displayPath, method, handle.uuid);
-        return await handler(handle, method, input, { decision, principal, signal: options.signal ?? new AbortController().signal });
+        return await handler(handle, method, input, {
+            decision,
+            ...(options.portContext === undefined ? {} : { portContext: options.portContext }),
+            principal,
+            signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
+        });
     }
 
     visibleObjects(principal: Principal): readonly VisibleObjectEntry[] {

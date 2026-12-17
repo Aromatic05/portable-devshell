@@ -7,7 +7,7 @@ import type { ControlPortContext, ExtensionRuntimeRecord, MessageStream } from "
 import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
 import { ExtensionChangeHub } from "../../../../../src/extension/manager/Change.ts";
 import {
-    createExtensionRouteModule,
+    createExtensionControlObject,
 } from "../../../../../src/extension/manager/Endpoint.ts";
 
 import type { ExtensionControlPort } from "../../../../../src/extension/Api.ts";
@@ -46,10 +46,10 @@ function streamRecorder() {
     return { cancel: () => cancel(), close: () => close(), sent, stream };
 }
 
-function subscribe(module: ReturnType<typeof createExtensionRouteModule>, stream: MessageStream, fromRevision: number): void {
-    const handler = module.streams?.find(({ name }) => name === "subscribe");
+function subscribe(spec: ReturnType<typeof createExtensionControlObject>, stream: MessageStream, fromRevision: number): void {
+    const handler = spec.subscribe;
     assert.ok(handler);
-    handler.handle(stream, { id: "req", name: "subscribe", payload: { fromRevision } }, {} as never);
+    handler(stream, { id: "req", name: "subscribe", payload: { fromRevision } }, {} as never);
 }
 
 test("extension route snapshot delegates to its contextual atomic snapshot provider", async () => {
@@ -57,13 +57,19 @@ test("extension route snapshot delegates to its contextual atomic snapshot provi
     const expected = { extensions: [], revision: 4, tuiPages: [], tuiSupported: true, webApplications: [], webPages: [], webSupported: true };
     const context = { requestId: "snapshot-request" };
     let received: unknown;
-    const module = createExtensionRouteModule(createPort(), {
+    const spec = createExtensionControlObject(createPort(), {
         changes: hub,
         async snapshot(value) { received = value; return expected; },
     });
-    const operation = module.operations.find(({ name }) => name === "snapshot");
-    assert.ok(operation);
-    assert.deepEqual(await operation.handle({ id: "req", name: "snapshot" }, context as never), expected);
+    assert.deepEqual(
+        await spec.handler(
+            { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/extensions" },
+            "snapshot",
+            null,
+            { portContext: context as never, signal: new AbortController().signal },
+        ),
+        expected,
+    );
     assert.equal(received, context);
 });
 
@@ -94,7 +100,7 @@ test("extension subscription serializes replay and live sends until the prior se
         onCancel(listener: () => void) { cancel = listener; },
         async close() { close?.(); },
     } as unknown as MessageStream;
-    subscribe(createExtensionRouteModule(createPort(), { changes: hub, async snapshot() { throw new Error("unused"); } }), stream, 1);
+    subscribe(createExtensionControlObject(createPort(), { changes: hub, async snapshot() { throw new Error("unused"); } }), stream, 1);
     await firstEntered;
     hub.publish(["second"]);
     await Promise.resolve();
@@ -117,7 +123,7 @@ test("extension subscription reports replay gaps and cancel stops later events",
     hub.publish(["old"]);
     hub.publish(["current"]);
     const recorder = streamRecorder();
-    subscribe(createExtensionRouteModule(createPort(), { changes: hub, async snapshot() { throw new Error("unused"); } }), recorder.stream, 1);
+    subscribe(createExtensionControlObject(createPort(), { changes: hub, async snapshot() { throw new Error("unused"); } }), recorder.stream, 1);
     await new Promise<void>((resolve) => setImmediate(resolve));
     recorder.cancel();
     hub.publish(["later"]);
@@ -141,7 +147,7 @@ test("extension subscription detaches after send rejection", async () => {
         onCancel(listener: () => void) { cancel = listener; },
         async close() { close?.(); },
     } as unknown as MessageStream;
-    subscribe(createExtensionRouteModule(createPort(), { changes: hub, async snapshot() { throw new Error("unused"); } }), stream, 1);
+    subscribe(createExtensionControlObject(createPort(), { changes: hub, async snapshot() { throw new Error("unused"); } }), stream, 1);
     hub.publish(["first"]);
     await new Promise<void>((resolve) => setImmediate(resolve));
     hub.publish(["second"]);
@@ -154,7 +160,7 @@ test("extension subscription detaches after send rejection", async () => {
 test("extension subscription rejects a negative fromRevision", () => {
     const hub = new ExtensionChangeHub();
     const recorder = streamRecorder();
-    const module = createExtensionRouteModule(createPort(), {
+    const module = createExtensionControlObject(createPort(), {
         changes: hub,
         async snapshot() { throw new Error("unused"); },
     });
@@ -220,23 +226,31 @@ function port(events: string[] = []): ExtensionControlPort {
 }
 
 function operation(
-    module: ReturnType<typeof createExtensionRouteModule>,
+    spec: ReturnType<typeof createExtensionControlObject>,
     name: string,
 ) {
-    const found = module.operations.find(
-        (candidate) => candidate.name === name,
-    );
-    if (found === undefined)
+    if (!spec.definition.methods.some((candidate) => candidate.name === name))
         throw new Error(`extension.${name} operation is missing`);
-    return found;
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/extensions" };
+    return {
+        name,
+        handle: async (
+            incoming: { id: string; name: string; payload?: unknown },
+            portContext: ControlPortContext,
+        ) =>
+            await spec.handler(handle, name, (incoming.payload ?? null) as never, {
+                portContext,
+                signal: portContext?.signal ?? new AbortController().signal,
+            }),
+    };
 }
 
 test("Extension routes expose management reads without command or generic RPC surfaces", async () => {
     const events: string[] = [];
-    const module = createExtensionRouteModule(port(events));
+    const module = createExtensionControlObject(port(events));
 
     assert.equal(
-        module.operations.some((candidate) => candidate.name === "command"),
+        module.definition.methods.some((candidate) => candidate.name === "command"),
         false,
     );
     assert.deepEqual(
@@ -262,7 +276,7 @@ test("Extension routes expose management reads without command or generic RPC su
 
 test("Extension lifecycle mutations enforce Owner parity across local-owner, bearer, oauth2, and web-session while local-path install stays local-owner only", async () => {
     const events: string[] = [];
-    const module = createExtensionRouteModule(port(events));
+    const module = createExtensionControlObject(port(events));
     const install = operation(module, "install");
     const reload = operation(module, "reload");
     const remove = operation(module, "remove");
@@ -405,7 +419,7 @@ test("Extension lifecycle mutations enforce Owner parity across local-owner, bea
 
 test("Extension route parser rejects invalid management ids before dispatch", async () => {
     const events: string[] = [];
-    const module = createExtensionRouteModule(port(events));
+    const module = createExtensionControlObject(port(events));
 
     await assert.rejects(
         async () =>
@@ -482,7 +496,7 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
     };
 
     // 1. Runtime install failure is surfaced (never swallowed) with re-runnable official retry hint.
-    const module = createExtensionRouteModule(catalogPort, {
+    const module = createExtensionControlObject(catalogPort, {
         instances,
         cliCommands: {
             async command() {
@@ -530,7 +544,7 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
         return new Response("unreachable", { status: 200 });
     }) as typeof fetch;
 
-    const abortModule = createExtensionRouteModule(catalogPort, {
+    const abortModule = createExtensionControlObject(catalogPort, {
         fetchImpl: abortFetch,
         hostVersion: "1.4.0",
     });
@@ -567,7 +581,7 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
             };
         },
     };
-    const mismatchModule = createExtensionRouteModule(mismatchPort, {
+    const mismatchModule = createExtensionControlObject(mismatchPort, {
         fetchImpl,
         hostVersion: "1.4.0",
     });

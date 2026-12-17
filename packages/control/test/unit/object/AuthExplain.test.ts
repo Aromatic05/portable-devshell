@@ -10,9 +10,17 @@ import { CodeService } from "../../../src/code/Service.js";
 import { ModelCommandBroker, extractExplicitInstanceArg } from "../../../src/extension/api/point/cli/command/Broker.js";
 import { CliExtensionCommandService } from "../../../src/extension/api/point/cli/command/Service.js";
 import { createCliRouteModule } from "../../../src/extension/api/point/cli/Endpoint.js";
-import { createAuthRouteModule, resolveDowngradeSpace } from "../../../src/server/auth/Route.js";
+import { createAuthControlObject, resolveDowngradeSpace } from "../../../src/server/auth/Route.js";
 import type { ObjectAuthAuditEvent, Principal } from "../../../src/object/Api.js";
-import { ObjectError, downgradeOwnerPrincipal, isOwnerActor, isOwnerPrincipal, syncObjectCoreContexts } from "../../../src/object/Public.js";
+import {
+    ObjectError,
+    createObjectRouteModule,
+    downgradeOwnerPrincipal,
+    isOwnerActor,
+    isOwnerPrincipal,
+    registerControlObjects,
+    syncObjectCoreContexts,
+} from "../../../src/object/Public.js";
 import { OWNER_SUBJECT, UUID_A, UUID_B, createSeededCore, hasCode, makeRpcContext, ownerRoot } from "./ObjectTestHarness.js";
 
 function seedAuthCore(onAuthAudit?: (event: ObjectAuthAuditEvent) => void) {
@@ -53,20 +61,22 @@ test("downgradeOwnerPrincipal enforces Owner root boundary and ObjectDispatcher 
     core.dispose();
 });
 
-test("auth.explain RPC is owner-only, table-drives refusal layers, and stays strictly read-only with production syncObjectCore", async () => {
+test("auth.explain RPC is owner-only, table-drives refusal layers, and stays strictly read-only with production syncObjectCore", async (t) => {
     const core = seedAuthCore();
     core.registry.upsertContext({ ctxId: "ctx-disabled", entryInstanceId: UUID_A, status: "disabled" });
     core.registry.upsertContext({ ctxId: "ctx-expired", entryInstanceId: UUID_A, status: "stopped" });
-    const epochBefore = core.registry.policyEpoch, ctxCountBefore = core.registry.listContexts().length;
     let syncCalls = 0;
 
-    const port = createAuthRouteModule({
+    const registered = registerControlObjects(core, [createAuthControlObject({
         approvals: () => undefined, objectCore: core, status: () => ({ running: true }),
         syncObjectCore: () => { syncCalls += 1; syncObjectCoreContexts(core, [{ ctxId: "ctx-1", entryInstance: "box-a", status: "active" }]); },
-    });
-    const explainOp = port.operations.find((op) => op.name === "explain")!.handle;
+    })]);
+    t.after(registered.dispose);
+    const epochBefore = core.registry.policyEpoch, ctxCountBefore = core.registry.listContexts().length;
+    const objectPort = createObjectRouteModule({ objectCore: core });
+    const invokeOp = objectPort.operations.find((op) => op.name === "invoke")!.handle;
     const call = async (payload: Record<string, string>, subject?: { id: string; kind: string }) =>
-        (await explainOp({ id: "1", name: "explain", payload }, makeRpcContext(subject))) as unknown as AuthExplainResult;
+        (await invokeOp({ id: "1", name: "invoke", payload: { input: payload, method: "explain", path: "/control/auth" } }, makeRpcContext(subject))) as unknown as AuthExplainResult;
 
     for (const sub of [undefined, { id: "w-1", kind: "worker" }]) await assert.rejects(() => call({ as: "ctx-1", method: "read", path: "/instances/box-a/file" }, sub), hasCode(controlErrorCodes.ownerAccessDenied));
 

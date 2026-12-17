@@ -13,7 +13,7 @@ import {
     type ProcessTransport,
 } from "@portable-devshell/shared";
 
-import { createContextRouteModule } from "../../../src/context/Route.js";
+import { createContextControlObject } from "../../../src/context/Route.js";
 import { createContextRuntime } from "../../../src/context/index.js";
 
 function makeProcessTransport(homes: Record<string, string>): (instance: string) => ProcessTransport {
@@ -119,29 +119,26 @@ test("Context auto-remote attaches allowed remote instance to homeDirectory and 
 
     try {
         await runtime.initialize();
-        const route = createContextRouteModule(runtime.api);
-        const ensureAutoOp = route.operations.find(
-            (op) => op.name === "ensureAutoSession",
-        );
-        assert.ok(ensureAutoOp);
-        const session = (await ensureAutoOp.handle(
+        const route = createContextControlObject(runtime.api);
+        const session = (await route.handler(
+            { definitionId: route.definition.id, objectId: route.objectId, path: "/control/contexts" },
+            "ensureAutoSession",
             {
-                id: "req-1",
-                name: "ensureAutoSession",
-                payload: {
-                    instance: "entry-local",
-                    workspace: "/repo/main",
-                },
+                instance: "entry-local",
+                workspace: "/repo/main",
             },
             {
-                afterReply() {},
-                connectionId: "conn-1",
-                host: "control",
-                peer: "cli",
-                requestId: "req-1",
+                portContext: {
+                    afterReply() {},
+                    connectionId: "conn-1",
+                    host: "control",
+                    peer: "cli",
+                    requestId: "req-1",
+                    signal: new AbortController().signal,
+                    sourceHost: "cli",
+                    subject: { id: "local", kind: "local-owner" },
+                },
                 signal: new AbortController().signal,
-                sourceHost: "cli",
-                subject: { id: "local", kind: "local-owner" },
             },
         )) as { ctxId: string; instance: string; workspace: string };
         assert.equal(session.instance, "entry-local");

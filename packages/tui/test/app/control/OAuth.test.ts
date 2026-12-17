@@ -6,8 +6,8 @@ import { PassThrough } from "node:stream";
 import { type ReadStream, type WriteStream } from "node:tty";
 import test from "node:test";
 import { ControlSocketServer } from "../../../../control/src/server/transport/endpoint/Socket.ts";
-import { createServerRouteModule } from "../../../../control/src/server/Route.ts";
-import { createAuthRouteModule } from "../../../../control/src/server/auth/Route.ts";
+import { createServerHandshakePort } from "../../../../control/src/server/Route.ts";
+import { createAuthControlObject } from "../../../../control/src/server/auth/Route.ts";
 import { type McpOAuthApprovalService } from "@portable-devshell/mcp";
 import {
     routeModule,
@@ -123,11 +123,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                 {
                     host: "@control",
                     ports: [
-                        createServerRouteModule({
-                            instanceCount: () => 0,
-                            ready: () => true,
-                            shutdown() {},
-                        }),
+                        createServerHandshakePort(),
                         // A real TUI client initializes every domain on one
                         // Endpoint. Missing Artifact subscription routes used
                         // to race startup with the OAuth keyboard workflow and
@@ -149,8 +145,8 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                             }),
                             "/contexts:snapshot": () => ({ contexts: [], revision: 1 }),
                         }, {
-                            ports: {
-                                "/control/auth": createAuthRouteModule({
+                            objects: {
+                                "/control/auth": createAuthControlObject({
                                     approvals: () => host.oauthApprovals,
                                     status: () => {
                                         const status = host.status();

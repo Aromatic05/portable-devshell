@@ -5,34 +5,30 @@ import { asInstanceName, type InstanceListEntry } from "@portable-devshell/share
 
 import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
-import { createInstanceConfigRouteModule } from "../../../../src/instance/Route.ts";
+import { createInstanceConfigControlObject } from "../../../../src/instance/Route.ts";
+import {
+    createObjectCore,
+    createObjectRouteModule,
+    registerControlObjects,
+} from "../../../../src/object/Public.ts";
 
 test("config instance route exposes list and revisioned snapshot", async () => {
     const changes = new InstanceChangeHub();
     changes.publish("config");
-    const module = createInstanceConfigRouteModule({
+    const spec = createInstanceConfigControlObject({
         changes,
         configuredInstances: () => [],
         registry: new InstanceRegistry([]),
     });
-    const list = module.operations.find(
-        (entry) => entry.name === "listInstances",
-    );
-    const snapshot = module.operations.find(
-        (entry) => entry.name === "snapshotInstances",
-    );
-    if (list === undefined || snapshot === undefined)
-        throw new Error("instance read routes are missing");
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" };
+    const ctx = { signal: new AbortController().signal };
 
     assert.deepEqual(
-        await list.handle({ id: "list", name: "listInstances" }, {} as never),
+        await spec.handler(handle, "listInstances", null, ctx),
         [],
     );
     assert.deepEqual(
-        await snapshot.handle(
-            { id: "snapshot", name: "snapshotInstances" },
-            {} as never,
-        ),
+        await spec.handler(handle, "snapshotInstances", null, ctx),
         { instances: [], revision: 1 },
     );
 });
@@ -53,15 +49,15 @@ test("config instance route reports the live Worker state and home", async () =>
             snapshot: () => snapshot,
         },
     } as unknown as Instance;
-    const module = createInstanceConfigRouteModule({
+    const spec = createInstanceConfigControlObject({
         changes: new InstanceChangeHub(),
         registry: new InstanceRegistry([runtime]),
     });
-    const list = module.operations.find(({ name }) => name === "listInstances");
-    if (list === undefined) throw new Error("instance list route is missing");
-    const entries = (await list.handle(
-        { id: "list", name: "listInstances" },
-        {} as never,
+    const entries = (await spec.handler(
+        { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" },
+        "listInstances",
+        null,
+        { signal: new AbortController().signal },
     )) as unknown as InstanceListEntry[];
     assert.equal(entries[0]?.snapshot.status, "ready");
     assert.equal(entries[0]?.snapshot.connectionState, "connected");
@@ -77,7 +73,7 @@ test("orphan cleanup retry gives manual-action-required without touching remote 
         state: "orphaned",
         generationId: "old-generation",
     }];
-    const module = createInstanceConfigRouteModule({
+    const spec = createInstanceConfigControlObject({
         changes: new InstanceChangeHub(),
         registry: new InstanceRegistry([]),
         editor: {
@@ -85,19 +81,21 @@ test("orphan cleanup retry gives manual-action-required without touching remote 
             async reconcileCleanupDebt() { retired++; },
         } as never,
     });
-    const listing = module.operations.find(({ name }) => name === "listCleanupDebts");
-    const retry = module.operations.find(({ name }) => name === "retryCleanupDebt");
-    if (listing === undefined || retry === undefined)
-        throw new Error("cleanup routes are missing");
-    assert.deepEqual(await listing.handle(
-        { id: "list", name: "listCleanupDebts" }, {} as never,
-    ), debts);
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" };
+    assert.deepEqual(
+        await spec.handler(handle, "listCleanupDebts", null, { signal: new AbortController().signal }),
+        debts,
+    );
     await assert.rejects(
-        async () => await retry.handle({
-            id: "retry",
-            name: "retryCleanupDebt",
-            payload: { instanceName: "old-remote" },
-        }, { subject: { id: "local", kind: "local-owner" } } as never),
+        async () => await spec.handler(
+            handle,
+            "retryCleanupDebt",
+            { instanceName: "old-remote" },
+            {
+                portContext: { subject: { id: "local", kind: "local-owner" } } as never,
+                signal: new AbortController().signal,
+            },
+        ),
         (error: unknown) => {
             const failure = error as { code?: string; retryable?: boolean; message?: string };
             assert.equal(failure.code, "instance.cleanupManualRequired");
@@ -109,9 +107,11 @@ test("orphan cleanup retry gives manual-action-required without touching remote 
     assert.equal(retired, 0, "orphan remote resources must never be retired by instance name");
 });
 
-test("instance admin routes enforce Owner parity across channels and reject non-owners", async () => {
+test("instance admin routes enforce Owner parity across channels and reject non-owners", async (t) => {
     const calls: string[] = [];
-    const module = createInstanceConfigRouteModule({
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const spec = createInstanceConfigControlObject({
         changes: new InstanceChangeHub(),
         create: {
             createInstance: async () => {
@@ -132,16 +132,18 @@ test("instance admin routes enforce Owner parity across channels and reject non-
         } as never,
         registry: new InstanceRegistry([]),
     });
-    const createOp = module.operations.find(({ name }) => name === "createInstance")!;
-    const deleteOp = module.operations.find(({ name }) => name === "deleteInstance")!;
+    const registered = registerControlObjects(core, [spec]);
+    t.after(registered.dispose);
+    const objectPort = createObjectRouteModule({ objectCore: core });
+    const invokeOp = objectPort.operations.find(({ name }) => name === "invoke")!;
 
     for (const kind of ["local-owner", "web-session", "bearer", "oauth2", "pair-code"]) {
-        await createOp.handle(
-            { id: `c-${kind}`, name: "createInstance", payload: {} },
+        await invokeOp.handle(
+            { id: `c-${kind}`, name: "invoke", payload: { input: {}, method: "createInstance", path: "/control/instances" } },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
-        await deleteOp.handle(
-            { id: `d-${kind}`, name: "deleteInstance", payload: {} },
+        await invokeOp.handle(
+            { id: `d-${kind}`, name: "invoke", payload: { input: {}, method: "deleteInstance", path: "/control/instances" } },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
     }
@@ -150,8 +152,8 @@ test("instance admin routes enforce Owner parity across channels and reject non-
     for (const subject of [undefined, { id: "x", kind: "remote-client" }, { id: "m", kind: "mcp-client" }]) {
         await assert.rejects(
             async () =>
-                await createOp.handle(
-                    { id: "deny", name: "createInstance", payload: {} },
+                await invokeOp.handle(
+                    { id: "deny", name: "invoke", payload: { input: {}, method: "createInstance", path: "/control/instances" } },
                     { subject } as never,
                 ),
             (error: unknown) =>

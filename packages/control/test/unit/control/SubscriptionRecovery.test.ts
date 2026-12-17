@@ -6,13 +6,13 @@ import type { MessageStream } from "@portable-devshell/shared";
 import { ArtifactService } from "../../../src/artifact/Service.ts";
 import { ArtifactEventLog } from "../../../src/artifact/EventLog.ts";
 import { ConfigChangeHub } from "../../../src/config/change/Config.ts";
-import { createConfigRouteModule } from "../../../src/config/Route.ts";
-import { createContextRouteModule } from "../../../src/context/Route.ts";
+import { createConfigControlObject } from "../../../src/config/Route.ts";
+import { createContextControlObject } from "../../../src/context/Route.ts";
 import { ContextChangeHub } from "../../../src/context/registry/Change.ts";
 import { ExtensionChangeHub } from "../../../src/extension/manager/Change.ts";
-import { createExtensionRouteModule } from "../../../src/extension/manager/Endpoint.ts";
+import { createExtensionControlObject } from "../../../src/extension/manager/Endpoint.ts";
 import { InstanceChangeHub } from "../../../src/instance/Change.ts";
-import { createInstanceConfigRouteModule } from "../../../src/instance/Route.ts";
+import { createInstanceConfigControlObject } from "../../../src/instance/Route.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
 const tick = async () => await new Promise<void>((resolve) => setImmediate(resolve));
@@ -33,35 +33,35 @@ test("all four Control subscriptions end remote streams after send failure", asy
         { name: "config", create: () => {
             const hub = new ConfigChangeHub();
             return {
-                route: createConfigRouteModule({ getConfigView: () => ({}) } as never, hub),
+                route: createConfigControlObject({ getConfigView: () => ({}) } as never, hub),
                 publish: () => hub.publish(["system.test"]),
             };
         } },
         { name: "context", create: () => {
             const changes = new ContextChangeHub();
             return {
-                route: createContextRouteModule({ registry: { changes } } as never),
+                route: createContextControlObject({ registry: { changes } } as never),
                 publish: () => changes.publish(["ctx"]),
             };
         } },
         { name: "extension", create: () => {
             const changes = new ExtensionChangeHub();
             return {
-                route: createExtensionRouteModule({} as never, { changes, snapshot: async () => ({}) } as never),
+                route: createExtensionControlObject({} as never, { changes, snapshot: async () => ({}) } as never),
                 publish: () => changes.publish(["extension.test"]),
             };
         } },
         { name: "instance", create: () => {
             const changes = new InstanceChangeHub();
             return {
-                route: createInstanceConfigRouteModule({ changes } as never),
+                route: createInstanceConfigControlObject({ changes } as never),
                 publish: () => changes.publish("registry"),
             };
         } },
     ];
     for (const scenario of cases) {
         const { route, publish } = scenario.create();
-        const handle = route.streams?.find((entry) => entry.name === (scenario.name === "instance" ? "subscribeInstances" : "subscribe"))?.handle;
+        const handle = route.subscribe;
         assert.ok(handle, `${scenario.name}: missing subscription`);
         let failSend = false, sent = 0, closed = 0;
         const stream = {

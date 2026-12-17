@@ -1,2 +1,2 @@
-export { createOperationalOverviewRouteModule } from "./Route.js";
+export { createOperationalOverviewControlObject } from "./Route.js";
 export { OperationalOverviewInstanceCollector } from "./collector/Instance.js";

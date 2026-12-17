@@ -1,1 +1,1 @@
-export { createDebugRouteModule } from "./Route.js";
+export { createDebugControlObject } from "./Route.js";

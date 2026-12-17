@@ -243,3 +243,4 @@ export interface ContextRuntime {
     reconcile(): Promise<void>;
     close(): void;
 }
+export type { ContextAdminPort } from "./Route.js";

@@ -5,7 +5,7 @@ import { normalizeConfigInstanceDraft, type InstanceListEnvelope } from "@portab
 
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import { InstanceChangeHub } from "../../../src/instance/Change.ts";
-import { createInstanceConfigRouteModule } from "../../../src/instance/Route.ts";
+import { createInstanceConfigControlObject } from "../../../src/instance/Route.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
 test("catalog publishes native Instance creation identity across updates and same-name recreation", async () => {
@@ -21,9 +21,14 @@ test("catalog publishes native Instance creation identity across updates and sam
         instances.push(original);
         const registry = new InstanceRegistry([original]);
         const changes = new InstanceChangeHub();
-        const route = createInstanceConfigRouteModule({ registry, changes });
-        const read = route.operations.find(({ name }) => name === "snapshotInstances")!.handle;
-        const snapshot = async () => await read({} as never, {} as never) as unknown as InstanceListEnvelope;
+        const route = createInstanceConfigControlObject({ registry, changes });
+        const snapshot = async () =>
+            await route.handler(
+                { definitionId: route.definition.id, objectId: route.objectId, path: "/control/instances" },
+                "snapshotInstances",
+                null,
+                { signal: new AbortController().signal },
+            ) as unknown as InstanceListEnvelope;
         const firstEntry = (await snapshot()).instances[0]!;
         const identity = firstEntry.incarnation;
         assert.equal(firstEntry.id, originalId);

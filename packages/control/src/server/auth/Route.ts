@@ -1,12 +1,12 @@
 import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
 import {
-    controlErrorCodes, createRemoteError, requirePort, routeModule,
-    type AuthExplainResult, type ControlPortContext, type ControlPortDefinition, type JsonValue,
+    controlErrorCodes, createRemoteError, requirePort,
+    type AuthExplainResult, type ControlPortContext, type JsonValue,
 } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../../context/Api.js";
-import type { AuthDecision, AuthDecisionLayer, EffectiveSpace, ObjectCoreRuntime, Principal, ProjectedSpaceView } from "../../object/Api.js";
-import { ObjectError, downgradeOwnerPrincipal, ownerPrincipalFromControlSubject, statelessContextIdForInstance } from "../../object/Public.js";
+import type { AuthDecision, AuthDecisionLayer, ControlObjectSpec, EffectiveSpace, ObjectCoreRuntime, Principal, ProjectedSpaceView } from "../../object/Api.js";
+import { ObjectError, defineControlObject, downgradeOwnerPrincipal, ownerPrincipalFromControlSubject, ownerRead, ownerWrite, statelessContextIdForInstance } from "../../object/Public.js";
 import { readAuthExplainInput, readMcpApprovalDecision, readMcpApprovalId } from "./Input.js";
 
 export interface ResolvedDowngradeSpace { readonly ctxId: string; readonly entryInstanceId: string; readonly entryInstanceName: string; readonly space: Extract<EffectiveSpace, { kind: "context" }>; readonly stateless: boolean; }
@@ -14,28 +14,31 @@ export interface ResolveDowngradeSpaceOptions { readonly contexts?: Pick<Context
 export interface DowngradedOwnerSpace { readonly core: ObjectCoreRuntime; readonly principal: Principal; readonly resolved: ResolvedDowngradeSpace; readonly view: ProjectedSpaceView; }
 export interface AuthRouteModuleOptions { approvals(): McpOAuthApprovalService | undefined; contexts?: Pick<ContextApi, "registry">; objectCore?: ObjectCoreRuntime; resolveContextEntryInstance?(ctxId: string): string | undefined; status(): JsonValue; syncObjectCore?: () => void; }
 
-export function createAuthRouteModule(options: AuthRouteModuleOptions): ControlPortDefinition {
+export function createAuthControlObject(options: AuthRouteModuleOptions): ControlObjectSpec {
     const approvals = () => requirePort(options.approvals(), "MCP OAuth approvals are not available.");
-    return routeModule("auth", {
-        status: () => options.status(),
-        listApprovals: async () => (await approvals().list()) as never,
-        decideApproval: async (req, ctx) =>
-            (await approvals().decide(readMcpApprovalId(req.payload), readMcpApprovalDecision(req.payload), ctx.peer)) as never,
-        explain: (req, ctx) => {
-            const owner = ownerPrincipalFromControlSubject(ctx.subject);
-            if (!owner) throw fail(controlErrorCodes.ownerAccessDenied, "auth.explain requires Owner authority.");
-            const core = requirePort(options.objectCore, "Object authorization core is not available.");
-            const input = readAuthExplainInput(req.payload);
-            const principal = !input.as || input.as === "root" ? owner : downgradeOwnerPrincipal(owner, resolveDowngradeSpace(input.as, {
-                contexts: options.contexts, objectCore: core, resolveContextEntryInstance: options.resolveContextEntryInstance, sync: false,
-            }).space);
-            const d = core.dispatcher.explain(principal, input.path, input.method);
-            const res: AuthExplainResult = {
-                actor: principal.actor, allowed: d.allowed, ...(d.code ? { code: d.code } : {}), effectiveSpace: principal.effectiveSpace,
-                layer: d.layer, method: d.method ?? input.method, path: d.path ?? input.path, reason: d.reason,
-                ...(d.targetUuid ? { targetUuid: d.targetUuid } : {}),
-            };
-            return res as unknown as JsonValue;
+    return defineControlObject({
+        objectId: "auth",
+        methods: {
+            decideApproval: ownerWrite(async (input, ctx) =>
+                (await approvals().decide(readMcpApprovalId(input), readMcpApprovalDecision(input), ctx.portContext?.peer ?? "cli")) as never),
+            explain: ownerRead((input, ctx) => {
+                const owner = ownerPrincipalFromControlSubject(ctx.portContext?.subject);
+                if (!owner) throw fail(controlErrorCodes.ownerAccessDenied, "auth.explain requires Owner authority.");
+                const core = requirePort(options.objectCore, "Object authorization core is not available.");
+                const parsed = readAuthExplainInput(input);
+                const principal = !parsed.as || parsed.as === "root" ? owner : downgradeOwnerPrincipal(owner, resolveDowngradeSpace(parsed.as, {
+                    contexts: options.contexts, objectCore: core, resolveContextEntryInstance: options.resolveContextEntryInstance, sync: false,
+                }).space);
+                const d = core.dispatcher.explain(principal, parsed.path, parsed.method);
+                const res: AuthExplainResult = {
+                    actor: principal.actor, allowed: d.allowed, ...(d.code ? { code: d.code } : {}), effectiveSpace: principal.effectiveSpace,
+                    layer: d.layer, method: d.method ?? parsed.method, path: d.path ?? parsed.path, reason: d.reason,
+                    ...(d.targetUuid ? { targetUuid: d.targetUuid } : {}),
+                };
+                return res as unknown as JsonValue;
+            }),
+            listApprovals: ownerRead(async () => (await approvals().list()) as never),
+            status: ownerRead(() => options.status()),
         },
     });
 }

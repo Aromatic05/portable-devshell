@@ -1,15 +1,15 @@
-import type {
-    JsonValue,
-    ControlPortDefinition,
-} from "@portable-devshell/shared";
+import type { JsonValue } from "@portable-devshell/shared";
 
-import { routeModule } from "@portable-devshell/shared";
+import { defineControlObject, ownerRead, type ControlObjectSpec } from "../util/ControlObject.js";
 import type { OperationalOverviewApi } from "./Api.js";
 
-export function createOperationalOverviewRouteModule(
+export function createOperationalOverviewControlObject(
     overview: OperationalOverviewApi,
-): ControlPortDefinition {
-    return routeModule("overview", {
-        get: async () => (await overview.read()) as unknown as JsonValue,
+): ControlObjectSpec {
+    return defineControlObject({
+        objectId: "overview",
+        methods: {
+            get: ownerRead(async () => (await overview.read()) as unknown as JsonValue),
+        },
     });
 }

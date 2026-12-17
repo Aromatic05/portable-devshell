@@ -8,7 +8,7 @@ export {
     validatePersistentSecretScope,
     validateSecretVisibility,
 } from "./PersistentSecretStore.js";
-export { createSecretRouteModule } from "./Route.js";
+export { createSecretControlObject } from "./Route.js";
 export {
     dispatchSecretStoreRequest,
     SecretService,

@@ -7,7 +7,7 @@ export {
     TuiExtensionPageService,
     createTuiPageRouteModule,
 } from "./api/point/tui/Service.js";
-export { createExtensionRouteModule } from "./manager/Endpoint.js";
+export { createExtensionControlObject } from "./manager/Endpoint.js";
 export {
     isInstanceLive,
     resolveDefaultLocalInstance,

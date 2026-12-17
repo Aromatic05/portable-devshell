@@ -2,37 +2,35 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { ConfigChangeHub } from "../../../../src/config/change/Config.ts";
-import { createConfigRouteModule } from "../../../../src/config/Route.ts";
+import { createConfigControlObject } from "../../../../src/config/Route.ts";
 import { buildApplyResult } from "../../../../src/config/engine/Result.ts";
 import { ControlServerConfig } from "../../../../src/server/Config.ts";
+import {
+    createObjectCore,
+    createObjectRouteModule,
+    registerControlObjects,
+} from "../../../../src/object/Public.ts";
 import { normalizeConfigDraft } from "@portable-devshell/shared";
 
 test("config route keeps legacy get while snapshot carries revision", async () => {
     const view = { restartControlRequired: false };
     const changes = new ConfigChangeHub();
     changes.publish(["control.logLevel"]);
-    const module = createConfigRouteModule(
+    const spec = createConfigControlObject(
         {
             getConfigView: () => view as never,
         } as never,
         changes,
     );
-    const get = module.operations.find((entry) => entry.name === "get");
-    const snapshot = module.operations.find(
-        (entry) => entry.name === "snapshot",
-    );
-    if (get === undefined || snapshot === undefined)
-        throw new Error("config read routes are missing");
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/config" };
+    const ctx = { signal: new AbortController().signal };
 
     assert.deepEqual(
-        await get.handle({ id: "get", name: "get" }, {} as never),
+        await spec.handler(handle, "get", null, ctx),
         view,
     );
     assert.deepEqual(
-        await snapshot.handle(
-            { id: "snapshot", name: "snapshot" },
-            {} as never,
-        ),
+        await spec.handler(handle, "snapshot", null, ctx),
         { revision: 1, view },
     );
 });
@@ -81,10 +79,12 @@ test("network config changes mark restartControlRequired and do not hot-apply", 
     assert.equal(hotApplied, false);
 });
 
-test("config mutation routes require Owner authority across all Owner channels", async () => {
+test("config mutation routes require Owner authority across all Owner channels", async (t) => {
     const changes = new ConfigChangeHub();
     const updates: string[] = [];
-    const module = createConfigRouteModule(
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const spec = createConfigControlObject(
         {
             getConfigView: () => ({}),
             updateConfig: async () => {
@@ -97,11 +97,14 @@ test("config mutation routes require Owner authority across all Owner channels",
         } as never,
         changes,
     );
-    const updateOp = module.operations.find((entry) => entry.name === "update")!;
+    const registered = registerControlObjects(core, [spec]);
+    t.after(registered.dispose);
+    const objectPort = createObjectRouteModule({ objectCore: core });
+    const invokeOp = objectPort.operations.find((entry) => entry.name === "invoke")!;
 
     for (const kind of ["local-owner", "web-session", "bearer", "oauth2", "pair-code"]) {
-        await updateOp.handle(
-            { id: `u-${kind}`, name: "update", payload: {} },
+        await invokeOp.handle(
+            { id: `u-${kind}`, name: "invoke", payload: { input: {}, method: "update", path: "/control/config" } },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
     }
@@ -110,8 +113,8 @@ test("config mutation routes require Owner authority across all Owner channels",
     for (const subject of [undefined, { id: "x", kind: "remote-client" }]) {
         await assert.rejects(
             async () =>
-                await updateOp.handle(
-                    { id: "deny", name: "update", payload: {} },
+                await invokeOp.handle(
+                    { id: "deny", name: "invoke", payload: { input: {}, method: "update", path: "/control/config" } },
                     { subject } as never,
                 ),
             (error: unknown) =>

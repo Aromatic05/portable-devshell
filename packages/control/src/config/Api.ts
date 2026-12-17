@@ -10,5 +10,5 @@ export type {
 } from "./domain/Registry.js";
 export type { ControlConfigMutationRunner } from "./engine/Lock.js";
 export type { ConfigRuntimeChangeSet } from "./engine/Api.js";
-export type { ConfigEditorPort } from "./Route.js";
+export type { ConfigDomainSchemaProvider, ConfigEditorPort } from "./Route.js";
 export type { ConfigEditorCoordinator };

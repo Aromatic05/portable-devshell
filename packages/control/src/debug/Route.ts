@@ -2,35 +2,43 @@ import {
     controlErrorCodes,
     createRemoteError,
     isLocalHostControlSubject,
-    routeModule,
-    type ControlPortContext,
-    type ControlPortDefinition,
     type DebugPatchLoadRequest,
     type JsonValue,
 } from "@portable-devshell/shared";
 
 import type { DebugApi } from "./Api.js";
+import {
+    defineControlObject,
+    ownerRead,
+    ownerWrite,
+    type ControlObjectInvocationContext,
+    type ControlObjectSpec,
+} from "../util/ControlObject.js";
 import { readRecord, readString } from "../util/Input.js";
 
-export function createDebugRouteModule(port: DebugApi): ControlPortDefinition {
+export function createDebugControlObject(port: DebugApi): ControlObjectSpec {
     const local = <T>(fn: (payload: JsonValue | undefined) => T) =>
-        (request: { payload?: JsonValue }, context: ControlPortContext): T => {
-            if (context.peer !== "cli" || !isLocalHostControlSubject(context.subject)) {
+        (input: JsonValue | undefined, context: ControlObjectInvocationContext): T => {
+            const pc = context.portContext;
+            if (!pc || pc.peer !== "cli" || !isLocalHostControlSubject(pc.subject)) {
                 throw createRemoteError({
                     code: controlErrorCodes.debugAccessDenied,
                     message: "Debug patch operations are restricted to the local owner CLI.",
                     retryable: false,
                 });
             }
-            return fn(request.payload);
+            return fn(input);
         };
 
-    return routeModule("debug", {
-        list: local(() => port.listPatches() as unknown as JsonValue),
-        load: local(async (p) => (await port.load(readLoadRequest(p))) as unknown as JsonValue),
-        release: local((p) => port.release(readPatchId(p, "debug.release")) as unknown as JsonValue),
-        targets: local(() => port.listTargets() as unknown as JsonValue),
-        unload: local(async (p) => (await port.unload(readPatchId(p, "debug.unload"))) as unknown as JsonValue),
+    return defineControlObject({
+        objectId: "debug",
+        methods: {
+            list: ownerRead(local(() => port.listPatches() as unknown as JsonValue)),
+            load: ownerWrite(local(async (p) => (await port.load(readLoadRequest(p))) as unknown as JsonValue)),
+            release: ownerWrite(local((p) => port.release(readPatchId(p, "debug.release")) as unknown as JsonValue)),
+            targets: ownerRead(local(() => port.listTargets() as unknown as JsonValue)),
+            unload: ownerWrite(local(async (p) => (await port.unload(readPatchId(p, "debug.unload"))) as unknown as JsonValue)),
+        },
     });
 }
 
