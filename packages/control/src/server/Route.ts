@@ -2,13 +2,13 @@ import { statSync } from "node:fs";
 import v8 from "node:v8";
 
 import type { InstanceRegistry } from "../instance/Api.js";
-import { controlErrorCodes, createRemoteError, routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlInstanceLoadFailure, type ControlPortDefinition, type ControlPortStreamHandler, type ToolCallProvenanceApi, JsonValue, } from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlInstanceLoadFailure, type ControlPortDefinition, type ToolCallProvenanceApi, type JsonValue } from "@portable-devshell/shared";
 
 import { negotiateControlProtocol } from "./Protocol.js";
 import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
 import {
     createConnectionRouteModule,
-    createInstanceConfigRouteModule,
+    createInstanceConfigControlObject,
     InstanceChangeHub,
 } from "../instance/Public.js";
 import type { ArtifactRouteApi } from "../artifact/Api.js";
@@ -18,20 +18,21 @@ import { createCodeRouteModule } from "../code/Public.js";
 import {
     createCliRouteModule,
     createTuiPageRouteModule,
-    createExtensionRouteModule,
+    createExtensionControlObject,
 } from "../extension/Public.js";
-import type { ContextApi } from "../context/Api.js";
+import type { ContextAdminPort, ContextApi } from "../context/Api.js";
+import { createContextControlObject } from "../context/Public.js";
 import type {
     CliCommandPort,
     DowngradedCliCommandExecutor,
     TuiPagePort,
     ExtensionControlPort,
 } from "../extension/Api.js";
-import type { ConfigEditorPort } from "../config/Api.js";
-import { createConfigRouteModule, ConfigChangeHub } from "../config/Public.js";
-import { createDebugRouteModule } from "../debug/Public.js";
+import type { ConfigDomainSchemaProvider, ConfigEditorPort } from "../config/Api.js";
+import { createConfigControlObject, ConfigChangeHub } from "../config/Public.js";
+import { createDebugControlObject } from "../debug/Public.js";
 import type { DebugApi } from "../debug/Api.js";
-import { createSecretRouteModule } from "../secret/Public.js";
+import { createSecretControlObject } from "../secret/Public.js";
 import type { SecretServiceApi } from "../secret/Api.js";
 import type {
     InstanceCreatePort,
@@ -39,24 +40,17 @@ import type {
     InstanceConfigRouteModuleOptions,
     WorkspaceEnvStore,
 } from "../instance/Api.js";
-import type { ConfigDomainSchemaProvider, ObjectCoreRuntime } from "../object/Api.js";
+import type { ObjectCoreRuntime } from "../object/Api.js";
 import {
-    bindControlPortHandlersToObjectCore,
     createObjectCore,
     createObjectRouteModule,
     registerBuiltInObjectCoreDefinitions,
+    registerControlObjects,
 } from "../object/Public.js";
-import { createAuthRouteModule, resolveDowngradeSpace } from "./auth/Route.js";
-
-function portStreamEntry(
-    path: string,
-    port: ControlPortDefinition | undefined,
-    streamName: string,
-): Readonly<Record<string, ControlPortStreamHandler>> {
-    const stream = port?.streams?.find((entry) => entry.name === streamName);
-    return stream === undefined ? {} : { [path]: stream.handle };
-}
-import { createOperationalOverviewRouteModule } from "../overview/Public.js";
+import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
+import { isRecord } from "../util/Input.js";
+import { createAuthControlObject, resolveDowngradeSpace } from "./auth/Route.js";
+import { createOperationalOverviewControlObject } from "../overview/Public.js";
 import type { OperationalOverviewApi } from "../overview/Api.js";
 import type { ReverseCredentials } from "../instance/Api.js";
 import {
@@ -105,70 +99,74 @@ function createRuntimeStaleChecker(entryPath: string | undefined): () => boolean
 
 const defaultIsRuntimeStale = createRuntimeStaleChecker(process.argv[1]);
 
-export function createServerRouteModule(
-    options: ServerRouteModuleOptions,
-): ControlPortDefinition {
+export function createServerHandshakePort(): ControlPortDefinition {
     return routeModule("server", {
-        createMobilePair: async () => {
-            if (options.createMobilePair === undefined) {
-                throw createRemoteError({
-                    code: controlErrorCodes.methodNotFound,
-                    message: "Mobile pairing is unavailable on this Control server.",
-                    retryable: false,
-                });
-            }
-            return await options.createMobilePair();
-        },
         hello: (request, context) =>
             negotiateControlProtocol(
                 request.payload,
                 context.peer,
             ) as unknown as JsonValue,
-        ping: () => ({ pong: true }),
-        status: async (request) => {
-            const degradedServices = [...(await options.degradedServices?.() ?? [])];
-            const includeMemory =
-                typeof request.payload === "object" &&
-                request.payload !== null &&
-                !Array.isArray(request.payload) &&
-                (request.payload as Record<string, unknown>).includeMemory === true;
-            const memory = includeMemory
-                ? await collectServerMemory(options.activeExtensions)
-                : undefined;
-            const runtimeStale = (options.isRuntimeStale ?? defaultIsRuntimeStale)();
-            const instanceLoadFailures = options.instanceLoadFailures?.() ?? [];
-            return {
-                degraded: degradedServices.length > 0,
-                degradedServices,
-                instanceCount: options.instanceCount(),
-                ...(instanceLoadFailures.length === 0
-                    ? {}
-                    : {
-                          instanceLoadFailures: instanceLoadFailures.map(
-                              ({ instance, message }) => ({
-                                  instance,
-                                  message,
-                              }),
-                          ),
-                      }),
-                ...(memory === undefined ? {} : { memory }),
-                ok: true,
-                pid: process.pid,
-                ready: options.ready(),
-                ...(runtimeStale ? { runtimeStale: true } : {}),
-                ...(options.sandboxEnabled === false
-                    ? { sandboxEnabled: false }
-                    : {}),
-            };
-        },
-        shutdown: (_request, context) => {
-            context.afterReply(options.shutdown);
-            return { accepted: true };
-        },
-        restart: (_request, context) => {
-            if (options.restart !== undefined)
-                context.afterReply(options.restart);
-            return { accepted: true };
+    });
+}
+
+export function createServerControlObject(
+    options: ServerRouteModuleOptions,
+): ControlObjectSpec {
+    return defineControlObject({
+        objectId: "server",
+        methods: {
+            createMobilePair: ownerWrite(async () => {
+                if (options.createMobilePair === undefined) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.methodNotFound,
+                        message: "Mobile pairing is unavailable on this Control server.",
+                        retryable: false,
+                    });
+                }
+                return await options.createMobilePair();
+            }),
+            ping: ownerRead(() => ({ pong: true })),
+            restart: ownerWrite((_input, context) => {
+                if (options.restart !== undefined)
+                    context.portContext?.afterReply(options.restart);
+                return { accepted: true };
+            }),
+            shutdown: ownerWrite((_input, context) => {
+                context.portContext?.afterReply(options.shutdown);
+                return { accepted: true };
+            }),
+            status: ownerRead(async (input) => {
+                const degradedServices = [...(await options.degradedServices?.() ?? [])];
+                const includeMemory = isRecord(input) && input.includeMemory === true;
+                const memory = includeMemory
+                    ? await collectServerMemory(options.activeExtensions)
+                    : undefined;
+                const runtimeStale = (options.isRuntimeStale ?? defaultIsRuntimeStale)();
+                const instanceLoadFailures = options.instanceLoadFailures?.() ?? [];
+                return {
+                    degraded: degradedServices.length > 0,
+                    degradedServices,
+                    instanceCount: options.instanceCount(),
+                    ...(instanceLoadFailures.length === 0
+                        ? {}
+                        : {
+                              instanceLoadFailures: instanceLoadFailures.map(
+                                  ({ instance, message }) => ({
+                                      instance,
+                                      message,
+                                  }),
+                              ),
+                          }),
+                    ...(memory === undefined ? {} : { memory }),
+                    ok: true,
+                    pid: process.pid,
+                    ready: options.ready(),
+                    ...(runtimeStale ? { runtimeStale: true } : {}),
+                    ...(options.sandboxEnabled === false
+                        ? { sandboxEnabled: false }
+                        : {}),
+                };
+            }),
         },
     });
 }
@@ -188,6 +186,7 @@ export interface ControlRouteRegistryOptions {
     configChanges?: ConfigChangeHub;
     configRegistry?: ConfigDomainSchemaProvider;
     contexts?: Pick<ContextApi, "registry">;
+    contextAdmin?: ContextAdminPort;
     controlPorts?: readonly ControlPortDefinition[];
     /**
      * Reports whether Control finished `startHosts` + `state.reconcile`.
@@ -201,7 +200,7 @@ export interface ControlRouteRegistryOptions {
     debug?: DebugApi;
     secret?: SecretServiceApi;
     extension?: ExtensionControlPort;
-    extensionState?: Parameters<typeof createExtensionRouteModule>[1];
+    extensionState?: Parameters<typeof createExtensionControlObject>[1];
     extensionRoutes?: ControlRouteExtensionPort;
     instanceCreate?: InstanceCreatePort;
     instanceChanges?: InstanceChangeHub;
@@ -236,6 +235,7 @@ export class ControlRouteRegistry {
     readonly #options: ControlRouteRegistryOptions;
     readonly #ownedObjectCore?: ObjectCoreRuntime;
     readonly #objectCore: ObjectCoreRuntime;
+    readonly #objectPort: ControlPortDefinition;
     readonly #unsubscribeExtensions: () => void;
     readonly #unsubscribeInstances: () => void;
     readonly #listeners = new Set<() => void>();
@@ -256,6 +256,70 @@ export class ControlRouteRegistry {
         this.#instanceChanges =
             options.instanceChanges ?? new InstanceChangeHub();
         this.#overview = options.overview;
+        const objectCore = this.#objectCore;
+        const registered = registerControlObjects(objectCore, [
+            createServerControlObject({
+                activeExtensions: options.activeExtensions,
+                createMobilePair: options.createMobilePair,
+                degradedServices: options.controlDegradedServices,
+                instanceCount: () => options.instances.list().length,
+                ...(options.instanceLoadFailures === undefined
+                    ? {}
+                    : { instanceLoadFailures: options.instanceLoadFailures }),
+                isRuntimeStale: options.isRuntimeStale,
+                ready: options.controlReady ?? (() => true),
+                restart: options.restart,
+                sandboxEnabled: options.sandboxEnabled,
+                shutdown: options.shutdown,
+            }),
+            createAuthControlObject({
+                approvals: options.oauthApprovals ?? (() => undefined),
+                ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
+                objectCore,
+                ...(options.resolveContextEntryInstance === undefined
+                    ? {}
+                    : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
+                status: options.mcpStatus ?? (() => ({ running: false, reason: "MCP runtime is disabled." })),
+                ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),
+            }),
+            createOperationalOverviewControlObject(this.#overview),
+            createConfigControlObject(options.config, this.#configChanges, options.configRegistry),
+            createInstanceConfigControlObject({
+                changes: this.#instanceChanges,
+                configuredInstances: options.configuredInstances,
+                create: options.instanceCreate,
+                editor: options.instanceEditor,
+                ...(options.instanceEnvStore === undefined ? {} : { envStore: options.instanceEnvStore }),
+                registry: options.instances,
+            }),
+            options.contextAdmin === undefined ? undefined : createContextControlObject(options.contextAdmin),
+            options.debug === undefined ? undefined : createDebugControlObject(options.debug),
+            options.secret === undefined ? undefined : createSecretControlObject(options.secret),
+            options.extension === undefined
+                ? undefined
+                : createExtensionControlObject(options.extension, {
+                      ...options.extensionState,
+                      cliCommands: options.cliCommands,
+                      ...(options.configuredDefaultInstance === undefined
+                          ? {}
+                          : { configuredDefault: options.configuredDefaultInstance }),
+                      instances: options.instances,
+                  }),
+        ]);
+        this.#disposeObjectHandlers = registered.dispose;
+        this.#objectPort = createObjectRouteModule({
+            objectCore,
+            resolveDowngradeSpace: (asSpace) => resolveDowngradeSpace(asSpace, {
+                ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
+                objectCore,
+                ...(options.resolveContextEntryInstance === undefined
+                    ? {}
+                    : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
+                sync: false,
+            }),
+            subscriptions: registered.subscriptions,
+            ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),
+        });
         this.#hosts = this.#build();
         this.#unsubscribeExtensions =
             options.extensionRoutes?.onChange(() => this.#rebuild()) ??
@@ -288,104 +352,13 @@ export class ControlRouteRegistry {
     }
 
     #build(): readonly ControlHostDefinition[] {
-        this.#disposeObjectHandlers?.();
-        this.#disposeObjectHandlers = undefined;
         const descriptors = this.#options.instances.list();
-        const serverPort = createServerRouteModule({
-            activeExtensions: this.#options.activeExtensions,
-            createMobilePair: this.#options.createMobilePair,
-            degradedServices: this.#options.controlDegradedServices,
-            instanceCount: () => this.#options.instances.list().length,
-            ...(this.#options.instanceLoadFailures === undefined
-                ? {}
-                : { instanceLoadFailures: this.#options.instanceLoadFailures }),
-            isRuntimeStale: this.#options.isRuntimeStale,
-            ready: this.#options.controlReady ?? (() => true),
-            restart: this.#options.restart,
-            sandboxEnabled: this.#options.sandboxEnabled,
-            shutdown: this.#options.shutdown,
-        });
-        const debugPort = this.#options.debug === undefined ? undefined : createDebugRouteModule(this.#options.debug);
-        const secretPort = this.#options.secret === undefined ? undefined : createSecretRouteModule(this.#options.secret);
-        const extensionPort = this.#options.extension === undefined
-            ? undefined
-            : createExtensionRouteModule(this.#options.extension, {
-                  ...this.#options.extensionState,
-                  cliCommands: this.#options.cliCommands,
-                  ...(this.#options.configuredDefaultInstance === undefined
-                      ? {}
-                      : { configuredDefault: this.#options.configuredDefaultInstance }),
-                  instances: this.#options.instances,
-              });
-        const authPort = createAuthRouteModule({
-            approvals: this.#options.oauthApprovals ?? (() => undefined),
-            ...(this.#options.contexts === undefined ? {} : { contexts: this.#options.contexts }),
-            ...(this.#options.objectCore === undefined ? {} : { objectCore: this.#options.objectCore }),
-            ...(this.#options.resolveContextEntryInstance === undefined
-                ? {}
-                : { resolveContextEntryInstance: this.#options.resolveContextEntryInstance }),
-            status: this.#options.mcpStatus ?? (() => ({ running: false, reason: "MCP runtime is disabled." })),
-            ...(this.#options.syncObjectCore === undefined ? {} : { syncObjectCore: this.#options.syncObjectCore }),
-        });
-        const overviewPort = createOperationalOverviewRouteModule(this.#overview);
-        const configPort = createConfigRouteModule(this.#options.config, this.#configChanges);
-        const instancePort = createInstanceConfigRouteModule({
-            changes: this.#instanceChanges,
-            configuredInstances: this.#options.configuredInstances,
-            create: this.#options.instanceCreate,
-            editor: this.#options.instanceEditor,
-            ...(this.#options.instanceEnvStore === undefined ? {} : { envStore: this.#options.instanceEnvStore }),
-            registry: this.#options.instances,
-        });
-        const contextPort = this.#options.controlPorts?.find((port) => port.name === "context");
-        const objectCore = this.#objectCore;
-        this.#disposeObjectHandlers = bindControlPortHandlersToObjectCore(objectCore, {
-            ...(this.#options.configRegistry === undefined ? {} : { configSchemaRegistry: this.#options.configRegistry }),
-            ports: {
-                auth: authPort,
-                config: configPort,
-                context: contextPort,
-                debug: debugPort,
-                extension: extensionPort,
-                instance: instancePort,
-                overview: overviewPort,
-                secret: secretPort,
-                server: serverPort,
-            },
-        });
-        const subscriptions: NonNullable<Parameters<typeof createObjectRouteModule>[0]["subscriptions"]> = {
-            ...portStreamEntry("/control/config", configPort, "subscribe"),
-            ...portStreamEntry("/contexts", contextPort, "subscribe"),
-            ...portStreamEntry("/control/instances", instancePort, "subscribeInstances"),
-            ...portStreamEntry("/control/extensions", extensionPort, "subscribe"),
-        };
-        const objectPort = createObjectRouteModule({
-            ...(this.#options.configRegistry === undefined ? {} : { configSchemaRegistry: this.#options.configRegistry }),
-            objectCore,
-            resolveDowngradeSpace: (asSpace) => resolveDowngradeSpace(asSpace, {
-                ...(this.#options.contexts === undefined ? {} : { contexts: this.#options.contexts }),
-                objectCore,
-                ...(this.#options.resolveContextEntryInstance === undefined
-                    ? {}
-                    : { resolveContextEntryInstance: this.#options.resolveContextEntryInstance }),
-                sync: false,
-            }),
-            subscriptions,
-            ...(this.#options.syncObjectCore === undefined ? {} : { syncObjectCore: this.#options.syncObjectCore }),
-        });
-        const serverHandshakePort: ControlPortDefinition = {
-            name: serverPort.name,
-            operations: serverPort.operations.filter((operation) => operation.name === "hello"),
-        };
-        const remainingControlPorts = (this.#options.controlPorts ?? []).filter(
-            (port) => port.name !== "context",
-        );
         const definitions: ControlHostDefinition[] = [
             {
                 host: "@control",
                 ports: mergeControlPortsByName([
-                    serverHandshakePort,
-                    objectPort,
+                    createServerHandshakePort(),
+                    this.#objectPort,
                     ...(this.#options.code === undefined
                         ? []
                         : [
@@ -458,7 +431,7 @@ export class ControlRouteRegistry {
                                 reason: "MCP runtime is disabled.",
                             },
                     }),
-                    ...remainingControlPorts,
+                    ...(this.#options.controlPorts ?? []),
                     ...(this.#options.extensionRoutes?.modules("control") ??
                         []),
                     createConnectionRouteModule(this.#options.reverse),

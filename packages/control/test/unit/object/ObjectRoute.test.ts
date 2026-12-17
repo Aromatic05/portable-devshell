@@ -2,20 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
     controlErrorCodes,
-    routeModule,
     type ControlPortContext,
     type ControlPortDefinition,
     type JsonValue,
 } from "@portable-devshell/shared";
-import type { ConfigDomainSchemaProvider } from "../../../src/object/Api.js";
 import {
-    bindControlPortHandlersToObjectCore,
     createObjectCore,
     createObjectRouteModule,
+    registerControlObjects,
     registerBuiltInObjectCoreDefinitions,
-    resolveControlConfigSchema,
 } from "../../../src/object/Public.js";
-import { ConfigChangeHub, createConfigRouteModule } from "../../../src/config/Public.js";
+import type { ConfigDomainSchemaProvider } from "../../../src/config/Api.js";
+import {
+    ConfigChangeHub,
+    createConfigControlObject,
+    resolveControlConfigSchema,
+} from "../../../src/config/Public.js";
+import { createOperationalOverviewControlObject } from "../../../src/overview/Public.js";
 
 function createTestSchemaRegistry(): ConfigDomainSchemaProvider {
     const entries = [
@@ -82,7 +85,7 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     registerBuiltInObjectCoreDefinitions(core);
 
     const changes = new ConfigChangeHub();
-    const configPort = createConfigRouteModule(
+    const configSpec = createConfigControlObject(
         {
             getConfigView: () => ({ control: { logLevel: "info" }, instances: [] }) as unknown as JsonValue,
             updateConfig: async (p) => ({ updated: p ?? null }) as JsonValue,
@@ -91,23 +94,17 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
             validateConfigDraft: (p) => ({ valid: true, draft: p ?? null }) as JsonValue,
         },
         changes,
+        createTestSchemaRegistry(),
     );
-    const overviewPort = routeModule("overview", {
-        get: () => ({ healthy: true }) as JsonValue,
+    const overviewSpec = createOperationalOverviewControlObject({
+        read: async () => ({ healthy: true }) as never,
     });
-    const disposeHandlers = bindControlPortHandlersToObjectCore(core, {
-        configSchemaRegistry: createTestSchemaRegistry(),
-        ports: { config: configPort, overview: overviewPort },
-    });
-    t.after(disposeHandlers);
+    const registered = registerControlObjects(core, [configSpec, overviewSpec]);
+    t.after(registered.dispose);
 
-    const configSubscribe = configPort.streams?.find((entry) => entry.name === "subscribe")?.handle;
     const objectPort = createObjectRouteModule({
-        configSchemaRegistry: createTestSchemaRegistry(),
         objectCore: core,
-        subscriptions: {
-            ...(configSubscribe === undefined ? {} : { "/control/config": configSubscribe }),
-        },
+        subscriptions: registered.subscriptions,
     });
     const ownerCtx = makeContext("local-owner");
     const ctxCtx = makeContext("context");
@@ -123,11 +120,6 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     assert.ok(paths.includes("/control/config"));
     assert.ok(paths.includes("/control/overview"));
     assert.ok(paths.includes("/control/instances"));
-    assert.ok(paths.includes("/control/server"));
-    assert.ok(paths.includes("/control/auth"));
-    assert.ok(paths.includes("/control/extensions"));
-    assert.ok(paths.includes("/control/debug"));
-    assert.ok(paths.includes("/control/secret"));
 
     const described = (await describeOp({ id: "2", name: "describe", payload: { path: "/control/config" } }, ownerCtx)) as {
         handle: { path: string };

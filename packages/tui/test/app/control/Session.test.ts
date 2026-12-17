@@ -36,7 +36,7 @@ import {
     refreshTuiAudit,
     refreshTuiInstance,
 } from "../../../src/app/control/Refresh.ts";
-import { createServerRouteModule } from "../../../../control/src/server/Route.ts";
+import { createServerHandshakePort } from "../../../../control/src/server/Route.ts";
 import { ControlSocketServer } from "../../../../control/src/server/transport/endpoint/Socket.ts";
 import {
     createTuiDomainSession,
@@ -672,11 +672,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                 {
                     host: "@control",
                     ports: [
-                        createServerRouteModule({
-                            instanceCount: () => 0,
-                            ready: () => true,
-                            shutdown() {},
-                        }),
+                        createServerHandshakePort(),
                         createMockObjectPort({
                             "/control/server:status": () => ({ instanceCount: 0, ok: true, pid: process.pid }),
                             "/control/server:ping": () => ({ pong: true }),
@@ -850,11 +846,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         }
 
         const controlPorts: ControlPortDefinition[] = [
-            createServerRouteModule({
-                instanceCount: () => 1,
-                ready: () => true,
-                shutdown() {},
-            }),
+            createServerHandshakePort(),
             createMockObjectPort({
                 "/control/server:status": () => ({ instanceCount: 1, ok: true, pid: process.pid }),
                 "/control/server:ping": () => ({ pong: true }),

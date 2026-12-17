@@ -6,7 +6,7 @@ import type {
     ControlPortContext,
 } from "@portable-devshell/shared";
 
-import { createDebugRouteModule } from "../../../../src/debug/Public.ts";
+import { createDebugControlObject } from "../../../../src/debug/Public.ts";
 import type { DebugApi } from "../../../../src/debug/Api.ts";
 
 function context(
@@ -48,33 +48,35 @@ function port(): DebugApi {
 }
 
 test("debug routes accept only local-owner CLI connections", async () => {
-    const module = createDebugRouteModule(port());
-    const targets = module.operations.find(
-        (operation) => operation.name === "targets",
-    );
-    if (targets === undefined)
-        throw new Error("debug.targets operation is missing");
+    const spec = createDebugControlObject(port());
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/debug" };
 
     assert.deepEqual(
-        await targets.handle(
-            { id: "1", name: "targets" },
-            context("cli", "local-owner"),
+        await spec.handler(
+            handle,
+            "targets",
+            null,
+            { portContext: context("cli", "local-owner"), signal: new AbortController().signal },
         ),
         [{ methods: ["callTool"], target: "worker:demo-local" }],
     );
     await assert.rejects(
         async () =>
-            await targets.handle(
-                { id: "2", name: "targets" },
-                context("cli", "bearer"),
+            await spec.handler(
+                handle,
+                "targets",
+                null,
+                { portContext: context("cli", "bearer"), signal: new AbortController().signal },
             ),
         /restricted to the local owner CLI/iu,
     );
     await assert.rejects(
         async () =>
-            await targets.handle(
-                { id: "3", name: "targets" },
-                context("web", "local-owner"),
+            await spec.handler(
+                handle,
+                "targets",
+                null,
+                { portContext: context("web", "local-owner"), signal: new AbortController().signal },
             ),
         /restricted to the local owner CLI/iu,
     );
@@ -87,24 +89,19 @@ test("debug load forwards source only after local ownership is established", asy
         received = request;
         return patch();
     };
-    const module = createDebugRouteModule(service);
-    const load = module.operations.find(
-        (operation) => operation.name === "load",
-    );
-    if (load === undefined) throw new Error("debug.load operation is missing");
+    const spec = createDebugControlObject(service);
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/debug" };
 
-    await load.handle(
+    await spec.handler(
+        handle,
+        "load",
         {
-            id: "1",
-            name: "load",
-            payload: {
-                name: "probe",
-                scope: { ctxId: "ctx-own", toolName: "file_read" },
-                source: "() => ({ action: 'continue' })",
-                target: "worker:demo-local",
-            },
+            name: "probe",
+            scope: { ctxId: "ctx-own", toolName: "file_read" },
+            source: "() => ({ action: 'continue' })",
+            target: "worker:demo-local",
         },
-        context("cli", "local-owner"),
+        { portContext: context("cli", "local-owner"), signal: new AbortController().signal },
     );
 
     assert.deepEqual(received, {

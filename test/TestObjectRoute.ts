@@ -11,9 +11,21 @@ export type MockObjectHandler = (
     context: ControlPortContext,
 ) => Promise<unknown> | unknown;
 
+export interface MockControlObjectLike {
+    readonly definition: { readonly id: string };
+    readonly handler: (
+        handle: { readonly definitionId: string; readonly objectId: string; readonly path: string },
+        method: string,
+        input: JsonValue,
+        context: { readonly portContext?: ControlPortContext; readonly signal: AbortSignal },
+    ) => Promise<JsonValue | undefined> | JsonValue | undefined;
+    readonly objectId: string;
+}
+
 export function createMockObjectPort(
     handlers: Readonly<Record<string, MockObjectHandler>>,
     options?: {
+        readonly objects?: Readonly<Record<string, MockControlObjectLike>>;
         readonly ports?: Readonly<Record<string, ControlPortDefinition>>;
         readonly subscribe?: ControlPortStreamHandler;
     },
@@ -27,6 +39,15 @@ export function createMockObjectPort(
                     method: string;
                     path: string;
                 };
+                const objectSpec = options?.objects?.[path];
+                if (objectSpec) {
+                    return (await objectSpec.handler(
+                        { definitionId: objectSpec.definition.id, objectId: objectSpec.objectId, path },
+                        method,
+                        input ?? null,
+                        { portContext: context, signal: context.signal },
+                    )) ?? null;
+                }
                 const delegate = options?.ports?.[path];
                 if (delegate) {
                     const op = delegate.operations.find((entry) => entry.name === method);

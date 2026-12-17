@@ -40,7 +40,8 @@ import type {
     WorkspaceEnvStore,
 } from "../instance/Api.js";
 import { isEntryInstanceAllowedTarget } from "../instance/Public.js";
-import type { ConfigDomainSchemaProvider, ObjectCoreRuntime } from "../object/Api.js";
+import type { ConfigDomainSchemaProvider } from "../config/Api.js";
+import type { ObjectCoreRuntime } from "../object/Api.js";
 import { createOperationalOverviewRuntime } from "../overview/index.js";
 import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
@@ -61,7 +62,6 @@ import { ControlTransportServer } from "./transport/endpoint/Server.js";
 import { ControlWebRuntime } from "./web/Runtime.js";
 import { WebApplicationCatalog } from "./web/extension/application/Catalog.js";
 import { WebExtensionPageService } from "./web/extension/page/Service.js";
-import { createContextRouteModule } from "../context/Public.js";
 import { ControlServerConfig } from "./Config.js";
 
 export interface ControlServerOptions {
@@ -257,6 +257,7 @@ export class ControlServer {
             configChanges: options.configChanges,
             ...(options.configRegistry === undefined ? {} : { configRegistry: options.configRegistry }),
             contexts: options.contexts.api,
+            contextAdmin: options.contexts.api,
             ...(options.config === undefined
                 ? {}
                 : {
@@ -264,7 +265,6 @@ export class ControlServer {
                           options.config!().control.defaultInstance,
                       configuredInstances: () => options.config!().instances,
                   }),
-            controlPorts: [createContextRouteModule(options.contexts.api)],
             controlReady: () => this.#ready,
             createMobilePair: () =>
                 options.web.createMobilePair(this.#readConfig()) as unknown as import("@portable-devshell/shared").JsonValue,

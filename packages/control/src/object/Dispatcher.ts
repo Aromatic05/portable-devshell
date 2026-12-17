@@ -1,4 +1,4 @@
-import { isRemoteInstanceAllowed, type JsonValue } from "@portable-devshell/shared";
+import { isRemoteInstanceAllowed, type ControlPortContext, type JsonValue } from "@portable-devshell/shared";
 import type { ProjectedCapabilityMount, ProjectedControlMount, ProjectedInstanceMount, ProjectedSpaceView, SpaceProjection } from "./Projection.js";
 import type { ObjectRegistry } from "./Registry.js";
 import {
@@ -8,7 +8,7 @@ import {
     type ObjectHandle, type ObjectMethodDescriptor, type ObjectMethodHandler, type Principal, type VisibleMethodEntry, type VisibleObjectEntry,
 } from "./Types.js";
 
-export interface ObjectInvokeOptions { readonly signal?: AbortSignal; }
+export interface ObjectInvokeOptions { readonly portContext?: ControlPortContext; readonly signal?: AbortSignal; }
 export interface ObjectDispatcherOptions { readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void; readonly projection: SpaceProjection; readonly registry: ObjectRegistry; }
 export type CapabilityMethodAccessResult = { readonly allowed: true } | { readonly allowed: false; readonly layer: "status" | "visibility"; readonly reason: string };
 
@@ -54,6 +54,11 @@ export class ObjectDispatcher {
         if (!result.ok) throw this.#toObjectError(principal, result.decision, rawPath);
         return result.handle;
     }
+    describeObject(principal: Principal, target: string | ObjectHandle): VisibleObjectEntry | undefined {
+        const resolved = this.#resolveTarget(principal, target);
+        if (!resolved.ok) throw this.#toObjectError(principal, resolved.decision, typeof target === "string" ? target : (target.resolvedPath ?? target.path));
+        return this.#buildVisibleEntry(principal, resolved.handle);
+    }
     explain(principal: Principal, target: string | ObjectHandle, method: string): AuthDecision {
         const resolved = this.#resolveTarget(principal, target);
         return resolved.ok ? this.#evaluateMethod(principal, resolved.handle, method) : { ...resolved.decision, method };
@@ -74,7 +79,28 @@ export class ObjectDispatcher {
         const handler = this.#handlers.get(handle.definitionId);
         if (handler === undefined) throw reject(notFound("path", `No handler registered for object definition "${handle.definitionId}".`, { method, path: displayPath, targetUuid: handle.uuid }), displayPath, handle.uuid);
         this.#audit(principal, decision, displayPath, method, handle.uuid);
-        return await handler(handle, method, input, { decision, principal, signal: options.signal ?? new AbortController().signal });
+        return await handler(handle, method, input, {
+            decision,
+            ...(options.portContext === undefined ? {} : { portContext: options.portContext }),
+            principal,
+            signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
+        });
+    }
+
+    #buildVisibleEntry(principal: Principal, handle: ObjectHandle): VisibleObjectEntry | undefined {
+        if (principal.delegationCeiling && checkDelegation(handle, principal.delegationCeiling) !== undefined) return undefined;
+        const definition = this.#registry.getDefinition(handle.definitionId);
+        if (definition === undefined) return undefined;
+        const methods: VisibleMethodEntry[] = [];
+        const allowedDescriptors: ObjectMethodDescriptor[] = [];
+        for (const descriptor of definition.methods) {
+            const decision = this.#evaluateMethod(principal, handle, descriptor.name);
+            if (decision.allowed) { methods.push({ allowed: true, descriptor }); allowedDescriptors.push(descriptor); }
+            else if (principal.audience === "human") methods.push({ allowed: false, deniedReason: decision.reason, descriptor });
+        }
+        if (principal.audience === "model" && methods.length === 0) return undefined;
+        const exposedDef = principal.audience === "model" ? Object.freeze({ ...definition, methods: Object.freeze(allowedDescriptors) }) : definition;
+        return compact<VisibleObjectEntry>({ definition: exposedDef, disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined, handle, methods });
     }
 
     visibleObjects(principal: Principal): readonly VisibleObjectEntry[] {
@@ -83,19 +109,8 @@ export class ObjectDispatcher {
         if (!view.contextActive) return [];
         const results: VisibleObjectEntry[] = [];
         const pushIfVisible = (handle: ObjectHandle): void => {
-            if (principal.delegationCeiling && checkDelegation(handle, principal.delegationCeiling) !== undefined) return;
-            const definition = this.#registry.getDefinition(handle.definitionId);
-            if (definition === undefined) return;
-            const methods: VisibleMethodEntry[] = [];
-            const allowedDescriptors: ObjectMethodDescriptor[] = [];
-            for (const descriptor of definition.methods) {
-                const decision = this.#evaluateMethod(principal, handle, descriptor.name);
-                if (decision.allowed) { methods.push({ allowed: true, descriptor }); allowedDescriptors.push(descriptor); }
-                else if (principal.audience === "human") methods.push({ allowed: false, deniedReason: decision.reason, descriptor });
-            }
-            if (principal.audience === "model" && methods.length === 0) return;
-            const exposedDef = principal.audience === "model" ? Object.freeze({ ...definition, methods: Object.freeze(allowedDescriptors) }) : definition;
-            results.push(compact<VisibleObjectEntry>({ definition: exposedDef, disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined, handle, methods }));
+            const entry = this.#buildVisibleEntry(principal, handle);
+            if (entry !== undefined) results.push(entry);
         };
         for (const m of view.controlObjects.values()) pushIfVisible(mkControlHandle(view, m, `/control/${m.object.objectId}`, `/control/${m.object.objectId}`));
         if (this.#registry.getDefinition("context") !== undefined) {

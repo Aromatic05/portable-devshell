@@ -109,10 +109,22 @@ export class ControlFactory {
         };
         const toolRegistry = createToolCallRegistry({ isExtensionEnabled: isExtensionEnabledOnInstance });
         const requestLog = new ControlLogger(options.homeDirectory);
-        let requestLogTail = Promise.resolve();
-        const enqueueLog = (line: string, label: string): void => {
-            requestLogTail = requestLogTail.catch(() => undefined).then(() => requestLog.info(line));
-            void requestLogTail.catch((error) => console.warn(`${label} logging failed:`, error));
+        const pendingLogLines: string[] = [];
+        let flushingLogs = false;
+        const flushLogs = (): void => {
+            if (flushingLogs || pendingLogLines.length === 0) return;
+            flushingLogs = true;
+            const batch = pendingLogLines.splice(0, pendingLogLines.length);
+            void requestLog.infoBatch(batch)
+                .catch((error) => console.warn("Control logging failed:", error))
+                .finally(() => {
+                    flushingLogs = false;
+                    if (pendingLogLines.length > 0) flushLogs();
+                });
+        };
+        const enqueueLog = (line: string): void => {
+            pendingLogLines.push(line);
+            if (!flushingLogs) queueMicrotask(flushLogs);
         };
         const http = new ControlHttpServer();
         const artifact = createArtifactRuntime({
@@ -128,7 +140,7 @@ export class ControlFactory {
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
         const objectCore = createObjectCore({
-            onAuthAudit: (event) => enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`, "Auth audit"),
+            onAuthAudit: (event) => enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`),
         });
         registerBuiltInObjectCoreDefinitions(objectCore);
         const objectCoreCleanups: Array<() => void> = [];
@@ -195,7 +207,7 @@ export class ControlFactory {
                 factory: this.#mcpFactory,
                 instances: options.instances.registry,
                 toolRegistry,
-                requestLogger: (line) => enqueueLog(`MCP HTTP ${line}`, "MCP HTTP"),
+                requestLogger: (line) => enqueueLog(`MCP HTTP ${line}`),
             });
             mcpOwner = mcp;
             const configEngine = new ConfigEngine({
@@ -455,8 +467,13 @@ export class ControlFactory {
             instanceEditor.registerInstanceGenerationRetirement(async (instance) => {
                 await artifact.service.retireInstance(instance.name, resolveEffectiveInstanceId(instance));
             });
+            let contextsDirty = true;
             const syncObjectCoreContextsNow = () => {
                 syncObjectCoreContexts(objectCore, contexts.api.registry.snapshotObjectCoreContexts?.() ?? []);
+                contextsDirty = false;
+            };
+            const syncObjectCoreIfDirty = () => {
+                if (contextsDirty) syncObjectCoreContextsNow();
             };
             let disposeCapabilityHandlers: (() => void) | undefined;
             objectCoreCleanups.push(() => { disposeCapabilityHandlers?.(); disposeCapabilityHandlers = undefined; });
@@ -480,12 +497,21 @@ export class ControlFactory {
             syncObjectCoreContextsNow();
             syncObjectCoreCapabilitiesNow();
             objectCoreCleanups.push(
-                contexts.api.registry.changes.onChange(syncObjectCoreContextsNow),
+                contexts.api.registry.changes.onChange(() => {
+                    contextsDirty = true;
+                    syncObjectCoreContextsNow();
+                }),
                 options.config.changes.onChange(() => {
+                    contextsDirty = true;
+                    syncObjectCoreContextsNow();
                     syncObjectCoreCapabilitiesNow();
                     toolRegistry.refreshCatalog?.();
                 }),
-                options.instances.changes.onChange(syncObjectCoreCapabilitiesNow),
+                options.instances.changes.onChange(() => {
+                    contextsDirty = true;
+                    syncObjectCoreContextsNow();
+                    syncObjectCoreCapabilitiesNow();
+                }),
                 extensions.onChange(syncObjectCoreCapabilitiesNow),
             );
             const code = createCodeRuntime({
@@ -554,7 +580,7 @@ export class ControlFactory {
                 reverse: { credentials: reverseCredentials, directHost: reverseDirectHost, ingress: reverseIngress },
                 shutdown: options.shutdown,
                 socketPath: options.socketPath,
-                syncObjectCore: syncObjectCoreContextsNow,
+                syncObjectCore: syncObjectCoreIfDirty,
                 web,
             });
             server = composedServer;

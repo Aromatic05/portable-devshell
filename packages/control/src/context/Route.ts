@@ -8,15 +8,15 @@ import type {
     ContextRecord,
     ContextQuery,
     JsonValue,
-    ControlPortDefinition,
 } from "@portable-devshell/shared";
 import {
     requireOwnerControlSubject,
     requirePort,
-    routeModule,
     createRemoteError,
     controlErrorCodes,
 } from "@portable-devshell/shared";
+import { BUILTIN_CONTEXT_DEFINITION } from "../object/Public.js";
+import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
 import { isRecord } from "../util/Input.js";
 import { attachRevisionChangeStream, readRevisionFromPayload } from "../util/RevisionStream.js";
 
@@ -43,135 +43,65 @@ export interface ContextAdminPort {
     resolve(input: ContextResolveInput): Promise<ContextRecord>;
 }
 
-export function createContextRouteModule(
+export function createContextControlObject(
     port: ContextAdminPort | (() => ContextAdminPort | undefined) | undefined,
-): ControlPortDefinition {
+): ControlObjectSpec {
     const admin = () =>
         requirePort(
             typeof port === "function" ? port() : port,
             "Contexts are not available.",
         );
-    return routeModule(
-        "context",
-        {
-            snapshot: async (_request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Managing /contexts requires Owner authority.",
-                );
-                return (await admin().registry.snapshot()) as unknown as JsonValue;
+    const disable = async (ctxId: string): Promise<JsonValue> => (await admin().disable(ctxId)) as unknown as JsonValue;
+    const renew = async (ctxId: string): Promise<JsonValue> => (await admin().renew(ctxId)) as unknown as JsonValue;
+    return defineControlObject({
+        objectId: "contexts",
+        subscribePath: "/contexts",
+        extraDefinitions: [{
+            definition: BUILTIN_CONTEXT_DEFINITION as ControlObjectSpec["definition"],
+            handler: async (handle, method) => {
+                const ctxId = handle.ctxId ?? handle.objectId;
+                if (method === "disable") return await disable(ctxId);
+                if (method === "renew") return await renew(ctxId);
+                throw invalidContextRequest(`Method "${method}" is not available on "${handle.path}".`);
             },
-            list: async (request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Managing /contexts requires Owner authority.",
-                );
-                return (await admin().registry.list(
-                    readContextQuery(request.payload),
-                )) as unknown as JsonValue;
-            },
-            disable: async (request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Disabling contexts under /contexts requires Owner authority.",
-                );
-                return (await admin().disable(
-                    readCtxId(request.payload),
-                )) as unknown as JsonValue;
-            },
-            ensureAutoSession: async (request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Managing /contexts requires Owner authority.",
-                );
-                const port = admin();
-                if (port.ensureAutoSession === undefined) {
-                    throw invalidContextRequest(
-                        "context.ensureAutoSession is not available.",
-                    );
+        }],
+        methods: {
+            detachInstance: ownerWrite(async (input) => (await admin().detachInstance(readInstance(input))) as unknown as JsonValue),
+            disable: ownerWrite(async (input) => await disable(readCtxId(input))),
+            ensureAutoSession: ownerWrite(async (input, context) => {
+                const target = admin();
+                if (target.ensureAutoSession === undefined) {
+                    throw invalidContextRequest("context.ensureAutoSession is not available.");
                 }
-                return (await port.ensureAutoSession(
-                    readAutoSessionInput(request.payload),
-                    context.signal,
-                )) as unknown as JsonValue;
-            },
-            renew: async (request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Renewing contexts under /contexts requires Owner authority.",
-                );
-                return (await admin().renew(
-                    readCtxId(request.payload),
-                )) as unknown as JsonValue;
-            },
-            resolve: async (request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Resolving contexts under /contexts requires Owner authority.",
-                );
-                return (await admin().resolve(
-                    readContextResolveInput(request.payload),
-                )) as unknown as JsonValue;
-            },
-            referenceInstance: async (request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Managing /contexts requires Owner authority.",
-                );
-                const { ctxId, instance } = readContextInstanceTarget(
-                    request.payload,
-                );
-                return (await admin().registry.referenceInstance(
-                    ctxId,
-                    instance,
-                )) as unknown as JsonValue;
-            },
-            validateForInstance: async (request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Managing /contexts requires Owner authority.",
-                );
-                const { ctxId, instance } = readContextInstanceTarget(
-                    request.payload,
-                );
-                return (await admin().registry.validateForInstance(
-                    ctxId,
-                    instance,
-                )) as unknown as JsonValue;
-            },
-            detachInstance: async (request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Detaching instances from /contexts requires Owner authority.",
-                );
-                return (await admin().detachInstance(
-                    readInstance(request.payload),
-                )) as unknown as JsonValue;
-            },
-            reconcileInstance: async (request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Reconciling /contexts requires Owner authority.",
-                );
-                await admin().reconcileInstance(readInstance(request.payload));
+                return (await target.ensureAutoSession(readAutoSessionInput(input), context.signal)) as unknown as JsonValue;
+            }),
+            list: ownerRead(async (input) => (await admin().registry.list(readContextQuery(input))) as unknown as JsonValue),
+            reconcileInstance: ownerWrite(async (input) => {
+                await admin().reconcileInstance(readInstance(input));
                 return {};
-            },
+            }),
+            referenceInstance: ownerRead(async (input) => {
+                const { ctxId, instance } = readContextInstanceTarget(input);
+                return (await admin().registry.referenceInstance(ctxId, instance)) as unknown as JsonValue;
+            }),
+            renew: ownerWrite(async (input) => await renew(readCtxId(input))),
+            resolve: ownerWrite(async (input) => (await admin().resolve(readContextResolveInput(input))) as unknown as JsonValue),
+            snapshot: ownerRead(async () => (await admin().registry.snapshot()) as unknown as JsonValue),
+            validateForInstance: ownerRead(async (input) => {
+                const { ctxId, instance } = readContextInstanceTarget(input);
+                return (await admin().registry.validateForInstance(ctxId, instance)) as unknown as JsonValue;
+            }),
         },
-        {
-            subscribe: (stream, request, context) => {
-                requireOwnerControlSubject(
-                    context,
-                    "Subscribing to /contexts requires Owner authority.",
-                );
-                attachRevisionChangeStream(
-                    stream,
-                    admin().registry.changes,
-                    readContextSubscriptionFromRevision(request.payload),
-                    (change) => ({ ctxIds: [...change.ctxIds], revision: change.revision }),
-                );
-            },
+        subscribe: (stream, request, context) => {
+            requireOwnerControlSubject(context, "Subscribing to /contexts requires Owner authority.");
+            attachRevisionChangeStream(
+                stream,
+                admin().registry.changes,
+                readContextSubscriptionFromRevision(request.payload),
+                (change) => ({ ctxIds: [...change.ctxIds], revision: change.revision }),
+            );
         },
-    );
+    });
 }
 
 function readCtxId(value: JsonValue | undefined): string {

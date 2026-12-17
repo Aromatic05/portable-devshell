@@ -1,4 +1,4 @@
-export { createInstanceConfigRouteModule } from "./Route.js";
+export { createInstanceConfigControlObject } from "./Route.js";
 export { createConnectionRouteModule } from "./reverse/Route.js";
 export { InstanceChangeHub } from "./Change.js";
 

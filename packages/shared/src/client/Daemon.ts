@@ -164,6 +164,7 @@ export class ControlDaemonLauncher {
 }
 
 export class ControlLogger implements ControlLoggerPort {
+    #dirReady = false;
     readonly #logsDir: string;
     readonly path: string;
 
@@ -177,6 +178,13 @@ export class ControlLogger implements ControlLoggerPort {
 
     async info(message: string): Promise<void> {
         await this.write("INFO", message);
+    }
+
+    async infoBatch(messages: readonly string[]): Promise<void> {
+        if (messages.length === 0) return;
+        const timestamp = new Date().toISOString();
+        const payload = `${messages.map((message) => `[${timestamp}] INFO ${message}`).join("\n")}\n`;
+        await this.#appendRaw(payload);
     }
 
     async error(message: string): Promise<void> {
@@ -195,12 +203,21 @@ export class ControlLogger implements ControlLoggerPort {
     }
 
     async write(level: string, message: string): Promise<void> {
-        await mkdir(this.#logsDir, { recursive: true });
-        await appendFile(
-            this.path,
-            `[${new Date().toISOString()}] ${level} ${message}\n`,
-            "utf8",
-        );
+        await this.#appendRaw(`[${new Date().toISOString()}] ${level} ${message}\n`);
+    }
+
+    async #appendRaw(content: string): Promise<void> {
+        if (!this.#dirReady) {
+            await mkdir(this.#logsDir, { recursive: true });
+            this.#dirReady = true;
+        }
+        try {
+            await appendFile(this.path, content, "utf8");
+        } catch (error) {
+            if (!isFileMissingError(error)) throw error;
+            await mkdir(this.#logsDir, { recursive: true });
+            await appendFile(this.path, content, "utf8");
+        }
     }
 }
 

@@ -2,14 +2,19 @@ import {
     isLocalHostControlSubject,
     isOwnerControlSubject,
     requirePort,
-    routeModule,
     createRemoteError,
     controlErrorCodes,
     type JsonValue,
     type ControlPortContext,
-    type ControlPortDefinition,
     type ExtensionSnapshot,
 } from "@portable-devshell/shared";
+import {
+    defineControlObject,
+    ownerRead,
+    ownerWrite,
+    type ControlObjectInvocationContext,
+    type ControlObjectSpec,
+} from "../../util/ControlObject.js";
 
 import { requireRecord } from "./Record.js";
 import { ExtensionChangeHub } from "./Change.js";
@@ -33,10 +38,10 @@ export interface ExtensionRouteControlOptions {
     snapshot?: (context: ControlPortContext) => Promise<ExtensionSnapshot>;
 }
 
-export function createExtensionRouteModule(
+export function createExtensionControlObject(
     port: ExtensionControlPort,
     control?: ExtensionRouteControlOptions,
-): ControlPortDefinition {
+): ControlObjectSpec {
     const revisioned = () => {
         const changes = requirePort(
             control?.changes,
@@ -48,79 +53,72 @@ export function createExtensionRouteModule(
         );
         return { changes, snapshot };
     };
-    return routeModule("extension", {
-        snapshot: async (_request, context) =>
-            await revisioned().snapshot(context) as unknown as JsonValue,
-        list: async () => (await port.list()) as unknown as JsonValue,
-        get: async (request) =>
-            (await requireRecord(
-                port,
-                readExtensionId(request.payload),
-            )) as unknown as JsonValue,
-        reload: async (request, context) => {
-            requireLifecycleManagement(context);
-            const id = readExtensionId(request.payload);
-            await port.reload(id);
-            return (await requireRecord(port, id)) as unknown as JsonValue;
+    return defineControlObject({
+        objectId: "extensions",
+        methods: {
+            disable: ownerWrite(async (input, context) => {
+                requireLifecycleManagement(context);
+                const parsed = readDisable(input);
+                await port.disable(
+                    parsed.extensionId,
+                    parsed.cascade ? { cascade: true } : undefined,
+                );
+                return (await requireRecord(port, parsed.extensionId)) as unknown as JsonValue;
+            }),
+            enable: ownerWrite(async (input, context) => {
+                requireLifecycleManagement(context);
+                const id = readExtensionId(input);
+                await port.enable(id);
+                return (await requireRecord(port, id)) as unknown as JsonValue;
+            }),
+            get: ownerRead(async (input) =>
+                (await requireRecord(port, readExtensionId(input))) as unknown as JsonValue),
+            install: ownerWrite(async (input, context) => {
+                requireLocalInstallManagement(context);
+                const parsed = readInstallSource(input);
+                return (await port.install(
+                    parsed.sourcePath,
+                    parsed.expectedExtensionId === undefined
+                        ? undefined
+                        : { expectedExtensionId: parsed.expectedExtensionId },
+                )) as unknown as JsonValue;
+            }),
+            installFromCatalog: ownerWrite(async (input, context) => {
+                requireLifecycleManagement(context);
+                const parsed = readInstallFromCatalog(input);
+                const configuredDefault = control?.configuredDefault?.();
+                return (await installOfficialExtensionInControl({
+                    cliCommands: control?.cliCommands,
+                    ...(configuredDefault === undefined
+                        ? {}
+                        : { configuredDefault }),
+                    extensionId: parsed.extensionId,
+                    fetchImpl: control?.fetchImpl,
+                    hostVersion: control?.hostVersion,
+                    ...(parsed.instance === undefined ? {} : { instance: parsed.instance }),
+                    instances: control?.instances,
+                    ...(parsed.noRuntime === true ? { noRuntime: true } : {}),
+                    port,
+                    requestId: context.portContext?.requestId ?? "object-internal",
+                    signal: context.signal,
+                    ...(parsed.version === undefined ? {} : { version: parsed.version }),
+                })) as unknown as JsonValue;
+            }),
+            list: ownerRead(async () => (await port.list()) as unknown as JsonValue),
+            reload: ownerWrite(async (input, context) => {
+                requireLifecycleManagement(context);
+                const id = readExtensionId(input);
+                await port.reload(id);
+                return (await requireRecord(port, id)) as unknown as JsonValue;
+            }),
+            remove: ownerWrite(async (input, context) => {
+                requireLifecycleManagement(context);
+                const parsed = readRemove(input);
+                return (await port.remove(parsed.extensionId, parsed.purge)) as unknown as JsonValue;
+            }),
+            snapshot: ownerRead(async (_input, context) =>
+                await revisioned().snapshot(context.portContext ?? ({ signal: context.signal } as ControlPortContext)) as unknown as JsonValue),
         },
-        enable: async (request, context) => {
-            requireLifecycleManagement(context);
-            const id = readExtensionId(request.payload);
-            await port.enable(id);
-            return (await requireRecord(port, id)) as unknown as JsonValue;
-        },
-        disable: async (request, context) => {
-            requireLifecycleManagement(context);
-            const input = readDisable(request.payload);
-            await port.disable(
-                input.extensionId,
-                input.cascade ? { cascade: true } : undefined,
-            );
-            return (await requireRecord(
-                port,
-                input.extensionId,
-            )) as unknown as JsonValue;
-        },
-        install: async (request, context) => {
-            requireLocalInstallManagement(context);
-            const input = readInstallSource(request.payload);
-            return (await port.install(
-                input.sourcePath,
-                input.expectedExtensionId === undefined
-                    ? undefined
-                    : { expectedExtensionId: input.expectedExtensionId },
-            )) as unknown as JsonValue;
-        },
-        installFromCatalog: async (request, context) => {
-            requireLifecycleManagement(context);
-            const input = readInstallFromCatalog(request.payload);
-            const configuredDefault = control?.configuredDefault?.();
-            return (await installOfficialExtensionInControl({
-                cliCommands: control?.cliCommands,
-                ...(configuredDefault === undefined
-                    ? {}
-                    : { configuredDefault }),
-                extensionId: input.extensionId,
-                fetchImpl: control?.fetchImpl,
-                hostVersion: control?.hostVersion,
-                ...(input.instance === undefined ? {} : { instance: input.instance }),
-                instances: control?.instances,
-                ...(input.noRuntime === true ? { noRuntime: true } : {}),
-                port,
-                requestId: context.requestId,
-                signal: context.signal,
-                ...(input.version === undefined ? {} : { version: input.version }),
-            })) as unknown as JsonValue;
-        },
-        remove: async (request, context) => {
-            requireLifecycleManagement(context);
-            const input = readRemove(request.payload);
-            return (await port.remove(
-                input.extensionId,
-                input.purge,
-            )) as unknown as JsonValue;
-        },
-    }, {
         subscribe: (stream, request) => {
             attachRevisionChangeStream(
                 stream,
@@ -141,8 +139,8 @@ export function readExtensionSubscriptionFromRevision(payload?: JsonValue): numb
     return value.fromRevision;
 }
 
-function requireLifecycleManagement(context: ControlPortContext): void {
-    if (isOwnerControlSubject(context.subject)) return;
+function requireLifecycleManagement(context: ControlObjectInvocationContext): void {
+    if (context.portContext && isOwnerControlSubject(context.portContext.subject)) return;
     throw createRemoteError({
         code: controlErrorCodes.extensionAccessDenied,
         message:
@@ -151,10 +149,12 @@ function requireLifecycleManagement(context: ControlPortContext): void {
     });
 }
 
-function requireLocalInstallManagement(context: ControlPortContext): void {
+function requireLocalInstallManagement(context: ControlObjectInvocationContext): void {
+    const pc = context.portContext;
     if (
-        (context.peer === "cli" || context.peer === "tui") &&
-        isLocalHostControlSubject(context.subject)
+        pc &&
+        (pc.peer === "cli" || pc.peer === "tui") &&
+        isLocalHostControlSubject(pc.subject)
     ) {
         return;
     }
