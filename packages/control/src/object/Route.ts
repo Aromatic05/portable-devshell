@@ -37,6 +37,7 @@ export interface ObjectRouteModuleOptions {
 }
 
 const isRecord = (v: unknown): v is Record<string, JsonValue> => typeof v === "object" && v !== null && !Array.isArray(v);
+const EMPTY_INPUT: JsonValue = Object.freeze({});
 function invalidObjectRequest(message: string): never {
     throw createRemoteError({ code: controlErrorCodes.invalidTarget, message, retryable: false });
 }
@@ -150,8 +151,7 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                 const path = requireNonEmptyField(payload, "path", "describe");
                 const principal = resolvePrincipal(context, payload.as, options);
                 try {
-                    const handle = options.objectCore.dispatcher.resolve(principal, path);
-                    const match = options.objectCore.dispatcher.visibleObjects(principal).find((e) => e.handle.path === handle.path);
+                    const match = options.objectCore.dispatcher.describeObject(principal, path);
                     if (!match) invalidObjectRequest(`Object "${path}" was not found.`);
                     return serializeVisibleObject(match);
                 } catch (error) { mapObjectError(error); }
@@ -166,7 +166,7 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                     ? context
                     : { ...context, subject: { id: "downgraded", kind: "context" as const } };
                 try {
-                    const result = await options.objectCore.dispatcher.invoke(principal, path, method, payload.input ?? {}, { portContext: effectiveContext, signal: context.signal });
+                    const result = await options.objectCore.dispatcher.invoke(principal, path, method, payload.input ?? EMPTY_INPUT, { portContext: effectiveContext, signal: context.signal });
                     return (result === undefined ? null : result) as JsonValue;
                 } catch (error) { mapObjectError(error); }
             },

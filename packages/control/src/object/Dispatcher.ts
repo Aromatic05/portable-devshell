@@ -54,6 +54,11 @@ export class ObjectDispatcher {
         if (!result.ok) throw this.#toObjectError(principal, result.decision, rawPath);
         return result.handle;
     }
+    describeObject(principal: Principal, target: string | ObjectHandle): VisibleObjectEntry | undefined {
+        const resolved = this.#resolveTarget(principal, target);
+        if (!resolved.ok) throw this.#toObjectError(principal, resolved.decision, typeof target === "string" ? target : (target.resolvedPath ?? target.path));
+        return this.#buildVisibleEntry(principal, resolved.handle);
+    }
     explain(principal: Principal, target: string | ObjectHandle, method: string): AuthDecision {
         const resolved = this.#resolveTarget(principal, target);
         return resolved.ok ? this.#evaluateMethod(principal, resolved.handle, method) : { ...resolved.decision, method };
@@ -82,25 +87,30 @@ export class ObjectDispatcher {
         });
     }
 
+    #buildVisibleEntry(principal: Principal, handle: ObjectHandle): VisibleObjectEntry | undefined {
+        if (principal.delegationCeiling && checkDelegation(handle, principal.delegationCeiling) !== undefined) return undefined;
+        const definition = this.#registry.getDefinition(handle.definitionId);
+        if (definition === undefined) return undefined;
+        const methods: VisibleMethodEntry[] = [];
+        const allowedDescriptors: ObjectMethodDescriptor[] = [];
+        for (const descriptor of definition.methods) {
+            const decision = this.#evaluateMethod(principal, handle, descriptor.name);
+            if (decision.allowed) { methods.push({ allowed: true, descriptor }); allowedDescriptors.push(descriptor); }
+            else if (principal.audience === "human") methods.push({ allowed: false, deniedReason: decision.reason, descriptor });
+        }
+        if (principal.audience === "model" && methods.length === 0) return undefined;
+        const exposedDef = principal.audience === "model" ? Object.freeze({ ...definition, methods: Object.freeze(allowedDescriptors) }) : definition;
+        return compact<VisibleObjectEntry>({ definition: exposedDef, disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined, handle, methods });
+    }
+
     visibleObjects(principal: Principal): readonly VisibleObjectEntry[] {
         if (this.#validatePrincipal(principal) !== undefined) return [];
         const view = this.#projection.project(principal.effectiveSpace);
         if (!view.contextActive) return [];
         const results: VisibleObjectEntry[] = [];
         const pushIfVisible = (handle: ObjectHandle): void => {
-            if (principal.delegationCeiling && checkDelegation(handle, principal.delegationCeiling) !== undefined) return;
-            const definition = this.#registry.getDefinition(handle.definitionId);
-            if (definition === undefined) return;
-            const methods: VisibleMethodEntry[] = [];
-            const allowedDescriptors: ObjectMethodDescriptor[] = [];
-            for (const descriptor of definition.methods) {
-                const decision = this.#evaluateMethod(principal, handle, descriptor.name);
-                if (decision.allowed) { methods.push({ allowed: true, descriptor }); allowedDescriptors.push(descriptor); }
-                else if (principal.audience === "human") methods.push({ allowed: false, deniedReason: decision.reason, descriptor });
-            }
-            if (principal.audience === "model" && methods.length === 0) return;
-            const exposedDef = principal.audience === "model" ? Object.freeze({ ...definition, methods: Object.freeze(allowedDescriptors) }) : definition;
-            results.push(compact<VisibleObjectEntry>({ definition: exposedDef, disabledMaintenanceFacet: handle.disabledMaintenanceFacet || undefined, handle, methods }));
+            const entry = this.#buildVisibleEntry(principal, handle);
+            if (entry !== undefined) results.push(entry);
         };
         for (const m of view.controlObjects.values()) pushIfVisible(mkControlHandle(view, m, `/control/${m.object.objectId}`, `/control/${m.object.objectId}`));
         if (this.#registry.getDefinition("context") !== undefined) {
