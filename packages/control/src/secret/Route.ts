@@ -8,244 +8,157 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 
-import type {
-    ContextSecretSource,
-    SecretServiceApi,
-    SecretSshLocation,
-    SecretSshTransport,
-} from "./Api.js";
+import type { ContextSecretSource, SecretServiceApi, SecretSshLocation, SecretSshTransport } from "./Api.js";
 import { validateSecretVisibility } from "./PersistentSecretStore.js";
-import {
-    readRecord as readInputRecord,
-    readString as readInputString,
-} from "../util/Input.js";
+import { readRecord as readInputRecord, readString as readInputString } from "../util/Input.js";
 
-export function createSecretRouteModule(
-    service: SecretServiceApi,
-): ControlPortDefinition {
+const VALID_SOURCES = new Set<string>(["cli", "webui", "tui", "stdin", "worker-file", "ssh-file"]);
+
+export function createSecretRouteModule(service: SecretServiceApi): ControlPortDefinition {
+    const authed = <T>(fn: (payload: JsonValue | undefined, context: ControlPortContext) => T) =>
+        (request: { payload?: JsonValue }, context: ControlPortContext): T => {
+            if (!isOwnerControlSubject(context.subject)) {
+                throw createRemoteError({
+                    code: controlErrorCodes.debugAccessDenied,
+                    message: "Secret store operations require Owner authority.",
+                    retryable: false,
+                });
+            }
+            return fn(request.payload, context);
+        };
+    const requirePersistent = <T>(fn: T | undefined): T => {
+        if (fn !== undefined) return fn;
+        throw createRemoteError({
+            code: "secret.persistentUnavailable",
+            message: "Control persistent secret vault is unavailable.",
+            retryable: false,
+        });
+    };
+
     return routeModule("secret", {
-        delete: (request, context) => {
-            requireAuthorizedSecretPeer(context);
-            const value = readRecord(request.payload, "secret.delete");
-            const ctxId = readString(value.ctxId, "ctxId");
-            const key = readString(value.key, "key");
-            return service.delete(ctxId, key) as unknown as JsonValue;
-        },
-        list: (request, context) => {
-            requireAuthorizedSecretPeer(context);
-            const value = readRecord(request.payload, "secret.list");
-            const ctxId = readString(value.ctxId, "ctxId");
-            return { secrets: service.list(ctxId) } as unknown as JsonValue;
-        },
-        persistentDelete: (request, context) => {
-            requireAuthorizedSecretPeer(context);
-            if (service.deletePersistent === undefined) {
-                throw createRemoteError({
-                    code: "secret.persistentUnavailable",
-                    message: "Control persistent secret vault is unavailable.",
-                    retryable: false,
-                });
-            }
-            const value = readRecord(request.payload, "secret.persistentDelete");
-            const scope = readString(value.scope, "scope");
-            const key = readString(value.key, "key");
-            return service.deletePersistent(scope, key) as unknown as JsonValue;
-        },
-        persistentList: (request, context) => {
-            requireAuthorizedSecretPeer(context);
-            const value =
-                request.payload === undefined
-                    ? {}
-                    : readRecord(request.payload, "secret.persistentList");
-            const scope = readOptionalString(value.scope);
-            return {
-                secrets:
-                    service.listPersistent?.({
-                        ...(scope === undefined ? {} : { scope }),
-                    }) ?? [],
-            } as unknown as JsonValue;
-        },
-        persistentSet: (request, context) => {
-            requireAuthorizedSecretPeer(context);
-            if (service.setPersistent === undefined) {
-                throw createRemoteError({
-                    code: "secret.persistentUnavailable",
-                    message: "Control persistent secret vault is unavailable.",
-                    retryable: false,
-                });
-            }
-            const value = readRecord(request.payload, "secret.persistentSet");
-            const bytesBase64 = readString(value.bytesBase64, "bytesBase64");
-            const decoded = Buffer.from(bytesBase64, "base64");
-            const ttlSec = readOptionalNumber(value.ttlSec);
-            const source = readSource(value.source, context);
-            const visibility =
-                value.visibility === undefined
-                    ? undefined
-                    : validateSecretVisibility(value.visibility);
-            try {
-                return service.setPersistent({
-                    bytes: new Uint8Array(
-                        decoded.buffer,
-                        decoded.byteOffset,
-                        decoded.byteLength,
-                    ),
-                    key: readString(value.key, "key"),
-                    scope: readString(value.scope, "scope"),
-                    source,
-                    ...(ttlSec === undefined ? {} : { ttlSec }),
-                    ...(visibility === undefined ? {} : { visibility }),
-                }) as unknown as JsonValue;
-            } finally {
-                decoded.fill(0);
-            }
-        },
-        slots: (request, context) => {
-            requireAuthorizedSecretPeer(context);
-            const value =
-                request.payload === undefined
-                    ? {}
-                    : readRecord(request.payload, "secret.slots");
-            const extensionId = readOptionalString(value.extensionId);
-            return {
-                slots: service.listDeclaredSlots?.(extensionId) ?? [],
-            } as unknown as JsonValue;
-        },
-        putToFile: async (request, context) => {
-            requireAuthorizedSecretPeer(context);
-            const value = readRecord(request.payload, "secret.putToFile");
-            const ssh = readOptionalSsh(value.ssh);
-            const path = readOptionalString(value.path);
-            const workspace = readOptionalString(value.workspace);
-            const mode = readOptionalNumber(value.mode);
-            const transport = readOptionalTransport(value.transport);
-            return (await service.putToFile(
-                {
-                    ctxId: readString(value.ctxId, "ctxId"),
-                    instance: readString(value.instance, "instance"),
-                    key: readString(value.key, "key"),
-                    ...(mode === undefined ? {} : { mode }),
-                    ...(value.overwrite === true ? { overwrite: true } : {}),
-                    ...(path === undefined ? {} : { path }),
-                    ...(ssh === undefined ? {} : { ssh }),
-                    ...(transport === undefined ? {} : { transport }),
-                    ...(workspace === undefined ? {} : { workspace }),
-                },
-                context.signal,
-            )) as unknown as JsonValue;
-        },
-        set: (request, context) => {
-            requireAuthorizedSecretPeer(context);
-            const value = readRecord(request.payload, "secret.set");
-            const bytesBase64 = readString(value.bytesBase64, "bytesBase64");
-            const decoded = Buffer.from(bytesBase64, "base64");
-            const ttlSec = readOptionalNumber(value.ttlSec);
-            const scopeInstance = readOptionalString(value.instance);
-            const source = readSource(value.source, context);
-            try {
-                return service.set({
-                    bytes: new Uint8Array(
-                        decoded.buffer,
-                        decoded.byteOffset,
-                        decoded.byteLength,
-                    ),
-                    ctxId: readString(value.ctxId, "ctxId"),
-                    ...(scopeInstance === undefined
-                        ? {}
-                        : { instance: scopeInstance }),
-                    key: readString(value.key, "key"),
-                    ...(value.once === true ? { once: true } : {}),
-                    source,
-                    ...(ttlSec === undefined ? {} : { ttlSec }),
-                }) as unknown as JsonValue;
-            } finally {
-                decoded.fill(0);
-            }
-        },
-        setFromFile: async (request, context) => {
-            requireAuthorizedSecretPeer(context);
-            const value = readRecord(request.payload, "secret.setFromFile");
-            const ssh = readOptionalSsh(value.ssh);
-            const path = readOptionalString(value.path);
-            const workspace = readOptionalString(value.workspace);
-            const ttlSec = readOptionalNumber(value.ttlSec);
-            const maxBytes = readOptionalNumber(value.maxBytes);
-            const scopeInstance = readOptionalString(value.scopeInstance);
-            const transport = readOptionalTransport(value.transport);
-            return (await service.setFromFile(
-                {
-                    ctxId: readString(value.ctxId, "ctxId"),
-                    instance: readString(value.instance, "instance"),
-                    key: readString(value.key, "key"),
-                    ...(maxBytes === undefined ? {} : { maxBytes }),
-                    ...(value.once === true ? { once: true } : {}),
-                    ...(path === undefined ? {} : { path }),
-                    ...(scopeInstance === undefined ? {} : { scopeInstance }),
-                    ...(ssh === undefined ? {} : { ssh }),
-                    ...(transport === undefined ? {} : { transport }),
-                    ...(ttlSec === undefined ? {} : { ttlSec }),
-                    ...(workspace === undefined ? {} : { workspace }),
-                },
-                context.signal,
-            )) as unknown as JsonValue;
-        },
+        delete: authed((payload) => {
+            const v = readRecord(payload, "secret.delete");
+            return service.delete(readString(v.ctxId, "ctxId"), readString(v.key, "key")) as unknown as JsonValue;
+        }),
+        list: authed((payload) => {
+            const v = readRecord(payload, "secret.list");
+            return { secrets: service.list(readString(v.ctxId, "ctxId")) } as unknown as JsonValue;
+        }),
+        persistentDelete: authed((payload) => {
+            const del = requirePersistent(service.deletePersistent);
+            const v = readRecord(payload, "secret.persistentDelete");
+            return del(readString(v.scope, "scope"), readString(v.key, "key")) as unknown as JsonValue;
+        }),
+        persistentList: authed((payload) => {
+            const v = payload === undefined ? {} : readRecord(payload, "secret.persistentList");
+            const scope = optStr(v.scope);
+            return { secrets: service.listPersistent?.(scope === undefined ? {} : { scope }) ?? [] } as unknown as JsonValue;
+        }),
+        persistentSet: authed((payload, context) => {
+            const setPersistent = requirePersistent(service.setPersistent);
+            const v = readRecord(payload, "secret.persistentSet");
+            const ttlSec = optNum(v.ttlSec);
+            const visibility = v.visibility === undefined ? undefined : validateSecretVisibility(v.visibility);
+            return withDecodedBytes(readString(v.bytesBase64, "bytesBase64"), (bytes) => setPersistent({
+                bytes,
+                key: readString(v.key, "key"),
+                scope: readString(v.scope, "scope"),
+                source: readSource(v.source, context),
+                ...(ttlSec === undefined ? {} : { ttlSec }),
+                ...(visibility === undefined ? {} : { visibility }),
+            })) as unknown as JsonValue;
+        }),
+        slots: authed((payload) => {
+            const v = payload === undefined ? {} : readRecord(payload, "secret.slots");
+            return { slots: service.listDeclaredSlots?.(optStr(v.extensionId)) ?? [] } as unknown as JsonValue;
+        }),
+        putToFile: authed(async (payload, context) => {
+            const v = readRecord(payload, "secret.putToFile");
+            const mode = optNum(v.mode);
+            const path = optStr(v.path);
+            const ssh = optSsh(v.ssh);
+            const transport = optTransport(v.transport);
+            const workspace = optStr(v.workspace);
+            return (await service.putToFile({
+                ctxId: readString(v.ctxId, "ctxId"),
+                instance: readString(v.instance, "instance"),
+                key: readString(v.key, "key"),
+                ...(mode === undefined ? {} : { mode }),
+                ...(v.overwrite === true ? { overwrite: true } : {}),
+                ...(path === undefined ? {} : { path }),
+                ...(ssh === undefined ? {} : { ssh }),
+                ...(transport === undefined ? {} : { transport }),
+                ...(workspace === undefined ? {} : { workspace }),
+            }, context.signal)) as unknown as JsonValue;
+        }),
+        set: authed((payload, context) => {
+            const v = readRecord(payload, "secret.set");
+            const ttlSec = optNum(v.ttlSec);
+            const instance = optStr(v.instance);
+            return withDecodedBytes(readString(v.bytesBase64, "bytesBase64"), (bytes) => service.set({
+                bytes,
+                ctxId: readString(v.ctxId, "ctxId"),
+                ...(instance === undefined ? {} : { instance }),
+                key: readString(v.key, "key"),
+                ...(v.once === true ? { once: true } : {}),
+                source: readSource(v.source, context),
+                ...(ttlSec === undefined ? {} : { ttlSec }),
+            })) as unknown as JsonValue;
+        }),
+        setFromFile: authed(async (payload, context) => {
+            const v = readRecord(payload, "secret.setFromFile");
+            const maxBytes = optNum(v.maxBytes);
+            const path = optStr(v.path);
+            const scopeInstance = optStr(v.scopeInstance);
+            const ssh = optSsh(v.ssh);
+            const transport = optTransport(v.transport);
+            const ttlSec = optNum(v.ttlSec);
+            const workspace = optStr(v.workspace);
+            return (await service.setFromFile({
+                ctxId: readString(v.ctxId, "ctxId"),
+                instance: readString(v.instance, "instance"),
+                key: readString(v.key, "key"),
+                ...(maxBytes === undefined ? {} : { maxBytes }),
+                ...(v.once === true ? { once: true } : {}),
+                ...(path === undefined ? {} : { path }),
+                ...(scopeInstance === undefined ? {} : { scopeInstance }),
+                ...(ssh === undefined ? {} : { ssh }),
+                ...(transport === undefined ? {} : { transport }),
+                ...(ttlSec === undefined ? {} : { ttlSec }),
+                ...(workspace === undefined ? {} : { workspace }),
+            }, context.signal)) as unknown as JsonValue;
+        }),
     });
 }
 
-function requireAuthorizedSecretPeer(context: ControlPortContext): void {
-    if (isOwnerControlSubject(context.subject)) {
-        return;
+function withDecodedBytes<T>(bytesBase64: string, fn: (bytes: Uint8Array) => T): T {
+    const decoded = Buffer.from(bytesBase64, "base64");
+    try {
+        return fn(new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength));
+    } finally {
+        decoded.fill(0);
     }
-    throw createRemoteError({
-        code: controlErrorCodes.debugAccessDenied,
-        message: "Secret store operations require Owner authority.",
-        retryable: false,
-    });
 }
 
-function readSource(
-    raw: JsonValue | undefined,
-    context: ControlPortContext,
-): ContextSecretSource {
-    if (
-        raw === "cli" ||
-        raw === "webui" ||
-        raw === "tui" ||
-        raw === "stdin" ||
-        raw === "worker-file" ||
-        raw === "ssh-file"
-    ) {
-        return raw;
-    }
-    if (context.peer === "web") return "webui";
-    if (context.peer === "tui") return "tui";
-    return "cli";
+function readSource(raw: JsonValue | undefined, context: ControlPortContext): ContextSecretSource {
+    if (typeof raw === "string" && VALID_SOURCES.has(raw)) return raw as ContextSecretSource;
+    return context.peer === "web" ? "webui" : context.peer === "tui" ? "tui" : "cli";
 }
 
 const invalidSecretParams = (message: string) =>
     createRemoteError({ code: "secret.invalidParams", message, retryable: false });
-
 const readRecord = (payload: JsonValue | undefined, operation: string) =>
     readInputRecord<Record<string, JsonValue>>(payload, operation, invalidSecretParams);
-
 const readString = (value: JsonValue | undefined, field: string) =>
     readInputString(value, field, undefined, invalidSecretParams);
+const optStr = (v: JsonValue | undefined): string | undefined =>
+    typeof v === "string" && v.length > 0 ? v : undefined;
+const optNum = (v: JsonValue | undefined): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
 
-function readOptionalString(value: JsonValue | undefined): string | undefined {
-    return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function readOptionalNumber(value: JsonValue | undefined): number | undefined {
-    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function readOptionalTransport(
-    value: JsonValue | undefined,
-): SecretSshTransport | undefined {
+function optTransport(value: JsonValue | undefined): SecretSshTransport | undefined {
     if (value === undefined) return undefined;
-    if (value === "auto" || value === "sftp" || value === "ssh-pipe") {
-        return value;
-    }
+    if (value === "auto" || value === "sftp" || value === "ssh-pipe") return value;
     throw createRemoteError({
         code: "secret.invalidTransport",
         message: "transport must be one of auto, sftp, or ssh-pipe.",
@@ -253,13 +166,8 @@ function readOptionalTransport(
     });
 }
 
-function readOptionalSsh(
-    value: JsonValue | undefined,
-): SecretSshLocation | undefined {
+function optSsh(value: JsonValue | undefined): SecretSshLocation | undefined {
     if (value === undefined) return undefined;
-    const record = readRecord(value, "ssh");
-    return {
-        host: readString(record.host, "ssh.host"),
-        remotePath: readString(record.remotePath, "ssh.remotePath"),
-    };
+    const r = readRecord(value, "ssh");
+    return { host: readString(r.host, "ssh.host"), remotePath: readString(r.remotePath, "ssh.remotePath") };
 }

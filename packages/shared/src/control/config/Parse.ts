@@ -38,68 +38,51 @@ import {
 
 type Path = readonly ConfigPathSegment[];
 
+const TYPE_ERRORS: Readonly<Record<string, readonly [string, string]>> = {
+    array: ["config.type.array", "must be an array"],
+    boolean: ["config.type.boolean", "must be a boolean"],
+    int: ["config.type.integer", "must be an integer"],
+    number: ["config.type.integer", "must be an integer"],
+    object: ["config.type.object", "must be an object"],
+    record: ["config.type.object", "must be an object"],
+    string: ["config.type.string", "must be a string"],
+};
+
 function parseError(path: Path, code: string, message: string): never {
     throw configInputError("parse", path, code, message);
 }
 
-function toPathSegments(basePath: Path, issuePath: readonly PropertyKey[]): ConfigPathSegment[] {
-    const out: ConfigPathSegment[] = [...basePath];
-    for (const seg of issuePath) {
-        out.push(typeof seg === "number" ? seg : String(seg));
-    }
-    return out;
-}
-
 function mapZodIssueToConfigError(issue: z.core.$ZodIssue, basePath: Path): never {
-    const path = toPathSegments(basePath, issue.path);
-
+    const path: ConfigPathSegment[] = [...basePath, ...issue.path.map((s) => (typeof s === "number" ? s : String(s)))];
     if (issue.code === "custom") {
-        const configCode = typeof issue.params?.configCode === "string"
-            ? issue.params.configCode
-            : "config.parse.invalid";
-        parseError(path, configCode, issue.message);
+        parseError(path, typeof issue.params?.configCode === "string" ? issue.params.configCode : "config.parse.invalid", issue.message);
     }
-
     if (issue.code === "unrecognized_keys") {
         const key = issue.keys[0];
         parseError(key === undefined ? path : [...path, key], "config.field.unknown", "is not supported");
     }
-
     if (issue.code === "too_small" && issue.origin === "string") {
         parseError(path, "config.string.empty", "must not be empty");
     }
-
     if (issue.code === "invalid_value") {
-        if (path[path.length - 1] === "mode" && path[path.length - 2] === "network") {
+        if (path.at(-1) === "mode" && path.at(-2) === "network") {
             parseError(path, "config.network.mode", 'must be "legacy" or "unified"');
         }
-        const values = issue.values.map(String).join(", ");
-        parseError(path, "config.enum.invalid", `must be one of ${values}`);
+        parseError(path, "config.enum.invalid", `must be one of ${issue.values.map(String).join(", ")}`);
     }
-
     if (issue.code === "invalid_union") {
         if ("discriminator" in issue && typeof issue.discriminator === "string") {
-            const options = "options" in issue && Array.isArray(issue.options)
-                ? issue.options.map(String).join(", ")
-                : "";
+            const options = "options" in issue && Array.isArray(issue.options) ? issue.options.map(String).join(", ") : "";
             parseError(path, "config.enum.invalid", options ? `must be one of ${options}` : issue.message);
         }
         const firstBranch = issue.errors[0]?.[0];
-        if (firstBranch !== undefined) {
-            mapZodIssueToConfigError(firstBranch, basePath);
-        }
+        if (firstBranch !== undefined) mapZodIssueToConfigError(firstBranch, basePath);
         parseError(path, "config.type.json", "must be JSON-serializable");
     }
-
     if (issue.code === "invalid_type") {
-        const expected = issue.expected;
-        if (expected === "object" || expected === "record") parseError(path, "config.type.object", "must be an object");
-        if (expected === "array") parseError(path, "config.type.array", "must be an array");
-        if (expected === "boolean") parseError(path, "config.type.boolean", "must be a boolean");
-        if (expected === "int" || expected === "number") parseError(path, "config.type.integer", "must be an integer");
-        if (expected === "string") parseError(path, "config.type.string", "must be a string");
+        const mapped = TYPE_ERRORS[issue.expected];
+        if (mapped !== undefined) parseError(path, mapped[0], mapped[1]);
     }
-
     parseError(path, "config.parse.invalid", issue.message);
 }
 
@@ -109,57 +92,19 @@ function runSchema<T>(schema: z.ZodType<T>, value: unknown, basePath: Path = [])
     mapZodIssueToConfigError(result.error.issues[0]!, basePath);
 }
 
-export function parseConfigDraft(value: unknown): ConfigDraft {
-    return runSchema(ConfigDraftSchema, value);
-}
-
-export function parseConfigGlobalDraft(value: unknown): ConfigGlobalDraft {
-    return runSchema(ConfigGlobalDraftSchema, value);
-}
-
-export function parseConfigInstanceDraft(value: unknown, path: Path = []): ConfigInstanceDraft {
-    return runSchema(ConfigInstanceDraftSchema, value, path);
-}
-
-export function parseConfigInstancePatch(value: unknown, path: Path = []): ConfigInstancePatch {
-    return runSchema(ConfigInstancePatchSchema, value, path);
-}
-
-export function parseConfigMcpPatch(value: unknown, path: Path = []): ConfigMcpPatch {
-    return runSchema(ConfigMcpPatchSchema, value, path);
-}
-
-export function parseConfigWebPatch(value: unknown, path: Path = []): ConfigWebPatch {
-    return runSchema(ConfigWebPatchSchema, value, path);
-}
-
-export function parseConfigControlPatch(value: unknown, path: Path = []): ConfigControlPatch {
-    return runSchema(ConfigControlPatchSchema, value, path);
-}
-
-export function parseConfigUpdateInstanceRequest(value: unknown): ConfigUpdateInstanceRequest {
-    return runSchema(ConfigUpdateInstanceRequestSchema, value);
-}
-
-export function parseConfigUpdateMcpRequest(value: unknown): ConfigUpdateMcpRequest {
-    return runSchema(ConfigUpdateMcpRequestSchema, value);
-}
-
-export function parseConfigUpdateWebRequest(value: unknown): ConfigUpdateWebRequest {
-    return runSchema(ConfigUpdateWebRequestSchema, value);
-}
-
-export function parseConfigBatchUpdateRequest(value: unknown): ConfigBatchUpdateRequest {
-    return runSchema(ConfigBatchUpdateRequestSchema, value);
-}
-
-export function parseConfigInstanceTargetRequest(value: unknown): ConfigInstanceTargetRequest {
-    return runSchema(ConfigInstanceTargetRequestSchema, value);
-}
-
-export function parseMcpAuthDraft(value: unknown, path: Path = []): ConfigMcpAuthDraft {
-    return runSchema(ConfigMcpAuthDraftSchema, value, path) as ConfigMcpAuthDraft;
-}
+export const parseConfigDraft = (v: unknown): ConfigDraft => runSchema(ConfigDraftSchema, v);
+export const parseConfigGlobalDraft = (v: unknown): ConfigGlobalDraft => runSchema(ConfigGlobalDraftSchema, v);
+export const parseConfigInstanceDraft = (v: unknown, path: Path = []): ConfigInstanceDraft => runSchema(ConfigInstanceDraftSchema, v, path);
+export const parseConfigInstancePatch = (v: unknown, path: Path = []): ConfigInstancePatch => runSchema(ConfigInstancePatchSchema, v, path);
+export const parseConfigMcpPatch = (v: unknown, path: Path = []): ConfigMcpPatch => runSchema(ConfigMcpPatchSchema, v, path);
+export const parseConfigWebPatch = (v: unknown, path: Path = []): ConfigWebPatch => runSchema(ConfigWebPatchSchema, v, path);
+export const parseConfigControlPatch = (v: unknown, path: Path = []): ConfigControlPatch => runSchema(ConfigControlPatchSchema, v, path);
+export const parseConfigUpdateInstanceRequest = (v: unknown): ConfigUpdateInstanceRequest => runSchema(ConfigUpdateInstanceRequestSchema, v);
+export const parseConfigUpdateMcpRequest = (v: unknown): ConfigUpdateMcpRequest => runSchema(ConfigUpdateMcpRequestSchema, v);
+export const parseConfigUpdateWebRequest = (v: unknown): ConfigUpdateWebRequest => runSchema(ConfigUpdateWebRequestSchema, v);
+export const parseConfigBatchUpdateRequest = (v: unknown): ConfigBatchUpdateRequest => runSchema(ConfigBatchUpdateRequestSchema, v);
+export const parseConfigInstanceTargetRequest = (v: unknown): ConfigInstanceTargetRequest => runSchema(ConfigInstanceTargetRequestSchema, v);
+export const parseMcpAuthDraft = (v: unknown, path: Path = []): ConfigMcpAuthDraft => runSchema(ConfigMcpAuthDraftSchema, v, path) as ConfigMcpAuthDraft;
 
 // Strict delegated security parser (rejects untrimmed strings & unknown keys)
 export interface ParsedDelegatedInstanceSecurity {
@@ -167,26 +112,24 @@ export interface ParsedDelegatedInstanceSecurity {
     readonly remote?: readonly string[];
 }
 
+function asRecord(value: unknown, path: Path): Record<string, unknown> {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        parseError(path, "config.type.object", "must be an object");
+    }
+    return value as Record<string, unknown>;
+}
+
 export function parseDelegatedInstanceSecurity(
     rawSecurity: unknown,
     path: Path = ["security"],
 ): ParsedDelegatedInstanceSecurity {
     if (rawSecurity === undefined) return {};
-    if (typeof rawSecurity !== "object" || rawSecurity === null || Array.isArray(rawSecurity)) {
-        parseError(path, "config.type.object", "must be an object");
-    }
-    const record = rawSecurity as Record<string, unknown>;
-    const remote = record.remote === undefined
-        ? undefined
-        : parseStrictRemote(record.remote, [...path, "remote"]);
-
+    const record = asRecord(rawSecurity, path);
+    const remote = record.remote === undefined ? undefined : parseStrictRemote(record.remote, [...path, "remote"]);
     let controlInstances: ControlSecurityControlInstancesInput | undefined;
     if (record.control !== undefined) {
         const controlPath = [...path, "control"];
-        if (typeof record.control !== "object" || record.control === null || Array.isArray(record.control)) {
-            parseError(controlPath, "config.type.object", "must be an object");
-        }
-        const controlRecord = record.control as Record<string, unknown>;
+        const controlRecord = asRecord(record.control, controlPath);
         for (const key of Object.keys(controlRecord)) {
             if (key !== "instances") parseError([...controlPath, key], "config.field.unknown", "is not supported");
         }
@@ -194,47 +137,31 @@ export function parseDelegatedInstanceSecurity(
             controlInstances = parseStrictControlInstances(controlRecord.instances, [...controlPath, "instances"]);
         }
     }
-    return {
-        ...(controlInstances === undefined ? {} : { controlInstances }),
-        ...(remote === undefined ? {} : { remote }),
-    };
+    return { ...(controlInstances === undefined ? {} : { controlInstances }), ...(remote === undefined ? {} : { remote }) };
 }
 
 function parseStrictRemote(value: unknown, path: Path): readonly string[] {
-    const topMsg = 'must be exact "*" or an array of trimmed instance names';
-    if (typeof value === "string") {
-        if (value === "*") return ["*"];
-        parseError(path, "config.security.remoteInvalid", topMsg);
-    }
-    if (!Array.isArray(value)) parseError(path, "config.security.remoteInvalid", topMsg);
-    const items: string[] = [];
-    for (const [index, entry] of value.entries()) {
+    const code = "config.security.remoteInvalid";
+    if (value === "*") return ["*"];
+    if (!Array.isArray(value)) parseError(path, code, 'must be exact "*" or an array of trimmed instance names');
+    const items = value.map((entry, index) => {
         if (typeof entry !== "string" || entry.length === 0 || entry !== entry.trim()) {
-            parseError(
-                [...path, index],
-                "config.security.remoteInvalid",
-                "must be a non-empty string without leading or trailing whitespace",
-            );
+            parseError([...path, index], code, "must be a non-empty string without leading or trailing whitespace");
         }
-        items.push(entry);
-    }
+        return entry;
+    });
     return resolveRemoteInstanceAcl(items);
 }
 
 function parseStrictControlInstances(value: unknown, path: Path): ControlSecurityControlInstancesInput {
+    const code = "config.security.controlInstancesInvalid";
     const allowedList = CONTROL_INSTANCE_ADMIN_OPERATIONS.join(", ");
-    const topMsg = `must be exact "*" or an array of [${allowedList}]`;
-    if (typeof value === "string") {
-        if (value === "*") return "*";
-        parseError(path, "config.security.controlInstancesInvalid", topMsg);
-    }
-    if (!Array.isArray(value)) parseError(path, "config.security.controlInstancesInvalid", topMsg);
-    const result: ControlInstanceAdminOperation[] = [];
-    for (const [index, entry] of value.entries()) {
+    if (value === "*") return "*";
+    if (!Array.isArray(value)) parseError(path, code, `must be exact "*" or an array of [${allowedList}]`);
+    return value.map((entry, index): ControlInstanceAdminOperation => {
         if (typeof entry !== "string" || entry !== entry.trim() || !isControlInstanceAdminOperation(entry)) {
-            parseError([...path, index], "config.security.controlInstancesInvalid", `must be an exact operation name in [${allowedList}]`);
+            parseError([...path, index], code, `must be an exact operation name in [${allowedList}]`);
         }
-        result.push(entry);
-    }
-    return result;
+        return entry;
+    });
 }
