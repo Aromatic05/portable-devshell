@@ -17,7 +17,7 @@ export {
     BUILTIN_CONTEXT_DEFINITION, BUILTIN_CONTROL_INSTANCES_DEFINITION, CONTROL_INSTANCES_CALLER_METHODS,
     registerBuiltInObjectCoreDefinitions,
     resolveConfiguredInstanceObjectId, syncObjectCoreConfiguredInstances, syncObjectCoreContexts,
-    syncObjectCoreInstanceCapabilities, syncObjectCoreInstances,
+    syncObjectCoreControlCapabilities, syncObjectCoreInstanceCapabilities, syncObjectCoreInstances,
 } from "./Sync.js";
 export {
     createObjectRouteModule,

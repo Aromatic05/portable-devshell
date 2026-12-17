@@ -12,6 +12,7 @@ import { CliExtensionCommandService } from "../../../src/extension/api/point/cli
 import { createCliRouteModule } from "../../../src/extension/api/point/cli/Endpoint.js";
 import { createAuthControlObject, resolveDowngradeSpace } from "../../../src/server/auth/Route.js";
 import type { ObjectAuthAuditEvent, Principal } from "../../../src/object/Api.js";
+import { shouldLogAuthAuditEvent } from "../../../src/Factory.js";
 import {
     ObjectError,
     createObjectRouteModule,
@@ -299,4 +300,25 @@ test("Code Route emits AUTH_AUDIT for code.describe and code.eval (native, --as,
     assert.equal(events.slice(beforeUndefEval).some((e) => e.decision === "allow"), false);
     await assert.rejects(() => runEval({ asSpace: "ctx-1", source: "1+1" }, { id: "worker-1", kind: "worker" }), hasCode(controlErrorCodes.ownerAccessDenied));
     core.dispose();
+});
+
+test("shouldLogAuthAuditEvent suppresses only allowed owner-root polling status calls", () => {
+    const base: ObjectAuthAuditEvent = {
+        actor: { channel: "web-session", kind: "owner", subjectId: "session:1" },
+        decision: "allow",
+        effectiveSpace: { kind: "root" },
+        layer: "allowed",
+        method: "status",
+        path: "/control/auth",
+        reason: "Authorized.",
+        timestamp: "2026-12-17T00:00:00.000Z",
+    };
+    assert.equal(shouldLogAuthAuditEvent(base), false);
+    assert.equal(shouldLogAuthAuditEvent({ ...base, method: "get", path: "/control/overview" }), false);
+    assert.equal(shouldLogAuthAuditEvent({ ...base, method: "status", path: "/control/server" }), false);
+    // Denials, mutations, auth.explain, downgraded spaces, and non-owner actors are always logged.
+    assert.equal(shouldLogAuthAuditEvent({ ...base, decision: "deny", layer: "space" }), true);
+    assert.equal(shouldLogAuthAuditEvent({ ...base, method: "explain" }), true);
+    assert.equal(shouldLogAuthAuditEvent({ ...base, effectiveSpace: { ctxId: "ctx-1", entryInstanceId: UUID_A, entryInstanceName: "box-a", kind: "context" } }), true);
+    assert.equal(shouldLogAuthAuditEvent({ ...base, actor: { entryInstanceId: UUID_A, entryInstanceName: "box-a", kind: "mcp-client", subjectId: "c1" } }), true);
 });

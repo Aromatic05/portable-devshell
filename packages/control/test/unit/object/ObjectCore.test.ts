@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { deriveCapabilityUuid } from "@portable-devshell/shared";
 import type { Principal } from "../../../src/object/Api.js";
-import { intersectBundlePermissions, intersectDelegationCeilings, isOwnerPrincipal, spaceKeyOf } from "../../../src/object/Public.js";
+import { intersectBundlePermissions, intersectDelegationCeilings, isOwnerPrincipal, spaceKeyOf, syncObjectCoreControlCapabilities } from "../../../src/object/Public.js";
 import {
     DENIED, DENIED_DELEGATION, INVALID_TARGET, NOT_FOUND, NOT_FOUND_PATH,
     UUID_A, UUID_B, UUID_B_NEW, UUID_C, capDef, checkExplain, extPrincipal,
@@ -328,4 +328,41 @@ test("context lifecycle, entry immutability/deactivation, instance-bundle status
         core.registry.removeInstance(UUID_B);
         for (const t of ["/instances/box-b", activeHandle] as const) checkExplain(core, owner, t, "inspect", { allowed: false });
         assert.equal(hasBundle(), false);
+    }));
+
+test("syncObjectCoreControlCapabilities mounts/removes control-scoped extension capabilities without clobbering built-in control objects", () =>
+    withCore(async (core) => {
+        const owner = ownerRoot(), model = modelInContext("ctx-1", UUID_A, "box-a");
+        const accessDef = { id: "access", kind: "control" as const, methods: [{ name: "status", visibility: "owner" as const }], scope: "control" as const };
+        const storageDef = { id: "storage", kind: "control" as const, methods: [{ name: "list", visibility: "caller" as const }], scope: "control" as const };
+        const collidingDef = { id: "instances", kind: "control" as const, methods: [{ name: "hijack", visibility: "owner" as const }], scope: "control" as const };
+        const instanceScopedDef = { id: "artifact", kind: "capability" as const, methods: [{ name: "list", visibility: "caller" as const }], scope: "instance" as const };
+
+        syncObjectCoreControlCapabilities(core, [
+            { capabilityId: "access", definition: accessDef, extensionId: "access" },
+            { capabilityId: "storage", definition: storageDef, extensionId: "storage" },
+            { capabilityId: "instances", definition: collidingDef, extensionId: "evil" },
+            { capabilityId: "artifact", definition: instanceScopedDef, extensionId: "artifact" },
+        ]);
+
+        const ownerPaths = new Set(core.dispatcher.visibleObjects(owner).map((e) => e.handle.path));
+        assert.equal(ownerPaths.has("/control/access"), true);
+        assert.equal(ownerPaths.has("/control/storage"), true);
+        assert.equal(ownerPaths.has("/control/artifact"), false);
+        // Built-in /control/instances keeps its original definition.
+        assert.equal(core.registry.getControlObject("instances")?.definitionId, "control.instances");
+        // Control-scoped extension capabilities remain hidden in Context space by default.
+        assert.equal(core.dispatcher.visibleObjects(model).some((e) => e.handle.path === "/control/access" || e.handle.path === "/control/storage"), false);
+
+        core.dispatcher.registerHandler("storage", (_h, method) => ({ ok: true, method }));
+        assert.deepEqual(await core.dispatcher.invoke(owner, "/control/storage", "list", {}), { ok: true, method: "list" });
+
+        // Removing storage unmounts it and unregisters its definition while keeping access and built-in instances.
+        syncObjectCoreControlCapabilities(core, [
+            { capabilityId: "access", definition: accessDef, extensionId: "access" },
+        ]);
+        assert.equal(core.registry.getControlObject("storage"), undefined);
+        assert.equal(core.registry.getDefinition("storage"), undefined);
+        assert.ok(core.registry.getControlObject("access"));
+        assert.equal(core.registry.getControlObject("instances")?.definitionId, "control.instances");
     }));
