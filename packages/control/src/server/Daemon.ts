@@ -12,6 +12,7 @@ import {
 
 import { Control } from "../Control.js";
 import { ControlFactory } from "../Factory.js";
+import { CONTROL_BUILTIN_EXTENSION_SOURCES_ENV } from "../extension/Public.js";
 
 export interface ControlDaemonOptions {
     homeDirectory?: string;
@@ -176,6 +177,10 @@ async function main(): Promise<void> {
     ensureControlDaemonWorkingDirectory();
     if (noSandbox) console.warn("Extension Sandbox disabled: extensions execute with Control process privileges.");
     const daemon = new ControlDaemon({ noSandbox });
+    // ControlFactory has already captured builtin extension sources; scrub the
+    // env var so spawned Workers and child shells never inherit this daemon's
+    // versioned extension paths.
+    delete process.env[CONTROL_BUILTIN_EXTENSION_SOURCES_ENV];
     const stopAndExit = (signal: NodeJS.Signals) => {
         void daemon.stop(`signal: ${signal}`).then(
             () => process.exit(0),

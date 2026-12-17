@@ -160,12 +160,13 @@ fn detect_shell_runtime() -> Result<ShellRuntime, ToolError> {
     ))
 }
 
-const RESERVED_ENV: [&str; 5] = [
+const RESERVED_ENV: [&str; 6] = [
     crate::instance::runtime::INTERNAL_INSTANCE_ENV,
     crate::instance::runtime::INTERNAL_SECURITY_MODE_ENV,
     crate::capability::execution::CONFIG_ENV,
     "DEVSHELL_WORKER_INTERNAL_WORKSPACE",
     "DEVSHELL_WORKER_INTERNAL_PROCESS_HOST",
+    "PORTABLE_DEVSHELL_BUILTIN_EXTENSION_SOURCES",
 ];
 
 /// The managed command's executable, arguments and environment are prepared
@@ -425,6 +426,36 @@ mod tests {
         assert_eq!(
             prepared_pipe.env.get("TERM"),
             Some(&Some("dumb".to_string()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn std_command_strips_control_builtin_extension_sources_env() {
+        let prepared = ShellCommand::prepare_program(
+            PathBuf::from("/bin/sh"),
+            Vec::new(),
+            None,
+            None,
+            None,
+            &BTreeMap::from([(
+                "PORTABLE_DEVSHELL_BUILTIN_EXTENSION_SOURCES".to_string(),
+                Some("[]".to_string()),
+            )]),
+            None,
+            false,
+        )
+        .expect("prepare shell program");
+        let command = prepared.std_command();
+        let removed = command
+            .get_envs()
+            .find(|(key, _)| *key == "PORTABLE_DEVSHELL_BUILTIN_EXTENSION_SOURCES");
+        assert_eq!(
+            removed,
+            Some((
+                std::ffi::OsStr::new("PORTABLE_DEVSHELL_BUILTIN_EXTENSION_SOURCES"),
+                None
+            ))
         );
     }
 

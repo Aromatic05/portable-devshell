@@ -14,3 +14,4 @@ export {
     resolveInstanceDefaults,
 } from "./InstanceDefaults.js";
 export { syncCapabilityObjectHandlers } from "./api/point/capability/Guard.js";
+export { CONTROL_BUILTIN_EXTENSION_SOURCES_ENV } from "./install/BuiltinSource.js";
