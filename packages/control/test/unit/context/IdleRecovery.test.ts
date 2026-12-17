@@ -346,9 +346,9 @@ test("Archive preserves autoRemote across archive and renew, and read-only/no-op
     await registry.settleCleanup(created.ctxId);
     assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
 
-    const revisionAfterArchive = registry.changes.revision;
+    const revisionAfterArchive = registry.objectRegistry.revision;
     const changes: number[] = [];
-    const unsubscribe = registry.changes.onChange((change) => changes.push(change.revision));
+    const unsubscribe = registry.objectRegistry.onChange((change) => changes.push(change.revision));
     t.after(unsubscribe);
 
     // Read-only calls should read autoRemote from archive without bumping revision or warming contexts.json.
@@ -357,14 +357,14 @@ test("Archive preserves autoRemote across archive and renew, and read-only/no-op
     assert.equal((await registry.list())[0]?.autoRemote, true);
     assert.equal((await registry.resolveEnvironment(created.ctxId, "alpha"))?.workspace, "/project");
     await registry.assertInstanceAvailable(created.ctxId, "alpha");
-    assert.equal(registry.changes.revision, revisionAfterArchive);
+    assert.equal(registry.objectRegistry.revision, revisionAfterArchive);
     assert.deepEqual(changes, []);
 
     // No-op mutating calls on archived records must not warm them back into live contexts.
     await registry.detachEnvironment(created.ctxId, "non-existent");
     await registry.maskRemoteInstance(created.ctxId, maskedRef.handle);
     assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
-    assert.equal(registry.changes.revision, revisionAfterArchive);
+    assert.equal(registry.objectRegistry.revision, revisionAfterArchive);
 
     registry.close();
 

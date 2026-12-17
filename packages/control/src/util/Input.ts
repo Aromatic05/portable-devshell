@@ -1,3 +1,5 @@
+import { controlErrorCodes, createRemoteError, type JsonValue } from "@portable-devshell/shared";
+
 export interface ReadStringOptions {
     readonly nonEmpty?: boolean;
     readonly trim?: boolean;
@@ -57,4 +59,20 @@ export function assertOnlyKeys(
 
 export function registrationKey(pointId: string, id: string): string {
     return `${pointId}\u0000${id}`;
+}
+
+export function readRevisionFromPayload(payload: JsonValue | undefined, operation: string): number {
+    if (
+        !isRecord(payload) ||
+        typeof payload.fromRevision !== "number" ||
+        !Number.isSafeInteger(payload.fromRevision) ||
+        payload.fromRevision < 0
+    ) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            message: `${operation} requires a non-negative integer fromRevision.`,
+            retryable: false,
+        });
+    }
+    return payload.fromRevision;
 }

@@ -3,21 +3,22 @@ import test from "node:test";
 import type { Instance } from "@portable-devshell/core";
 import { asInstanceName, type InstanceListEntry } from "@portable-devshell/shared";
 
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
 import { createInstanceConfigControlObject } from "../../../../src/instance/Route.ts";
 import {
+    ObjectRegistry,
     createObjectCore,
     createObjectRouteModule,
     registerControlObjects,
 } from "../../../../src/object/Public.ts";
 
-test("config instance route exposes list and revisioned snapshot", async () => {
-    const changes = new InstanceChangeHub();
-    changes.publish("config");
+test("config instance route exposes list and revisioned snapshot", async (t) => {
+    const objectRegistry = new ObjectRegistry();
+    t.after(() => objectRegistry.dispose());
+    objectRegistry.notify("instance", "config");
     const spec = createInstanceConfigControlObject({
-        changes,
         configuredInstances: () => [],
+        objectRegistry,
         registry: new InstanceRegistry([]),
     });
     const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" };
@@ -33,7 +34,9 @@ test("config instance route exposes list and revisioned snapshot", async () => {
     );
 });
 
-test("config instance route reports the live Worker state and home", async () => {
+test("config instance route reports the live Worker state and home", async (t) => {
+    const objectRegistry = new ObjectRegistry();
+    t.after(() => objectRegistry.dispose());
     const snapshot = {
         connectionState: "connected" as const,
         daemonState: "running" as const,
@@ -50,7 +53,7 @@ test("config instance route reports the live Worker state and home", async () =>
         },
     } as unknown as Instance;
     const spec = createInstanceConfigControlObject({
-        changes: new InstanceChangeHub(),
+        objectRegistry,
         registry: new InstanceRegistry([runtime]),
     });
     const entries = (await spec.handler(
@@ -64,7 +67,9 @@ test("config instance route reports the live Worker state and home", async () =>
     assert.equal(entries[0]?.homeDirectory, "/home/worker");
 });
 
-test("orphan cleanup retry gives manual-action-required without touching remote resources", async () => {
+test("orphan cleanup retry gives manual-action-required without touching remote resources", async (t) => {
+    const objectRegistry = new ObjectRegistry();
+    t.after(() => objectRegistry.dispose());
     let retired = 0;
     const debts = [{
         instance: "old-remote",
@@ -74,7 +79,7 @@ test("orphan cleanup retry gives manual-action-required without touching remote 
         generationId: "old-generation",
     }];
     const spec = createInstanceConfigControlObject({
-        changes: new InstanceChangeHub(),
+        objectRegistry,
         registry: new InstanceRegistry([]),
         editor: {
             async listCleanupDebts() { return debts; },
@@ -112,7 +117,7 @@ test("instance admin routes enforce Owner parity across channels and reject non-
     const core = createObjectCore();
     t.after(() => core.dispose());
     const spec = createInstanceConfigControlObject({
-        changes: new InstanceChangeHub(),
+        objectRegistry: core.registry,
         create: {
             createInstance: async () => {
                 calls.push("create");

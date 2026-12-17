@@ -4,6 +4,7 @@ import {
     type ControlPortContext,
     type ControlPortStreamHandler,
     type JsonValue,
+    type TreeNodeKind,
 } from "@portable-devshell/shared";
 
 export type ControlObjectVisibility = "caller" | "context" | "owner" | "public";
@@ -61,6 +62,7 @@ export interface ControlObjectSpec {
     readonly definition: ControlObjectDefinitionSpec;
     readonly extraDefinitions?: readonly ControlObjectExtraDefinition[];
     readonly handler: ControlObjectDispatchHandler;
+    readonly nodeKind?: TreeNodeKind;
     readonly objectId: string;
     readonly subscribe?: ControlPortStreamHandler;
     readonly subscribePath?: string;
@@ -83,11 +85,12 @@ export function defineControlObject(spec: {
     readonly extraDefinitions?: readonly ControlObjectExtraDefinition[];
     readonly extraMethods?: readonly ControlObjectMethodDescriptor[];
     readonly methods: Readonly<Record<string, ControlObjectMethodSpec>>;
+    readonly nodeKind?: TreeNodeKind;
     readonly objectId: string;
     readonly subscribe?: ControlPortStreamHandler;
     readonly subscribePath?: string;
 }): ControlObjectSpec {
-    const definitionId = spec.definitionId ?? `control.${spec.objectId}`;
+    const definitionId = spec.definitionId ?? `control.${spec.objectId.replace(/^\//u, "").replaceAll("/", ".")}`;
     const entries = Object.entries(spec.methods);
     const descriptors: ControlObjectMethodDescriptor[] = [
         ...(spec.extraMethods ?? []),
@@ -112,6 +115,7 @@ export function defineControlObject(spec: {
             }
             return fn(input, context, handle);
         },
+        ...(spec.nodeKind === undefined ? {} : { nodeKind: spec.nodeKind }),
         objectId: spec.objectId,
         ...(spec.subscribe === undefined ? {} : { subscribe: spec.subscribe }),
         ...(spec.subscribePath === undefined ? {} : { subscribePath: spec.subscribePath }),

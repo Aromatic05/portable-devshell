@@ -2,7 +2,7 @@ import { contextErrorCodes, controlErrorCodes, createRemoteError, isRemoteInstan
 import type {
     ContextCleanupLedgerPort, ContextEnvironmentPort, ContextRecordPort, PreparedEnvironmentFacts, PrepareLocalOptions, } from "../Api.js";
 import { ContextCleanupService } from "./Cleanup.js";
-import { KeyedMutex, KeyedReadWriteLock } from "./KeyedLock.js";
+import { KeyedMutex, KeyedReadWriteLock } from "../../util/KeyedLock.js";
 
 const DEFAULT_AUTO_REMOTE_TOUCH_TTL_MS = 30_000;
 const MAX_AUTO_REMOTE_TOUCH_CACHE_ENTRIES = 1_024;

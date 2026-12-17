@@ -398,7 +398,11 @@ function createContextChangeStream(
     contexts: TestContextRuntime,
     fromRevision: number,
 ): EventStreamPort<ContextChangeEvent> {
-    const initial = contexts.registry.changes.readSince(fromRevision);
+    const readCtxIds = (detail: unknown): string[] | undefined =>
+        typeof detail === "object" && detail !== null && !Array.isArray(detail) && Array.isArray((detail as { ctxIds?: unknown }).ctxIds)
+            ? ((detail as { ctxIds: unknown[] }).ctxIds.filter((item): item is string => typeof item === "string"))
+            : undefined;
+    const initial = contexts.registry.objectRegistry.readChangesSince(fromRevision);
     const queue: Array<
         | { kind: "event"; event: ContextChangeEvent }
         | { details?: never; gap: { fromSeq: number; lastSeq: number; nextSeq: number }; kind: "gap" }
@@ -411,16 +415,18 @@ function createContextChangeStream(
                   nextSeq: initial.oldestAvailableRevision,
               },
           }]
-        : initial.changes.map((change) => ({
-              kind: "event" as const,
-              event: { ctxIds: [...change.ctxIds], revision: change.revision },
-          }));
+        : initial.changes.flatMap((change) => {
+              const ctxIds = change.kind === "context" ? readCtxIds(change.detail) : undefined;
+              return ctxIds === undefined ? [] : [{ kind: "event" as const, event: { ctxIds, revision: change.revision } }];
+          });
     const waiters: Array<(message: (typeof queue)[number] | { kind: "closed" }) => void> = [];
     let closed = false;
-    const unsubscribe = contexts.registry.changes.onChange((change) => {
+    const unsubscribe = contexts.registry.objectRegistry.onChange((change) => {
+        const ctxIds = change.kind === "context" ? readCtxIds(change.detail) : undefined;
+        if (ctxIds === undefined) return;
         const message = {
             kind: "event" as const,
-            event: { ctxIds: [...change.ctxIds], revision: change.revision },
+            event: { ctxIds, revision: change.revision },
         };
         const waiter = waiters.shift();
         if (waiter !== undefined) waiter(message);

@@ -6,17 +6,21 @@ import {
     requirePort,
     type ControlConfigJsonSchemaSection,
     type JsonValue,
+    type MessageStream,
 } from "@portable-devshell/shared";
-import { ConfigChangeHub } from "./change/Config.js";
 import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
-import { isRecord } from "../util/Input.js";
-import { attachRevisionChangeStream, readRevisionFromPayload } from "../util/RevisionStream.js";
+import { isRecord, readRevisionFromPayload } from "../util/Input.js";
 
 const CORE_SCHEMA_SECTIONS = new Set<ControlConfigJsonSchemaSection>(["control", "mcp", "network", "web", "instance"]);
 
 export interface ConfigDomainSchemaProvider {
     get(id: string): { readonly exports?: Readonly<Record<string, unknown>>; readonly id: string; readonly owner: unknown; readonly schema?: unknown } | undefined;
     list(): readonly { readonly exports?: Readonly<Record<string, unknown>>; readonly id: string; readonly owner: unknown; readonly schema?: unknown }[];
+}
+
+export interface ConfigChangeStream {
+    readonly revision: number;
+    subscribe(stream: MessageStream, fromRevision: number): void;
 }
 
 export interface ConfigEditorPort {
@@ -26,8 +30,6 @@ export interface ConfigEditorPort {
     updateWebConfig(params?: JsonValue): Promise<JsonValue>;
     validateConfigDraft(params?: JsonValue): JsonValue;
 }
-
-const SNAPSHOT_RETRIES = 8;
 
 export function resolveControlConfigSchema(input: JsonValue | undefined, registry?: ConfigDomainSchemaProvider): JsonValue {
     let domain: string | undefined;
@@ -56,7 +58,7 @@ export function resolveControlConfigSchema(input: JsonValue | undefined, registr
 
 export function createConfigControlObject(
     service: ConfigEditorPort | undefined,
-    changes: ConfigChangeHub,
+    changes: ConfigChangeStream,
     schemaRegistry?: ConfigDomainSchemaProvider,
 ): ControlObjectSpec {
     const config = () => requirePort(service, "Config editing is not available.");
@@ -65,33 +67,14 @@ export function createConfigControlObject(
         methods: {
             get: ownerRead(() => config().getConfigView()),
             schema: ownerRead((input) => resolveControlConfigSchema(input, schemaRegistry)),
-            snapshot: ownerRead(() => readConfigSnapshot(config(), changes)),
+            snapshot: ownerRead(() => ({ revision: changes.revision, view: config().getConfigView() }) as unknown as JsonValue),
             update: ownerWrite(async (input) => await config().updateConfig(input)),
             updateMcpEndpoint: ownerWrite(async (input) => await config().updateMcpConfig(input)),
             updateWeb: ownerWrite(async (input) => await config().updateWebConfig(input)),
             validate: ownerRead((input) => config().validateConfigDraft(input)),
         },
         subscribe: (stream, request) => {
-            attachRevisionChangeStream(
-                stream,
-                changes,
-                readConfigSubscriptionFromRevision(request.payload),
-                (change) => ({ paths: [...change.paths], revision: change.revision }),
-            );
+            changes.subscribe(stream, readRevisionFromPayload(request.payload, "config.subscribe"));
         },
     });
-}
-
-export function readConfigSnapshot(service: ConfigEditorPort, changes: ConfigChangeHub): JsonValue {
-    for (let attempt = 0; attempt < SNAPSHOT_RETRIES; attempt += 1) {
-        const before = changes.revision;
-        const view = service.getConfigView();
-        const after = changes.revision;
-        if (before === after) return { revision: after, view } as unknown as JsonValue;
-    }
-    return { revision: changes.revision, view: service.getConfigView() } as unknown as JsonValue;
-}
-
-export function readConfigSubscriptionFromRevision(payload?: JsonValue): number {
-    return readRevisionFromPayload(payload, "config.subscribe");
 }

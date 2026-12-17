@@ -4,7 +4,7 @@ import type {
     ExtensionPublicRuntimeRecord,
     ExtensionRuntimeRecord,
 } from "@portable-devshell/shared";
-import type { ExtensionChangeHub } from "../manager/Change.js";
+import type { ObjectRegistry } from "../../object/Api.js";
 import type { ConfigRegistry } from "../../config/Api.js";
 
 import {
@@ -60,9 +60,9 @@ export interface ExtensionGenerationLoader {
 }
 
 export interface ExtensionHostOptions {
-    changeHub?: ExtensionChangeHub;
     configRegistry?: ConfigRegistry;
     loader: ExtensionGenerationLoader;
+    objectRegistry?: ObjectRegistry;
     registry: ExtensionRegistryPort;
     shouldActivateEager?: (
         id: string,
@@ -72,7 +72,7 @@ export interface ExtensionHostOptions {
 
 export class ExtensionHost {
     readonly #recoveryAttempts = new Map<string, { attempts: number; at: number }>();
-    readonly #changeHub?: ExtensionChangeHub;
+    readonly #objectRegistry?: ObjectRegistry;
     #publicVisibility = new Map<string, string>();
     readonly #activating = new Set<string>();
     readonly #active = new Map<string, ExtensionGeneration>();
@@ -91,7 +91,7 @@ export class ExtensionHost {
     #stopping = false;
 
     constructor(options: ExtensionHostOptions) {
-        this.#changeHub = options.changeHub;
+        this.#objectRegistry = options.objectRegistry;
         this.#catalog = new ExtensionCatalog(options.loader.points);
         this.#config = new ExtensionConfigPublisher(options.configRegistry);
         this.#loader = options.loader;
@@ -725,9 +725,9 @@ export class ExtensionHost {
             revision: number;
         }) => Result,
     ): Promise<Result> {
-        const changeHub = this.#changeHub;
-        if (changeHub === undefined)
-            throw new Error("Extension change hub is not configured.");
+        const objectRegistry = this.#objectRegistry;
+        if (objectRegistry === undefined)
+            throw new Error("Extension object registry is not configured.");
         return await this.#exclusive(async () => {
             await this.list();
             this.#publishVisibility();
@@ -738,14 +738,14 @@ export class ExtensionHost {
                         const { retired: _retired, ...record } = this.#record(id, entry, true);
                         return record;
                     }),
-                revision: changeHub.revision,
+                revision: objectRegistry.revision,
             };
             return read(state);
         });
     }
 
     #publishVisibility(): void {
-        if (this.#changeHub === undefined || this.#registrySnapshot === undefined) return;
+        if (this.#objectRegistry === undefined || this.#registrySnapshot === undefined) return;
         const next = new Map<string, string>();
         for (const [id, entry] of Object.entries(this.#registrySnapshot.extensions)) {
             const { retired: _retired, ...record } = this.#record(id, entry, true);
@@ -759,7 +759,9 @@ export class ExtensionHost {
         const changed = [...new Set([...next.keys(), ...this.#publicVisibility.keys()])]
             .filter((id) => next.get(id) !== this.#publicVisibility.get(id));
         this.#publicVisibility = next;
-        this.#changeHub.publish(changed);
+        if (changed.length > 0) {
+            this.#objectRegistry.notify("extension", { extensionIds: changed.sort() }, "/extensions");
+        }
     }
 
     async stop(): Promise<void> {

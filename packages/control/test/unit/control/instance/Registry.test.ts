@@ -8,7 +8,7 @@ import {
 
 import { ControlInstances } from "../../../../src/instance/index.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { createTestInstance } from "../../../support/InstanceRuntime.ts";
 
 test("ControlInstances loads only enabled instance generations without starting workers", async (t) => {
@@ -44,12 +44,17 @@ test("Worker metadata changes invalidate Instance lists without a new wire event
         name: "metadata-local",
         provider: "local",
     })];
+    const objectRegistry = new ObjectRegistry();
+    t.after(() => objectRegistry.dispose());
     const instances = new ControlInstances();
     t.after(async () => await instances.close());
     await instances.load(config);
+    instances.attachRuntime({ editor: {} as never, objectRegistry, toolCallEndpoint: {} as never });
     const instance = instances.registry.get("metadata-local")!;
     const changes: string[] = [];
-    instances.changes.onChange((change) => changes.push(change.kind));
+    objectRegistry.onChange((change) => {
+        if (change.kind === "instance" && typeof change.detail === "string") changes.push(change.detail);
+    });
     instance.supervision.state.metadataChanged();
     assert.deepEqual(changes, ["registry"]);
     await instances.registry.remove("metadata-local", instance);
@@ -103,20 +108,24 @@ test("Instance removal publishes the committed snapshot before waiting for lease
         provider: "local",
     }));
     const registry = new InstanceRegistry([instance]);
-    const changes = new InstanceChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const snapshots: Array<{ revision: number; names: string[] }> = [];
-    changes.onChange(({ revision }) => snapshots.push({
-        revision,
-        names: registry.list().map((entry) => entry.config.name),
-    }));
+    objectRegistry.onChange(({ kind, revision }) => {
+        if (kind === "instance") {
+            snapshots.push({
+                names: registry.list().map((entry) => entry.config.name),
+                revision,
+            });
+        }
+    });
 
     const lease = instance.lifecycle.acquireLease();
     const retiring = registry.remove("demo-registry", instance, () => {
-        changes.publish("registry");
+        objectRegistry.notify("instance", "registry");
     });
 
     assert.equal(registry.get("demo-registry"), undefined);
-    assert.equal(changes.revision, 1);
+    assert.equal(objectRegistry.revision, 1);
     assert.deepEqual(snapshots, [{ revision: 1, names: [] }]);
     let completed = false;
     void retiring.then(() => { completed = true; });
@@ -126,9 +135,13 @@ test("Instance removal publishes the committed snapshot before waiting for lease
     lease.release();
     assert.equal(await retiring, instance);
     assert.equal(completed, true);
-    assert.equal(changes.revision, 1, "cleanup does not republish a committed removal");
-    assert.equal(await registry.remove("demo-registry", instance, () => changes.publish("registry")), undefined);
-    assert.equal(changes.revision, 1);
+    assert.equal(objectRegistry.revision, 1, "cleanup does not republish a committed removal");
+    assert.equal(
+        await registry.remove("demo-registry", instance, () => objectRegistry.notify("instance", "registry")),
+        undefined,
+    );
+    assert.equal(objectRegistry.revision, 1);
+    objectRegistry.dispose();
 });
 
 test("InstanceRegistry indexes by stable id, rejects duplicate ids, and cleans id index on detach", async () => {

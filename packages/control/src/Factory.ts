@@ -154,25 +154,46 @@ export class ControlFactory {
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
         const objectCore = createObjectCore({
+            database: join(controlPaths.controlHomeDir, "control.sqlite3"),
             onAuthAudit: (event) => {
                 if (shouldLogAuthAuditEvent(event)) enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`);
             },
         });
         registerBuiltInObjectCoreDefinitions(objectCore);
         const objectCoreCleanups: Array<() => void> = [];
+        let syncingInstances = false;
         const syncObjectCoreInstancesNow = () => {
-            syncObjectCoreConfiguredInstances(
-                objectCore,
-                getConfig().instances,
-                (instance) => resolveInstanceControlPermissions(instance.security),
-                (instance) => !instance.enabled ? "disabled" : options.instances.registry.get(instance.name) !== undefined ? "active" : "stopped",
-            );
-            for (const entry of objectCore.registry.listInstances()) objectCore.registry.ensureStatelessContext(entry.id);
+            if (syncingInstances) return;
+            syncingInstances = true;
+            try {
+                syncObjectCoreConfiguredInstances(
+                    objectCore,
+                    getConfig().instances,
+                    (instance) => resolveInstanceControlPermissions(instance.security),
+                    (instance) => !instance.enabled ? "disabled" : options.instances.registry.get(instance.name) !== undefined ? "active" : "stopped",
+                );
+                for (const entry of objectCore.registry.listInstances()) objectCore.registry.ensureStatelessContext(entry.id);
+            } finally {
+                syncingInstances = false;
+            }
         };
         syncObjectCoreInstancesNow();
         objectCoreCleanups.push(
-            options.config.changes.onChange(syncObjectCoreInstancesNow),
-            options.instances.changes.onChange(syncObjectCoreInstancesNow),
+            objectCore.registry.onChange((event) => {
+                if (event.kind === "config") {
+                    syncObjectCoreInstancesNow();
+                    const detail = event.detail;
+                    if (
+                        typeof detail === "object" && detail !== null && !Array.isArray(detail) &&
+                        Array.isArray(detail.paths) &&
+                        detail.paths.some((path) => path === "instances" || (typeof path === "string" && path.startsWith("instances.")))
+                    ) {
+                        options.instances.notifyChange("config");
+                    }
+                    return;
+                }
+                if (event.kind === "instance" && event.detail !== undefined) syncObjectCoreInstancesNow();
+            }),
         );
         try {
             const instanceEnvStore = new WorkspaceEnvStore(options.homeDirectory, (name) =>
@@ -205,6 +226,7 @@ export class ControlFactory {
                     if (descriptor === undefined) throw new Error(`Instance ${name} is unavailable.`);
                     return descriptor.lifecycle.acquireLease();
                 },
+                objectRegistry: objectCore.registry,
                 process: procTransport,
                 remoteAcl: (name) => findConfiguredInstance(name)?.security.remote ?? readInstanceRemoteAcl(options.instances.registry, name),
                 runtime: runtimeTransport,
@@ -212,7 +234,7 @@ export class ControlFactory {
             const mcp = new McpControlModule({
                 http,
                 config: getConfig(),
-                contextChanges: contexts.api.registry.changes,
+                objectRegistry: objectCore.registry,
                 contextRecords: () => contexts.api.registry.list(),
                 context: {
                     resolve: (input) => contexts.api.resolve(input),
@@ -232,7 +254,7 @@ export class ControlFactory {
                 getRestartControlRequired: () => options.config.restartRequired,
                 homeDirectory: options.homeDirectory,
                 markRestartControlRequired: () => options.config.markRestartRequired(),
-                changeHub: options.config.changes,
+                onConfigChange: (paths) => { objectCore.registry.notify("config", { paths: [...paths] }, "/config"); },
                 mutationRunner: options.config.mutations,
                 registry: options.config.registry,
                 runtimeApply: {
@@ -249,7 +271,7 @@ export class ControlFactory {
                 detachContextInstance: async (instance) => { await contexts.api.detachInstance(instance); },
                 reconcileContextInstanceCleanup: async (instance, target) => await contexts.api.cleanup.reconcileInstance(instance, target),
                 instanceRegistry: options.instances.registry,
-                instanceChanges: options.instances.changes,
+                objectRegistry: objectCore.registry,
                 isPreviousLifecycleRecoveryPending: (name) => options.instances.isRecovering(name),
                 mcp: mcp.instancePort,
             });
@@ -258,7 +280,7 @@ export class ControlFactory {
                 engine: configEngine,
                 finalizeRuntimeInstance: (descriptor) => descriptor.close(),
                 assertCleanupSettled: async (instance, reconcile) => await instanceEditor.assertInstanceCleanupSettled(instance, reconcile),
-                instanceChanges: options.instances.changes,
+                objectRegistry: objectCore.registry,
                 instanceRegistry: options.instances.registry,
                 mcp: mcp.instancePort,
             });
@@ -277,6 +299,7 @@ export class ControlFactory {
                 validateContext: validateWorkerContext,
             };
             const extensions = createExtensionRuntime({
+                objectRegistry: objectCore.registry,
                 onPurgeExtension: (id) => { persistentSecrets.deleteScope(`extension:${id}`); },
                 secretsFactory: ({ allowed, extensionId }) => new ExtensionSecretCapabilityControl({ allowed, extensionId, vault: persistentSecrets }),
                 sandboxEnabled: this.#extensionSandbox,
@@ -308,11 +331,11 @@ export class ControlFactory {
                     }),
                 configFactory: ({ declaration, extensionId, generation, stateDirectory }) =>
                     new ExtensionConfigControl({
-                        changeHub: options.config.changes,
                         declaration,
                         extensionId,
                         generation,
                         mutationRunner: options.config.mutations,
+                        objectRegistry: objectCore.registry,
                         readCoreConfig: getConfig,
                         registry: options.config.registry,
                         stateDirectory,
@@ -516,20 +539,20 @@ export class ControlFactory {
             syncObjectCoreContextsNow();
             syncObjectCoreCapabilitiesNow();
             objectCoreCleanups.push(
-                contexts.api.registry.changes.onChange(() => {
-                    contextsDirty = true;
-                    syncObjectCoreContextsNow();
-                }),
-                options.config.changes.onChange(() => {
-                    contextsDirty = true;
-                    syncObjectCoreContextsNow();
-                    syncObjectCoreCapabilitiesNow();
-                    toolRegistry.refreshCatalog?.();
-                }),
-                options.instances.changes.onChange(() => {
-                    contextsDirty = true;
-                    syncObjectCoreContextsNow();
-                    syncObjectCoreCapabilitiesNow();
+                objectCore.registry.onChange((event) => {
+                    if (event.kind === "context" && event.detail !== undefined) {
+                        contextsDirty = true;
+                        syncObjectCoreContextsNow();
+                    } else if (event.kind === "config") {
+                        contextsDirty = true;
+                        syncObjectCoreContextsNow();
+                        syncObjectCoreCapabilitiesNow();
+                        toolRegistry.refreshCatalog?.();
+                    } else if (event.kind === "instance" && event.detail !== undefined) {
+                        contextsDirty = true;
+                        syncObjectCoreContextsNow();
+                        syncObjectCoreCapabilitiesNow();
+                    }
                 }),
                 extensions.onChange(syncObjectCoreCapabilitiesNow),
             );
@@ -558,7 +581,6 @@ export class ControlFactory {
                 contexts,
                 extensions,
                 ...(options.homeDirectory === undefined ? {} : { homeDirectory: options.homeDirectory }),
-                instanceChanges: options.instances.changes,
                 instanceEnvStore,
                 instances: options.instances.registry,
                 internalEndpoint,
@@ -576,7 +598,6 @@ export class ControlFactory {
                 artifact: state.artifact,
                 code,
                 config: getConfig,
-                configChanges: options.config.changes,
                 configEditor,
                 configRegistry: options.config.registry,
                 contexts: state.contexts,
@@ -587,7 +608,6 @@ export class ControlFactory {
                 instanceCreate,
                 instanceEditor,
                 instanceEnvStore,
-                instanceChanges: options.instances.changes,
                 instanceLoadFailures: () => options.config.instanceLoadFailures,
                 instances: options.instances.registry,
                 onConnectionDetached: (connectionId) => options.instances.connectionClosed(connectionId),
@@ -608,6 +628,7 @@ export class ControlFactory {
             });
             options.instances.attachRuntime({
                 editor: instanceEditor,
+                objectRegistry: objectCore.registry,
                 toolCallEndpoint: internalEndpoint,
                 ...(reverseConnections === undefined ? {} : { reverseConnections }),
             });

@@ -4,7 +4,7 @@ import test from "node:test";
 import { createToolCallRuntime, type JsonValue, type ToolDefinition } from "@portable-devshell/shared";
 import type { Instance } from "@portable-devshell/core";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
-import { InstanceChangeHub } from "../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import {
     createToolCallRegistry,
     installInstanceToolDefinitions,
@@ -177,7 +177,7 @@ test("instance catalog bridge ignores instances without MCP", () => {
 test("instance add fails before commit when ToolCall injection conflicts", () => {
     const registry = createToolCallRegistry();
     const instances = new InstanceRegistry([]);
-    const changes = new InstanceChangeHub();
+    const changes = new ObjectRegistry();
     const definitions = registry.registerAll([environInfo]);
     const stop = installInstanceToolDefinitions({
         changes,
@@ -216,7 +216,7 @@ test("instance add rolls back installed tools and hooks when a later initializer
         },
     });
     const stop = installInstanceToolDefinitions({
-        changes: new InstanceChangeHub(),
+        changes: new ObjectRegistry(),
         hooks: registry,
         instances,
     });

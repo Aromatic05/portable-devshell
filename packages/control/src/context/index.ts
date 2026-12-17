@@ -15,6 +15,7 @@ export function createContextRuntime(
 ): ContextRuntime {
     const registry = new ContextRegistry({
         ...(options.contextFile === undefined ? {} : { filePath: options.contextFile }),
+        ...(options.objectRegistry === undefined ? {} : { objectRegistry: options.objectRegistry }),
         ...(options.remoteAcl === undefined ? {} : { remoteAcl: options.remoteAcl }),
     });
     const cleanup = new ContextCleanupService({

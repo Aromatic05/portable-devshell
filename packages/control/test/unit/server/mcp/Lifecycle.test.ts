@@ -27,15 +27,19 @@ test('MCP App reconciles terminated Contexts on startup and revokes leases on di
     await old.actions.prepareOnce(disabled.ctxId, 'demo', { actionId: 'disabled-receipt', itemId: 'task-one', instance: 'demo', operation: 'goal-pause', targetId: 'task-one' });
     await registry.disable(disabled.ctxId);
 
-    const changes: Array<{ ctxIds: readonly string[]; terminalCtxIds?: readonly string[] }> = [];
-    const unsubscribe = registry.changes.onChange((change) => changes.push(change));
+    const changes: Array<{ ctxIds?: readonly string[]; terminalCtxIds?: readonly string[] }> = [];
+    const unsubscribe = registry.objectRegistry.onChange((event) => {
+        if (event.kind === "context" && typeof event.detail === "object" && event.detail !== null && !Array.isArray(event.detail)) {
+            changes.push(event.detail as { ctxIds?: readonly string[]; terminalCtxIds?: readonly string[] });
+        }
+    });
     t.after(unsubscribe);
     const module = new McpControlModule({
         endpoint: new Endpoint(),
         http: new ControlHttpServer(),
         config: createDefaultControlConfig(),
         context: {} as never,
-        contextChanges: registry.changes,
+        objectRegistry: registry.objectRegistry,
         contextRecords: () => registry.list(),
         controlPaths: paths,
         instances: { list: () => [] } as never,

@@ -8,7 +8,7 @@ import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 import { createCoreConfigRegistry } from "../../../../../src/config/domain/Registry.ts";
 import { capabilityObjectsExtensionPointDefinition } from "../../../../../src/extension/api/point/capability/index.ts";
 import { ExtensionHost, type ExtensionGenerationLoader } from "../../../../../src/extension/host/index.ts";
-import { ExtensionChangeHub } from "../../../../../src/extension/manager/Change.ts";
+import { ObjectRegistry } from "../../../../../src/object/Public.ts";
 import { readExtensionSnapshot } from "../../../../../src/extension/manager/Snapshot.ts";
 import { ExtensionGeneration, type ExtensionGenerationLease } from "../../../../../src/extension/registration/Generation.ts";
 import { ExtensionPointRegistry } from "../../../../../src/extension/registration/PointRegistry.ts";
@@ -287,7 +287,7 @@ test("opt-in lazy generation retires only after the last lease is idle and react
     const declared = { ...manifest("example", "a"), idleTimeoutMs: 100 };
     let loaded = 0, disposed = 0;
     const host = new ExtensionHost({
-        changeHub: new ExtensionChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         loader: createLoader(async () => {
             loaded++;
             return new ExtensionGeneration({
@@ -340,7 +340,7 @@ for (const disableBeforeReactivate of [false, true]) {
         const declared = { ...manifest("example", "a"), idleTimeoutMs: 100 };
         let loaded = 0, disposed = 0;
         const host = new ExtensionHost({
-            changeHub: new ExtensionChangeHub(),
+            objectRegistry: new ObjectRegistry(),
             loader: createLoader(async () => {
                 loaded++;
                 if (loaded === 2) assert.equal(disposed, 2);
@@ -729,9 +729,9 @@ test("Extension host retains failed generations until cleanup succeeds and repor
 });
 
 test("Extension host snapshots public visibility atomically, ignores retirement chatter, and publishes faults and stop removal", async () => {
-    const changes1 = new ExtensionChangeHub();
+    const objectRegistry1 = new ObjectRegistry();
     const host1 = new ExtensionHost({
-        changeHub: changes1,
+        objectRegistry: objectRegistry1,
         loader: createLoader(async (id, name) => unregisteredGen(id, name, async () => {}), async (id, name) => emptyManifest(id, name)),
         registry: memReg({ example: { enabled: true, lastKnownGoodGeneration: "a", selectedGeneration: "a" } }),
     });
@@ -747,7 +747,7 @@ test("Extension host snapshots public visibility atomically, ignores retirement 
     assert.equal(afterDisable.revision, beforeDisable.revision + 1);
     await host1.enable("example");
     await host1.reload("example");
-    const rev1 = changes1.revision;
+    const rev1 = objectRegistry1.revision;
     await host1.reload("example");
     const afterRetirement = await readExtensionSnapshot(host1, emptyUi);
     assert.equal(afterRetirement.revision, rev1);
@@ -756,7 +756,7 @@ test("Extension host snapshots public visibility atomically, ignores retirement 
 
     let activeGen: ExtensionGeneration | undefined;
     const host2 = new ExtensionHost({
-        changeHub: new ExtensionChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         loader: createLoader(async (id, name) => { activeGen = unregisteredGen(id, name, async () => {}); return activeGen; }, async (id, name) => emptyManifest(id, name)),
         registry: memReg({ example: { enabled: true, lastKnownGoodGeneration: "a", selectedGeneration: "a" } }),
     });
@@ -772,7 +772,7 @@ test("Extension host snapshots public visibility atomically, ignores retirement 
 
     let disposeCount = 0;
     const host3 = new ExtensionHost({
-        changeHub: new ExtensionChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         loader: createLoader(async (id, name) => unregisteredGen(id, name, async () => {
             disposeCount++;
             if (disposeCount === 1) throw new Error("retired generation dispose failure");
@@ -792,9 +792,9 @@ test("Extension host snapshots public visibility atomically, ignores retirement 
     assert.deepEqual((await host3.list())[0]!.retired, []);
     await host3.stop();
 
-    const changes4 = new ExtensionChangeHub();
+    const objectRegistry4 = new ObjectRegistry();
     const host4 = new ExtensionHost({
-        changeHub: changes4,
+        objectRegistry: objectRegistry4,
         loader: createLoader(async () => { throw new Error("lazy catalog must not load runtime code"); }),
         registry: memReg({ example: { enabled: true, selectedGeneration: "a" } }),
     });
@@ -802,7 +802,7 @@ test("Extension host snapshots public visibility atomically, ignores retirement 
     const snap4 = await readExtensionSnapshot(host4, emptyUi);
     assert.equal(snap4.extensions[0]?.state, "installed");
     assert.deepEqual(host4.listDeclarations(POINT).map(({ extensionId }) => extensionId), ["example"]);
-    const rev4 = changes4.revision;
+    const rev4 = objectRegistry4.revision;
     await host4.stop();
-    assert.equal(changes4.revision, rev4 + 1);
+    assert.equal(objectRegistry4.revision, rev4 + 1);
 });

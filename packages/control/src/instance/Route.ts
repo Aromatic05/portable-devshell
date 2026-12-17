@@ -13,13 +13,11 @@ import {
     requirePort,
     resolveEffectiveInstanceId,
 } from "@portable-devshell/shared";
-import { CONTROL_INSTANCES_CALLER_METHODS } from "../object/Public.js";
+import { attachObjectChangeStream, CONTROL_INSTANCES_CALLER_METHODS } from "../object/Public.js";
 import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
 
-import type { InstanceChange } from "./Change.js";
 import type { InstanceConfigControlObjectOptions } from "./Api.js";
-import { isRecord } from "../util/Input.js";
-import { readRevisionFromPayload } from "../util/RevisionStream.js";
+import { isRecord, readRevisionFromPayload } from "../util/Input.js";
 
 export function createInstanceConfigControlObject(
     options: InstanceConfigControlObjectOptions,
@@ -69,13 +67,10 @@ export function createInstanceConfigControlObject(
             }),
             setWorkspaceEnv: ownerWrite(async (input) =>
                 (await envStore().set(readWorkspaceEnvSetPayload(input))) as never),
-            snapshotInstances: ownerRead(() => {
-                for (;;) {
-                    const revision = options.changes.revision;
-                    const instances = readInstances(options);
-                    if (options.changes.revision === revision) return { instances, revision } as never;
-                }
-            }),
+            snapshotInstances: ownerRead(() => ({
+                instances: readInstances(options),
+                revision: options.objectRegistry.revision,
+            }) as never),
             unsetWorkspaceEnv: ownerWrite(async (input) =>
                 (await envStore().unset(readWorkspaceEnvUnsetPayload(input))) as never),
             updateInstance: ownerWrite(async (input) => await editor().updateInstanceConfig(input)),
@@ -83,54 +78,18 @@ export function createInstanceConfigControlObject(
             validateWorkspaceEnv: ownerRead(async (input) =>
                 (await envStore().validate(readWorkspaceEnvLookupPayload(input), knownInstanceNames())) as never),
         },
-        subscribe: async (stream, request) => {
+        subscribe: (stream, request) => {
             const fromRevision = readRevisionFromPayload(request.payload, "instance.subscribeInstances");
-                const replay = options.changes.replay(fromRevision);
-                if (replay.kind === "gap") {
-                    await stream.send({
-                        name: "gap",
-                        payload: {
-                            latestSeq: replay.gap.lastRevision,
-                            oldestAvailableSeq: replay.gap.oldestAvailableRevision,
-                            requestedFromSeq: replay.gap.requestedFromRevision,
-                        } as never,
-                        seq: replay.gap.lastRevision,
-                    });
-                    return;
-                }
-                const pending: InstanceChange[] = [];
-                let seeded = false;
-                let flushing = false;
-                let unsubscribe: () => void = () => undefined;
-                const flush = async (): Promise<void> => {
-                    if (!seeded || flushing) return;
-                    flushing = true;
-                    try {
-                        while (pending.length > 0) {
-                            const change = pending.shift()!;
-                            await stream.send({ name: "event", payload: toChangePayload(change) as never, seq: change.revision });
-                        }
-                    } catch {
-                        pending.length = 0;
-                        unsubscribe();
-                        void stream.close().catch((error: unknown) => console.warn(error));
-                    } finally {
-                        flushing = false;
-                    }
-                };
-                unsubscribe = options.changes.onChange((change) => {
-                    if (change.revision <= replay.lastRevision) return;
-                    pending.push(change);
-                    void flush();
-                });
-                stream.onClose(unsubscribe);
-                stream.onCancel(unsubscribe);
-                await stream.send({
-                    name: "seed",
-                    payload: { events: replay.changes.map(toChangePayload), lastRevision: replay.lastRevision } as never,
-                });
-                seeded = true;
-                await flush();
+            attachObjectChangeStream(
+                stream,
+                options.objectRegistry,
+                fromRevision,
+                (change) => change.kind === "instance",
+                (change) => ({
+                    kind: change.detail === "config" ? "config" : "registry",
+                    revision: change.revision,
+                }),
+            );
         },
     });
 }
@@ -164,10 +123,6 @@ function readInstances(options: InstanceConfigControlObjectOptions): InstanceLis
             },
         };
     });
-}
-
-function toChangePayload(change: InstanceChange): JsonValue {
-    return { kind: change.kind, revision: change.revision };
 }
 
 function invalidTarget(message: string): never {

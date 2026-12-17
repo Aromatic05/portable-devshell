@@ -3,8 +3,7 @@ import test from "node:test";
 
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
 import { InstanceCreateCoordinator } from "../../../../src/instance/editor/create/index.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
-import { ConfigChangeHub } from "../../../../src/config/change/Config.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import {
     createDefaultControlConfig,
@@ -129,29 +128,25 @@ test("instance create validation summary never returns secret values", () => {
 
 test("disabled instance creation publishes the committed instance config", async () => {
     let config = createDefaultControlConfig();
-    const configChanges = new ConfigChangeHub();
-    const instanceChanges = new InstanceChangeHub();
-    configChanges.onChange((change) => {
-        if (
-            change.paths.some(
-                (path) => path === "instances" || path.startsWith("instances."),
-            )
-        ) {
-            instanceChanges.publish("config");
-        }
-    });
+    let configRevisions = 0;
+    const objectRegistry = new ObjectRegistry();
     const engine = createEngine(
         () => config,
         (nextConfig) => {
             config = nextConfig;
         },
         async () => {},
-        configChanges,
+        (paths) => {
+            configRevisions += 1;
+            if (paths.some((path) => path === "instances" || path.startsWith("instances."))) {
+                objectRegistry.notify("instance", "config");
+            }
+        },
     );
     const service = new InstanceCreateCoordinator({
         ...testRuntimeHooks(),
         engine,
-        instanceChanges,
+        objectRegistry,
         instanceRegistry: new InstanceRegistry([]),
     });
 
@@ -163,13 +158,16 @@ test("disabled instance creation publishes the committed instance config", async
 
     assert.equal(result.enabled, false);
     assert.deepEqual(config.instances.map(({ name }) => name), ["demo-disabled"]);
-    assert.equal(configChanges.revision, 1);
-    assert.equal(instanceChanges.revision, 1);
-    assert.deepEqual(instanceChanges.replay(1), {
-        changes: [{ kind: "config", revision: 1 }],
-        kind: "replay",
-        lastRevision: 1,
-    });
+    assert.equal(configRevisions, 1);
+    assert.equal(objectRegistry.revision, 1);
+    const slice = objectRegistry.readChangesSince(1);
+    assert.equal(slice.kind, "events");
+    assert.equal(slice.latestRevision, 1);
+    assert.deepEqual(
+        slice.changes.map((entry) => ({ detail: entry.detail, revision: entry.revision })),
+        [{ detail: "config", revision: 1 }],
+    );
+    objectRegistry.dispose();
 });
 
 function createService(platform?: NodeJS.Platform) {
@@ -184,7 +182,7 @@ function createService(platform?: NodeJS.Platform) {
     return new InstanceCreateCoordinator({
         ...testRuntimeHooks(),
         engine,
-        instanceChanges: new InstanceChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         instanceRegistry: new InstanceRegistry([]),
         platform,
     });
@@ -208,7 +206,7 @@ test("instance create prepares the runtime descriptor before persisting configur
         createRuntimeInstance() {
             throw new Error("runtime descriptor failed");
         },
-        instanceChanges: new InstanceChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         instanceRegistry: new InstanceRegistry([]),
     });
 
@@ -228,7 +226,7 @@ test("instance create restores configuration and registry when MCP registration 
     config.mcp.enabled = true;
     const writes: ControlConfig[] = [];
     const registry = new InstanceRegistry([]);
-    const configChanges = new ConfigChangeHub();
+    let configRevisions = 0;
     const descriptor = createTestInstance(
         normalizeConfigInstanceDraft({
             mcp: { enabled: true },
@@ -245,7 +243,7 @@ test("instance create restores configuration and registry when MCP registration 
         async (nextConfig) => {
             writes.push(structuredClone(nextConfig));
         },
-        configChanges,
+        () => { configRevisions += 1; },
     );
     const service = new InstanceCreateCoordinator({
         ...testRuntimeHooks(),
@@ -254,7 +252,7 @@ test("instance create restores configuration and registry when MCP registration 
         finalizeRuntimeInstance: async () => {
             finalized += 1;
         },
-        instanceChanges: new InstanceChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         instanceRegistry: registry,
         mcp: {
             registerInstance() {
@@ -278,7 +276,7 @@ test("instance create restores configuration and registry when MCP registration 
     assert.equal(registry.get("demo-local"), undefined);
     assert.equal(descriptor.lifecycle.retired, true);
     assert.equal(finalized, 1);
-    assert.equal(configChanges.revision, 0);
+    assert.equal(configRevisions, 0);
 });
 
 test("instance create defaults to SSH after a local instance already exists", () => {
@@ -301,7 +299,7 @@ test("instance create defaults to SSH after a local instance already exists", ()
     const service = new InstanceCreateCoordinator({
         ...testRuntimeHooks(),
         engine,
-        instanceChanges: new InstanceChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         instanceRegistry: new InstanceRegistry([]),
         sshHosts: () => ["aromatic-server", "build-server"],
     });
@@ -323,7 +321,7 @@ test("instance create rejects caller-supplied id and stamps a fresh UUIDv4 on cr
     const service = new InstanceCreateCoordinator({
         ...testRuntimeHooks(),
         engine,
-        instanceChanges: new InstanceChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         instanceRegistry: registry,
     });
 
@@ -415,10 +413,10 @@ function createEngine(
     getConfig: () => ControlConfig,
     setConfig: (config: ControlConfig) => void,
     write: (config: ControlConfig) => Promise<void> = async () => {},
-    changeHub?: ConfigChangeHub,
+    onConfigChange?: (paths: readonly string[]) => void,
 ): ConfigEngine {
     return new ConfigEngine({
-        ...(changeHub === undefined ? {} : { changeHub }),
+        ...(onConfigChange === undefined ? {} : { onConfigChange }),
         configStore: { write },
         getConfig,
         setConfig,

@@ -277,7 +277,7 @@ test("unattached mask syncs into ObjectCore, discarded ctx fails closed, TargetR
     core.registry.ensureStatelessContext(UUID_A);
 
     let syncEvents = 0;
-    t.after(ctxReg.changes.onChange(() => { syncEvents += 1; syncObjectCoreContexts(core, ctxReg.snapshotObjectCoreContexts()); }));
+    t.after(ctxReg.objectRegistry.onChange(() => { syncEvents += 1; syncObjectCoreContexts(core, ctxReg.snapshotObjectCoreContexts()); }));
     const ctxRecord = await ctxReg.create({ autoRemote: true, environments: [{ instance: "box-a", temporaryDirectory: "/tmp/a", workspace: "/ws-a" }], principal: "agent-sync" });
     const p = modelInContext(ctxRecord.ctxId, UUID_A, "box-a");
     assert.equal(core.dispatcher.explain(p, "/instances/box-c/file", "read").allowed, true);

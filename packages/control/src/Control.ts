@@ -52,17 +52,6 @@ export class Control {
                 );
             });
         });
-        this.#config.changes.onChange((change) => {
-            if (
-                change.paths.some(
-                    (path) =>
-                        path === "instances" ||
-                        path.startsWith("instances."),
-                )
-            ) {
-                this.#instances.changes.publish("config");
-            }
-        });
         this.#homeDirectory = options.homeDirectory;
         this.#factory =
             options.factory ??

@@ -28,7 +28,6 @@ import type { PersistentSecretStoreApi } from "./secret/Api.js";
 import { ContextSecretStore } from "./secret/Public.js";
 import type { BuiltinExtensionSource } from "./extension/install/BuiltinSource.js";
 import type { InstanceRegistry, WorkspaceEnvStore } from "./instance/Api.js";
-import type { InstanceChangeHub } from "./instance/Change.js";
 import { isEntryInstanceAllowedTarget } from "./instance/Public.js";
 import type { ObjectCoreRuntime } from "./object/Api.js";
 import type { ToolCallRegistry } from "./toolcall/Api.js";
@@ -42,7 +41,6 @@ export interface ControlStateOptions {
     contexts: ContextRuntime;
     extensions: ExtensionRuntime;
     homeDirectory?: string;
-    instanceChanges: InstanceChangeHub;
     instanceEnvStore?: WorkspaceEnvStore;
     instances: InstanceRegistry;
     internalEndpoint: Endpoint;
@@ -108,9 +106,12 @@ export class ControlState {
             ),
         );
         this.#unsubscribeContextSecrets =
-            this.contexts.api.registry.changes.onChange((change) => {
-                for (const ctxId of change.terminalCtxIds ?? []) {
-                    this.secrets.clearContext(ctxId);
+            this.contexts.api.registry.objectRegistry.onChange((event) => {
+                if (event.kind !== "context" || typeof event.detail !== "object" || event.detail === null || Array.isArray(event.detail)) return;
+                const terminal = event.detail.terminalCtxIds;
+                if (!Array.isArray(terminal)) return;
+                for (const ctxId of terminal) {
+                    if (typeof ctxId === "string") this.secrets.clearContext(ctxId);
                 }
             });
         const isExtensionEnabled =
@@ -188,8 +189,14 @@ export class ControlState {
         const modelCommands = (_instance: string): readonly string[] =>
             modelCliCommands.list().map((command) => command.id);
 
+        const instanceChanges = {
+            onChange: (listener: () => void) =>
+                options.objectCore?.registry.onChange((event) => {
+                    if (event.kind === "instance") listener();
+                }) ?? (() => undefined),
+        };
         this.#modelCommands = new ModelCommandBroker({
-            changes: options.instanceChanges,
+            changes: instanceChanges,
             commands: modelCliCommands,
             ...(options.config === undefined
                 ? {}
@@ -236,7 +243,7 @@ export class ControlState {
                       }),
             }),
             installInstanceToolDefinitions({
-                changes: options.instanceChanges,
+                changes: instanceChanges,
                 hooks: options.toolRegistry,
                 instances: options.instances,
             }),
@@ -246,7 +253,7 @@ export class ControlState {
                       installCodeTools(
                           options.code,
                           options.instances,
-                          options.instanceChanges,
+                          instanceChanges,
                           options.toolRegistry,
                           this.contexts.api,
                           this.extensions,

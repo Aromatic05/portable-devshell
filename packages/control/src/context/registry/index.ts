@@ -11,7 +11,7 @@ import {
     defaultContextTerminalHistory, defaultContextTtlMs, parseContextEnvironments,
     type ContextRegistryOptions, type ContextStoredRecord,
 } from "../Model.js";
-import { ContextChangeHub } from "./Change.js";
+import { ObjectRegistry } from "../../object/Public.js";
 import { ContextCleanupLedger } from "./Ledger.js";
 import { ContextRegistryPersistence } from "./Persistence.js";
 import {
@@ -22,7 +22,7 @@ import {
 import { ContextRemoteHandleStore } from "./RemoteHandles.js";
 
 export class ContextRegistry implements ContextRegistryPort {
-    readonly changes = new ContextChangeHub();
+    readonly objectRegistry: ObjectRegistry;
     readonly #contexts = new Map<string, ContextStoredRecord>();
     readonly #idFactory: () => string;
     readonly #ledger: ContextCleanupLedger;
@@ -43,6 +43,7 @@ export class ContextRegistry implements ContextRegistryPort {
         if (!Number.isFinite(this.#ttlMs) || this.#ttlMs <= 0)
             throw new Error("MCP context ttlMs must be a positive finite number.");
 
+        this.objectRegistry = options.objectRegistry ?? new ObjectRegistry();
         this.#idFactory = options.idFactory ?? (() => `ctx-${randomUUID()}`);
         this.#now = options.now ?? Date.now;
         this.#remoteAcl = options.remoteAcl;
@@ -298,7 +299,7 @@ export class ContextRegistry implements ContextRegistryPort {
             this.#publishPublicChanges(now);
             return {
                 contexts: this.#persistence.allRecords().map((r) => cloneRecordForRead(r, now)),
-                revision: this.changes.revision,
+                revision: this.objectRegistry.revision,
             };
         });
     }
@@ -552,7 +553,17 @@ export class ContextRegistry implements ContextRegistryPort {
             const record = this.#contexts.get(ctxId);
             return record?.status === "disabled" || (record === undefined && !this.#persistence.hasArchived(ctxId));
         });
-        this.changes.publish(changed, terminal);
+        const unique = [...new Set(changed)].sort();
+        if (unique.length > 0) {
+            this.objectRegistry.notify(
+                "context",
+                {
+                    ctxIds: unique,
+                    ...(terminal.length === 0 ? {} : { terminalCtxIds: [...new Set(terminal)] }),
+                },
+                "/contexts",
+            );
+        }
     }
 
     #enqueue<T>(operation: () => Promise<T>, publishAfter = false): Promise<T> {

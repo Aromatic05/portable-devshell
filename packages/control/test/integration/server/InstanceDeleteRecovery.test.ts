@@ -23,7 +23,7 @@ import { ControlConfigStore } from "../../../src/config/store/index.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import { resolveTestWorkerBinary } from "../../../../../test/TestPlatformSupport.ts";
 import { ConfigEngine } from "../../../src/config/engine/index.ts";
-import { InstanceChangeHub } from "../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import { InstanceEditorCoordinator } from "../../../src/instance/editor/index.ts";
 import { InstanceCreateCoordinator } from "../../../src/instance/editor/create/index.ts";
@@ -259,7 +259,7 @@ test("same-name creation waits for old provider cleanup and recovery cannot eras
     await original.supervision.lifecycle.start();
     assert.equal(original.supervision.snapshot().ready, true);
     const registry = new InstanceRegistry([original]);
-    const changes = new InstanceChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const store = new ControlConfigStore();
     const engine = new ConfigEngine({
         configStore: store,
@@ -273,7 +273,7 @@ test("same-name creation waits for old provider cleanup and recovery cannot eras
             return createTestInstance(next);
         },
         finalizeRuntimeInstance: async (descriptor: typeof original) => descriptor.close(),
-        engine, instanceChanges: changes, instanceRegistry: registry,
+        engine, objectRegistry, instanceRegistry: registry,
     };
     const editor = new InstanceEditorCoordinator({
         ...runtime, cleanupDebtFile: new ControlPathHome(home).lifecycleCleanupFile,

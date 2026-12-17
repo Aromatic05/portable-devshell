@@ -15,7 +15,6 @@ import type { Instance } from "@portable-devshell/core";
 import type { ArtifactRuntime } from "../artifact/Api.js";
 import type { CodeRuntime } from "../code/Api.js";
 import type {
-    ConfigChangeHub,
     ConfigRuntimeChangeSet,
     ConfigEditorCoordinator,
 } from "../config/Api.js";
@@ -33,7 +32,6 @@ import {
 } from "../extension/Public.js";
 import type {
     InstanceRegistry,
-    InstanceChangeHub,
     InstanceCreateCoordinator,
     InstanceEditorCoordinator,
     ReverseCredentials,
@@ -68,7 +66,6 @@ export interface ControlServerOptions {
     artifact: ArtifactRuntime;
     code?: CodeRuntime;
     config: () => ControlConfig;
-    configChanges: ConfigChangeHub;
     configEditor: ConfigEditorCoordinator;
     configRegistry?: ConfigDomainSchemaProvider;
     contexts: ContextRuntime;
@@ -79,7 +76,6 @@ export interface ControlServerOptions {
     instanceCreate: InstanceCreateCoordinator;
     instanceEditor: InstanceEditorCoordinator;
     instanceEnvStore?: WorkspaceEnvStore;
-    instanceChanges: InstanceChangeHub;
     instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
     instances: InstanceRegistry;
     onConnectionDetached(connectionId: string): void;
@@ -205,13 +201,16 @@ export class ControlServer {
                 this.#peerWorkerCleanups.delete(workerHost);
             }),
         );
-        this.#unregisterPeerWorkers.push(
-            options.instanceChanges.onChange(() => {
-                void this.#peer
-                    .revalidatePolicies("Instance configuration changed.")
-                    .catch(() => undefined);
-            }),
-        );
+        if (options.objectCore !== undefined) {
+            this.#unregisterPeerWorkers.push(
+                options.objectCore.registry.onChange((event) => {
+                    if (event.kind !== "instance") return;
+                    void this.#peer
+                        .revalidatePolicies("Instance configuration changed.")
+                        .catch(() => undefined);
+                }),
+            );
+        }
 
         this.#extensionRoutes = new ControlExtensionRouteService(options.extensions);
         const tuiPages = new TuiExtensionPageService(options.extensions);
@@ -254,7 +253,6 @@ export class ControlServer {
                 ...(options.secret === undefined ? {} : { secretService: options.secret }),
             }),
             config: options.configEditor,
-            configChanges: options.configChanges,
             ...(options.configRegistry === undefined ? {} : { configRegistry: options.configRegistry }),
             contexts: options.contexts.api,
             contextAdmin: options.contexts.api,
@@ -294,7 +292,7 @@ export class ControlServer {
             ...(options.secret === undefined ? {} : { secret: options.secret }),
             extension: options.extensions.control,
             extensionState: {
-                changes: options.extensions.changes,
+                objectRegistry: options.extensions.objectRegistry,
                 snapshot: () => options.extensions.snapshot(() => ({
                     tuiPages: [...tuiPages.list()],
                     tuiSupported: true,
@@ -309,7 +307,6 @@ export class ControlServer {
             ...(options.instanceEnvStore === undefined
                 ? {}
                 : { instanceEnvStore: options.instanceEnvStore }),
-            instanceChanges: options.instanceChanges,
             ...(options.instanceLoadFailures === undefined
                 ? {}
                 : { instanceLoadFailures: options.instanceLoadFailures }),

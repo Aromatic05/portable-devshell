@@ -1,4 +1,5 @@
 import type { ContextAutoSessionInput, ContextAutoSessionResult, ContextBinding, ContextEnvironment, ContextEnvironmentBinding, ContextEnvironmentCleanup, ContextExternalBinding, ContextInstanceReference, ContextMaskedInstance, ContextQuery, ContextRecord, ContextResolveInput, ContextSnapshot, ContextValidationBinding, EnvironmentTransport, InstanceRuntimeTransport, JsonValue, ProcessTransport, } from "@portable-devshell/shared";
+import type { ObjectRegistry } from "../object/Api.js";
 
 export interface ContextEnvironmentRetiredEvent {
     ctxId: string;
@@ -189,26 +190,8 @@ export interface ContextLifecycleCleanupPort extends ContextCleanupPort {
     terminate(terminal: ContextRecord): Promise<void>;
 }
 
-export interface ContextCommittedChange {
-    readonly ctxIds: readonly string[];
-    readonly terminalCtxIds?: readonly string[];
-    readonly revision: number;
-}
-
-export interface ContextChangeSlice {
-    readonly changes: readonly ContextCommittedChange[];
-    readonly kind: "events" | "gap";
-    readonly latestRevision: number;
-    readonly oldestAvailableRevision: number;
-}
-
-export interface ContextChangeSource {
-    onChange(listener: (change: ContextCommittedChange) => void): () => void;
-    readSince(fromRevision: number): ContextChangeSlice;
-}
-
 export interface ContextRecordSourcePort extends ContextRegistryPort {
-    readonly changes: ContextChangeSource;
+    readonly objectRegistry: ObjectRegistry;
     snapshot(): Promise<ContextSnapshot>;
 }
 
@@ -232,6 +215,7 @@ export interface ContextRuntimeOptions {
     environmentRetired?: ContextEnvironmentRetiredCallback;
     environment(instance: string): EnvironmentTransport;
     leaseInstance(instance: string): { release(): void };
+    objectRegistry?: ObjectRegistry;
     process(instance: string): ProcessTransport;
     remoteAcl?(entryInstance: string): readonly string[];
     runtime(instance: string): InstanceRuntimeTransport;

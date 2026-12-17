@@ -8,7 +8,7 @@ import {
 } from "@portable-devshell/extension";
 
 import { ExtensionHost } from "../../../../../src/extension/host/index.ts";
-import { ExtensionChangeHub } from "../../../../../src/extension/manager/Change.ts";
+import { ObjectRegistry } from "../../../../../src/object/Public.ts";
 import { readExtensionSnapshot } from "../../../../../src/extension/manager/Snapshot.ts";
 import { ExtensionPointRegistry } from "../../../../../src/extension/registration/PointRegistry.ts";
 import { cloneExtensionRegistry, type ExtensionRegistrySnapshot } from "../../../../../src/extension/state/Model.ts";
@@ -32,9 +32,9 @@ test("manager snapshot keeps public records and page catalogs within the host at
         schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
         version: "1.0.0",
     };
-    const changes = new ExtensionChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const host = new ExtensionHost({
-        changeHub: changes,
+        objectRegistry,
         loader: {
             points: new ExtensionPointRegistry([tuiPagesExtensionPointDefinition]),
             load: async () => { throw new Error("A catalog snapshot must not activate the extension."); },
@@ -69,5 +69,5 @@ test("manager snapshot keeps public records and page catalogs within the host at
     assert.equal(after.extensions[0]?.enabled, false);
     assert.deepEqual(after.tuiPages, []);
     assert.equal(after.revision, before.revision + 1);
-    assert.equal(after.revision, changes.revision);
+    assert.equal(after.revision, objectRegistry.revision);
 });

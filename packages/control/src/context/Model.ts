@@ -5,6 +5,8 @@ import type {
     ContextRecord,
 } from "@portable-devshell/shared";
 
+import type { ObjectRegistry } from "../object/Api.js";
+
 export const defaultContextTtlMs = 24 * 60 * 60 * 1_000;
 export const defaultContextTerminalHistory = 256;
 
@@ -29,6 +31,7 @@ export interface ContextRegistryOptions {
     idFactory?: () => string;
     maxTerminalContexts?: number;
     now?: () => number;
+    objectRegistry?: ObjectRegistry;
     remoteAcl?: (entryInstance: string) => readonly string[];
     ttlMs?: number;
 }

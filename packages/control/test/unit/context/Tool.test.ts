@@ -27,7 +27,7 @@ import {
     contextToolDefinitions,
     installContextTools,
 } from "../../../src/context/Public.ts";
-import { InstanceChangeHub } from "../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { WorkspaceEnvStore } from "../../../src/instance/env/Store.ts";
 import {
     createToolCallRegistry,
@@ -58,7 +58,7 @@ function createBoundRegistry() {
     };
     const registry = createToolCallRegistry();
     const unbind = registry.bind({
-        changes: new InstanceChangeHub(),
+        changes: new ObjectRegistry(),
         instances: {
             list: () => [source],
             onAdding: () => () => undefined,

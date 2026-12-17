@@ -16,8 +16,8 @@ import {
     ExtensionHost,
 } from "./host/index.js";
 import { ExtensionInstallService } from "./install/index.js";
+import { ObjectRegistry } from "../object/Public.js";
 import { ExtensionControlService } from "./manager/index.js";
-import { ExtensionChangeHub } from "./manager/Change.js";
 import { readExtensionSnapshot } from "./manager/Snapshot.js";
 import { createControlExtensionPointRegistry } from "./registration/Points.js";
 import {
@@ -32,12 +32,13 @@ type ExtensionRuntimeOptions = Omit<
     "paths" | "points"
 > & {
     configRegistry?: ConfigRegistry;
+    objectRegistry?: ObjectRegistry;
     onPurgeExtension?: (id: string) => void | Promise<void>;
     pathOptions?: ExtensionPathLayoutOptions;
 };
 
 class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
-    readonly changes: ExtensionChangeHub;
+    readonly objectRegistry: ObjectRegistry;
     readonly control: ExtensionControlPort;
     readonly #installer: ExtensionInstallService;
     readonly #paths: ExtensionPathLayout;
@@ -46,10 +47,10 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
         options: ExtensionRuntimeOptions,
         hostBox: { current?: ExtensionHost },
     ) {
-        const { configRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
+        const { configRegistry, objectRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
             options;
         const paths = new ExtensionPathLayout(pathOptions);
-        const changes = new ExtensionChangeHub();
+        const registry = objectRegistry ?? new ObjectRegistry();
         const loader = new ExtensionLoader({
             servicesFactory: ({ allowed, extensionId, manifest }) =>
                 new ExtensionServiceCapabilityControl({
@@ -63,15 +64,15 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
             points: createControlExtensionPointRegistry(),
         });
         super({
-            changeHub: changes,
             configRegistry,
             loader,
+            objectRegistry: registry,
             registry: new ExtensionRegistryStore(paths.registryFile),
             shouldActivateEager: async (id) =>
                 id !== "access" ||
                 (await hasEnabledAccessEndpoints(paths.stateDirectory(id))),
         });
-        this.changes = changes;
+        this.objectRegistry = registry;
         this.#paths = paths;
         this.#installer = new ExtensionInstallService({
             host: this,

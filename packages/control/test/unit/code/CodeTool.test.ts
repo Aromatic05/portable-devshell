@@ -15,8 +15,7 @@ import { ToolCallCodeObjectProvider } from "../../../src/code/registry/ToolCallP
 import { CodeService } from "../../../src/code/Service.js";
 import { codeEvalToolName } from "../../../src/code/tool/Definition.js";
 import { installCodeTools } from "../../../src/code/tool/Installer.js";
-import { ExtensionChangeHub } from "../../../src/extension/manager/Change.js";
-import { InstanceChangeHub } from "../../../src/instance/Change.js";
+import { ObjectRegistry } from "../../../src/object/Public.js";
 import { InstanceRegistry } from "../../../src/instance/Registry.js";
 import { createToolCallRegistry } from "../../../src/toolcall/index.js";
 
@@ -120,7 +119,7 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
     const enabled = fakeInstance("mcp-on", true, ["skill"]);
     const disabled = fakeInstance("mcp-off", false, ["skill"]);
     const instances = new InstanceRegistry([enabled as never, disabled as never]);
-    const changes = new InstanceChangeHub();
+    const changes = new ObjectRegistry();
     const toolRegistry = createToolCallRegistry();
     const unbind = toolRegistry.bind({
         changes,
@@ -345,7 +344,7 @@ test("installCodeTools forwards toolCtxId for cli callers without passing synthe
 
     const enabled = fakeInstance("local", true, ["probe"]);
     const instances = new InstanceRegistry([enabled as never]);
-    const changes = new InstanceChangeHub();
+    const changes = new ObjectRegistry();
     const toolRegistry = createToolCallRegistry();
     const unbind = toolRegistry.bind({
         changes,
@@ -415,7 +414,7 @@ test("code_eval accepts strict-mode nullable and empty-placeholder arguments", a
     const code = new CodeService({ providers: [provider] });
     const enabled = fakeInstance("mcp-on", true, ["skill"]);
     const instances = new InstanceRegistry([enabled as never]);
-    const changes = new InstanceChangeHub();
+    const changes = new ObjectRegistry();
     const toolRegistry = createToolCallRegistry();
     const unbind = toolRegistry.bind({
         changes,
@@ -536,7 +535,7 @@ test("installCodeTools derives autoRemote authoritatively from the Context recor
     const code = new CodeService({ providers: [provider] });
     const enabled = fakeInstance("mcp-on", true, []);
     const instances = new InstanceRegistry([enabled as never]);
-    const changes = new InstanceChangeHub();
+    const changes = new ObjectRegistry();
     const toolRegistry = createToolCallRegistry();
     const unbind = toolRegistry.bind({
         changes,
@@ -641,8 +640,8 @@ test("code_eval grammar tracks worker and extension changes without instance eve
     const toolRegistry = createToolCallRegistry();
     const local = fakeInstance("local", true, []);
     const instances = new InstanceRegistry([local as never]);
-    const changes = new InstanceChangeHub();
-    const extensions = new ExtensionChangeHub();
+    const changes = new ObjectRegistry();
+    const extensions = new ObjectRegistry();
     const code = new CodeService({ providers: [new ToolCallCodeObjectProvider({ endpoint, toolRegistry })] });
     const unbind = toolRegistry.bind({ changes, instances });
     const uninstall = installCodeTools(code, instances, changes, toolRegistry, undefined, extensions);
@@ -676,10 +675,10 @@ test("code_eval grammar tracks worker and extension changes without instance eve
             owns: (id) => id === "browser",
             invoke: async () => undefined,
         });
-        extensions.publish(["browser"]);
+        extensions.notify("extension", { extensionIds: ["browser"] }, "/extensions");
         assert.match(grammar(), /"browser"/u);
         remove();
-        extensions.publish(["browser"]);
+        extensions.notify("extension", { extensionIds: ["browser"] }, "/extensions");
         assert.doesNotMatch(grammar(), /"browser"/u);
     } finally {
         uninstall();

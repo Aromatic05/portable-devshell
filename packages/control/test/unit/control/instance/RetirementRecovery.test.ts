@@ -8,7 +8,7 @@ import { createDefaultControlConfig, normalizeConfigInstanceDraft, toConfigInsta
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import { ControlConfigStore } from "../../../../src/config/store/index.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { InstanceEditorCoordinator } from "../../../../src/instance/editor/index.ts";
 import { InstanceCreateCoordinator } from "../../../../src/instance/editor/create/index.ts";
 import { createTestInstance } from "../../../support/InstanceRuntime.ts";
@@ -63,7 +63,7 @@ async function fixture(t: test.TestContext, options: { ready?: boolean; alerts?:
     await contexts.api.registry.attachEnvironment(context.ctxId, {
         instance: instance.name, ...(options.alerts ? { workspace: "/old-workspace" } : {}),
     });
-    const shared = { engine, instanceRegistry, instanceChanges: new InstanceChangeHub(),
+    const shared = { engine, instanceRegistry, objectRegistry: new ObjectRegistry(),
         createRuntimeInstance, finalizeRuntimeInstance: async (descriptor: ReturnType<typeof createTestInstance>) => descriptor.close() };
     const editorOptions: ConstructorParameters<typeof InstanceEditorCoordinator>[0] = { ...shared, cleanupDebtFile: file,
         detachContextInstance: (name) => contexts.api.detachInstance(name).then(() => undefined),

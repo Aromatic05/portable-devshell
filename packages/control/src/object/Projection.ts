@@ -120,7 +120,11 @@ export class SpaceProjection {
 
     #projectRoot(space: Extract<EffectiveSpace, { kind: "root" }>): ProjectedSpaceView {
         const controlObjects = new Map<string, ProjectedControlMount>();
-        for (const obj of this.#registry.listControlObjects()) if (obj.status === "active") controlObjects.set(obj.objectId, { object: obj });
+        for (const obj of this.#registry.listControlObjects()) {
+            if (obj.status === "active" || obj.status === "error") {
+                controlObjects.set(obj.objectId, { object: obj });
+            }
+        }
         const ctxMaint = hasMaintenanceMethod(this.#registry.getDefinition("context"));
         const contexts = new Map<string, ProjectedContextMount>();
         for (const ctx of this.#registry.listContexts()) {
@@ -251,7 +255,7 @@ export class SpaceProjection {
         if (event.kind === "control" || (event.kind === "policy" && event.ctxId === undefined)) { this.#cache.clear(); return; }
         if (event.kind === "policy") { this.#invalidateContextCache(event.ctxId!); return; }
         this.#cache.delete("root");
-        if (event.kind === "definition") return;
+        if (event.kind === "definition") { this.#cache.clear(); return; }
         if (event.kind === "context") {
             if (event.ctxId !== undefined) { if (event.removed) this.#clearContextInternal(event.ctxId); this.#invalidateContextCache(event.ctxId); }
             else this.#invalidateAllContextCaches();

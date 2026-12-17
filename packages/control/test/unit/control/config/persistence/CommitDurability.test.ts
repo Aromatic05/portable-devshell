@@ -10,7 +10,6 @@ import { runPersistenceProcess } from "./CrashProcess.ts";
 
 const storeUrl = new URL("../../../../../src/config/store/index.ts", import.meta.url).href;
 const engineUrl = new URL("../../../../../src/config/engine/index.ts", import.meta.url).href;
-const hubUrl = new URL("../../../../../src/config/change/Config.ts", import.meta.url).href;
 
 async function generation(t: test.TestContext) {
     const home = await createTestTempDirectory("config-commit-durability");
@@ -80,12 +79,11 @@ const finalSyncFault = `
 test("final commit fsync EIO publishes ConfigEngine memory, runtime and change notification with a durability warning", async (t) => {
     const fixture = await generation(t);
     assert.equal(runPersistenceProcess(finalSyncFault + `
-        const { ConfigChangeHub } = await import(${JSON.stringify(hubUrl)});
-        const hub = new ConfigChangeHub();
+        let published = 0;
         let current = original;
         let runtimeCalls = 0;
         const engine = new ConfigEngine({
-            configStore: new ControlConfigStore(), homeDirectory: home, changeHub: hub,
+            configStore: new ControlConfigStore(), homeDirectory: home, onConfigChange: () => { published += 1; },
             getConfig: () => current, setConfig: (value) => { current = value; },
             runtimeApply: { async apply(previous, value, changes) {
                 runtimeCalls++;
@@ -102,7 +100,7 @@ test("final commit fsync EIO publishes ConfigEngine memory, runtime and change n
         assert.equal(engine.current.web.listenPort, 17893);
         assert.deepEqual(engine.current.instances.map(({ name, enabled }) => [name, enabled]), [['alpha-local', false], ['added-local', false]]);
         assert.equal(runtimeCalls, 1);
-        assert.equal(hub.revision, 1);
+        assert.equal(published, 1);
         const diagnostics = warnings.filter((args) => args[1] instanceof ControlConfigCommittedDurabilityError);
         assert.equal(diagnostics.length, 1);
         assert.deepEqual(diagnostics[0][1].errors, [failure]);
@@ -141,12 +139,11 @@ test("marker removal EIO after real unlink publishes ConfigEngine memory and run
         console.warn = (...args) => warnings.push(args);
         const { ControlConfigStore, ControlConfigCommittedDurabilityError } = await import(${JSON.stringify(storeUrl)});
         const { ConfigEngine } = await import(${JSON.stringify(engineUrl)});
-        const { ConfigChangeHub } = await import(${JSON.stringify(hubUrl)});
-        const hub = new ConfigChangeHub();
+        let published = 0;
         let current = original;
         let runtimeCalls = 0;
         const engine = new ConfigEngine({
-            configStore: new ControlConfigStore(), homeDirectory: home, changeHub: hub,
+            configStore: new ControlConfigStore(), homeDirectory: home, onConfigChange: () => { published += 1; },
             getConfig: () => current, setConfig: (value) => { current = value; },
             runtimeApply: { async apply(previous, value) {
                 runtimeCalls++;
@@ -161,7 +158,7 @@ test("marker removal EIO after real unlink publishes ConfigEngine memory and run
         assert.equal(hits, 1);
         assert.equal(engine.current.web.listenPort, 17893);
         assert.equal(runtimeCalls, 1);
-        assert.equal(hub.revision, 1);
+        assert.equal(published, 1);
         const diagnostics = warnings.filter((args) => args[1] instanceof ControlConfigCommittedDurabilityError);
         assert.equal(diagnostics.length, 1);
         assert.deepEqual(diagnostics[0][1].errors, [failure]);
@@ -285,13 +282,12 @@ test("marker removal error with a different transaction ID preserves the marker 
 test("runtime apply failure after final fsync EIO still restores disk and ConfigEngine memory", async (t) => {
     const fixture = await generation(t);
     assert.equal(runPersistenceProcess(finalSyncFault + `
-        const { ConfigChangeHub } = await import(${JSON.stringify(hubUrl)});
-        const hub = new ConfigChangeHub();
+        let published = 0;
         const runtimeFailure = new Error('injected runtime apply failure');
         let current = original;
         let runtimeCalls = 0;
         const engine = new ConfigEngine({
-            configStore: new ControlConfigStore(), homeDirectory: home, changeHub: hub,
+            configStore: new ControlConfigStore(), homeDirectory: home, onConfigChange: () => { published += 1; },
             getConfig: () => current, setConfig: (value) => { current = value; },
             runtimeApply: { async apply() {
                 runtimeCalls++;
@@ -304,7 +300,7 @@ test("runtime apply failure after final fsync EIO still restores disk and Config
         assert.equal(runtimeCalls, 1);
         assert.equal(engine.current.web.listenPort, 17892);
         assert.equal((await new ControlConfigStore().readOrCreate(home)).web.listenPort, 17892);
-        assert.equal(hub.revision, 0);
+        assert.equal(published, 0);
         assert.equal(warnings.filter((args) => args[1] instanceof ControlConfigCommittedDurabilityError).length, 1);
         process.stdout.write('restored');
     `, fixture), "restored");

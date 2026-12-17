@@ -12,12 +12,11 @@ import { ControlNativeCodeObjectProvider } from "../../../src/code/registry/Cont
 import { CodeService } from "../../../src/code/Service.js";
 import { codeEvalToolName } from "../../../src/code/tool/Definition.js";
 import { installCodeTools } from "../../../src/code/tool/Installer.js";
-import { ConfigChangeHub } from "../../../src/config/change/Config.js";
+import { ObjectRegistry } from "../../../src/object/Public.js";
 import { createCoreConfigRegistry } from "../../../src/config/domain/Registry.js";
 import { ExtensionConfigControl } from "../../../src/extension/api/cap/config/index.js";
 import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.js";
 import { createExtensionRuntime } from "../../../src/extension/index.js";
-import { InstanceChangeHub } from "../../../src/instance/Change.js";
 import { InstanceRegistry } from "../../../src/instance/Registry.js";
 import { createToolCallRegistry } from "../../../src/toolcall/index.js";
 
@@ -117,11 +116,11 @@ test("Code Mode loads computer and browser extensions, emits dynamic devshell.* 
         },
     };
     const instances = new InstanceRegistry([fakeInstance as never]);
-    const configRegistry = createCoreConfigRegistry(), configChanges = new ConfigChangeHub(), defaultConfig = normalizeConfigDraft({});
+    const configRegistry = createCoreConfigRegistry(), objectRegistry = new ObjectRegistry(), defaultConfig = normalizeConfigDraft({});
     const extensions = createExtensionRuntime({
         configFactory: ({ declaration, extensionId, generation, stateDirectory }) =>
             new ExtensionConfigControl({
-                changeHub: configChanges, declaration, extensionId, generation,
+                declaration, extensionId, generation, objectRegistry,
                 mutationRunner: { runExclusive: async <T>(op: () => Promise<T>) => await op() },
                 readCoreConfig: () => defaultConfig, registry: configRegistry, stateDirectory, updateCoreConfig: async () => undefined,
             }),
@@ -165,7 +164,7 @@ test("Code Mode loads computer and browser extensions, emits dynamic devshell.* 
     assert.doesNotMatch(grammar, /\(\?[=!<]/u);
     for (const token of ['"computer"', '"browser"', '"observe"', '"screenshot"', '"snapshot"']) assert.ok(grammar.includes(token));
 
-    const changes = new InstanceChangeHub(), toolRegistry = createToolCallRegistry();
+    const changes = new ObjectRegistry(), toolRegistry = createToolCallRegistry();
     const unbind = toolRegistry.bind({ changes, instances: { list: () => instances.list() as never, onAdding: (install) => instances.onAdding(install as never) } });
     const uninstall = installCodeTools(code, instances, changes, toolRegistry);
     t.after(() => { uninstall(); unbind(); });

@@ -17,24 +17,25 @@ import {
 } from "../../util/ControlObject.js";
 
 import { requireRecord } from "./Record.js";
-import { ExtensionChangeHub } from "./Change.js";
 import { installOfficialExtensionInControl } from "./CatalogInstall.js";
 import type { CliCommandPort, ExtensionControlPort } from "../Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
+import type { ObjectRegistry } from "../../object/Api.js";
+import { attachObjectChangeStream } from "../../object/Public.js";
 import {
     assertOnlyKeys as checkOnlyKeys,
+    isRecord,
     readRecord as readInputRecord,
     readString,
 } from "../../util/Input.js";
-import { attachRevisionChangeStream } from "../../util/RevisionStream.js";
 
 export interface ExtensionControlObjectOptions {
-    changes?: ExtensionChangeHub;
     cliCommands?: CliCommandPort;
     configuredDefault?: () => string | undefined;
     fetchImpl?: typeof fetch;
     hostVersion?: string;
     instances?: InstanceRegistry;
+    objectRegistry?: ObjectRegistry;
     snapshot?: (context: ControlPortContext) => Promise<ExtensionSnapshot>;
 }
 
@@ -43,15 +44,15 @@ export function createExtensionControlObject(
     control?: ExtensionControlObjectOptions,
 ): ControlObjectSpec {
     const revisioned = () => {
-        const changes = requirePort(
-            control?.changes,
+        const objectRegistry = requirePort(
+            control?.objectRegistry,
             "Extension change stream is not configured.",
         );
         const snapshot = requirePort(
             control?.snapshot,
             "Extension change stream is not configured.",
         );
-        return { changes, snapshot };
+        return { objectRegistry, snapshot };
     };
     return defineControlObject({
         objectId: "extensions",
@@ -120,23 +121,19 @@ export function createExtensionControlObject(
                 await revisioned().snapshot(context.portContext ?? ({ signal: context.signal } as ControlPortContext)) as unknown as JsonValue),
         },
         subscribe: (stream, request) => {
-            attachRevisionChangeStream(
+            const value = readRecord(request.payload, "extension.subscribe");
+            assertOnlyKeys(value, ["fromRevision"], "extension.subscribe");
+            if (typeof value.fromRevision !== "number" || !Number.isSafeInteger(value.fromRevision) || value.fromRevision < 0)
+                throw invalid("extension.subscribe requires a non-negative integer fromRevision.");
+            attachObjectChangeStream(
                 stream,
-                revisioned().changes,
-                readExtensionSubscriptionFromRevision(request.payload),
-                (change) => ({ extensionIds: [...change.extensionIds], revision: change.revision }),
+                revisioned().objectRegistry,
+                value.fromRevision,
+                (change) => change.kind === "extension" && isRecord(change.detail) && Array.isArray(change.detail.extensionIds),
+                (change) => ({ extensionIds: (change.detail as { extensionIds: JsonValue[] }).extensionIds, revision: change.revision }),
             );
         },
     });
-}
-
-export function readExtensionSubscriptionFromRevision(payload?: JsonValue): number {
-    const value = readRecord(payload, "extension.subscribe");
-    assertOnlyKeys(value, ["fromRevision"], "extension.subscribe");
-    if (typeof value.fromRevision !== "number" ||
-        !Number.isSafeInteger(value.fromRevision) || value.fromRevision < 0)
-        throw invalid("extension.subscribe requires a non-negative integer fromRevision.");
-    return value.fromRevision;
 }
 
 function requireLifecycleManagement(context: ControlObjectInvocationContext): void {

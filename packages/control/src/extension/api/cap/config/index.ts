@@ -11,14 +11,12 @@ import type { ExtensionCoreConfigCapability } from "@portable-devshell/extension
 import type { ControlConfig, JsonValue } from "@portable-devshell/shared";
 
 import type {
-    ConfigCommittedChange,
     ConfigDomainDefinition,
     ConfigPathPermission,
     ConfigRegistry,
     ControlConfigMutationRunner,
 } from "../../../../config/Api.js";
 import {
-    ConfigChangeHub,
     ConfigDomainController,
     ConfigDomainStore,
     diffConfigPaths,
@@ -26,13 +24,15 @@ import {
     parseConfigPath,
     setConfigPathValue,
 } from "../../../../config/Public.js";
+import type { ObjectRegistry, ObjectRegistryChangeEvent } from "../../../../object/Api.js";
+import { isRecord } from "../../../../util/Input.js";
 
 export interface ExtensionConfigControlOptions {
-    changeHub: ConfigChangeHub;
     declaration: ExtensionConfigDeclaration;
     extensionId: string;
     generation: string;
     mutationRunner: ControlConfigMutationRunner;
+    objectRegistry: ObjectRegistry;
     readCoreConfig: () => ControlConfig;
     registry: ConfigRegistry;
     stateDirectory: string;
@@ -70,10 +70,10 @@ export class ExtensionConfigControl implements ExtensionConfigRuntime {
         );
         if (definition !== undefined) {
             this.owned = new ExtensionOwnedConfigControl({
-                changeHub: options.changeHub,
                 definition,
                 extensionId: options.extensionId,
                 mutationRunner: options.mutationRunner,
+                objectRegistry: options.objectRegistry,
                 registry: options.registry,
                 stateDirectory: options.stateDirectory,
             });
@@ -81,8 +81,8 @@ export class ExtensionConfigControl implements ExtensionConfigRuntime {
         if (options.declaration.coreAccess !== undefined) {
             this.core = new ExtensionCoreConfigCapabilityControl({
                 access: options.declaration.coreAccess,
-                changeHub: options.changeHub,
                 extensionId: options.extensionId,
+                objectRegistry: options.objectRegistry,
                 readCoreConfig: options.readCoreConfig,
                 registry: options.registry,
                 updateCoreConfig: options.updateCoreConfig,
@@ -102,23 +102,23 @@ export class ExtensionConfigControl implements ExtensionConfigRuntime {
 }
 
 interface ExtensionOwnedConfigControlOptions {
-    changeHub: ConfigChangeHub;
     definition: ConfigDomainDefinition;
     extensionId: string;
     mutationRunner: ControlConfigMutationRunner;
+    objectRegistry: ObjectRegistry;
     registry: ConfigRegistry;
     stateDirectory: string;
 }
 
 class ExtensionOwnedConfigControl implements ExtensionOwnedConfigRuntime {
-    readonly #changeHub: ConfigChangeHub;
     readonly #controller: ConfigDomainController;
     readonly #extensionId: string;
     readonly #listeners = new Set<(change: ExtensionConfigChange) => void>();
+    readonly #objectRegistry: ObjectRegistry;
     readonly #unsubscribeChanges: () => void;
 
     constructor(options: ExtensionOwnedConfigControlOptions) {
-        this.#changeHub = options.changeHub;
+        this.#objectRegistry = options.objectRegistry;
         this.#extensionId = options.extensionId;
         this.#controller = new ConfigDomainController({
             definition: options.definition,
@@ -128,9 +128,10 @@ class ExtensionOwnedConfigControl implements ExtensionOwnedConfigRuntime {
                 join(options.stateDirectory, "config.json"),
             ),
         });
-        this.#unsubscribeChanges = options.changeHub.onChange((change) =>
-            this.#acceptChange(change),
-        );
+        this.#unsubscribeChanges = options.objectRegistry.onChange((event) => {
+            const paths = readConfigChangePaths(event);
+            if (paths !== undefined) this.#acceptChange(paths);
+        });
     }
 
     close(): void {
@@ -164,20 +165,19 @@ class ExtensionOwnedConfigControl implements ExtensionOwnedConfigRuntime {
             }
             return next;
         });
-        this.#changeHub.publish(
-            diffConfigPaths(result.previous, result.next, this.#extensionId),
-        );
+        const changed = [...new Set(diffConfigPaths(result.previous, result.next, this.#extensionId))].sort();
+        if (changed.length > 0) this.#objectRegistry.notify("config", { paths: changed }, "/config");
     }
 
     async validate(): Promise<void> {
         await this.#controller.read();
     }
 
-    #acceptChange(change: ConfigCommittedChange): void {
-        const paths = change.paths.filter(
+    #acceptChange(paths: readonly string[]): void {
+        const owned = paths.filter(
             (path) => parseConfigPath(path).domain === this.#extensionId,
         );
-        publishChange(paths, this.#listeners);
+        publishChange(owned, this.#listeners);
     }
 
     #requireOwned(path: string): ReturnType<typeof parseConfigPath> {
@@ -193,8 +193,8 @@ class ExtensionOwnedConfigControl implements ExtensionOwnedConfigRuntime {
 
 interface ExtensionCoreConfigCapabilityControlOptions {
     access: Readonly<Record<string, ExtensionCoreConfigAccess>>;
-    changeHub: ConfigChangeHub;
     extensionId: string;
+    objectRegistry: ObjectRegistry;
     readCoreConfig: () => ControlConfig;
     registry: ConfigRegistry;
     updateCoreConfig: (
@@ -217,9 +217,10 @@ export class ExtensionCoreConfigCapabilityControl implements ExtensionCoreConfig
         this.#readCoreConfig = options.readCoreConfig;
         this.#registry = options.registry;
         this.#updateCoreConfig = options.updateCoreConfig;
-        this.#unsubscribeChanges = options.changeHub.onChange((change) =>
-            this.#acceptChange(change),
-        );
+        this.#unsubscribeChanges = options.objectRegistry.onChange((event) => {
+            const paths = readConfigChangePaths(event);
+            if (paths !== undefined) this.#acceptChange(paths);
+        });
     }
 
     close(): void {
@@ -268,9 +269,9 @@ export class ExtensionCoreConfigCapabilityControl implements ExtensionCoreConfig
         );
     }
 
-    #acceptChange(change: ConfigCommittedChange): void {
-        const paths = change.paths.filter((path) => this.#canRead(path));
-        publishChange(paths, this.#listeners);
+    #acceptChange(paths: readonly string[]): void {
+        const readable = paths.filter((path) => this.#canRead(path));
+        publishChange(readable, this.#listeners);
     }
 
     #canRead(path: string): boolean {
@@ -361,6 +362,11 @@ function publishChange(
             // Config is already committed; observers cannot roll it back.
         }
     }
+}
+
+function readConfigChangePaths(event: ObjectRegistryChangeEvent): readonly string[] | undefined {
+    if (event.kind !== "config" || !isRecord(event.detail) || !Array.isArray(event.detail.paths)) return undefined;
+    return event.detail.paths.filter((item): item is string => typeof item === "string");
 }
 
 function allows(

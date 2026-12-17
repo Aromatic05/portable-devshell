@@ -2,19 +2,20 @@ import { createInstance, type Instance } from "@portable-devshell/core";
 import type { ReverseConnections } from "@portable-devshell/core";
 import type { ControlConfig, ControlInstanceConfig, Endpoint } from "@portable-devshell/shared";
 
-import { InstanceChangeHub } from "./Change.js";
+import type { ObjectRegistry } from "../object/Api.js";
 import type { InstanceEditorCoordinator } from "./editor/index.js";
 import { InstanceRegistry } from "./Registry.js";
 
 export interface ControlInstancesRuntime {
     editor: InstanceEditorCoordinator;
+    objectRegistry?: ObjectRegistry;
     reverseConnections?: ReverseConnections;
     toolCallEndpoint: Endpoint;
 }
 
 export class ControlInstances {
-    readonly changes = new InstanceChangeHub();
     #editor?: InstanceEditorCoordinator;
+    #objectRegistry?: ObjectRegistry;
     #registry = new InstanceRegistry([]);
     #reverseConnections?: ReverseConnections;
     #toolCallEndpoint?: Endpoint;
@@ -42,10 +43,15 @@ export class ControlInstances {
 
     attachRuntime(runtime: ControlInstancesRuntime): void {
         this.#editor = runtime.editor;
+        this.#objectRegistry = runtime.objectRegistry;
         this.#reverseConnections = runtime.reverseConnections;
         this.#toolCallEndpoint = runtime.toolCallEndpoint;
         for (const instance of this.#registry.list())
             instance.attachToolCallEndpoint(runtime.toolCallEndpoint);
+    }
+
+    notifyChange(kind: "config" | "registry"): void {
+        this.#objectRegistry?.notify("instance", kind);
     }
 
     createRuntimeInstance(config: ControlInstanceConfig): Instance {
@@ -53,7 +59,7 @@ export class ControlInstances {
         instance.supervision.state.onChange(() => {
             // Only the registry's current generation may invalidate the list.
             if (this.#registry.get(instance.config.name) === instance)
-                this.changes.publish("registry");
+                this.notifyChange("registry");
         });
         if (this.#toolCallEndpoint !== undefined)
             instance.attachToolCallEndpoint(this.#toolCallEndpoint);
@@ -164,6 +170,7 @@ export class ControlInstances {
     reset(): void {
         this.#quarantinedNames.clear();
         this.#editor = undefined;
+        this.#objectRegistry = undefined;
         this.#registry = new InstanceRegistry([]);
         this.#reverseConnections = undefined;
         this.#toolCallEndpoint = undefined;

@@ -9,7 +9,7 @@ import {
     summarizeInstanceCreate,
 } from "./Config.js";
 import type { InstanceMcpRuntimePort } from "../../Mcp.js";
-import { InstanceChangeHub } from "../../Change.js";
+import type { ObjectRegistry } from "../../../object/Api.js";
 import type { ConfigEngine } from "../../../config/engine/index.js";
 import { closeDescriptorResourcesBestEffort } from "../retirement/State.js";
 
@@ -22,7 +22,7 @@ export interface InstanceCreateCoordinatorOptions {
     finalizeRuntimeInstance(
         descriptor: Instance,
     ): Promise<void>;
-    instanceChanges: InstanceChangeHub;
+    objectRegistry: ObjectRegistry;
     instanceRegistry: InstanceRegistry;
     platform?: NodeJS.Platform;
     mcp?: InstanceMcpRuntimePort;
@@ -34,7 +34,7 @@ export class InstanceCreateCoordinator {
     readonly #createRuntimeInstance: InstanceCreateCoordinatorOptions["createRuntimeInstance"];
     readonly #engine: ConfigEngine;
     readonly #finalizeRuntimeInstance: InstanceCreateCoordinatorOptions["finalizeRuntimeInstance"];
-    readonly #instanceChanges: InstanceChangeHub;
+    readonly #objectRegistry: ObjectRegistry;
     readonly #instanceRegistry: InstanceRegistry;
     readonly #mcp?: InstanceMcpRuntimePort;
     readonly #platform: NodeJS.Platform;
@@ -46,7 +46,7 @@ export class InstanceCreateCoordinator {
         this.#createRuntimeInstance = options.createRuntimeInstance;
         this.#engine = options.engine;
         this.#finalizeRuntimeInstance = options.finalizeRuntimeInstance;
-        this.#instanceChanges = options.instanceChanges;
+        this.#objectRegistry = options.objectRegistry;
         this.#instanceRegistry = options.instanceRegistry;
         this.#mcp = options.mcp;
         this.#platform = options.platform ?? process.platform;
@@ -125,7 +125,7 @@ export class InstanceCreateCoordinator {
             }
 
             this.#instanceRegistry.add(descriptor);
-            this.#instanceChanges.publish("registry");
+            this.#objectRegistry.notify("instance", "registry");
             if (nextConfig.mcp.enabled && normalized.mcp.enabled) {
                 this.#mcp?.registerInstance(
                     normalized.name,
@@ -174,7 +174,7 @@ export class InstanceCreateCoordinator {
                     .catch((rollbackError) => failures.push(rollbackError));
             }
             if (current === descriptor && descriptor !== undefined) {
-                this.#instanceChanges.publish("registry");
+                this.#objectRegistry.notify("instance", "registry");
             }
             if (failures.length === 1) throw error;
             throw new AggregateError(

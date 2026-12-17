@@ -1,5 +1,5 @@
 import { bindObjectPath } from "../../client/Object.js";
-import { EventStreamReader } from "../../client/Stream.js";
+import { EventStreamReader, readStreamGapPayload, type EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { MessageStream } from "../../transport/packet/Stream.js";
 import type { JsonValue } from "../../types/Json.js";
@@ -19,7 +19,6 @@ import type {
     InstanceCreateSummary,
     InstanceListEnvelope,
 } from "./Model.js";
-import { type InstanceChangeStreamPort, readInstanceChangeEvent, readInstanceChangeStreamGapPayload } from "./Revision.js";
 
 export interface InstanceTransport {
     createInstance(draft: InstanceCreateDraft, signal?: AbortSignal): Promise<InstanceCreateResult>;
@@ -35,7 +34,7 @@ export interface InstanceTransport {
     retryCleanupDebt(instanceName: string): Promise<Array<Record<string, string>>>;
     setWorkspaceEnv(input: WorkspaceEnvSetInput): Promise<WorkspaceEnvRecord>;
     snapshotInstances(signal?: AbortSignal): Promise<InstanceListEnvelope>;
-    subscribeInstances(fromRevision: number): Promise<InstanceChangeStreamPort>;
+    subscribeInstances(fromRevision: number): Promise<EventStreamPort<InstanceChangeEvent>>;
     unsetWorkspaceEnv(input: WorkspaceEnvUnsetInput): Promise<{ deleted: boolean; record: WorkspaceEnvRecord | null }>;
     updateInstance(request: ConfigUpdateInstanceRequest): Promise<ConfigView>;
     validateInstanceCreate(draft: InstanceCreateDraft): Promise<InstanceCreateSummary>;
@@ -68,6 +67,20 @@ export function createInstanceTransport(endpoint: Endpoint): InstanceTransport {
 
 class InstanceChangeStream extends EventStreamReader<InstanceChangeEvent> {
     constructor(stream: MessageStream) {
-        super(stream, { decodeEvent: readInstanceChangeEvent, readGap: readInstanceChangeStreamGapPayload });
+        super(stream, {
+            decodeEvent: (value) => {
+                if (
+                    typeof value !== "object" ||
+                    value === null ||
+                    Array.isArray(value) ||
+                    (value.kind !== "config" && value.kind !== "registry") ||
+                    typeof value.revision !== "number"
+                ) {
+                    throw new Error("Invalid instance change event.");
+                }
+                return { kind: value.kind, revision: value.revision };
+            },
+            readGap: readStreamGapPayload,
+        });
     }
 }

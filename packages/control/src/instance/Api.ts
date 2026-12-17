@@ -9,8 +9,7 @@ import type {
     JsonValue,
 } from "@portable-devshell/shared";
 
-import type { InstanceChangeHub } from "./Change.js";
-export type { InstanceChangeHub } from "./Change.js";
+import type { ObjectRegistry } from "../object/Api.js";
 export type { ReverseCredentials } from "./reverse/Credentials.js";
 export type { InstanceMcpRuntimePort } from "./Mcp.js";
 import type { InstanceCreateCoordinator } from "./editor/create/index.js";
@@ -35,10 +34,10 @@ export interface InstanceEditorPort {
 }
 
 export interface InstanceConfigControlObjectOptions {
-    changes: InstanceChangeHub;
     configuredInstances?: () => readonly ControlConfig["instances"][number][];
     create?: InstanceCreatePort;
     editor?: InstanceEditorPort;
     envStore?: WorkspaceEnvStore;
+    objectRegistry: ObjectRegistry;
     registry: InstanceRegistry;
 }

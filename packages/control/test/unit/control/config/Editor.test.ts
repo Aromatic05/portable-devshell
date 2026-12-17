@@ -5,7 +5,6 @@ import { join } from "node:path";
 import test from "node:test";
 
 import type { ConfigRuntimeChangeSet } from "../../../../src/config/engine/Api.ts";
-import { ConfigChangeHub } from "../../../../src/config/change/Config.ts";
 import { createContextRuntime } from "../../../../src/context/index.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
 import {
@@ -313,7 +312,9 @@ test("config editor hot-applies approval policy and rejects live worker rebuild"
     assert.deepEqual(h.config.instances[0]?.alerts, previous.instances[0]?.alerts);
 
     const enabledChanges: boolean[] = [];
-    h.instances.changes.onChange(() => { enabledChanges.push(h.registry.get("demo-local")?.config.enabled === true); });
+    h.instances.objectRegistry.onChange((event) => {
+        if (event.kind === "instance") enabledChanges.push(h.registry.get("demo-local")?.config.enabled === true);
+    });
     await h.instances.disableInstance({ instanceName: "demo-local" });
     assert.equal(h.config.instances[0]?.enabled, false);
     assert.equal(stopCalls, 1);
@@ -562,10 +563,10 @@ test("batch instance failure restores a hot-applied endpoint before configuratio
         if (updateCalls === 1) throw failure;
         originalUpdate(next);
     };
-    const changes = new ConfigChangeHub();
+    let configChangeCount = 0;
     let runtimeWebEnabled = false;
     const h = createEditorHarness({
-        changeHub: changes,
+        onConfigChange: () => { configChangeCount += 1; },
         configStore: {
             async write(nextConfig: ControlConfig) {
                 actions.push(`persist:${nextConfig.web.enabled}`);
@@ -601,7 +602,7 @@ test("batch instance failure restores a hot-applied endpoint before configuratio
     assert.equal(updateCalls, 2);
     assert.equal(runtimeWebEnabled, previous.web.enabled);
     assert.equal(h.registry.get("demo-local"), originalDescriptor);
-    assert.equal(changes.revision, 0);
+    assert.equal(configChangeCount, 0);
 });
 
 test("instance reconfigure failure restores persisted and runtime configuration", async () => {
@@ -1149,11 +1150,9 @@ test("config editor applies Core path updates transactionally and restores on ru
     const writes: ControlConfig[] = [];
     const runtimeChanges: Array<{ mcp: boolean; web: boolean }> = [];
     const committed: string[][] = [];
-    const changeHub = new ConfigChangeHub();
-    changeHub.onChange((change) => committed.push([...change.paths]));
     let failRuntime = false;
     const h = createEditorHarness({
-        changeHub,
+        onConfigChange: (paths) => committed.push([...paths]),
         configStore: { async write(nextConfig: ControlConfig) { writes.push(structuredClone(nextConfig)); } },
         noopPreflight: true,
         runtimeApply: {

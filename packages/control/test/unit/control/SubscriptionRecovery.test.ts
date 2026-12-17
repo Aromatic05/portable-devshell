@@ -5,13 +5,10 @@ import test from "node:test";
 import type { MessageStream } from "@portable-devshell/shared";
 import { ArtifactService } from "../../../src/artifact/Service.ts";
 import { ArtifactEventLog } from "../../../src/artifact/EventLog.ts";
-import { ConfigChangeHub } from "../../../src/config/change/Config.ts";
 import { createConfigControlObject } from "../../../src/config/Route.ts";
 import { createContextControlObject } from "../../../src/context/Route.ts";
-import { ContextChangeHub } from "../../../src/context/registry/Change.ts";
-import { ExtensionChangeHub } from "../../../src/extension/manager/Change.ts";
 import { createExtensionControlObject } from "../../../src/extension/manager/Endpoint.ts";
-import { InstanceChangeHub } from "../../../src/instance/Change.ts";
+import { attachObjectChangeStream, ObjectRegistry } from "../../../src/object/Public.ts";
 import { createInstanceConfigControlObject } from "../../../src/instance/Route.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
@@ -31,31 +28,41 @@ test("Artifact replay emits a gap for a cursor from the previous Control process
 test("all four Control subscriptions end remote streams after send failure", async () => {
     const cases = [
         { name: "config", create: () => {
-            const hub = new ConfigChangeHub();
+            const registry = new ObjectRegistry();
             return {
-                route: createConfigControlObject({ getConfigView: () => ({}) } as never, hub),
-                publish: () => hub.publish(["system.test"]),
+                route: createConfigControlObject(
+                    { getConfigView: () => ({}) } as never,
+                    {
+                        get revision() { return registry.revision; },
+                        subscribe: (stream, fromRevision) => attachObjectChangeStream(
+                            stream, registry, fromRevision,
+                            (change) => change.kind === "config",
+                            (change) => ({ paths: ["system.test"], revision: change.revision }),
+                        ),
+                    },
+                ),
+                publish: () => registry.notify("config", { paths: ["system.test"] }, "/config"),
             };
         } },
         { name: "context", create: () => {
-            const changes = new ContextChangeHub();
+            const objectRegistry = new ObjectRegistry();
             return {
-                route: createContextControlObject({ registry: { changes } } as never),
-                publish: () => changes.publish(["ctx"]),
+                route: createContextControlObject({ registry: { objectRegistry } } as never),
+                publish: () => objectRegistry.notify("context", { ctxIds: ["ctx"] }, "/contexts"),
             };
         } },
         { name: "extension", create: () => {
-            const changes = new ExtensionChangeHub();
+            const objectRegistry = new ObjectRegistry();
             return {
-                route: createExtensionControlObject({} as never, { changes, snapshot: async () => ({}) } as never),
-                publish: () => changes.publish(["extension.test"]),
+                route: createExtensionControlObject({} as never, { objectRegistry, snapshot: async () => ({}) } as never),
+                publish: () => objectRegistry.notify("extension", { extensionIds: ["extension.test"] }, "/extensions"),
             };
         } },
         { name: "instance", create: () => {
-            const changes = new InstanceChangeHub();
+            const objectRegistry = new ObjectRegistry();
             return {
-                route: createInstanceConfigControlObject({ changes } as never),
-                publish: () => changes.publish("registry"),
+                route: createInstanceConfigControlObject({ objectRegistry } as never),
+                publish: () => objectRegistry.notify("instance", "registry"),
             };
         } },
     ];
@@ -87,19 +94,14 @@ test("all four Control subscriptions end remote streams after send failure", asy
     }
 });
 
-test("Control revision Hubs gap-recover future cursors after process restart", () => {
-    const config = new ConfigChangeHub();
-    const extension = new ExtensionChangeHub();
-    const instances = new InstanceChangeHub();
-    config.publish(["control.test"]);
-    extension.publish(["extension.test"]);
-    instances.publish("registry");
-    assert.equal(config.readSince(21).kind, "gap");
-    assert.equal(extension.readSince(21).kind, "gap");
-    assert.equal(instances.replay(21).kind, "gap");
-    assert.equal(config.readSince(2).kind, "events");
-    assert.equal(extension.readSince(2).kind, "events");
-    assert.equal(instances.replay(2).kind, "replay");
+test("ObjectRegistry gap-recovers future cursors after process restart", () => {
+    const registry = new ObjectRegistry();
+    registry.notify("config", { paths: ["control.test"] }, "/config");
+    registry.notify("extension", { extensionIds: ["extension.test"] }, "/extensions");
+    registry.notify("instance", "registry");
+    assert.equal(registry.readChangesSince(21).kind, "gap");
+    assert.equal(registry.readChangesSince(4).kind, "events");
+    registry.dispose();
 });
 
 test("Artifact service stops a live remote subscription before leaving its stream handler", async (t) => {

@@ -9,7 +9,6 @@ import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
 import {
     createConnectionRouteModule,
     createInstanceConfigControlObject,
-    InstanceChangeHub,
 } from "../instance/Public.js";
 import type { ArtifactRouteApi } from "../artifact/Api.js";
 import { createArtifactRouteModule } from "../artifact/Public.js";
@@ -29,7 +28,7 @@ import type {
     ExtensionControlPort,
 } from "../extension/Api.js";
 import type { ConfigDomainSchemaProvider, ConfigEditorPort } from "../config/Api.js";
-import { createConfigControlObject, ConfigChangeHub } from "../config/Public.js";
+import { createConfigControlObject } from "../config/Public.js";
 import { createDebugControlObject } from "../debug/Public.js";
 import type { DebugApi } from "../debug/Api.js";
 import { createSecretControlObject } from "../secret/Public.js";
@@ -42,6 +41,7 @@ import type {
 } from "../instance/Api.js";
 import type { ObjectCoreRuntime } from "../object/Api.js";
 import {
+    attachObjectChangeStream,
     createObjectCore,
     createObjectRouteModule,
     registerBuiltInObjectCoreDefinitions,
@@ -183,7 +183,6 @@ export interface ControlRouteRegistryOptions {
     controlIngressHost?: string;
     cliCommands?: CliCommandPort;
     config?: ConfigEditorPort;
-    configChanges?: ConfigChangeHub;
     configRegistry?: ConfigDomainSchemaProvider;
     contexts?: Pick<ContextApi, "registry">;
     contextAdmin?: ContextAdminPort;
@@ -202,7 +201,6 @@ export interface ControlRouteRegistryOptions {
     extensionState?: Parameters<typeof createExtensionControlObject>[1];
     extensionRoutes?: ControlRouteExtensionPort;
     instanceCreate?: InstanceCreatePort;
-    instanceChanges?: InstanceChangeHub;
     instanceEditor?: InstanceEditorPort;
     instanceEnvStore?: WorkspaceEnvStore;
     instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
@@ -228,9 +226,7 @@ export interface ControlRouteRegistryOptions {
 }
 
 export class ControlRouteRegistry {
-    readonly #configChanges: ConfigChangeHub;
     readonly #overview: OperationalOverviewApi;
-    readonly #instanceChanges: InstanceChangeHub;
     readonly #options: ControlRouteRegistryOptions;
     readonly #ownedObjectCore?: ObjectCoreRuntime;
     readonly #objectCore: ObjectCoreRuntime;
@@ -251,9 +247,6 @@ export class ControlRouteRegistry {
             this.#ownedObjectCore = owned;
             this.#objectCore = owned;
         }
-        this.#configChanges = options.configChanges ?? new ConfigChangeHub();
-        this.#instanceChanges =
-            options.instanceChanges ?? new InstanceChangeHub();
         this.#overview = options.overview;
         const objectCore = this.#objectCore;
         const registered = registerControlObjects(objectCore, [
@@ -282,13 +275,26 @@ export class ControlRouteRegistry {
                 ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),
             }),
             createOperationalOverviewControlObject(this.#overview),
-            createConfigControlObject(options.config, this.#configChanges, options.configRegistry),
+            createConfigControlObject(
+                options.config,
+                {
+                    get revision() { return objectCore.registry.revision; },
+                    subscribe: (stream, fromRevision) => attachObjectChangeStream(
+                        stream,
+                        objectCore.registry,
+                        fromRevision,
+                        (change) => change.kind === "config" && isRecord(change.detail) && Array.isArray(change.detail.paths),
+                        (change) => ({ paths: (change.detail as { paths: JsonValue[] }).paths, revision: change.revision }),
+                    ),
+                },
+                options.configRegistry,
+            ),
             createInstanceConfigControlObject({
-                changes: this.#instanceChanges,
                 configuredInstances: options.configuredInstances,
                 create: options.instanceCreate,
                 editor: options.instanceEditor,
                 ...(options.instanceEnvStore === undefined ? {} : { envStore: options.instanceEnvStore }),
+                objectRegistry: objectCore.registry,
                 registry: options.instances,
             }),
             options.contextAdmin === undefined ? undefined : createContextControlObject(options.contextAdmin),
@@ -323,8 +329,8 @@ export class ControlRouteRegistry {
         this.#unsubscribeExtensions =
             options.extensionRoutes?.onChange(() => this.#rebuild()) ??
             (() => undefined);
-        this.#unsubscribeInstances = this.#instanceChanges.onChange(() => {
-            this.#rebuild();
+        this.#unsubscribeInstances = objectCore.registry.onChange((event) => {
+            if (event.kind === "instance") this.#rebuild();
         });
     }
 

@@ -13,7 +13,7 @@ import {
 import type { Instance } from "@portable-devshell/core";
 import type { ConfigEngine } from "../../../config/engine/index.js";
 import type { InstanceEditorCoordinatorOptions } from "../Options.js";
-import { InstanceChangeHub } from "../../Change.js";
+import type { ObjectRegistry } from "../../../object/Api.js";
 import { closeDescriptorResourcesBestEffort } from "./State.js";
 import type { InstanceRetirementHooks } from "./Hooks.js";
 import { atomicWriteJson, isMissing, syncDirectory } from "../../../util/Fs.js";
@@ -280,7 +280,7 @@ export class InstanceCleanupDebt {
     readonly #cleanupOnlyDescriptors = new Map<string, Instance | undefined>();
     readonly #mcp: InstanceEditorCoordinatorOptions["mcp"];
     readonly #engine: ConfigEngine;
-    readonly #instanceChanges: InstanceChangeHub;
+    readonly #objectRegistry: ObjectRegistry;
     readonly #instanceRegistry: InstanceRegistry;
     readonly #isPreviousLifecycleRecoveryPending?: (instance: string) => boolean;
     readonly #hooks: InstanceRetirementHooks;
@@ -308,7 +308,7 @@ export class InstanceCleanupDebt {
         );
         this.#engine = options.engine;
         this.#mcp = options.mcp;
-        this.#instanceChanges = options.instanceChanges;
+        this.#objectRegistry = options.objectRegistry;
         this.#instanceRegistry = options.instanceRegistry;
         this.#isPreviousLifecycleRecoveryPending = options.isPreviousLifecycleRecoveryPending;
         this.#hooks = hooks;
@@ -569,7 +569,7 @@ export class InstanceCleanupDebt {
                 await this.#instanceRegistry.remove(
                     record.instance.name,
                     candidate,
-                    () => this.#instanceChanges.publish("registry"),
+                    () => this.#objectRegistry.notify("instance", "registry"),
                 );
             } catch (error) {
                 failures.push(error);
@@ -603,7 +603,7 @@ export class InstanceCleanupDebt {
 
         try {
             this.#instanceRegistry.add(candidate);
-            this.#instanceChanges.publish("registry");
+            this.#objectRegistry.notify("instance", "registry");
             await this.#syncMcpEndpoint(record.instance.name);
         } catch (error) {
             failures.push(error);
@@ -612,7 +612,7 @@ export class InstanceCleanupDebt {
             ) {
                 await this.#instanceRegistry
                     .remove(record.instance.name, candidate, () =>
-                        this.#instanceChanges.publish("registry"),
+                        this.#objectRegistry.notify("instance", "registry"),
                     )
                     .catch((cleanupError) => failures.push(cleanupError));
                 await this.#syncMcpEndpoint(record.instance.name).catch(

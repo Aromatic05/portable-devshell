@@ -5,7 +5,7 @@ import test from "node:test";
 import type { ExtensionConfigDeclaration } from "@portable-devshell/extension";
 import { createDefaultControlConfig } from "@portable-devshell/shared";
 
-import { ConfigChangeHub } from "../../../../../../../src/config/change/Config.ts";
+import { ObjectRegistry } from "../../../../../../../src/object/Public.ts";
 import { ControlConfigMutationLock } from "../../../../../../../src/config/engine/Lock.ts";
 import { createCoreConfigRegistry } from "../../../../../../../src/config/domain/Registry.ts";
 import {
@@ -49,11 +49,11 @@ test("Extension Config owns one schema-backed domain, emits committed paths, and
     );
     assert.ok(firstDefinition);
     registry.register(firstDefinition);
-    const changeHub = new ConfigChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const mutationRunner = new ControlConfigMutationLock();
     const coreConfig = createDefaultControlConfig();
     const first = new ExtensionConfigControl({
-        changeHub,
+        objectRegistry,
         declaration: ownedDeclaration,
         extensionId: "example",
         generation: "gen-a",
@@ -98,7 +98,7 @@ test("Extension Config owns one schema-backed domain, emits committed paths, and
         assert.ok(secondDefinition);
         registry.replace(secondDefinition);
         const second = new ExtensionConfigControl({
-            changeHub,
+            objectRegistry,
             declaration: ownedDeclaration,
             extensionId: "example",
             generation: "gen-b",
@@ -132,10 +132,10 @@ test("Extension Config reads only explicitly requested Core exports and filters 
         "extension-config-access",
     );
     const registry = createCoreConfigRegistry();
-    const changeHub = new ConfigChangeHub();
+    const objectRegistry = new ObjectRegistry();
     const coreConfig = createDefaultControlConfig();
     const config = new ExtensionConfigControl({
-        changeHub,
+        objectRegistry,
         declaration: {
             coreAccess: {
                 "mcp.listenPort": "read",
@@ -169,11 +169,11 @@ test("Extension Config reads only explicitly requested Core exports and filters 
             /not authorized/u,
         );
 
-        changeHub.publish(["mcp.listenHost", "mcp.listenPort"]);
+        objectRegistry.notify("config", { paths: ["mcp.listenHost", "mcp.listenPort"] }, "/config");
         assert.deepEqual(changes, [["mcp.listenPort"]]);
 
         const unexported = new ExtensionConfigControl({
-            changeHub,
+            objectRegistry,
             declaration: { coreAccess: { "web.auth": "read" } },
             extensionId: "unexported",
             generation: "gen-a",
@@ -193,7 +193,7 @@ test("Extension Config reads only explicitly requested Core exports and filters 
         }
 
         const excessive = new ExtensionConfigControl({
-            changeHub,
+            objectRegistry,
             declaration: { coreAccess: { "mcp.listenPort": "read-write" } },
             extensionId: "excessive",
             generation: "gen-a",
@@ -222,11 +222,11 @@ test("Extension Config writes only explicitly requested read-write Core exports"
         "extension-config-core-write",
     );
     const registry = createCoreConfigRegistry();
-    const changeHub = new ConfigChangeHub();
+    const objectRegistry = new ObjectRegistry();
     let coreConfig = createDefaultControlConfig();
     const writes: Readonly<Record<string, unknown>>[] = [];
     const config = new ExtensionConfigControl({
-        changeHub,
+        objectRegistry,
         declaration: {
             coreAccess: {
                 "mcp.publicBaseUrl": "read-write",
@@ -247,7 +247,7 @@ test("Extension Config writes only explicitly requested read-write Core exports"
                     publicBaseUrl: patch["mcp.publicBaseUrl"] as string,
                 },
             };
-            changeHub.publish(Object.keys(patch));
+            objectRegistry.notify("config", { paths: Object.keys(patch).sort() }, "/config");
         },
     });
     const core = config.core!;

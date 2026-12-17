@@ -1,4 +1,4 @@
-import { isRemoteInstanceAllowed, type ControlPortContext, type JsonValue } from "@portable-devshell/shared";
+import { isRemoteInstanceAllowed, type ControlPortContext, type JsonValue, type TreeObjectHeader } from "@portable-devshell/shared";
 import type { ProjectedCapabilityMount, ProjectedControlMount, ProjectedInstanceMount, ProjectedSpaceView, SpaceProjection } from "./Projection.js";
 import type { ObjectRegistry } from "./Registry.js";
 import {
@@ -8,7 +8,7 @@ import {
     type ObjectHandle, type ObjectMethodDescriptor, type ObjectMethodHandler, type Principal, type VisibleMethodEntry, type VisibleObjectEntry,
 } from "./Types.js";
 
-export interface ObjectInvokeOptions { readonly portContext?: ControlPortContext; readonly signal?: AbortSignal; }
+export interface ObjectInvokeOptions { readonly portContext?: ControlPortContext; readonly signal?: AbortSignal; readonly workspace?: string; }
 export interface ObjectDispatcherOptions { readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void; readonly projection: SpaceProjection; readonly registry: ObjectRegistry; }
 export type CapabilityMethodAccessResult = { readonly allowed: true } | { readonly allowed: false; readonly layer: "status" | "visibility"; readonly reason: string };
 
@@ -59,9 +59,11 @@ export class ObjectDispatcher {
         if (!resolved.ok) throw this.#toObjectError(principal, resolved.decision, typeof target === "string" ? target : (target.resolvedPath ?? target.path));
         return this.#buildVisibleEntry(principal, resolved.handle);
     }
-    explain(principal: Principal, target: string | ObjectHandle, method: string): AuthDecision {
+    explain(principal: Principal, target: string | ObjectHandle, method: string, trace?: string[]): AuthDecision {
         const resolved = this.#resolveTarget(principal, target);
-        return resolved.ok ? this.#evaluateMethod(principal, resolved.handle, method) : { ...resolved.decision, method };
+        if (!resolved.ok) return { ...resolved.decision, method };
+        trace?.push("space", "path");
+        return this.#evaluateMethod(principal, resolved.handle, method, trace);
     }
     recordAudit(principal: Principal, path: string, method: string, decision: AuthDecision): void {
         this.#audit(principal, decision, path, method, decision.targetUuid);
@@ -79,7 +81,11 @@ export class ObjectDispatcher {
         const handler = this.#handlers.get(handle.definitionId);
         if (handler === undefined) throw reject(notFound("path", `No handler registered for object definition "${handle.definitionId}".`, { method, path: displayPath, targetUuid: handle.uuid }), displayPath, handle.uuid);
         this.#audit(principal, decision, displayPath, method, handle.uuid);
-        return await handler(handle, method, input, {
+        const targetHandle =
+            principal.actor.kind === "owner" && principal.effectiveSpace.kind === "root" && options.workspace
+                ? Object.freeze({ ...handle, workspace: options.workspace })
+                : handle;
+        return await handler(targetHandle, method, input, {
             decision,
             ...(options.portContext === undefined ? {} : { portContext: options.portContext }),
             principal,
@@ -104,23 +110,65 @@ export class ObjectDispatcher {
     }
 
     visibleObjects(principal: Principal): readonly VisibleObjectEntry[] {
+        return this.#visibleHandles(principal).flatMap((handle) => this.#buildVisibleEntry(principal, handle) ?? []);
+    }
+
+    headers(
+        principal: Principal,
+        prefix?: string,
+        access?: Map<string, string>,
+    ): TreeObjectHeader[] {
+        return this.#visibleHandles(principal).flatMap((handle) => {
+            const { definitionId, path, resolvedRevision: revision, uuid } = handle;
+            if (prefix && path !== prefix && !path.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`)) {
+                return [];
+            }
+            const definition = this.#registry.getDefinition(definitionId);
+            if (!definition) return [];
+            const isAllowed = (method: ObjectMethodDescriptor) =>
+                this.#evaluateMethod(principal, handle, method.name).allowed;
+            if (access) {
+                const methods = definition.methods.filter(isAllowed);
+                if (methods.length === 0) return [];
+                access.set(uuid, JSON.stringify(methods));
+            } else if (!definition.methods.some(isAllowed)) {
+                return [];
+            }
+            const control = handle.kind === "control" ? this.#registry.getControlObject(handle.objectId) : undefined;
+            const node =
+                control ??
+                (handle.kind === "context"
+                    ? this.#registry.getContext(handle.ctxId!)
+                    : handle.kind === "instance-bundle"
+                      ? this.#registry.getInstanceById(uuid)
+                      : this.#registry.getCapability(handle.instanceId!, handle.objectId));
+            const kind = control?.nodeKind ?? (handle.kind === "capability" ? "capability" : "state");
+            return node ? [{ definitionId, kind, path, revision, status: node.status, uuid }] : [];
+        });
+    }
+
+    #visibleHandles(principal: Principal): ObjectHandle[] {
         if (this.#validatePrincipal(principal) !== undefined) return [];
         const view = this.#projection.project(principal.effectiveSpace);
         if (!view.contextActive) return [];
-        const results: VisibleObjectEntry[] = [];
-        const pushIfVisible = (handle: ObjectHandle): void => {
-            const entry = this.#buildVisibleEntry(principal, handle);
-            if (entry !== undefined) results.push(entry);
-        };
-        for (const m of view.controlObjects.values()) pushIfVisible(mkControlHandle(view, m, `/control/${m.object.objectId}`, `/control/${m.object.objectId}`));
+        const results: ObjectHandle[] = [];
+        for (const m of view.controlObjects.values()) {
+            const canonical = m.object.path ?? `/control/${m.object.objectId}`;
+            results.push(mkControlHandle(view, m, canonical, canonical));
+        }
         if (this.#registry.getDefinition("context") !== undefined) {
-            if (principal.effectiveSpace.kind === "root") for (const m of view.contexts.values()) pushIfVisible(mkContextHandle(view, m.context, m.path, m.path, m.context.ctxId, m.disabledMaintenanceFacet));
-            else if (view.selfContext !== undefined) pushIfVisible(mkContextHandle(view, view.selfContext, "/context", "/context", "context"));
+            if (principal.effectiveSpace.kind === "root") {
+                for (const m of view.contexts.values()) {
+                    results.push(mkContextHandle(view, m.context, m.path, m.path, m.context.ctxId, m.disabledMaintenanceFacet));
+                }
+            } else if (view.selfContext !== undefined) {
+                results.push(mkContextHandle(view, view.selfContext, "/context", "/context", "context"));
+            }
         }
         const hasBundleDef = this.#registry.getDefinition("instance-bundle") !== undefined;
         for (const mount of view.instancesByName.values()) {
-            if (hasBundleDef && mount.bundleMountable) pushIfVisible(mkInstanceHandle(view, mount, mount.path));
-            for (const capMount of mount.capabilities.values()) pushIfVisible(mkInstanceHandle(view, mount, capMount.path, { capMount }));
+            if (hasBundleDef && mount.bundleMountable) results.push(mkInstanceHandle(view, mount, mount.path));
+            for (const capMount of mount.capabilities.values()) results.push(mkInstanceHandle(view, mount, capMount.path, { capMount }));
         }
         return results;
     }
@@ -128,7 +176,12 @@ export class ObjectDispatcher {
     #resolveTarget(principal: Principal, target: string | ObjectHandle): ResolveResult {
         const isPath = typeof target === "string";
         const displayPath = isPath ? target : (target.resolvedPath ?? target.path);
-        const parsed = isPath ? parseObjectPath(target) : undefined;
+        const parsed =
+            isPath && this.#registry.getControlObject(target)?.path === target
+                ? { kind: "control" as const, objectId: target }
+                : isPath
+                  ? parseObjectPath(target)
+                  : undefined;
         if (isPath && parsed === undefined) return fail(notFound("path", `Invalid object path "${target}".`, { path: target }, "object.invalidPath"));
         const pf = this.#validatePrincipal(principal, displayPath, isPath ? undefined : target.uuid);
         if (pf !== undefined) return fail(pf);
@@ -149,12 +202,13 @@ export class ObjectDispatcher {
     #resolveInView(principal: Principal, view: ProjectedSpaceView, parsed: ParsedObjectPath, rawPath: string): ResolveResult {
         if (parsed.kind === "control") {
             const mount = view.controlObjects.get(parsed.objectId);
-            if (mount?.object.status !== "active") {
+            if (!mount || (mount.object.status !== "active" && mount.object.status !== "error")) {
                 return fail(principal.effectiveSpace.kind !== "root"
                     ? this.#deny(principal, "space", `Control path "${rawPath}" is not mounted in this space.`, { path: rawPath })
                     : notFound("path", `Control object "${parsed.objectId}" was not found.`, { path: rawPath }));
             }
-            return ok(mkControlHandle(view, mount, `/control/${mount.object.objectId}`, rawPath));
+            const canonical = mount.object.path ?? `/control/${mount.object.objectId}`;
+            return ok(mkControlHandle(view, mount, canonical, rawPath));
         }
         if (parsed.kind === "contexts") {
             if (principal.effectiveSpace.kind !== "root") return fail(this.#deny(principal, "space", `Context administration path "${rawPath}" is only mounted in the owner root space.`, { path: rawPath }));
@@ -180,9 +234,10 @@ export class ObjectDispatcher {
         if (handle.kind === "control") {
             const mount = view.controlObjects.get(handle.objectId);
             const live = mount?.object;
-            if (!mount || !live || live.kind !== "control" || live.uuid !== handle.uuid || live.status !== "active") return stale(`Control object "${handle.objectId}" is no longer available.`);
+            if (!mount || !live || live.kind !== "control" || live.uuid !== handle.uuid || (live.status !== "active" && live.status !== "error")) return stale(`Control object "${handle.objectId}" is no longer available.`);
             if (handle.controlRefId !== undefined && mount.controlRefId !== handle.controlRefId) return stale(`Explicit control mount for handle "${displayPath}" was revoked or replaced.`);
-            return ok(mkControlHandle(view, mount, handle.path === "/contexts" && live.objectId === "contexts" ? "/contexts" : `/control/${live.objectId}`, displayPath, intersectCapabilityPermissions(handle.capabilityPermission, mount.permission)));
+            const canonical = handle.path === "/contexts" && live.objectId === "contexts" ? "/contexts" : (live.path ?? `/control/${live.objectId}`);
+            return ok(mkControlHandle(view, mount, canonical, displayPath, intersectCapabilityPermissions(handle.capabilityPermission, mount.permission)));
         }
         if (handle.kind === "context") {
             if (principal.effectiveSpace.kind === "root") {
@@ -224,7 +279,7 @@ export class ObjectDispatcher {
         return ok(mkInstanceHandle(view, mount, path, { bundlePermission, capabilityPermission, capMount, resolvedAlias }));
     }
 
-    #evaluateMethod(principal: Principal, handle: ObjectHandle, methodName: string): AuthDecision {
+    #evaluateMethod(principal: Principal, handle: ObjectHandle, methodName: string, trace?: string[]): AuthDecision {
         const displayPath = handle.resolvedPath ?? handle.path;
         const extra: DecisionExtra = { method: methodName, path: displayPath, targetUuid: handle.uuid };
         const pf = this.#validatePrincipal(principal, displayPath, handle.uuid, methodName);
@@ -246,11 +301,19 @@ export class ObjectDispatcher {
             ["capability-permission", checkCapabilityPermission(method, handle.capabilityPermission)],
             ["delegation", principal.delegationCeiling ? checkDelegation(handle, principal.delegationCeiling, methodName) : undefined],
         ];
-        for (const [layer, reason] of checks) if (reason !== undefined) return this.#deny(principal, layer, reason, extra);
+        if (baseAccess.allowed) trace?.push("status");
+        for (const [layer, reason] of checks) {
+            if (reason !== undefined) return this.#deny(principal, layer, reason, extra);
+            trace?.push(layer);
+        }
         return { allowed: true, layer: "allowed", method: methodName, path: displayPath, reason: "Authorized.", targetUuid: handle.uuid };
     }
 
     #checkContextVisibility(principal: Principal, handle: ObjectHandle, method: ObjectMethodDescriptor): string | undefined {
+        const isRootOwner = principal.actor.kind === "owner" && principal.effectiveSpace.kind === "root";
+        if (method.audiences && !method.audiences.includes(isRootOwner ? "native" : "model")) {
+            return `Method "${method.name}" is unavailable to this audience.`;
+        }
         const callerIsStateless = principal.effectiveSpace.kind === "context" && (principal.effectiveSpace.stateless === true || this.#registry.getContext(principal.effectiveSpace.ctxId)?.stateless === true);
         if (method.visibility === "context" && callerIsStateless) return `Method "${method.name}" requires a stateful Context.`;
         if (handle.kind === "context" && handle.ctxId && this.#registry.getContext(handle.ctxId)?.stateless && (method.mutating || method.visibility === "context")) return `Target context "${handle.ctxId}" is a frozen stateless Context.`;
@@ -325,7 +388,7 @@ export class ObjectDispatcher {
 }
 
 const mkControlHandle = (view: ProjectedSpaceView, mount: ProjectedControlMount, path: string, resolvedPath: string, permission = mount.permission): ObjectHandle =>
-    freezeCompact<ObjectHandle>({ capabilityPermission: permission, controlRefId: mount.controlRefId, definitionId: mount.object.definitionId, kind: "control", objectId: mount.object.objectId, path, resolvedEpoch: view.epoch, resolvedPath, resolvedRevision: mount.object.revision, spaceKey: view.spaceKey, uuid: mount.object.uuid });
+    freezeCompact<ObjectHandle>({ capabilityPermission: permission, controlRefId: mount.controlRefId, definitionId: mount.object.definitionId, disabledMaintenanceFacet: mount.object.status === "error" || undefined, kind: "control", objectId: mount.object.objectId, path, resolvedEpoch: view.epoch, resolvedPath, resolvedRevision: mount.object.revision, spaceKey: view.spaceKey, uuid: mount.object.uuid });
 
 const mkContextHandle = (view: ProjectedSpaceView, ctx: ContextObjectRecord, path: string, resolvedPath: string, objectId: string, disabled?: boolean): ObjectHandle =>
     freezeCompact<ObjectHandle>({ ctxId: ctx.ctxId, definitionId: "context", disabledMaintenanceFacet: disabled || undefined, kind: "context", objectId, path, resolvedEpoch: view.epoch, resolvedPath, resolvedRevision: ctx.revision, spaceKey: view.spaceKey, uuid: ctx.uuid });

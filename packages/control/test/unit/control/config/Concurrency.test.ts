@@ -6,7 +6,7 @@ import { ConfigEditorCoordinator } from "../../../../src/config/editor/index.ts"
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import { ControlConfigMutationLock } from "../../../../src/config/engine/Lock.ts";
 import { InstanceCreateCoordinator } from "../../../../src/instance/editor/create/index.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { createDefaultControlConfig } from "@portable-devshell/shared";
 import { buildTestInstanceRegistry, testRuntimeHooks } from "../../../support/InstanceRuntime.ts";
 
@@ -48,7 +48,7 @@ test("instance creation and endpoint updates share one configuration mutation bo
     const creator = new InstanceCreateCoordinator({
         ...testRuntimeHooks(),
         engine,
-        instanceChanges: new InstanceChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         instanceRegistry: registry,
     });
 
@@ -100,7 +100,7 @@ test("stale cleanup reconciliation during instance creation does not hold the co
             await pending;
         },
         engine,
-        instanceChanges: new InstanceChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         instanceRegistry: buildTestInstanceRegistry(config),
     });
     const creating = creator.createInstance({

@@ -10,7 +10,7 @@ import {
 } from "@portable-devshell/shared";
 import { createContextRuntime } from "../../../../src/context/index.ts";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { InstanceEditorCoordinator } from "../../../../src/instance/editor/index.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
 import {
@@ -147,7 +147,7 @@ for (const descriptorState of ["present", "missing"] as const) {
                 await contexts.api.detachInstance(instance);
             },
             engine,
-            instanceChanges: new InstanceChangeHub(),
+            objectRegistry: new ObjectRegistry(),
             instanceRegistry: instances,
             reconcileContextInstanceCleanup: async (instance, target) =>
                 await contexts.api.cleanup.reconcileInstance(instance, target),

@@ -4,7 +4,7 @@ import { ConfigEditorCoordinator } from "../../../../src/config/editor/index.ts"
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import type { ConfigEngineOptions } from "../../../../src/config/engine/Api.ts";
 import { HttpEndpointPreflight } from "../../../../src/config/engine/Http.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
 import {
     InstanceEditorCoordinator as ProductionInstanceEditorCoordinator,
@@ -54,16 +54,16 @@ export async function captureWarnings(operation: () => Promise<unknown>): Promis
 }
 
 export class TestInstanceEditorCoordinator extends ProductionInstanceEditorCoordinator {
-    readonly changes: InstanceChangeHub;
+    readonly objectRegistry: ObjectRegistry;
     constructor(options: Pick<InstanceEditorCoordinatorOptions, "engine" | "instanceRegistry"> & Partial<InstanceEditorCoordinatorOptions>) {
-        const changes = options.instanceChanges ?? new InstanceChangeHub();
-        super({ ...testRuntimeHooks(), instanceChanges: changes, ...options });
-        this.changes = changes;
+        const objectRegistry = options.objectRegistry ?? new ObjectRegistry();
+        super({ ...testRuntimeHooks(), objectRegistry, ...options });
+        this.objectRegistry = objectRegistry;
     }
 }
 
 export type EditorHarnessOptions = Partial<
-    Pick<ConfigEngineOptions, "changeHub" | "configStore" | "runtimeApply" | "runtimePreflight"> &
+    Pick<ConfigEngineOptions, "configStore" | "onConfigChange" | "runtimeApply" | "runtimePreflight"> &
     Pick<InstanceEditorCoordinatorOptions, "cleanupDebtFile" | "createRuntimeInstance" | "detachContextInstance" | "mcp" | "reconcileContextInstanceCleanup">
 > & {
     config?: ControlConfig;
@@ -84,7 +84,7 @@ export function createEditorHarness(options: EditorHarnessOptions = {}) {
         getConfig: () => config,
         runtimePreflight: options.runtimePreflight ?? (options.noopPreflight ? { async assertAvailable() {} } : new HttpEndpointPreflight()),
         setConfig: (nextConfig) => { config = nextConfig; },
-        ...(options.changeHub ? { changeHub: options.changeHub } : {}),
+        ...(options.onConfigChange ? { onConfigChange: options.onConfigChange } : {}),
         ...(options.runtimeApply ? { runtimeApply: options.runtimeApply } : {}),
     });
     const instances = new TestInstanceEditorCoordinator({

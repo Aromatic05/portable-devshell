@@ -11,7 +11,7 @@ import { InstanceRetirementHooks } from "./Hooks.js";
 import { assertInstanceDeletable } from "./Runtime.js";
 import type { ConfigEngine } from "../../../config/engine/index.js";
 import type { InstanceEditorCoordinatorOptions } from "../Options.js";
-import { InstanceChangeHub } from "../../Change.js";
+import type { ObjectRegistry } from "../../../object/Api.js";
 import { closeDescriptorResourcesBestEffort } from "./State.js";
 import {
     warnCommittedCleanupFailures,
@@ -30,7 +30,7 @@ export class InstanceRetirementCoordinator {
 
     readonly #mcp: InstanceEditorCoordinatorOptions["mcp"];
 
-    readonly #instanceChanges: InstanceChangeHub;
+    readonly #objectRegistry: ObjectRegistry;
 
     readonly #instanceRegistry: InstanceRegistry;
     readonly #createRuntimeInstance: InstanceEditorCoordinatorOptions["createRuntimeInstance"];
@@ -42,7 +42,7 @@ export class InstanceRetirementCoordinator {
             options.reconcileContextInstanceCleanup;
         this.#engine = options.engine;
         this.#mcp = options.mcp;
-        this.#instanceChanges = options.instanceChanges;
+        this.#objectRegistry = options.objectRegistry;
         this.#instanceRegistry = options.instanceRegistry;
         this.#createRuntimeInstance = options.createRuntimeInstance;
         this.#finalizeRuntimeInstance = options.finalizeRuntimeInstance;
@@ -170,7 +170,7 @@ export class InstanceRetirementCoordinator {
                 try {
                     retirementPending = this.#instanceRegistry.detach(
                         instanceName, descriptor,
-                        () => this.#instanceChanges.publish("registry"),
+                        () => this.#objectRegistry.notify("instance", "registry"),
                     )?.retirement;
                 } catch (error) {
                     cleanupFailures.push(error);

@@ -1,10 +1,10 @@
-import { resolveOwnerControlChannel, type ControlPeerSubject, type ControlPortContext, type JsonValue } from "@portable-devshell/shared";
+import { resolveOwnerControlChannel, type ControlPeerSubject, type ControlPortContext, type DevObjectStatus, type JsonValue, type TreeNodeKind } from "@portable-devshell/shared";
 
 export const CONTROL_ROOT_UUID = "00000000-0000-4000-8000-000000000001";
 export const DEVSHELL_CONTEXT_NAMESPACE = "6ba7b814-9dad-11d1-80b4-00c04fd430c8";
 
 export type DevObjectKind = "capability" | "context" | "control" | "instance-bundle";
-export type DevObjectStatus = "active" | "disabled" | "removed" | "stopped";
+export type { DevObjectStatus, TreeNodeKind };
 export type ObjectVisibility = "caller" | "context" | "owner" | "public";
 export type ObjectAudience = "human" | "model";
 export type OwnerChannel = "bearer-token" | "local-socket" | "oauth2" | "pair-code" | "web-session";
@@ -32,12 +32,13 @@ export type ObjectRef =
     | { readonly createdAt?: string; readonly kind: "mask"; readonly targetInstanceId: string };
 
 export interface ObjectMethodDescriptor {
+    readonly audiences?: readonly ("native" | "model")[];
     readonly description?: string; readonly inputSchema?: JsonValue; readonly maintenanceWhenDisabled?: boolean;
     readonly mutating?: boolean; readonly name: string; readonly outputSchema?: JsonValue;
     readonly requiresWorkspace?: boolean; readonly summary?: string; readonly visibility: ObjectVisibility;
 }
 export interface ObjectDefinition { readonly id: string; readonly kind: DevObjectKind; readonly methods: readonly ObjectMethodDescriptor[]; readonly scope: "context" | "control" | "instance"; readonly summary?: string; }
-export interface DevObject { readonly ctxId?: string; readonly definitionId: string; readonly instanceId?: string; readonly instanceName?: string; readonly kind: DevObjectKind; readonly objectId: string; readonly revision: number; readonly status: DevObjectStatus; readonly uuid: string; }
+export interface DevObject { readonly ctxId?: string; readonly definitionId: string; readonly instanceId?: string; readonly instanceName?: string; readonly kind: DevObjectKind; readonly nodeKind?: TreeNodeKind; readonly objectId: string; readonly path?: string; readonly revision: number; readonly status: DevObjectStatus; readonly uuid: string; }
 export interface InstanceObjectRecord { readonly controlMounts?: Readonly<Record<string, readonly string[]>>; readonly enabled: boolean; readonly id: string; readonly name: string; readonly provider: "docker" | "local" | "podman" | "reverse" | "ssh"; readonly remoteAcl: readonly string[]; readonly revision: number; readonly status: DevObjectStatus; }
 export interface ContextObjectRecord { readonly ctxId: string; readonly entryInstanceId: string; readonly revision: number; readonly stateless: boolean; readonly status: DevObjectStatus; readonly uuid: string; }
 export interface ObjectHandle {

@@ -4,11 +4,28 @@ import { createPortClient } from "../transport/endpoint/PortClient.js";
 import type { MessageStream } from "../transport/packet/Stream.js";
 import type { JsonValue } from "../types/Json.js";
 
+export type TreeNodeKind = "capability" | "collection" | "state" | "stream";
+export type DevObjectStatus = "active" | "disabled" | "error" | "removed" | "stopped";
+
+export interface TreeObjectHeader {
+    readonly definitionId: string;
+    readonly kind: TreeNodeKind;
+    readonly path: string;
+    readonly revision: number;
+    readonly status: DevObjectStatus;
+    readonly uuid: string;
+}
+
 export interface ObjectMethodSummary {
     readonly allowed: boolean;
     readonly deniedReason?: string;
+    readonly description?: string;
+    readonly inputSchema?: JsonValue;
     readonly mutating?: boolean;
     readonly name: string;
+    readonly outputSchema?: JsonValue;
+    readonly requiresWorkspace?: boolean;
+    readonly summary?: string;
     readonly visibility: string;
 }
 
@@ -29,25 +46,25 @@ export interface VisibleObjectSummary {
 }
 
 export interface ObjectListResponse {
-    readonly objects: readonly VisibleObjectSummary[];
-    readonly revision: number;
+    readonly definitionRevision?: number;
+    readonly objects: readonly TreeObjectHeader[];
+    readonly policyEpoch?: number;
+    readonly revision?: number;
 }
 
-export interface ObjectInvokeOptions {
-    readonly as?: string;
-    readonly signal?: AbortSignal;
-}
+export interface ObjectInvokeOptions { readonly as?: string; readonly signal?: AbortSignal; readonly workspace?: string; }
+export interface ObjectSubscribeOptions { readonly as?: string; readonly fromRevision?: number; readonly fromSeq?: number; readonly uuid?: string; }
 
 export interface ObjectClient {
     describe(path: string, options?: ObjectInvokeOptions): Promise<VisibleObjectSummary>;
     invoke<Result = JsonValue>(path: string, method: string, input?: unknown, options?: ObjectInvokeOptions): Promise<Result>;
     list(options?: { readonly as?: string; readonly prefix?: string; readonly signal?: AbortSignal }): Promise<ObjectListResponse>;
-    subscribe(path: string, options?: { readonly as?: string; readonly fromRevision?: number }): Promise<MessageStream>;
+    subscribe(path: string, options?: ObjectSubscribeOptions): Promise<MessageStream>;
 }
 
 export interface BoundObjectClient {
     invoke<Result = JsonValue>(method: string, input?: unknown, options?: ObjectInvokeOptions): Promise<Result>;
-    subscribe(options?: { readonly as?: string; readonly fromRevision?: number }): Promise<MessageStream>;
+    subscribe(options?: ObjectSubscribeOptions): Promise<MessageStream>;
 }
 
 export function createObjectClient(endpoint: Endpoint): ObjectClient {
@@ -58,7 +75,13 @@ export function createObjectClient(endpoint: Endpoint): ObjectClient {
         invoke: <Result = JsonValue>(path: string, method: string, input?: unknown, options?: ObjectInvokeOptions) =>
             port.request<Result>(
                 "invoke",
-                { ...optAs(options?.as), ...(input === undefined ? {} : { input: input as JsonValue }), method, path },
+                {
+                    ...optAs(options?.as),
+                    ...(options?.workspace ? { workspace: options.workspace } : {}),
+                    ...(input === undefined ? {} : { input: input as JsonValue }),
+                    method,
+                    path,
+                },
                 options?.signal,
             ),
         list: (options) =>
@@ -71,6 +94,8 @@ export function createObjectClient(endpoint: Endpoint): ObjectClient {
             port.open("subscribe", {
                 ...optAs(options?.as),
                 ...(options?.fromRevision === undefined ? {} : { fromRevision: options.fromRevision }),
+                ...(options?.fromSeq === undefined ? {} : { fromSeq: options.fromSeq }),
+                ...(options?.uuid === undefined ? {} : { uuid: options.uuid }),
                 path,
             }),
     };

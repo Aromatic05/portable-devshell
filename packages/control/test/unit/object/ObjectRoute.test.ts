@@ -14,7 +14,6 @@ import {
 } from "../../../src/object/Public.js";
 import type { ConfigDomainSchemaProvider } from "../../../src/config/Api.js";
 import {
-    ConfigChangeHub,
     createConfigControlObject,
     resolveControlConfigSchema,
 } from "../../../src/config/Public.js";
@@ -84,7 +83,6 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     t.after(() => core.dispose());
     registerBuiltInObjectCoreDefinitions(core);
 
-    const changes = new ConfigChangeHub();
     const configSpec = createConfigControlObject(
         {
             getConfigView: () => ({ control: { logLevel: "info" }, instances: [] }) as unknown as JsonValue,
@@ -93,7 +91,7 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
             updateWebConfig: async (p) => ({ web: p ?? null }) as JsonValue,
             validateConfigDraft: (p) => ({ valid: true, draft: p ?? null }) as JsonValue,
         },
-        changes,
+        { get revision() { return core.registry.revision; }, subscribe: () => undefined },
         createTestSchemaRegistry(),
     );
     const overviewSpec = createOperationalOverviewControlObject({
@@ -113,10 +111,11 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     const invokeOp = findOp(objectPort, "invoke");
 
     const listed = (await listOp({ id: "1", name: "list", payload: { prefix: "/control" } }, ownerCtx)) as {
-        objects: Array<{ handle: { path: string } }>;
+        objects: Array<{ path: string }>;
         revision: number;
     };
-    const paths = listed.objects.map((o) => o.handle.path);
+    const paths = listed.objects.map((o) => o.path);
+    assert.deepEqual(Object.keys(listed.objects[0]!).sort(), ["definitionId", "kind", "path", "revision", "status", "uuid"]);
     assert.ok(paths.includes("/control/config"));
     assert.ok(paths.includes("/control/overview"));
     assert.ok(paths.includes("/control/instances"));
@@ -173,4 +172,61 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
         (error: unknown) => (error as { code?: string }).code === controlErrorCodes.invalidTarget,
     );
     assert.equal(subscribed, 1);
+});
+
+test("stream replay detects eviction, rejects replaced UUID, and closes on revocation", async (t) => {
+    const core = createObjectCore();
+    t.after(() => core.dispose());
+    const path = "/debug/events";
+    const quota = { maxAgeMs: 60_000, maxBytes: 1_000, maxEntries: 1 };
+    const source = core.registry.stream(path, "events", "original", quota);
+    core.registry.registerDefinition({
+        id: "events",
+        kind: "control",
+        methods: [{ name: "read", visibility: "owner" }],
+        scope: "control",
+    });
+    source.append("first", "info", null);
+    source.append("second", "info", null);
+    core.registry.sweep();
+
+    const subscribe = createObjectRouteModule({ objectCore: core }).streams!.find(
+        (op) => op.name === "subscribe",
+    )!.handle;
+    const frames: string[] = [];
+    const stream = {
+        async close() {
+            frames.push("closed");
+        },
+        onCancel() {},
+        onClose() {},
+        async send({ name }: { name: string }) {
+            frames.push(name);
+        },
+    } as never;
+
+    const open = () =>
+        subscribe(
+            stream,
+            { id: "watch", name: "subscribe", payload: { fromSeq: 1, path, uuid: source.uuid } },
+            makeContext("local-owner"),
+        );
+    await open();
+    await Promise.resolve();
+    source.append("third", "info", null);
+    assert.deepEqual(frames, ["gap", "seed", "event"]);
+
+    core.registry.unregisterDefinition("events");
+    source.append("private", "info", null);
+    assert.deepEqual(frames, ["gap", "seed", "event", "closed"]);
+
+    core.registry.removeControlObject(path);
+    core.registry.registerDefinition({
+        id: "events",
+        kind: "control",
+        methods: [{ name: "read", visibility: "owner" }],
+        scope: "control",
+    });
+    core.registry.stream(path, "events", "replacement", quota);
+    await assert.rejects(async () => await open(), /matching UUID/);
 });

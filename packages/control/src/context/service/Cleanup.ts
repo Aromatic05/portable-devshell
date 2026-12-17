@@ -2,7 +2,7 @@ import type { ContextEnvironmentCleanup, ContextRecord, EnvironmentTransport, In
 
 import type {
     ContextEnvironmentRetiredCallback, ContextCleanupLedgerPort, ContextInstanceCleanupPort, ContextLifecycleCleanupPort, ContextRecordPort, } from "../Api.js";
-import { KeyedMutex } from "./KeyedLock.js";
+import { KeyedMutex } from "../../util/KeyedLock.js";
 
 export class ContextCleanupService implements ContextLifecycleCleanupPort {
     readonly #registry: ContextCleanupLedgerPort &

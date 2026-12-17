@@ -14,7 +14,7 @@ import { McpExtensionService } from "../../../src/extension/api/point/mcp/index.
 import { ExtensionLoader } from "../../../src/extension/discovery/Loader.ts";
 import { ExtensionHost } from "../../../src/extension/host/index.ts";
 import { ExtensionInstallService } from "../../../src/extension/install/index.ts";
-import { ExtensionChangeHub } from "../../../src/extension/manager/Change.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { createControlExtensionPointRegistry } from "../../../src/extension/registration/Points.ts";
 import { ExtensionPathLayout } from "../../../src/extension/state/Layout.ts";
 import { ExtensionRegistryStore } from "../../../src/extension/state/Store.ts";
@@ -89,7 +89,7 @@ async function harness(t: test.TestContext, runtime?: InstanceRuntimeTransport, 
     const instances = new InstanceRegistry([alpha.instance, beta.instance]);
     const paths = new ExtensionPathLayout({ dataHome: join(root, "data"), homeDirectory: join(root, "home"), runtimeRoot: join(root, "runtime") });
     const host = new ExtensionHost({
-        changeHub: new ExtensionChangeHub(),
+        objectRegistry: new ObjectRegistry(),
         registry: new ExtensionRegistryStore(paths.registryFile),
         loader: new ExtensionLoader({
             instances, paths, points: createControlExtensionPointRegistry(),

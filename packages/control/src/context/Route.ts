@@ -14,16 +14,15 @@ import {
     createRemoteError,
     controlErrorCodes,
 } from "@portable-devshell/shared";
-import { BUILTIN_CONTEXT_DEFINITION } from "../object/Public.js";
+import { attachObjectChangeStream, BUILTIN_CONTEXT_DEFINITION } from "../object/Public.js";
 import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
-import { isRecord } from "../util/Input.js";
-import { attachRevisionChangeStream, readRevisionFromPayload } from "../util/RevisionStream.js";
+import { isRecord, readRevisionFromPayload } from "../util/Input.js";
 
 
 type ContextAdminRegistryPort = Pick<
     ContextRecordSourcePort,
-    | "changes"
     | "list"
+    | "objectRegistry"
     | "referenceInstance"
     | "snapshot"
     | "validateForInstance"
@@ -92,11 +91,12 @@ export function createContextControlObject(
             }),
         },
         subscribe: (stream, request) => {
-            attachRevisionChangeStream(
+            attachObjectChangeStream(
                 stream,
-                admin().registry.changes,
-                readContextSubscriptionFromRevision(request.payload),
-                (change) => ({ ctxIds: [...change.ctxIds], revision: change.revision }),
+                admin().registry.objectRegistry,
+                readRevisionFromPayload(request.payload, "context.subscribe"),
+                (change) => change.kind === "context" && isRecord(change.detail) && Array.isArray(change.detail.ctxIds),
+                (change) => ({ ctxIds: (change.detail as { ctxIds: JsonValue[] }).ctxIds, revision: change.revision }),
             );
         },
     });
@@ -194,10 +194,4 @@ function invalidContextRequest(message: string) {
         message,
         retryable: false,
     });
-}
-
-export function readContextSubscriptionFromRevision(
-    payload?: JsonValue,
-): number {
-    return readRevisionFromPayload(payload, "context.subscribe");
 }

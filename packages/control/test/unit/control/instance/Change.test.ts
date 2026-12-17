@@ -1,47 +1,51 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 
-test("instance change hub replays registry and config revisions", () => {
-    const hub = new InstanceChangeHub({ replayLimit: 4 });
-    const observed: Array<{ kind: string; revision: number }> = [];
-    hub.onChange((change) => observed.push(change));
-
-    hub.publish("registry");
-    hub.publish("config");
-
-    assert.equal(hub.revision, 2);
-    assert.deepEqual(observed, [
-        { kind: "registry", revision: 1 },
-        { kind: "config", revision: 2 },
-    ]);
-    assert.deepEqual(hub.replay(1), {
-        changes: observed,
-        kind: "replay",
-        lastRevision: 2,
+test("object registry replays instance change revisions", (t) => {
+    const registry = new ObjectRegistry(":memory:", { historyLimit: 4 });
+    t.after(() => registry.dispose());
+    const observed: Array<{ detail?: unknown; revision: number }> = [];
+    registry.onChange((change) => {
+        if (change.kind === "instance") {
+            observed.push({ detail: change.detail, revision: change.revision });
+        }
     });
+
+    registry.notify("instance", "registry");
+    registry.notify("instance", "config");
+
+    assert.equal(registry.revision, 2);
+    assert.deepEqual(observed, [
+        { detail: "registry", revision: 1 },
+        { detail: "config", revision: 2 },
+    ]);
+    const slice = registry.readChangesSince(1);
+    assert.equal(slice.kind, "events");
+    assert.equal(slice.latestRevision, 2);
+    assert.deepEqual(
+        slice.changes.map((change) => ({ detail: change.detail, revision: change.revision })),
+        observed,
+    );
 });
 
-test("instance change hub reports a bounded replay gap", () => {
-    const hub = new InstanceChangeHub({ replayLimit: 2 });
-    hub.publish("registry");
-    hub.publish("config");
-    hub.publish("registry");
+test("object registry reports a bounded replay gap", (t) => {
+    const registry = new ObjectRegistry(":memory:", { historyLimit: 2 });
+    t.after(() => registry.dispose());
+    registry.notify("instance", "registry");
+    registry.notify("instance", "config");
+    registry.notify("instance", "registry");
 
-    assert.deepEqual(hub.replay(1), {
-        gap: {
-            lastRevision: 3,
-            oldestAvailableRevision: 2,
-            requestedFromRevision: 1,
-        },
+    assert.deepEqual(registry.readChangesSince(1), {
+        changes: [],
         kind: "gap",
+        latestRevision: 3,
+        oldestAvailableRevision: 2,
     });
-    const replay = hub.replay(2);
+    const replay = registry.readChangesSince(2);
     assert.deepEqual(
-        replay.kind === "replay"
-            ? replay.changes.map((change) => change.revision)
-            : [],
+        replay.kind === "events" ? replay.changes.map((change) => change.revision) : [],
         [2, 3],
     );
 });

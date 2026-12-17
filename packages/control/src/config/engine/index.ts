@@ -20,7 +20,6 @@ import {
     createCoreConfigRegistry,
     type ConfigDomainDefinition,
 } from "../domain/Registry.js";
-import { ConfigChangeHub } from "../change/Config.js";
 import { diffConfigPaths } from "../Path.js";
 import {
     ControlConfigCommitUncertainError,
@@ -34,7 +33,7 @@ import type {
 } from "./Api.js";
 
 export class ConfigEngine {
-    readonly #changeHub?: ConfigChangeHub;
+    readonly #onConfigChange?: (paths: readonly string[]) => void;
     readonly #configStore: ControlConfigWriter;
     readonly #getConfig: () => ControlConfig;
     readonly #getRestartControlRequired: () => boolean;
@@ -53,7 +52,7 @@ export class ConfigEngine {
     #reconciliationTimer?: ReturnType<typeof setTimeout>;
 
     constructor(options: ConfigEngineOptions) {
-        this.#changeHub = options.changeHub;
+        this.#onConfigChange = options.onConfigChange;
         this.#configStore = options.configStore;
         this.#getConfig = options.getConfig;
         this.#getRestartControlRequired =
@@ -247,12 +246,13 @@ export class ConfigEngine {
         previous: ControlConfig,
         next: ControlConfig,
     ): void {
-        this.#changeHub?.publish([
+        const unique = [...new Set([
             ...diffConfigPaths(previous.control, next.control, "control"),
             ...diffConfigPaths(previous.instances, next.instances, "instances"),
             ...diffConfigPaths(previous.mcp, next.mcp, "mcp"),
             ...diffConfigPaths(previous.web, next.web, "web"),
-        ]);
+        ])].sort();
+        if (unique.length > 0) this.#onConfigChange?.(unique);
     }
 
     readInput<T>(read: () => T): T {

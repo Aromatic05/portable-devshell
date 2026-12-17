@@ -36,7 +36,7 @@ import { databaseCapability } from "../../../../../../extensions/comment/test/he
 import { ControlConfigStore } from "../../../../src/config/store/index.ts";
 import { DebugPatchManager } from "../../../../src/debug/Patch.ts";
 import { InstanceRegistry } from "../../../../src/instance/Registry.ts";
-import { InstanceChangeHub } from "../../../../src/instance/Change.ts";
+import { createObjectCore } from "../../../../src/object/Public.ts";
 import { ControlSocketServer } from "../../../../src/server/transport/endpoint/Socket.ts";
 import { createTestIpcPath } from "../../../../../../test/TestPlatformSupport.ts";
 import { createTestInstanceDescriptor } from "../../../support/ControlFixtures.ts";
@@ -605,10 +605,10 @@ test("ControlSocketServer rebuilds route bindings after registry changes", async
     const directory = await createTestTempDirectory("route-snapshot");
     const socketPath = createTestIpcPath("control-rpc", directory);
     const registry = new InstanceRegistry([]);
-    const instanceChanges = new InstanceChangeHub();
+    const objectCore = createObjectCore();
     const routes = new ControlRouteRegistry({
         instances: registry,
-        instanceChanges,
+        objectCore,
         overview: createTestOverview(),
         shutdown() {},
     });
@@ -618,6 +618,7 @@ test("ControlSocketServer rebuilds route bindings after registry changes", async
         await cleanupInOrder(
             () => server.stop(),
             () => routes.dispose(),
+            () => objectCore.dispose(),
             () => rm(directory, { force: true, recursive: true }),
         );
     });
@@ -631,7 +632,7 @@ test("ControlSocketServer rebuilds route bindings after registry changes", async
     assert.match(missingRoute.error?.message ?? "", /No route for alpha:process/u);
 
     registry.add(createDescriptor(new FakeWorker("alpha")));
-    instanceChanges.publish("registry");
+    objectCore.registry.notify("instance", "registry");
 
     const after = await request(
         socketPath,

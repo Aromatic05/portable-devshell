@@ -36,8 +36,8 @@ test("production Extension runtime publishes atomic RPC state while old generati
     });
     let releaseOld = () => {};
     let subscribers = 0;
-    const onChange = runtime.changes.onChange.bind(runtime.changes);
-    t.mock.method(runtime.changes, "onChange", (listener: Parameters<typeof onChange>[0]) => {
+    const onChange = runtime.objectRegistry.onChange.bind(runtime.objectRegistry);
+    t.mock.method(runtime.objectRegistry, "onChange", (listener: Parameters<typeof onChange>[0]) => {
         subscribers++;
         const off = onChange(listener);
         let active = true;
@@ -55,7 +55,7 @@ test("production Extension runtime publishes atomic RPC state while old generati
         extension: runtime.control,
         extensionRoutes: extensions,
         extensionState: {
-            changes: runtime.changes,
+            objectRegistry: runtime.objectRegistry,
             snapshot: () => runtime.snapshot(() => ({
                 tuiPages: [...pages.list()], tuiSupported: true,
                 webApplications: [], webPages: [], webSupported: true,
@@ -121,7 +121,7 @@ test("production Extension runtime publishes atomic RPC state while old generati
     const updated = await remote.snapshot();
     assert.notEqual(updated.extensions[0]?.activeGeneration, old.lease.generation);
     assert.equal(updated.revision, before.revision + 1);
-    assert.equal(updated.revision, runtime.changes.revision);
+    assert.equal(updated.revision, runtime.objectRegistry.revision);
     assert.deepEqual(await stream.next(), { kind: "event", event: { extensionIds: ["probe"], revision: updated.revision } });
     assert.deepEqual((await remote.list())[0]?.retired.map(entry => entry.inFlight), [1]);
     assert.deepEqual(await Reflect.apply(old.registration.binding as (...args: unknown[]) => unknown,
@@ -135,7 +135,7 @@ test("production Extension runtime publishes atomic RPC state while old generati
     stream.close();
     const revision = disabled.revision;
     await remote.snapshot();
-    assert.equal(runtime.changes.revision, revision, "reads do not produce duplicate revisions");
+    assert.equal(runtime.objectRegistry.revision, revision, "reads do not produce duplicate revisions");
     // Lazy enable/disable crosses the real default retention without starting
     // a new sandbox for every entry. All revisions still come from Host writes.
     manifest.activation = "lazy";

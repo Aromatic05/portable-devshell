@@ -8,7 +8,7 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { ExtensionCatalogRegistration } from "./discovery/Catalog.js";
-import type { ExtensionChangeHub } from "./manager/Change.js";
+import type { ObjectRegistry } from "../object/Api.js";
 import type { ExtensionGenerationLease } from "./registration/Generation.js";
 import type { ExtensionRuntimeRegistration } from "./registration/Registration.js";
 export type {
@@ -36,7 +36,7 @@ export interface ExtensionControlPort {
 }
 
 export interface ExtensionRuntime {
-    readonly changes: ExtensionChangeHub;
+    readonly objectRegistry: ObjectRegistry;
     readonly control: ExtensionControlPort;
     snapshot(catalogs: () => ExtensionCatalogSnapshot): Promise<ExtensionSnapshot>;
     acquireRegistration(
