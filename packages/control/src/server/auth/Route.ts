@@ -5,8 +5,9 @@ import {
 } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../../context/Api.js";
-import type { AuthDecision, AuthDecisionLayer, ControlObjectSpec, EffectiveSpace, ObjectCoreRuntime, Principal, ProjectedSpaceView } from "../../object/Api.js";
-import { ObjectError, defineControlObject, downgradeOwnerPrincipal, ownerPrincipalFromControlSubject, ownerRead, ownerWrite, statelessContextIdForInstance } from "../../object/Public.js";
+import type { AuthDecision, AuthDecisionLayer, EffectiveSpace, ObjectCoreRuntime, Principal, ProjectedSpaceView } from "../../object/Api.js";
+import { ObjectError, downgradeOwnerPrincipal, ownerPrincipalFromControlSubject, statelessContextIdForInstance } from "../../object/Public.js";
+import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../../util/ControlObject.js";
 import { readAuthExplainInput, readMcpApprovalDecision, readMcpApprovalId } from "./Input.js";
 
 export interface ResolvedDowngradeSpace { readonly ctxId: string; readonly entryInstanceId: string; readonly entryInstanceName: string; readonly space: Extract<EffectiveSpace, { kind: "context" }>; readonly stateless: boolean; }

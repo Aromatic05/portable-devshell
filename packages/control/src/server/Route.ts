@@ -40,16 +40,15 @@ import type {
     InstanceConfigRouteModuleOptions,
     WorkspaceEnvStore,
 } from "../instance/Api.js";
-import type { ControlObjectSpec, ObjectCoreRuntime } from "../object/Api.js";
+import type { ObjectCoreRuntime } from "../object/Api.js";
 import {
     createObjectCore,
     createObjectRouteModule,
-    defineControlObject,
-    ownerRead,
-    ownerWrite,
     registerBuiltInObjectCoreDefinitions,
     registerControlObjects,
 } from "../object/Public.js";
+import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
+import { isRecord } from "../util/Input.js";
 import { createAuthControlObject, resolveDowngradeSpace } from "./auth/Route.js";
 import { createOperationalOverviewControlObject } from "../overview/Public.js";
 import type { OperationalOverviewApi } from "../overview/Api.js";
@@ -138,11 +137,7 @@ export function createServerControlObject(
             }),
             status: ownerRead(async (input) => {
                 const degradedServices = [...(await options.degradedServices?.() ?? [])];
-                const includeMemory =
-                    typeof input === "object" &&
-                    input !== null &&
-                    !Array.isArray(input) &&
-                    (input as Record<string, unknown>).includeMemory === true;
+                const includeMemory = isRecord(input) && input.includeMemory === true;
                 const memory = includeMemory
                     ? await collectServerMemory(options.activeExtensions)
                     : undefined;
@@ -240,6 +235,7 @@ export class ControlRouteRegistry {
     readonly #options: ControlRouteRegistryOptions;
     readonly #ownedObjectCore?: ObjectCoreRuntime;
     readonly #objectCore: ObjectCoreRuntime;
+    readonly #objectPort: ControlPortDefinition;
     readonly #unsubscribeExtensions: () => void;
     readonly #unsubscribeInstances: () => void;
     readonly #listeners = new Set<() => void>();
@@ -260,6 +256,70 @@ export class ControlRouteRegistry {
         this.#instanceChanges =
             options.instanceChanges ?? new InstanceChangeHub();
         this.#overview = options.overview;
+        const objectCore = this.#objectCore;
+        const registered = registerControlObjects(objectCore, [
+            createServerControlObject({
+                activeExtensions: options.activeExtensions,
+                createMobilePair: options.createMobilePair,
+                degradedServices: options.controlDegradedServices,
+                instanceCount: () => options.instances.list().length,
+                ...(options.instanceLoadFailures === undefined
+                    ? {}
+                    : { instanceLoadFailures: options.instanceLoadFailures }),
+                isRuntimeStale: options.isRuntimeStale,
+                ready: options.controlReady ?? (() => true),
+                restart: options.restart,
+                sandboxEnabled: options.sandboxEnabled,
+                shutdown: options.shutdown,
+            }),
+            createAuthControlObject({
+                approvals: options.oauthApprovals ?? (() => undefined),
+                ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
+                objectCore,
+                ...(options.resolveContextEntryInstance === undefined
+                    ? {}
+                    : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
+                status: options.mcpStatus ?? (() => ({ running: false, reason: "MCP runtime is disabled." })),
+                ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),
+            }),
+            createOperationalOverviewControlObject(this.#overview),
+            createConfigControlObject(options.config, this.#configChanges, options.configRegistry),
+            createInstanceConfigControlObject({
+                changes: this.#instanceChanges,
+                configuredInstances: options.configuredInstances,
+                create: options.instanceCreate,
+                editor: options.instanceEditor,
+                ...(options.instanceEnvStore === undefined ? {} : { envStore: options.instanceEnvStore }),
+                registry: options.instances,
+            }),
+            options.contextAdmin === undefined ? undefined : createContextControlObject(options.contextAdmin),
+            options.debug === undefined ? undefined : createDebugControlObject(options.debug),
+            options.secret === undefined ? undefined : createSecretControlObject(options.secret),
+            options.extension === undefined
+                ? undefined
+                : createExtensionControlObject(options.extension, {
+                      ...options.extensionState,
+                      cliCommands: options.cliCommands,
+                      ...(options.configuredDefaultInstance === undefined
+                          ? {}
+                          : { configuredDefault: options.configuredDefaultInstance }),
+                      instances: options.instances,
+                  }),
+        ]);
+        this.#disposeObjectHandlers = registered.dispose;
+        this.#objectPort = createObjectRouteModule({
+            objectCore,
+            resolveDowngradeSpace: (asSpace) => resolveDowngradeSpace(asSpace, {
+                ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
+                objectCore,
+                ...(options.resolveContextEntryInstance === undefined
+                    ? {}
+                    : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
+                sync: false,
+            }),
+            subscriptions: registered.subscriptions,
+            ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),
+        });
         this.#hosts = this.#build();
         this.#unsubscribeExtensions =
             options.extensionRoutes?.onChange(() => this.#rebuild()) ??
@@ -292,79 +352,13 @@ export class ControlRouteRegistry {
     }
 
     #build(): readonly ControlHostDefinition[] {
-        this.#disposeObjectHandlers?.();
-        this.#disposeObjectHandlers = undefined;
         const descriptors = this.#options.instances.list();
-        const objectCore = this.#objectCore;
-        const registered = registerControlObjects(objectCore, [
-            createServerControlObject({
-                activeExtensions: this.#options.activeExtensions,
-                createMobilePair: this.#options.createMobilePair,
-                degradedServices: this.#options.controlDegradedServices,
-                instanceCount: () => this.#options.instances.list().length,
-                ...(this.#options.instanceLoadFailures === undefined
-                    ? {}
-                    : { instanceLoadFailures: this.#options.instanceLoadFailures }),
-                isRuntimeStale: this.#options.isRuntimeStale,
-                ready: this.#options.controlReady ?? (() => true),
-                restart: this.#options.restart,
-                sandboxEnabled: this.#options.sandboxEnabled,
-                shutdown: this.#options.shutdown,
-            }),
-            createAuthControlObject({
-                approvals: this.#options.oauthApprovals ?? (() => undefined),
-                ...(this.#options.contexts === undefined ? {} : { contexts: this.#options.contexts }),
-                ...(this.#options.objectCore === undefined ? {} : { objectCore: this.#options.objectCore }),
-                ...(this.#options.resolveContextEntryInstance === undefined
-                    ? {}
-                    : { resolveContextEntryInstance: this.#options.resolveContextEntryInstance }),
-                status: this.#options.mcpStatus ?? (() => ({ running: false, reason: "MCP runtime is disabled." })),
-                ...(this.#options.syncObjectCore === undefined ? {} : { syncObjectCore: this.#options.syncObjectCore }),
-            }),
-            createOperationalOverviewControlObject(this.#overview),
-            createConfigControlObject(this.#options.config, this.#configChanges, this.#options.configRegistry),
-            createInstanceConfigControlObject({
-                changes: this.#instanceChanges,
-                configuredInstances: this.#options.configuredInstances,
-                create: this.#options.instanceCreate,
-                editor: this.#options.instanceEditor,
-                ...(this.#options.instanceEnvStore === undefined ? {} : { envStore: this.#options.instanceEnvStore }),
-                registry: this.#options.instances,
-            }),
-            this.#options.contextAdmin === undefined ? undefined : createContextControlObject(this.#options.contextAdmin),
-            this.#options.debug === undefined ? undefined : createDebugControlObject(this.#options.debug),
-            this.#options.secret === undefined ? undefined : createSecretControlObject(this.#options.secret),
-            this.#options.extension === undefined
-                ? undefined
-                : createExtensionControlObject(this.#options.extension, {
-                      ...this.#options.extensionState,
-                      cliCommands: this.#options.cliCommands,
-                      ...(this.#options.configuredDefaultInstance === undefined
-                          ? {}
-                          : { configuredDefault: this.#options.configuredDefaultInstance }),
-                      instances: this.#options.instances,
-                  }),
-        ]);
-        this.#disposeObjectHandlers = registered.dispose;
-        const objectPort = createObjectRouteModule({
-            objectCore,
-            resolveDowngradeSpace: (asSpace) => resolveDowngradeSpace(asSpace, {
-                ...(this.#options.contexts === undefined ? {} : { contexts: this.#options.contexts }),
-                objectCore,
-                ...(this.#options.resolveContextEntryInstance === undefined
-                    ? {}
-                    : { resolveContextEntryInstance: this.#options.resolveContextEntryInstance }),
-                sync: false,
-            }),
-            subscriptions: registered.subscriptions,
-            ...(this.#options.syncObjectCore === undefined ? {} : { syncObjectCore: this.#options.syncObjectCore }),
-        });
         const definitions: ControlHostDefinition[] = [
             {
                 host: "@control",
                 ports: mergeControlPortsByName([
                     createServerHandshakePort(),
-                    objectPort,
+                    this.#objectPort,
                     ...(this.#options.code === undefined
                         ? []
                         : [

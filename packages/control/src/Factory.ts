@@ -111,20 +111,20 @@ export class ControlFactory {
         const requestLog = new ControlLogger(options.homeDirectory);
         const pendingLogLines: string[] = [];
         let flushingLogs = false;
-        const flushLogs = (label: string): void => {
+        const flushLogs = (): void => {
             if (flushingLogs || pendingLogLines.length === 0) return;
             flushingLogs = true;
             const batch = pendingLogLines.splice(0, pendingLogLines.length);
             void requestLog.infoBatch(batch)
-                .catch((error) => console.warn(`${label} logging failed:`, error))
+                .catch((error) => console.warn("Control logging failed:", error))
                 .finally(() => {
                     flushingLogs = false;
-                    if (pendingLogLines.length > 0) flushLogs(label);
+                    if (pendingLogLines.length > 0) flushLogs();
                 });
         };
-        const enqueueLog = (line: string, label: string): void => {
+        const enqueueLog = (line: string): void => {
             pendingLogLines.push(line);
-            if (!flushingLogs) queueMicrotask(() => flushLogs(label));
+            if (!flushingLogs) queueMicrotask(flushLogs);
         };
         const http = new ControlHttpServer();
         const artifact = createArtifactRuntime({
@@ -140,7 +140,7 @@ export class ControlFactory {
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
         const objectCore = createObjectCore({
-            onAuthAudit: (event) => enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`, "Auth audit"),
+            onAuthAudit: (event) => enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`),
         });
         registerBuiltInObjectCoreDefinitions(objectCore);
         const objectCoreCleanups: Array<() => void> = [];
@@ -207,7 +207,7 @@ export class ControlFactory {
                 factory: this.#mcpFactory,
                 instances: options.instances.registry,
                 toolRegistry,
-                requestLogger: (line) => enqueueLog(`MCP HTTP ${line}`, "MCP HTTP"),
+                requestLogger: (line) => enqueueLog(`MCP HTTP ${line}`),
             });
             mcpOwner = mcp;
             const configEngine = new ConfigEngine({

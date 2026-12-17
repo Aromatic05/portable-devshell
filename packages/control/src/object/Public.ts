@@ -21,9 +21,6 @@ export {
 } from "./Sync.js";
 export {
     createObjectRouteModule,
-    defineControlObject,
-    ownerRead,
-    ownerWrite,
     registerControlObjects,
 } from "./Route.js";
 

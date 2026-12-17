@@ -9,6 +9,7 @@ import {
 } from "@portable-devshell/shared";
 import { ConfigChangeHub } from "./change/Config.js";
 import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
+import { isRecord } from "../util/Input.js";
 import { attachRevisionChangeStream, readRevisionFromPayload } from "../util/RevisionStream.js";
 
 const CORE_SCHEMA_SECTIONS = new Set<ControlConfigJsonSchemaSection>(["control", "mcp", "network", "web", "instance"]);
@@ -27,7 +28,6 @@ export interface ConfigEditorPort {
 }
 
 const SNAPSHOT_RETRIES = 8;
-const isRecord = (v: unknown): v is Record<string, JsonValue> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export function resolveControlConfigSchema(input: JsonValue | undefined, registry?: ConfigDomainSchemaProvider): JsonValue {
     let domain: string | undefined;

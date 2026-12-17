@@ -45,25 +45,22 @@ export interface ControlObjectDefinitionSpec {
     readonly scope: "context" | "control";
 }
 
+export type ControlObjectDispatchHandler = (
+    handle: ControlObjectHandleView,
+    method: string,
+    input: JsonValue,
+    context: ControlObjectInvocationContext,
+) => Promise<JsonValue | undefined> | JsonValue | undefined;
+
 export interface ControlObjectExtraDefinition {
     readonly definition: ControlObjectDefinitionSpec;
-    readonly handler: (
-        handle: ControlObjectHandleView,
-        method: string,
-        input: JsonValue,
-        context: ControlObjectInvocationContext,
-    ) => Promise<JsonValue | undefined> | JsonValue | undefined;
+    readonly handler: ControlObjectDispatchHandler;
 }
 
 export interface ControlObjectSpec {
     readonly definition: ControlObjectDefinitionSpec;
     readonly extraDefinitions?: readonly ControlObjectExtraDefinition[];
-    readonly handler: (
-        handle: ControlObjectHandleView,
-        method: string,
-        input: JsonValue,
-        context: ControlObjectInvocationContext,
-    ) => Promise<JsonValue | undefined> | JsonValue | undefined;
+    readonly handler: ControlObjectDispatchHandler;
     readonly objectId: string;
     readonly subscribe?: ControlPortStreamHandler;
     readonly subscribePath?: string;

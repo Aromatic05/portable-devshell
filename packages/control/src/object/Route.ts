@@ -18,16 +18,7 @@ import {
     type VisibleObjectEntry,
 } from "./Types.js";
 import type { ControlObjectSpec } from "../util/ControlObject.js";
-
-export {
-    defineControlObject,
-    ownerRead,
-    ownerWrite,
-    type ControlObjectExtraDefinition,
-    type ControlObjectMethodHandler,
-    type ControlObjectMethodSpec,
-    type ControlObjectSpec,
-} from "../util/ControlObject.js";
+import { isRecord } from "../util/Input.js";
 
 export interface ObjectRouteModuleOptions {
     readonly objectCore: ObjectCoreRuntime;
@@ -36,7 +27,6 @@ export interface ObjectRouteModuleOptions {
     readonly syncObjectCore?: () => void;
 }
 
-const isRecord = (v: unknown): v is Record<string, JsonValue> => typeof v === "object" && v !== null && !Array.isArray(v);
 const EMPTY_INPUT: JsonValue = Object.freeze({});
 function invalidObjectRequest(message: string): never {
     throw createRemoteError({ code: controlErrorCodes.invalidTarget, message, retryable: false });
@@ -67,7 +57,7 @@ export function registerControlObjects(
     };
 }
 const requireObjectPayload = (raw: unknown, op: string): Record<string, JsonValue> =>
-    isRecord(raw) ? raw : invalidObjectRequest(`object.${op} requires an object payload.`);
+    isRecord(raw) ? (raw as Record<string, JsonValue>) : invalidObjectRequest(`object.${op} requires an object payload.`);
 const requireNonEmptyField = (payload: Record<string, JsonValue>, field: string, op: string): string => {
     const v = payload[field];
     if (typeof v !== "string" || v.trim().length === 0) invalidObjectRequest(`object.${op} requires a non-empty ${field}.`);
