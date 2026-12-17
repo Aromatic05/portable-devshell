@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import { readFile, rm } from "node:fs/promises";
 import test from "node:test";
@@ -174,8 +175,8 @@ test("Native and model CLI projections enforce owner-only mutations and parse po
     t.after(async () => await rm(root, { force: true, recursive: true }));
     const { clients, factory } = createFakeClientFactory();
     const { binding } = createMcpCapabilityBinding({ clients: factory, profiles: new McpProfileStore(root) });
-    const nativeCli = mcpCapability.projectCli(binding, "native");
-    const modelCli = mcpCapability.projectCli(binding, "model");
+    const nativeCli = projectCapabilityObjectToCli(mcpCapability.descriptor, binding, "native");
+    const modelCli = projectCapabilityObjectToCli(mcpCapability.descriptor, binding, "model");
 
     assert.deepEqual(await nativeCli(["add", "demo", "https://example.com/mcp"], nativeCliCtx(true)), {
         kind: "json",

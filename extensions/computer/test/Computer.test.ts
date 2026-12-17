@@ -7,7 +7,7 @@ import { afterEach, describe, it } from "node:test";
 import type {
     ExtensionCapabilities, ExtensionContext, ExtensionJsonValue, ExtensionPoint, ExtensionPointDeclaration,
 } from "@portable-devshell/extension";
-import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
+import { objects as capabilityObjects, projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 import { routes, streams } from "@portable-devshell/extension/control";
 import type { ExtensionDatabaseConnection, ExtensionSqlRow, ExtensionSqlValue } from "@portable-devshell/extension/database";
@@ -345,8 +345,8 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
         const { getBinding } = await setupComputerEnv({ startWorker: async () => helper });
 
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "computer");
-        const modelCli = computerCapability.projectCli(binding, "model");
-        const nativeCli = computerCapability.projectCli(binding, "native");
+        const modelCli = projectCapabilityObjectToCli(computerCapability.descriptor, binding, "model");
+        const nativeCli = projectCapabilityObjectToCli(computerCapability.descriptor, binding, "native");
         const signal = new AbortController().signal;
         const cCtx = codeCtx(signal);
 
@@ -441,7 +441,7 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
         await routeHandler({ payload: { instance: "niri-box", op: "webrtcClose", viewerId: "viewer-abc" } }, { peer: "web", signal });
         assert.equal(((await routeHandler({ payload: { instance: "niri-box", op: "status" } }, { peer: "web", signal })) as { viewers: number }).viewers, 0);
 
-        const nativeCli = computerCapability.projectCli(getBinding<CodeObjectBinding>(capabilityObjects, "computer"), "native");
+        const nativeCli = projectCapabilityObjectToCli(computerCapability.descriptor, getBinding<CodeObjectBinding>(capabilityObjects, "computer"), "native");
         assert.equal((await nativeCli(["doctor", "--instance", "niri-box"], { localOwner: true, requestId: "req-doc-1", signal })).kind, "json");
         assert.equal((await nativeCli(["doctor"], { defaultInstance: "niri-box", localOwner: true, requestId: "req-doc-2", signal })).kind, "json");
         const runtimeFiltered = await nativeCli(["--instance", "niri-box", "runtime", "list"], { localOwner: true, requestId: "req-rt-1", signal });

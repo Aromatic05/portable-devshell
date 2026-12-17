@@ -1,4 +1,5 @@
 import { CONTROL_HOST } from "../../client/Control.js";
+import { bindObjectPath } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type { JsonValue } from "../../types/Json.js";
@@ -19,28 +20,15 @@ export interface ServerTransport {
     status(options?: { includeMemory?: boolean }): Promise<ControlServerStatus>;
 }
 
-export function createServerTransport(
-    endpoint: Endpoint,
-    options: { clientKind: ControlClientKind },
-): ServerTransport {
+export function createServerTransport(endpoint: Endpoint, options: { clientKind: ControlClientKind }): ServerTransport {
     const port = createPortClient(endpoint, CONTROL_HOST, "server");
+    const obj = bindObjectPath(endpoint, "/control/server");
     return {
-        createMobilePair: () =>
-            port.request<ControlMobilePairResult>("createMobilePair"),
-        hello: () =>
-            port.request<ControlProtocolHelloResponse>("hello", {
-                clientKind: options.clientKind,
-                protocolRange: CONTROL_PROTOCOL_RANGE,
-            }),
-        ping: () => port.request<{ pong: boolean }>("ping"),
-        restart: (signal) => port.request<Record<string, JsonValue>>("restart", undefined, signal),
-        shutdown: () => port.request<Record<string, JsonValue>>("shutdown"),
-        status: (requestOptions) =>
-            port.request<ControlServerStatus>(
-                "status",
-                requestOptions?.includeMemory === true
-                    ? { includeMemory: true }
-                    : undefined,
-            ),
+        createMobilePair: () => obj.invoke("createMobilePair"),
+        hello: () => port.request("hello", { clientKind: options.clientKind, protocolRange: CONTROL_PROTOCOL_RANGE }),
+        ping: () => obj.invoke("ping"),
+        restart: (signal) => obj.invoke("restart", undefined, { signal }),
+        shutdown: () => obj.invoke("shutdown"),
+        status: (req) => obj.invoke("status", req?.includeMemory === true ? { includeMemory: true } : undefined),
     };
 }

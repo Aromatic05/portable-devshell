@@ -1,0 +1,43 @@
+import {
+    routeModule,
+    type ControlPortContext,
+    type ControlPortDefinition,
+    type ControlPortStreamHandler,
+    type JsonValue,
+} from "@portable-devshell/shared";
+
+export type MockObjectHandler = (
+    input: JsonValue | undefined,
+    context: ControlPortContext,
+) => Promise<unknown> | unknown;
+
+export function createMockObjectPort(
+    handlers: Readonly<Record<string, MockObjectHandler>>,
+    options?: {
+        readonly ports?: Readonly<Record<string, ControlPortDefinition>>;
+        readonly subscribe?: ControlPortStreamHandler;
+    },
+): ControlPortDefinition {
+    return routeModule(
+        "object",
+        {
+            invoke: async (incoming, context) => {
+                const { input, method, path } = (incoming.payload ?? {}) as {
+                    input?: JsonValue;
+                    method: string;
+                    path: string;
+                };
+                const delegate = options?.ports?.[path];
+                if (delegate) {
+                    const op = delegate.operations.find((entry) => entry.name === method);
+                    if (!op) throw new Error(`Unexpected object invoke: ${path}:${method}`);
+                    return (await op.handle({ id: incoming.id, name: method, payload: input ?? null }, context)) ?? null;
+                }
+                const handler = handlers[`${path}:${method}`];
+                if (!handler) throw new Error(`Unexpected object invoke: ${path}:${method}`);
+                return ((await handler(input, context)) ?? null) as JsonValue;
+            },
+        },
+        options?.subscribe ? { subscribe: options.subscribe } : undefined,
+    );
+}

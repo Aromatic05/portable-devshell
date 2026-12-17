@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -53,7 +54,7 @@ test("Access capability CLI projects cloudflare url, show, web, set, enable/disa
         async setPublicUrl(id: string, url: string) { calls.push(`url:${id}:${url}`); return { ...rec, id, publicUrl: url }; },
         async upsert(value: unknown) { calls.push(`upsert:${(value as { id: string }).id}`); return rec; },
     } as unknown as AccessRuntime;
-    const cli = accessCapability.projectCli(createAccessCapabilityBinding(runtime), "native");
+    const cli = projectCapabilityObjectToCli(accessCapability.descriptor, createAccessCapabilityBinding(runtime), "native");
     const owner = { localOwner: true, requestId: "r", signal: new AbortController().signal };
     const caller = { localOwner: false, requestId: "r", signal: new AbortController().signal };
 

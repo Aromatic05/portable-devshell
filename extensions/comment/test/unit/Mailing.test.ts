@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -350,8 +351,8 @@ test("Memory CLI uses the caller Context for model operations and explicit targe
     const { mailing, fs } = fixture();
     t.after(async () => mailing.close());
     const binding = createMemoryCapabilityBinding(mailing);
-    const modelCli = memoryCapability.projectCli(binding, "model");
-    const nativeCli = memoryCapability.projectCli(binding, "native");
+    const modelCli = projectCapabilityObjectToCli(memoryCapability.descriptor, binding, "model");
+    const nativeCli = projectCapabilityObjectToCli(memoryCapability.descriptor, binding, "native");
     const signal = new AbortController().signal;
     const caller = { ctxId: "ctx-a", instance, requestId: "req-model", signal, workspace } as CliModelCommandInvocationContext;
     assert.deepEqual(await modelCli([], caller), { kind: "json", value: {} });

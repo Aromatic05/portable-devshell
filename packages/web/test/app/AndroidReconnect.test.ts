@@ -29,7 +29,9 @@ async function fixture() {
         routes: {
             hosts: () => [
                 { host: "@control", ports: [routeModule("server", {
-                    hello, status: () => ({ ok: true, instanceCount: 1 }),
+                    hello,
+                }), routeModule("object", {
+                    invoke: () => ({ ok: true, instanceCount: 1 }),
                 })] },
                 { host: "alpha", ports: [routeModule("terminal", { list, open }, {
                     async attach(stream, request) {

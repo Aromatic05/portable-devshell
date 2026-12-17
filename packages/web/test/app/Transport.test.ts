@@ -447,7 +447,9 @@ describe("web domain transport", () => {
                 capabilities: ["request", "stream", "streamResume"],
                 protocolVersion: CONTROL_PROTOCOL_VERSION,
             }),
-            status: () => ({ instanceCount: 0, ok: true }),
+        });
+        const objectService = new Rpc(server.bind("object", "@control"), {
+            invoke: () => ({ instanceCount: 0, ok: true }),
         });
         const domains = createWebDomainSession(async () => clientChannel);
         const closed = new Promise<string>((resolve) => {
@@ -465,6 +467,7 @@ describe("web domain transport", () => {
 
         expect(await closed).toBe("transport lost");
         service.close();
+        objectService.close();
         server.close();
         domains.close();
     });
@@ -489,7 +492,9 @@ describe("web domain transport", () => {
             void server.accept(serverChannel);
             const service = new Rpc(server.bind("server", "@control"), {
                 hello,
-                status: () => ({ instanceCount: 0, ok: true }),
+            });
+            new Rpc(server.bind("object", "@control"), {
+                invoke: () => ({ instanceCount: 0, ok: true }),
             });
             activeServers.push({ channel: serverChannel, server, service });
             return clientChannel;

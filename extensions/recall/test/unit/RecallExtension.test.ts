@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -41,7 +42,7 @@ test("Recall manifest declares only unified capability.objects and read-only cap
 
 test("Recall native CLI projection handles contexts, calls, relative workspace, and bounds", async () => {
     const queries: HistoryQuery[] = [];
-    const cli = recallCapability.projectCli(
+    const cli = projectCapabilityObjectToCli(recallCapability.descriptor, 
         createRecallCapabilityBinding(new RecallService(fakeContext(queries))),
         "native",
     );
@@ -95,7 +96,7 @@ test("Recall native CLI projection handles contexts, calls, relative workspace, 
 test("Recall model CLI and Code Mode enforce bound workspace and instance", async () => {
     const queries: HistoryQuery[] = [];
     const binding = createRecallCapabilityBinding(new RecallService(fakeContext(queries)));
-    const modelCli = recallCapability.projectCli(binding, "model");
+    const modelCli = projectCapabilityObjectToCli(recallCapability.descriptor, binding, "model");
     const modelCliCtx: CliModelCommandInvocationContext = {
         context: { async instanceReference() { return undefined; } },
         ctxId: "ctx-current",

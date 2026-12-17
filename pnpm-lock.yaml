@@ -423,6 +423,9 @@ importers:
       protobufjs:
         specifier: 7.6.6
         version: 7.6.6
+      zod:
+        specifier: ^4.6.2
+        version: 4.6.2
 
   packages/tui:
     dependencies:

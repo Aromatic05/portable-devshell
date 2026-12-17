@@ -9,8 +9,6 @@ import {
     type ControlPortContext,
     type ControlPortDefinition,
     type ExtensionSnapshot,
-    type ExtensionChangeEvent,
-    type MessageStream,
 } from "@portable-devshell/shared";
 
 import { requireRecord } from "./Record.js";
@@ -23,6 +21,7 @@ import {
     readRecord as readInputRecord,
     readString,
 } from "../../util/Input.js";
+import { attachRevisionChangeStream } from "../../util/RevisionStream.js";
 
 export interface ExtensionRouteControlOptions {
     changes?: ExtensionChangeHub;
@@ -123,8 +122,12 @@ export function createExtensionRouteModule(
         },
     }, {
         subscribe: (stream, request) => {
-            new ExtensionChangeStream(stream, revisioned().changes,
-                readExtensionSubscriptionFromRevision(request.payload));
+            attachRevisionChangeStream(
+                stream,
+                revisioned().changes,
+                readExtensionSubscriptionFromRevision(request.payload),
+                (change) => ({ extensionIds: [...change.extensionIds], revision: change.revision }),
+            );
         },
     });
 }
@@ -136,54 +139,6 @@ export function readExtensionSubscriptionFromRevision(payload?: JsonValue): numb
         !Number.isSafeInteger(value.fromRevision) || value.fromRevision < 0)
         throw invalid("extension.subscribe requires a non-negative integer fromRevision.");
     return value.fromRevision;
-}
-
-class ExtensionChangeStream {
-    #closed = false;
-    readonly #stream: MessageStream;
-    #tail: Promise<void> = Promise.resolve();
-    readonly #unsubscribe: () => void;
-
-    constructor(stream: MessageStream, hub: ExtensionChangeHub, fromRevision: number) {
-        this.#stream = stream;
-        const slice = hub.readSince(fromRevision);
-        this.#unsubscribe = hub.onChange((change) =>
-            this.#enqueue(() => this.#sendChange(change)),
-        );
-        stream.onClose(() => this.#close());
-        stream.onCancel(() => this.#close());
-        if (slice.kind === "gap") {
-            this.#enqueue(async () => {
-                if (this.#closed) return;
-                await this.#stream.send({ name: "gap", payload: {
-                    latestSeq: slice.latestRevision,
-                    oldestAvailableSeq: slice.oldestAvailableRevision,
-                    requestedFromSeq: fromRevision,
-                } });
-            });
-        } else {
-            for (const change of slice.changes)
-                this.#enqueue(() => this.#sendChange(change));
-        }
-    }
-
-    #enqueue(send: () => Promise<void>): void {
-        this.#tail = this.#tail.then(send).catch(() => this.#close());
-    }
-
-    async #sendChange(change: ExtensionChangeEvent): Promise<void> {
-        if (this.#closed) return;
-        await this.#stream.send({ name: "event", payload: {
-            extensionIds: [...change.extensionIds], revision: change.revision,
-        }, seq: change.revision });
-    }
-
-    #close(): void {
-        if (this.#closed) return;
-        this.#closed = true;
-        this.#unsubscribe();
-        void this.#stream.close().catch((error: unknown) => console.warn(error));
-    }
 }
 
 function requireLifecycleManagement(context: ControlPortContext): void {

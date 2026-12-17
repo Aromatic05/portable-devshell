@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -93,7 +94,7 @@ function fixtures(events: string[]) {
         },
     } as unknown as AgentProviderCommandPort;
     const binding = createAgentCapabilityBinding(runtime, providers);
-    const cli = agentCapability.projectCli(binding, "model");
+    const cli = projectCapabilityObjectToCli(agentCapability.descriptor, binding, "model");
     return { binding, cli, providers, runtime };
 }
 

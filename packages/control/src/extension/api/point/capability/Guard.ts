@@ -3,9 +3,15 @@ import { compileCapabilityToCodeObject, objects as capabilityObjects, type Canon
 import type { CodeObjectBinding, CodeObjectDeclaration, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
 import { controlErrorCodes, createRemoteError } from "@portable-devshell/shared";
 import { evaluateCapabilityMethodAccess } from "../../../../object/Public.js";
+import type { ObjectDispatcher, ObjectMethodHandler } from "../../../../object/Api.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
 import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
 import type { ExtensionHost } from "../../../host/index.js";
+import {
+    DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS,
+    hasCapabilityHostInterface,
+    type CapabilityHostInterfaceGrants,
+} from "./HostGrants.js";
 
 export type InstanceExtensionEnableCheck = (instance: string, extensionId: string) => boolean;
 export type InstanceIdResolver = (instanceName: string) => string | undefined;
@@ -28,7 +34,7 @@ export function assertCapabilityAccess(params: {
     const detailKey = params.detailKey ?? "objectId";
     const methodDecl = params.methodName === undefined ? undefined : params.decl?.methods.find((entry) => entry.name === params.methodName);
     const scopeLevel = params.decl?.scopeLevel ?? params.scopeLevel ?? "instance";
-    const enabled = scopeLevel !== "instance" || params.instance === undefined || params.isExtensionEnabled === undefined || params.isExtensionEnabled(params.instance, params.extensionId);
+    const enabled = isCapabilityEnabledOnInstance(scopeLevel, params.extensionId, params.instance, params.isExtensionEnabled);
     const decision = evaluateCapabilityMethodAccess({ enabled, isOwner, ...(methodDecl === undefined ? {} : { method: methodDecl }) });
     if (decision.allowed) return;
     if (decision.layer === "visibility") {
@@ -59,6 +65,7 @@ export interface AcquireAndInvokeCapabilityOptions {
     readonly context: CodeObjectInvocationContext; readonly decl?: Pick<CodeObjectDeclaration, "id" | "methods" | "scopeLevel"> | undefined;
     readonly detailKey?: "objectId" | "toolName" | undefined; readonly extensionId?: string | undefined;
     readonly extensions: Pick<ExtensionHost, "acquireRegistration">; readonly input: ExtensionJsonValue;
+    readonly hostInterfaceGrants?: CapabilityHostInterfaceGrants | undefined;
     readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined; readonly method: string; readonly objectId: string;
     readonly onAcquireError?: ((error: unknown) => never) | undefined; readonly resolveInstanceId?: InstanceIdResolver | undefined;
     readonly secretService?: (() => SecretServiceApi | undefined) | undefined; readonly subjectId?: string | undefined;
@@ -82,7 +89,11 @@ export async function acquireAndInvokeCapability(options: AcquireAndInvokeCapabi
         const declaredExtensionId = (registration as { readonly extensionId?: string }).extensionId ?? options.extensionId;
         assertFor(declaredExtensionId ?? objectId, resolvedDecl, resolvedDecl === undefined ? undefined : method);
         const withInstanceId = withResolvedInstanceId(context, resolveInstanceId);
-        const secretService = declaredExtensionId === "secret" ? options.secretService?.() : undefined;
+        const secretService = hasCapabilityHostInterface(
+            declaredExtensionId,
+            "secret.store",
+            options.hostInterfaceGrants ?? DEFAULT_CAPABILITY_HOST_INTERFACE_GRANTS,
+        ) ? options.secretService?.() : undefined;
         const invocationContext = secretService === undefined || withInstanceId.secretStore !== undefined ? withInstanceId : Object.freeze({
             ...withInstanceId,
             secretStore: async (request: ExtensionJsonValue) =>
@@ -93,3 +104,97 @@ export async function acquireAndInvokeCapability(options: AcquireAndInvokeCapabi
         lease.release();
     }
 }
+
+export type LazyCapabilityBindingOptions =
+    Omit<AcquireAndInvokeCapabilityOptions, "context" | "decl" | "extensionId" | "input" | "method" | "objectId"> & {
+        readonly authorizeMethod?: ((method: string) => void) | undefined;
+        readonly decl: Pick<CodeObjectDeclaration, "id" | "methods" | "scopeLevel">;
+        readonly extensionId: string;
+    };
+
+/** Shared lazy-activation binding wrapper used across CLI, MCP, and ObjectDispatcher surfaces. */
+export function createLazyCapabilityBinding(options: LazyCapabilityBindingOptions): CodeObjectBinding {
+    return {
+        invoke: async (method, input, invocation) => {
+            options.authorizeMethod?.(method);
+            return await acquireAndInvokeCapability({ ...options, context: invocation, input, method, objectId: options.decl.id });
+        },
+    };
+}
+
+/** Registers lazy ObjectDispatcher handlers for all declared `capability.objects` extensions and keeps them synced. */
+export function syncCapabilityObjectHandlers(options: {
+    readonly dispatcher: Pick<ObjectDispatcher, "registerHandler">;
+    readonly extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">;
+    readonly hostInterfaceGrants?: CapabilityHostInterfaceGrants | undefined;
+    readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
+    readonly resolveInstanceId?: InstanceIdResolver | undefined;
+    readonly secretService?: (() => SecretServiceApi | undefined) | undefined;
+}): () => void {
+    const cleanups = new Map<string, () => void>();
+    const current = new Map<string, { readonly descriptor: CanonicalCapabilityObjectDescriptor; readonly extensionId: string }>();
+    for (const registration of options.extensions.listDeclarations(capabilityObjects.id)) {
+        if (!isCanonicalCapabilityRegistration(registration)) continue;
+        current.set(registration.declaration.id, { descriptor: registration.declaration, extensionId: registration.extensionId });
+    }
+    for (const [objectId, entry] of current) {
+        const handler: ObjectMethodHandler = async (handle, method, input, context) => {
+            const isOwner = isOwnerPrincipal(context.principal);
+            const audience = isOwner ? "native" : "model";
+            const instance = handle.instanceName;
+            const ctxId = context.principal.effectiveSpace.kind === "context" ? context.principal.effectiveSpace.ctxId : handle.ctxId;
+            const invocationContext: CodeObjectInvocationContext = Object.freeze({
+                audience,
+                ...(ctxId === undefined ? {} : { ctxId }),
+                ...(instance === undefined ? {} : { instance }),
+                ...(handle.instanceId === undefined ? {} : { instanceId: handle.instanceId }),
+                localOwner: isOwner,
+                parentCallId: `object:${handle.path}:${method}`,
+                requestId: `object:${handle.path}:${method}`,
+                signal: context.signal,
+            });
+            const result = await acquireAndInvokeCapability({
+                context: invocationContext,
+                decl: entry.descriptor,
+                extensionId: entry.extensionId,
+                extensions: options.extensions,
+                hostInterfaceGrants: options.hostInterfaceGrants,
+                input: (input ?? {}) as ExtensionJsonValue,
+                isExtensionEnabled: options.isExtensionEnabled,
+                method,
+                objectId,
+                resolveInstanceId: options.resolveInstanceId,
+                secretService: options.secretService,
+                surfaceLabel: "Namespace",
+            });
+            return result as unknown as import("@portable-devshell/shared").JsonValue;
+        };
+        cleanups.set(objectId, options.dispatcher.registerHandler(objectId, handler));
+    }
+    return () => {
+        for (const dispose of cleanups.values()) dispose();
+        cleanups.clear();
+    };
+}
+
+export function isCapabilityEnabledOnInstance(
+    scopeLevel: CodeObjectDeclaration["scopeLevel"] | undefined,
+    extensionId: string,
+    instance: string | undefined,
+    isExtensionEnabled?: InstanceExtensionEnableCheck,
+): boolean {
+    return (scopeLevel ?? "instance") !== "instance" || instance === undefined || isExtensionEnabled === undefined || isExtensionEnabled(instance, extensionId);
+}
+
+export function filterAccessibleCapabilityMethods<
+    T extends { readonly audiences: readonly ("model" | "native")[]; readonly maintenanceWhenDisabled?: boolean; readonly name: string; readonly visibility?: string },
+>(
+    methods: readonly T[],
+    options: { readonly audience: "model" | "native"; readonly enabled: boolean; readonly isOwner: boolean },
+): T[] {
+    return methods.filter(
+        (method) => method.audiences.includes(options.audience) &&
+            evaluateCapabilityMethodAccess({ enabled: options.enabled, isOwner: options.isOwner, method }).allowed,
+    );
+}
+import { isOwnerPrincipal } from "../../../../object/Public.js";

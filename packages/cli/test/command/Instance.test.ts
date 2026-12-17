@@ -638,15 +638,21 @@ function createInstanceHarness(): { attach: (socket: Socket) => void } {
                 new Rpc(endpoint.bind("extension", "@control"), {
                     cliCommands: () => [],
                 }),
-                new Rpc(endpoint.bind("instance", "@control"), {
-                    listInstances: () => [
-                        {
-                            enabled: true,
-                            mcpEnabled: true,
-                            name: "demo-local",
-                            snapshot: stoppedSnapshot(),
-                        },
-                    ],
+                new Rpc(endpoint.bind("object", "@control"), {
+                    invoke: (payload) => {
+                        const { method, path } = payload as { method: string; path: string };
+                        if (path === "/control/instances" && method === "listInstances") {
+                            return [
+                                {
+                                    enabled: true,
+                                    mcpEnabled: true,
+                                    name: "demo-local",
+                                    snapshot: stoppedSnapshot(),
+                                },
+                            ];
+                        }
+                        return {};
+                    },
                 }),
                 new Rpc(endpoint.bind("process", "demo-local"), {
                     snapshot: () => ({

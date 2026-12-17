@@ -8,7 +8,7 @@ import {
     parseExtensionManifest,
     type ExtensionCapabilities, type ExtensionContext, type ExtensionJsonValue, type ExtensionPoint, type ExtensionPointDeclaration,
 } from "@portable-devshell/extension";
-import { objects as capabilityObjects, validateCanonicalCapabilityObjectDescriptor } from "@portable-devshell/extension/capability";
+import { objects as capabilityObjects, validateCanonicalCapabilityObjectDescriptor, projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import type { CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
 import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 import { routes, streams } from "@portable-devshell/extension/control";
@@ -235,8 +235,8 @@ describe("Browser extension capability and index.ts handlers", () => {
         assert.deepEqual(registrationPoints(), expectedPoints);
 
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "browser");
-        const native = browserCapability.projectCli(binding, "native");
-        const model = browserCapability.projectCli(binding, "model");
+        const native = projectCapabilityObjectToCli(browserCapability.descriptor, binding, "native");
+        const model = projectCapabilityObjectToCli(browserCapability.descriptor, binding, "model");
 
         for (const argv of [
             ["--instance", "dev", "--profile", "work", "profile", "source"],
@@ -339,7 +339,7 @@ describe("Browser extension capability and index.ts handlers", () => {
                 workerProcesses: { start: async () => new FakeHelperProcess((m, r) => r({ id: m.id, result: { ok: true } })) },
             },
         });
-        const nativeCli = browserCapability.projectCli(getBinding<CodeObjectBinding>(capabilityObjects, "browser"), "native");
+        const nativeCli = projectCapabilityObjectToCli(browserCapability.descriptor, getBinding<CodeObjectBinding>(capabilityObjects, "browser"), "native");
 
         const leading = await nativeCli(["--instance", "local", "runtime", "list"], nativeCtx());
         assert.ok(leading.kind === "json" && Array.isArray(leading.value) && leading.value.length === 1);
@@ -380,7 +380,7 @@ describe("Browser extension capability and index.ts handlers", () => {
         const route = getBinding<(req: { payload?: ExtensionJsonValue }, inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } }) => Promise<ExtensionJsonValue>>(routes, "browser-request");
         const stream = getBinding<(s: { write(b: Uint8Array): Promise<void> }, req: { payload?: ExtensionJsonValue }, inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } }) => Promise<void>>(streams, "browser-frames");
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "browser");
-        const model = browserCapability.projectCli(binding, "model");
+        const model = projectCapabilityObjectToCli(browserCapability.descriptor, binding, "model");
         const signal = new AbortController().signal;
 
         await route({ payload: { args: ["open"], instance: "box-a", op: "command", profile: "default" } }, { peer: "web", signal });

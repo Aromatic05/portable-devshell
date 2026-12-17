@@ -439,15 +439,6 @@ function createRouteHosts(calls: {
                                 };
                             },
                         },
-                        {
-                            name: "status",
-                            handle: () => ({
-                                instanceCount: 0,
-                                ok: true,
-                                pid: process.pid,
-                            }),
-                        },
-                        { name: "ping", handle: () => ({ pong: true }) },
                     ],
                 },
                 {
@@ -479,36 +470,6 @@ function createRouteHosts(calls: {
                     ],
                 },
                 {
-                    name: "config",
-                    operations: [
-                        {
-                            name: "snapshot",
-                            handle: () => ({
-                                revision: 0,
-                                view: { restartControlRequired: false },
-                            }),
-                        },
-                    ],
-                },
-                {
-                    name: "instance",
-                    operations: [
-                        {
-                            name: "snapshotInstances",
-                            handle: () => ({ instances: [], revision: 0 }),
-                        },
-                    ],
-                },
-                {
-                    name: "context",
-                    operations: [
-                        {
-                            name: "snapshot",
-                            handle: () => ({ contexts: [], revision: 0 }),
-                        },
-                    ],
-                },
-                {
                     name: "artifact",
                     operations: [
                         {
@@ -522,45 +483,75 @@ function createRouteHosts(calls: {
                     ],
                 },
                 {
-                    name: "auth",
-                    operations: [
-                        {
-                            name: "status",
-                            handle: () => ({ authMode: "none", running: false }),
-                        },
-                    ],
-                },
-                {
-                    name: "extension",
-                    operations: [
-                        {
-                            name: "snapshot",
-                            handle: () => ({
-                                extensions: [],
-                                revision: 0,
-                                tuiPages: [],
-                                tuiSupported: true,
-                                webApplications: [],
-                                webPages: [],
-                                webSupported: true,
-                            }),
-                        },
-                    ],
-                },
-                {
                     name: "mcp",
                     operations: [
                         { name: "status", handle: () => ({ running: false }) },
                     ],
                 },
                 {
-                    name: "overview",
+                    name: "object",
                     operations: [
                         {
-                            name: "get",
-                            handle: () => {
-                                calls.overview += 1;
-                                return overviewPayload();
+                            name: "invoke",
+                            handle: (incoming) => {
+                                const request = (incoming.payload ?? {}) as {
+                                    method: string;
+                                    path: string;
+                                };
+                                const key = `${request.path}:${request.method}`;
+                                let value: JsonValue;
+                                switch (key) {
+                                    case "/control/server:status":
+                                        value = {
+                                            instanceCount: 0,
+                                            ok: true,
+                                            pid: process.pid,
+                                        };
+                                        break;
+                                    case "/control/server:ping":
+                                        value = { pong: true };
+                                        break;
+                                    case "/control/config:snapshot":
+                                        value = {
+                                            revision: 0,
+                                            view: {
+                                                restartControlRequired: false,
+                                            },
+                                        };
+                                        break;
+                                    case "/control/instances:snapshotInstances":
+                                        value = { instances: [], revision: 0 };
+                                        break;
+                                    case "/contexts:snapshot":
+                                        value = { contexts: [], revision: 0 };
+                                        break;
+                                    case "/control/auth:status":
+                                        value = {
+                                            authMode: "none",
+                                            running: false,
+                                        };
+                                        break;
+                                    case "/control/extensions:snapshot":
+                                        value = {
+                                            extensions: [],
+                                            revision: 0,
+                                            tuiPages: [],
+                                            tuiSupported: true,
+                                            webApplications: [],
+                                            webPages: [],
+                                            webSupported: true,
+                                        };
+                                        break;
+                                    case "/control/overview:get":
+                                        calls.overview += 1;
+                                        value = overviewPayload();
+                                        break;
+                                    default:
+                                        throw new Error(
+                                            `Unexpected object invoke: ${key}`,
+                                        );
+                                }
+                                return value;
                             },
                         },
                     ],

@@ -17,7 +17,8 @@ import { createDebugRuntime } from "./debug/index.js";
 import type { DebugRuntime } from "./debug/Api.js";
 import type { ExtensionRuntime } from "./extension/Api.js";
 import { CliExtensionCommandService } from "./extension/api/point/cli/command/index.js";
-import { createModelMemoryLookup } from "./extension/api/point/cli/command/Memory.js";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
+import { acquireAndInvokeCapability, isCanonicalCapabilityRegistration } from "./extension/api/point/capability/Guard.js";
 import { McpExtensionService } from "./extension/api/point/mcp/index.js";
 import { resolveExecutionDrivers } from "./extension/api/point/execution/index.js";
 import { syncExtensionBuiltinSkills } from "./extension/api/point/skill/Sync.js";
@@ -150,11 +151,40 @@ export class ControlState {
             surface: "model",
             secretService: this.secretService,
         });
-        const memoryLookup = createModelMemoryLookup({
-            commands: modelCliCommands,
-            contexts: this.contexts.api,
-            instances: options.instances,
-        });
+        const memoryLookup = async (ctxId: string, instance: string, workspace: string, signal?: AbortSignal) => {
+            const reg = this.extensions.listDeclarations(capabilityObjects.id).find(
+                (entry) => isCanonicalCapabilityRegistration(entry) && entry.declaration.id === "memory",
+            );
+            if (reg === undefined || !isCanonicalCapabilityRegistration(reg)) return undefined;
+            if (options.instances.get(instance) === undefined) return undefined;
+            const value = await acquireAndInvokeCapability({
+                context: Object.freeze({
+                    audience: "model",
+                    ctxId,
+                    instance,
+                    instanceReference: (target: string) => this.contexts.api.registry.referenceInstance(ctxId, target),
+                    localOwner: false,
+                    parentCallId: "environ_info",
+                    requestId: "environ_info",
+                    signal: signal ?? new AbortController().signal,
+                    workspace,
+                }),
+                decl: reg.declaration,
+                extensionId: reg.extensionId,
+                extensions: this.extensions,
+                input: {},
+                isExtensionEnabled,
+                method: "status",
+                objectId: "memory",
+                resolveInstanceId,
+                surfaceLabel: "Command",
+            });
+            if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+            const { name, directory, mailbox } = value as Record<string, unknown>;
+            return typeof name === "string" && typeof directory === "string" && typeof mailbox === "string"
+                ? { name, directory, mailbox }
+                : undefined;
+        };
         const modelCommands = (_instance: string): readonly string[] =>
             modelCliCommands.list().map((command) => command.id);
 

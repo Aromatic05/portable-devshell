@@ -30,6 +30,7 @@ import {
     topTuiOverlay,
 } from "../../../src/testing.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
+import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
 {
     test("real TUI keyboard approval completes first-party client onboarding, authorization, token exchange and modern MCP login", async (t) => {
@@ -127,23 +128,6 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
                             ready: () => true,
                             shutdown() {},
                         }),
-                        createAuthRouteModule({
-                            approvals: () => host.oauthApprovals,
-                            status: () => {
-                                const status = host.status();
-                                return {
-                                    authMode: status.authMode,
-                                    oauthReady: status.oauthReady,
-                                    running: status.running,
-                                    ...(status.publicBaseUrl === undefined
-                                        ? {}
-                                        : {
-                                              publicBaseUrl:
-                                                  status.publicBaseUrl,
-                                          }),
-                                };
-                            },
-                        }),
                         // A real TUI client initializes every domain on one
                         // Endpoint. Missing Artifact subscription routes used
                         // to race startup with the OAuth keyboard workflow and
@@ -155,43 +139,32 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
                             },
                             { subscribe: emptySubscription },
                         ),
-                        routeModule(
-                            "config",
-                            {
-                                snapshot: () => ({
-                                    revision: 1,
-                                    view: configView,
+                        createMockObjectPort({
+                            "/control/server:status": () => ({ instanceCount: 0, ok: true, pid: process.pid }),
+                            "/control/server:ping": () => ({ pong: true }),
+                            "/control/config:snapshot": () => ({ revision: 1, view: configView }),
+                            "/control/instances:snapshotInstances": () => ({
+                                instances: [{ enabled: true, homeDirectory: "/workspace/demo", mcpEnabled: true, name: "demo" }],
+                                revision: 1,
+                            }),
+                            "/contexts:snapshot": () => ({ contexts: [], revision: 1 }),
+                        }, {
+                            ports: {
+                                "/control/auth": createAuthRouteModule({
+                                    approvals: () => host.oauthApprovals,
+                                    status: () => {
+                                        const status = host.status();
+                                        return {
+                                            authMode: status.authMode,
+                                            oauthReady: status.oauthReady,
+                                            running: status.running,
+                                            ...(status.publicBaseUrl === undefined ? {} : { publicBaseUrl: status.publicBaseUrl }),
+                                        };
+                                    },
                                 }),
                             },
-                            { subscribe: emptySubscription },
-                        ),
-                        routeModule(
-                            "instance",
-                            {
-                                snapshotInstances: () => ({
-                                    instances: [
-                                        {
-                                            enabled: true,
-                                            homeDirectory: "/workspace/demo",
-                                            mcpEnabled: true,
-                                            name: "demo",
-                                        },
-                                    ],
-                                    revision: 1,
-                                }),
-                            },
-                            { subscribeInstances: emptySubscription },
-                        ),
-                        routeModule(
-                            "context",
-                            {
-                                snapshot: () => ({
-                                    contexts: [],
-                                    revision: 1,
-                                }),
-                            },
-                            { subscribe: emptySubscription },
-                        ),
+                            subscribe: emptySubscription,
+                        }),
                     ],
                 },
             ],

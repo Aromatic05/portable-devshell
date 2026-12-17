@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -87,7 +88,7 @@ const run = (
     argv: readonly string[],
     inv: CliModelCommandInvocationContext,
     manage?: Parameters<typeof createInstanceCapabilityBinding>[1],
-) => instanceCapability.projectCli(createInstanceCapabilityBinding(cap, manage), "model")(argv, inv);
+) => projectCapabilityObjectToCli(instanceCapability.descriptor, createInstanceCapabilityBinding(cap, manage), "model")(argv, inv);
 
 test("Instance capability is strictly model-audience so it never shadows native devshell instance", () => {
     assert.equal(instanceCapabilityDescriptor.scopeLevel, "control");

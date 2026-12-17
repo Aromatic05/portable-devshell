@@ -3689,7 +3689,6 @@ import {
             enabled: true,
             listenHost: "127.0.0.1",
             listenPort: 3210,
-            publicBaseUrl: undefined,
         });
         assert.deepEqual(updates[0]?.web, {
             auth: "none",

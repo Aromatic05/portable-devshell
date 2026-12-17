@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { defineCapabilityObject } from "@portable-devshell/extension/capability";
+import { defineCapabilityObject, projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import type { ControlInstanceConfig } from "@portable-devshell/shared";
 
 import {
@@ -112,7 +112,7 @@ test("CLI endpoint and capability sandbox bridge forward invalidDefaultInstance 
                 codeDirectory: "/tmp/web", extensionId: "web", id: "web", requestInterface: async () => undefined,
             }),
     };
-    const projected = webCap.projectCli(
+    const projected = projectCapabilityObjectToCli(webCap.descriptor, 
         createCapabilityObjectSandboxBinding({ kind: "codeObject", supportsHandles: false }, { codeDirectory: "/tmp/web", extensionId: "web", id: "web" }, bridge),
         "native",
     );

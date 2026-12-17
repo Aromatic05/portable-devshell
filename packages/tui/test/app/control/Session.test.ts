@@ -48,6 +48,7 @@ import {
 } from "../../../src/testing.ts";
 import { createTestIpcPath } from "../../../../../test/TestPlatformSupport.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
+import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
 {
     test("TuiControlSession refreshes a visible overview after relevant instance events", async (t) => {
@@ -676,37 +677,17 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
                             ready: () => true,
                             shutdown() {},
                         }),
-                        routeModule("auth", {
-                            decideApproval: (request, context) => {
-                                const approvalId = readString(
-                                    request.payload,
-                                    "approvalId",
-                                );
-                                const decision = readString(
-                                    request.payload,
-                                    "decision",
-                                );
-                                decisions.push({
-                                    approvalId,
-                                    decidedBy: context.peer,
-                                    decision,
-                                });
-                                return toJson({
-                                    ...pending,
-                                    decidedBy: context.peer,
-                                    status:
-                                        decision === "approve"
-                                            ? "approved"
-                                            : "denied",
-                                });
+                        createMockObjectPort({
+                            "/control/server:status": () => ({ instanceCount: 0, ok: true, pid: process.pid }),
+                            "/control/server:ping": () => ({ pong: true }),
+                            "/control/auth:decideApproval": (input, context) => {
+                                const approvalId = readString(input ?? null, "approvalId");
+                                const decision = readString(input ?? null, "decision");
+                                decisions.push({ approvalId, decidedBy: context.peer, decision });
+                                return toJson({ ...pending, decidedBy: context.peer, status: decision === "approve" ? "approved" : "denied" });
                             },
-                            listApprovals: () => toJson([pending]),
-                            status: () =>
-                                toJson({
-                                    authMode: "oauth2",
-                                    oauthReady: true,
-                                    running: true,
-                                }),
+                            "/control/auth:listApprovals": () => toJson([pending]),
+                            "/control/auth:status": () => toJson({ authMode: "oauth2", oauthReady: true, running: true }),
                         }),
                     ],
                 },
@@ -872,68 +853,32 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
             createServerRouteModule({
                 instanceCount: () => 1,
                 ready: () => true,
-                ...(options.restartable
-                    ? {
-                          restart: async () => {
-                              restartCount += 1;
-                              await server.stop();
-                              server = new ControlSocketServer({
-                                  routes,
-                                  socketPath,
-                              });
-                              await server.start();
-                          },
-                      }
-                    : {}),
                 shutdown() {},
             }),
-            routeModule(
-                "config",
-                {
-                    snapshot: () =>
-                        toJson({
-                            revision: getConfigVersion(),
-                            view: configView,
-                        }),
+            createMockObjectPort({
+                "/control/server:status": () => ({ instanceCount: 1, ok: true, pid: process.pid }),
+                "/control/server:ping": () => ({ pong: true }),
+                "/control/server:restart": (_input, context) => {
+                    if (!options.restartable) throw new Error("restart unsupported");
+                    restartCount += 1;
+                    context.afterReply(async () => {
+                        await server.stop();
+                        server = new ControlSocketServer({ routes, socketPath });
+                        await server.start();
+                    });
+                    return { restarted: true };
                 },
-                { subscribe: emptySubscription },
-            ),
-            routeModule(
-                "instance",
-                {
-                    snapshotInstances: () =>
-                        toJson({
-                            instances: [
-                                {
-                                    enabled: true,
-                                    homeDirectory:
-                                        worker.handshake?.homeDirectory,
-                                    mcpEnabled: false,
-                                    name: "alpha",
-                                    snapshot: worker.snapshot(),
-                                },
-                            ],
-                            revision: 1,
-                        }),
-                },
-                { subscribeInstances: emptySubscription },
-            ),
-            routeModule(
-                "context",
-                {
-                    snapshot: () => {
-                        contextReads += 1;
-                        return toJson({
-                            contexts: options.contextRecords?.() ?? [],
-                            revision: 0,
-                        });
-                    },
-                },
-                { subscribe: emptySubscription },
-            ),
-            routeModule("overview", {
-                get: async () => toJson(await overview()),
-            }),
+                "/control/server:shutdown": () => ({ shuttingDown: true }),
+                "/control/config:snapshot": () => toJson({ revision: getConfigVersion(), view: configView }),
+                "/control/instances:snapshotInstances": () => toJson({
+                    instances: [{ enabled: true, homeDirectory: worker.handshake?.homeDirectory, mcpEnabled: false, name: "alpha", snapshot: worker.snapshot() }],
+                    revision: 1,
+                }),
+                "/contexts:snapshot": () => { contextReads += 1; return toJson({ contexts: options.contextRecords?.() ?? [], revision: 0 }); },
+                "/control/overview:get": async () => toJson(await overview()),
+                "/control/auth:listApprovals": () => { oauthApprovalReads += 1; return toJson([]); },
+                "/control/auth:status": () => toJson({ running: false }),
+            }, { subscribe: emptySubscription }),
             routeModule("extension", {
                 tuiPage: () => ({}),
                 tuiPages: () => [],
@@ -950,13 +895,6 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
                 },
                 { subscribe: emptySubscription },
             ),
-            routeModule("auth", {
-                listApprovals: () => {
-                    oauthApprovalReads += 1;
-                    return toJson([]);
-                },
-                status: () => toJson({ running: false }),
-            }),
             routeModule("message", {
                 preferences: () => toJson(emptyPreferences()),
                 updatePreferences: (request) =>

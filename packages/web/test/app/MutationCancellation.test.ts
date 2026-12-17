@@ -73,11 +73,9 @@ for (const [name, mutate] of Object.entries(mutations)) {
         });
         const services = [
             "message",
-            "context",
-            "instance",
+            "object",
             "approval",
             "artifact",
-            "config",
             "connection",
         ].flatMap((port) =>
             ["alpha", "@control"].map(
@@ -86,6 +84,7 @@ for (const [name, mutate] of Object.entries(mutations)) {
                         server.bind(port, host),
                         Object.fromEntries(
                             [
+                                "invoke",
                                 "queueContextMessage",
                                 "disable",
                                 "renew",
@@ -103,7 +102,14 @@ for (const [name, mutate] of Object.entries(mutations)) {
                                 "revokeToken",
                             ].map((op) => [
                                 op,
-                                () => {
+                                (payload: unknown) => {
+                                    if (
+                                        op === "invoke" &&
+                                        (payload as { method?: string; path?: string } | null)?.path === "/control/server" &&
+                                        (payload as { method?: string; path?: string } | null)?.method === "status"
+                                    ) {
+                                        return { instanceCount: 1, ok: true };
+                                    }
                                     received.push(op);
                                     return {};
                                 },
@@ -145,8 +151,7 @@ for (const name of [
         const writes: string[] = [];
         const services = [
             "message",
-            "instance",
-            "config",
+            "object",
             "connection",
         ].flatMap((port) =>
             ["alpha", "@control"].map(
@@ -155,6 +160,7 @@ for (const name of [
                         server.bind(port, host),
                         Object.fromEntries(
                             [
+                                "invoke",
                                 "queueContextMessage",
                                 "enableInstance",
                                 "disableInstance",
@@ -165,7 +171,14 @@ for (const name of [
                                 "revokeToken",
                             ].map((op) => [
                                 op,
-                                () => {
+                                (payload: unknown) => {
+                                    if (
+                                        op === "invoke" &&
+                                        (payload as { method?: string; path?: string } | null)?.path === "/control/server" &&
+                                        (payload as { method?: string; path?: string } | null)?.method === "status"
+                                    ) {
+                                        return { instanceCount: 1, ok: true };
+                                    }
                                     writes.push(op);
                                     return {};
                                 },
@@ -199,6 +212,9 @@ it("an already accepted queue timeout remains unknown and never replays", async 
     const entered = deferred<void>(),
         reply = deferred<unknown>();
     let writes = 0;
+    const objectRpc = new Rpc(server.bind("object", "@control"), {
+        invoke: () => ({ instanceCount: 1, ok: true }),
+    });
     const rpc = new Rpc(server.bind("message", "alpha"), {
         queueContextMessage: async () => {
             writes++;
@@ -220,6 +236,7 @@ it("an already accepted queue timeout remains unknown and never replays", async 
     } finally {
         store.close();
         rpc.close();
+        objectRpc.close();
         server.close();
     }
 });
@@ -231,20 +248,26 @@ for (const replacement of [false, true]) {
         let alpha: string | undefined = "old";
         const entered = deferred<void>(),
             reply = deferred<unknown>();
-        const catalog = new Rpc(server.bind("instance", "@control"), {
-            snapshotInstances: () => ({
-                revision,
-                instances: [
-                    { name: "beta", incarnation: "beta" },
-                    ...(alpha ? [{ name: "alpha", incarnation: alpha }] : []),
-                ],
-            }),
-            deleteInstance: async () => {
-                entered.resolve();
-                return await reply.promise;
+        const catalog = new Rpc(server.bind("object", "@control"), {
+            invoke: async (payload) => {
+                const { method } = payload as { method: string };
+                if (method === "snapshotInstances") {
+                    return {
+                        revision,
+                        instances: [
+                            { name: "beta", incarnation: "beta" },
+                            ...(alpha ? [{ name: "alpha", incarnation: alpha }] : []),
+                        ],
+                    };
+                }
+                if (method === "deleteInstance") {
+                    entered.resolve();
+                    return (await reply.promise) as never;
+                }
+                return {};
             },
         });
-        const streams = new Stream(server.bind("instance", "@control"));
+        const streams = new Stream(server.bind("object", "@control"));
         streams.onOpen(() => {});
         try {
             await session.instances.list();
@@ -317,20 +340,26 @@ class MemoryChannel implements Channel {
 it("normal delete releases all old projections through the catalog and leaves beta owned", async () => {
     const { server, session, store } = peer();
     let deleted = false;
-    const rpc = new Rpc(server.bind("instance", "@control"), {
-        snapshotInstances: () => ({
-            revision: deleted ? 2 : 1,
-            instances: [
-                { name: "beta", incarnation: "beta" },
-                ...(deleted ? [] : [{ name: "alpha", incarnation: "old" }]),
-            ],
-        }),
-        deleteInstance: () => {
-            deleted = true;
+    const rpc = new Rpc(server.bind("object", "@control"), {
+        invoke: (payload) => {
+            const { method } = payload as { method: string };
+            if (method === "snapshotInstances") {
+                return {
+                    revision: deleted ? 2 : 1,
+                    instances: [
+                        { name: "beta", incarnation: "beta" },
+                        ...(deleted ? [] : [{ name: "alpha", incarnation: "old" }]),
+                    ],
+                };
+            }
+            if (method === "deleteInstance") {
+                deleted = true;
+                return {};
+            }
             return {};
         },
     });
-    const stream = new Stream(server.bind("instance", "@control"));
+    const stream = new Stream(server.bind("object", "@control"));
     stream.onOpen(() => {});
     try {
         await session.instances.list();

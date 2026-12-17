@@ -158,9 +158,10 @@ describe("Web Extension manifest and CLI parsers", () => {
     });
 
     it("parses positional search, fetch, and repo CLI arguments via capability projection", () => {
-        assert.deepEqual(webCapability.parseCliArgs("search", ["rust", "landlock", "--limit", "5", "--domain", "kernel.org"]), { domains: ["kernel.org"], limit: 5, query: "rust landlock" });
-        assert.deepEqual(webCapability.parseCliArgs("fetch", ["https://arxiv.org/abs/2301.00001", "--format=pdf", "--no-cache"]), { format: "pdf", noCache: true, url: "https://arxiv.org/abs/2301.00001" });
-        assert.deepEqual(webCapability.parseCliArgs("repo", ["owner/repo", "how", "does", "routing", "work", "--artifact"]), { asArtifact: true, question: "how does routing work", repo: "owner/repo" });
+        const methodOf = (name: string) => webCapability.descriptor.methods.find((m) => m.name === name)!;
+        assert.deepEqual(parseCapabilityCliArgs(["rust", "landlock", "--limit", "5", "--domain", "kernel.org"], methodOf("search"), "web search"), { domains: ["kernel.org"], limit: 5, query: "rust landlock" });
+        assert.deepEqual(parseCapabilityCliArgs(["https://arxiv.org/abs/2301.00001", "--format=pdf", "--no-cache"], methodOf("fetch"), "web fetch"), { format: "pdf", noCache: true, url: "https://arxiv.org/abs/2301.00001" });
+        assert.deepEqual(parseCapabilityCliArgs(["owner/repo", "how", "does", "routing", "work", "--artifact"], methodOf("repo"), "web repo"), { asArtifact: true, question: "how does routing work", repo: "owner/repo" });
     });
 });
 
@@ -217,8 +218,8 @@ describe("Web Extension Control orchestration", () => {
         await activate(context);
         assert.deepEqual(registrationPoints(), ["capability.objects", "skill.entries"]);
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "web");
-        const modelCli = webCapability.projectCli(binding, "model");
-        const nativeCli = webCapability.projectCli(binding, "native");
+        const modelCli = projectCapabilityObjectToCli(webCapability.descriptor, binding, "model");
+        const nativeCli = projectCapabilityObjectToCli(webCapability.descriptor, binding, "native");
         const signal = new AbortController().signal;
         const modelCodeCtx = { audience: "model" as const, instance: "local", localOwner: false, parentCallId: "call-1", requestId: "req-1", signal };
 
@@ -314,13 +315,14 @@ describe("Web Extension Control orchestration", () => {
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "web");
         const signal = new AbortController().signal;
 
-        const searchResult = (await webCapability.projectCli(binding, "model")(["search", "auto-project"], makeModelCliCtx(signal, "second-box", "req-auto-1"))) as { kind: string; value: Record<string, unknown> };
+        const searchResult = (await projectCapabilityObjectToCli(webCapability.descriptor, binding, "model")(["search", "auto-project"], makeModelCliCtx(signal, "second-box", "req-auto-1"))) as { kind: string; value: Record<string, unknown> };
         assert.equal(searchResult.kind, "json");
         assert.equal(searchResult.value.artifactId, "art-auto");
         assert.deepEqual(projectedTargets, ["second-box"]);
 
-        const installed = await webCapability.projectCli(binding, "native")(["runtime", "install", "third-box", bundleDir], { defaultInstance: "local", localOwner: true, requestId: "req-auto-2", signal });
+        const installed = await projectCapabilityObjectToCli(webCapability.descriptor, binding, "native")(["runtime", "install", "third-box", bundleDir], { defaultInstance: "local", localOwner: true, requestId: "req-auto-2", signal });
         assert.equal(installed.kind, "json");
         assert.equal((installed.value as { generation: string }).generation, "gen-cached");
     });
 });
+import { parseCapabilityCliArgs, projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";

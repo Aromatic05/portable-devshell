@@ -217,7 +217,7 @@ function readInvocationContext(
         ...(typeof record.remoteAccess === "boolean" ? { remoteAccess: record.remoteAccess } : {}),
         requestId: readString(record.requestId, "requestId"),
         ...(resolveInstanceTarget === undefined ? {} : { resolveInstanceTarget }),
-        ...(record.hasSecretStore === true && sandboxContext.extensionId === "secret"
+        ...(record.hasSecretStore === true && hasCapabilityHostInterface(sandboxContext.extensionId, "secret.store")
             ? { secretStore: async (request: ExtensionJsonValue) => (await sandboxContext.requestInterface("secret.store", request)) ?? null }
             : {}),
         signal,
@@ -309,3 +309,4 @@ const readString = (value: ExtensionJsonValue | undefined, field: string): strin
     if (typeof value === "string" && value.length > 0) return value;
     throw new TypeError(`${field} must be a non-empty string.`);
 };
+import { hasCapabilityHostInterface } from "./HostGrants.js";

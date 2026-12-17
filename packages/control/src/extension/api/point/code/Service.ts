@@ -7,8 +7,16 @@ import type { CodeExecutionPrincipal, CodeMethodInvocationContext, CodeObjectDes
 import type { ExtensionRuntime } from "../../../Api.js";
 import type { ExtensionGenerationLease } from "../../../registration/Generation.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
-import { evaluateCapabilityMethodAccess } from "../../../../object/Public.js";
-import { acquireAndInvokeCapability, assertCapabilityAccess, isCanonicalCapabilityRegistration, withResolvedInstanceId, type InstanceExtensionEnableCheck, type InstanceIdResolver } from "../capability/Guard.js";
+import {
+    acquireAndInvokeCapability,
+    assertCapabilityAccess,
+    filterAccessibleCapabilityMethods,
+    isCanonicalCapabilityRegistration,
+    isCapabilityEnabledOnInstance,
+    withResolvedInstanceId,
+    type InstanceExtensionEnableCheck,
+    type InstanceIdResolver,
+} from "../capability/Guard.js";
 
 interface ActiveHandleEntry {
     readonly binding: CodeObjectBinding;
@@ -44,16 +52,12 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
         const isOwner = principal.audience === "native" && principal.localOwner === true;
         for (const { codeDeclaration: decl, extensionId } of this.#listDeclarations()) {
             if (principal.audience === "model" && principal.allowedExtensions !== undefined && !principal.allowedExtensions.includes(extensionId)) continue;
-            const enabled =
-                decl.scopeLevel !== "instance" || instanceName === undefined ||
-                this.#isExtensionEnabled === undefined || this.#isExtensionEnabled(instanceName, extensionId);
+            const enabled = isCapabilityEnabledOnInstance(decl.scopeLevel, extensionId, instanceName, this.#isExtensionEnabled);
             if (!enabled && !isOwner) continue;
-            const methods = decl.methods.filter(
-                (m) => m.audiences.includes(principal.audience) && evaluateCapabilityMethodAccess({ enabled, isOwner, method: m }).allowed,
-            );
+            const methods = filterAccessibleCapabilityMethods(decl.methods, { audience: principal.audience, enabled, isOwner });
             const handleMethods = !enabled || decl.handleMethods === undefined
                 ? undefined
-                : decl.handleMethods.filter((m) => m.audiences.includes(principal.audience) && evaluateCapabilityMethodAccess({ enabled: true, isOwner, method: m }).allowed);
+                : filterAccessibleCapabilityMethods(decl.handleMethods, { audience: principal.audience, enabled: true, isOwner });
             const callable = !enabled ? undefined : decl.callable;
             if (methods.length === 0 && callable !== true) continue;
             result.push(toCodeObjectDescriptor(decl, extensionId, methods, handleMethods, callable));

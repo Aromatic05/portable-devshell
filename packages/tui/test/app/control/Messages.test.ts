@@ -6,6 +6,7 @@ import { type ReadStream, type WriteStream } from "node:tty";
 import test from "node:test";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import { createTestIpcPath } from "../../../../../test/TestPlatformSupport.ts";
+import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 import {
     asInstanceName,
     CONTROL_PROTOCOL_VERSION,
@@ -750,52 +751,6 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                                     protocolVersion: CONTROL_PROTOCOL_VERSION,
                                 }),
                             },
-                            { name: "ping", handle: () => ({ pong: true }) },
-                            {
-                                name: "status",
-                                handle: () => ({ instanceCount: 1, ok: true }),
-                            },
-                        ],
-                    },
-                    {
-                        name: "config",
-                        operations: [
-                            {
-                                name: "snapshot",
-                                handle: () => ({
-                                    revision: 1,
-                                    view: configView,
-                                }),
-                            },
-                        ],
-                        streams: [
-                            { name: "subscribe", handle: emptySubscription },
-                        ],
-                    },
-                    {
-                        name: "instance",
-                        operations: [
-                            {
-                                name: "snapshotInstances",
-                                handle: () => ({
-                                    instances: [
-                                        {
-                                            enabled: true,
-                                            homeDirectory: "/workspace/alpha",
-                                            mcpEnabled: true,
-                                            name: "alpha",
-                                            snapshot,
-                                        },
-                                    ],
-                                    revision: 1,
-                                }),
-                            },
-                        ],
-                        streams: [
-                            {
-                                name: "subscribeInstances",
-                                handle: emptySubscription,
-                            },
                         ],
                     },
                     {
@@ -815,53 +770,32 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                             },
                         ],
                     },
-                    {
-                        name: "context",
-                        operations: [
-                            {
-                                name: "snapshot",
-                                handle: () => ({
-                                    revision: 1,
-                                    contexts: [
-                                        {
-                                            createdAt: "2026-08-03T00:00:00.000Z",
-                                            ctxId: "ctx-alpha",
-                                            environments: [
-                                                {
-                                                    instance: "alpha",
-                                                    workspace: "/workspace/alpha",
-                                                },
-                                            ],
-                                            expiresAt: "2099-08-03T01:00:00.000Z",
-                                            instance: "alpha",
-                                            lastAccessedAt:
-                                                "2026-08-03T00:05:00.000Z",
-                                            principal: "client-alpha",
-                                            status: "active",
-                                            workspace: "/workspace/alpha",
-                                        },
-                                    ],
-                                }),
-                            },
-                        ],
-                        streams: [
-                            { name: "subscribe", handle: emptySubscription },
-                        ],
-                    },
-                    {
-                        name: "auth",
-                        operations: [
-                            {
-                                name: "status",
-                                handle: () => ({ running: false }),
-                            },
-                            { name: "listApprovals", handle: () => [] },
-                        ],
-                    },
-                    {
-                        name: "overview",
-                        operations: [{ name: "get", handle: () => overview() }],
-                    },
+                    createMockObjectPort({
+                        "/control/server:ping": () => ({ pong: true }),
+                        "/control/server:status": () => ({ instanceCount: 1, ok: true }),
+                        "/control/config:snapshot": () => ({ revision: 1, view: configView }),
+                        "/control/instances:snapshotInstances": () => ({
+                            instances: [{ enabled: true, homeDirectory: "/workspace/alpha", mcpEnabled: true, name: "alpha", snapshot }],
+                            revision: 1,
+                        }),
+                        "/contexts:snapshot": () => ({
+                            revision: 1,
+                            contexts: [{
+                                createdAt: "2026-08-03T00:00:00.000Z",
+                                ctxId: "ctx-alpha",
+                                environments: [{ instance: "alpha", workspace: "/workspace/alpha" }],
+                                expiresAt: "2099-08-03T01:00:00.000Z",
+                                instance: "alpha",
+                                lastAccessedAt: "2026-08-03T00:05:00.000Z",
+                                principal: "client-alpha",
+                                status: "active",
+                                workspace: "/workspace/alpha",
+                            }],
+                        }),
+                        "/control/auth:status": () => ({ running: false }),
+                        "/control/auth:listApprovals": () => [],
+                        "/control/overview:get": () => overview(),
+                    }, { subscribe: emptySubscription }),
                     {
                         name: "extension",
                         operations: [

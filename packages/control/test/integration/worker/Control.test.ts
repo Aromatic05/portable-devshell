@@ -116,8 +116,9 @@ if (process.env.PORTABLE_DEVSHELL_REAL_WORKER_CHILD !== "1") {
 
             const listed = await request(
                 runtimePaths.socketFile,
-                "instance.listInstances",
+                "object.invoke",
                 "@control",
+                { method: "listInstances", path: "/control/instances" },
             );
             assert.equal(Array.isArray(listed), true);
             assert.equal(listed[0]?.name, "aromatic-pc");

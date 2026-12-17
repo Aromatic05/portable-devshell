@@ -318,7 +318,7 @@ test("config editor hot-applies approval policy and rejects live worker rebuild"
     assert.equal(h.config.instances[0]?.enabled, false);
     assert.equal(stopCalls, 1);
     assert.equal(h.config.instances[0]?.security.mode, "disabled");
-    assert.deepEqual(approvalPolicies, [{ mode: "ask", rules: undefined }, { mode: "ask", rules: undefined }]);
+    assert.deepEqual(approvalPolicies, [{ mode: "ask" }, { mode: "ask" }]);
     assert.equal(h.registry.get("demo-local"), undefined);
     assert.deepEqual(enabledChanges, [false]);
 

@@ -40,7 +40,7 @@ import type {
     WorkspaceEnvStore,
 } from "../instance/Api.js";
 import { isEntryInstanceAllowedTarget } from "../instance/Public.js";
-import type { ObjectCoreRuntime } from "../object/Api.js";
+import type { ConfigDomainSchemaProvider, ObjectCoreRuntime } from "../object/Api.js";
 import { createOperationalOverviewRuntime } from "../overview/index.js";
 import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
@@ -70,6 +70,7 @@ export interface ControlServerOptions {
     config: () => ControlConfig;
     configChanges: ConfigChangeHub;
     configEditor: ConfigEditorCoordinator;
+    configRegistry?: ConfigDomainSchemaProvider;
     contexts: ContextRuntime;
     debug: DebugRuntime;
     secret?: SecretServiceApi;
@@ -254,6 +255,7 @@ export class ControlServer {
             }),
             config: options.configEditor,
             configChanges: options.configChanges,
+            ...(options.configRegistry === undefined ? {} : { configRegistry: options.configRegistry }),
             contexts: options.contexts.api,
             ...(options.config === undefined
                 ? {}
