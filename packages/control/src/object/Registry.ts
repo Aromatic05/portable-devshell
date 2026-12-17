@@ -28,7 +28,7 @@ export interface ObjectRegistryChangeSlice {
 }
 export interface UpsertInstanceObjectInput { readonly controlMounts?: Readonly<Record<string, readonly string[]>>; readonly enabled: boolean; readonly id: string; readonly name: string; readonly provider: InstanceObjectRecord["provider"]; readonly remoteAcl: readonly string[]; readonly status?: DevObjectStatus; }
 export interface UpsertCapabilityObjectInput { readonly capabilityId: string; readonly definitionId: string; readonly instanceId: string; readonly status?: DevObjectStatus; }
-export interface UpsertContextObjectInput { readonly ctxId: string; readonly entryInstanceId: string; readonly stateless?: boolean; readonly status?: DevObjectStatus; readonly uuid?: string; }
+export interface UpsertContextObjectInput { readonly ctxId: string; readonly entryInstanceId: string; readonly maskedInstanceIds?: readonly string[]; readonly stateless?: boolean; readonly status?: DevObjectStatus; readonly uuid?: string; }
 export interface StateMigration<T> { readonly finalize?: () => void; readonly status?: DevObjectStatus; readonly value: T; }
 export type StateBacking<T> =
     | "ephemeral"
@@ -36,7 +36,7 @@ export type StateBacking<T> =
     | "sqlite"
     | { readonly kind: "sqlite"; readonly migrate?: () => StateMigration<T> | undefined }
     | { readonly commit: (value: T) => Promise<void>; readonly kind: "toml"; readonly resource: string };
-export interface StateNodeOptions { readonly identity?: string; readonly ownerCtxId?: string; readonly status?: DevObjectStatus; }
+export interface StateNodeOptions { readonly identity?: string; readonly onDispose?: () => void; readonly ownerCtxId?: string; readonly status?: DevObjectStatus; }
 export interface StateNode<T> {
     readonly path: string;
     readonly revision: number;
@@ -64,6 +64,7 @@ export class ObjectRegistry {
     readonly #retired = new Set<string>();
     readonly #secretNodesByContext = new Map<string, Set<string>>();
     readonly #secretPaths = new Set<string>();
+    readonly #stateDisposers = new Map<string, () => void>();
     readonly #stateWatchers = new Map<string, Set<(revision: number) => void>>();
     readonly #states = new Map<string, StateNode<unknown>>();
     readonly #storage: ObjectStorage;
@@ -73,7 +74,7 @@ export class ObjectRegistry {
     #revision = 0;
 
     constructor(database = ":memory:", options: ObjectRegistryOptions = {}) {
-        const limit = options.historyLimit ?? 128;
+        const limit = options.historyLimit ?? 256;
         if (!Number.isSafeInteger(limit) || limit < 1) throw new TypeError("ObjectRegistry historyLimit must be a positive integer.");
         this.#historyLimit = limit;
         this.#storage = new ObjectStorage(database);
@@ -84,6 +85,8 @@ export class ObjectRegistry {
     get revision(): number { return this.#revision; }
 
     dispose(): void {
+        for (const dispose of [...this.#stateDisposers.values()]) try { dispose(); } catch { /* best effort */ }
+        this.#stateDisposers.clear();
         for (const stream of this.#streams.values()) stream.close();
         this.#streams.clear(); this.#states.clear(); this.#secretPaths.clear(); this.#secretNodesByContext.clear();
         this.#stateWatchers.clear(); this.#controlObjects.clear(); this.#contextsById.clear();
@@ -214,6 +217,7 @@ export class ObjectRegistry {
                 owned.add(path);
             }
         }
+        if (options.onDispose) this.#stateDisposers.set(path, options.onDispose);
         this.#states.set(path, handle as StateNode<unknown>);
         publish(committed, stored?.revision ?? 1, stored?.status ?? initialStatus);
         return handle;
@@ -272,6 +276,9 @@ export class ObjectRegistry {
         const existing = this.#controlObjects.get(objectId);
         if (existing === undefined) return false;
         const wasSecret = this.#secretPaths.delete(objectId);
+        const disposer = this.#stateDisposers.get(objectId);
+        this.#stateDisposers.delete(objectId);
+        if (disposer) try { disposer(); } catch { /* best effort */ }
         this.#states.delete(objectId);
         this.#stateWatchers.get(objectId)?.clear();
         this.#stateWatchers.delete(objectId);
@@ -403,22 +410,29 @@ export class ObjectRegistry {
             if (existing.stateless !== stateless) throw new Error(`Cannot change immutable stateless mode for context "${input.ctxId}".`);
         }
         const uuid = existing?.uuid ?? input.uuid ?? (stateless ? uuidv5(DEVSHELL_CONTEXT_NAMESPACE, input.ctxId) : randomUUID());
+        const maskedInstanceIds = input.maskedInstanceIds?.length
+            ? Object.freeze([...new Set(input.maskedInstanceIds.map(normalizeUuid))].sort())
+            : undefined;
+        const next = freezeCompact<ContextObjectRecord>({
+            ctxId: input.ctxId, entryInstanceId, ...(maskedInstanceIds ? { maskedInstanceIds } : {}),
+            revision: (existing?.revision ?? 0) + 1, stateless, status: input.status ?? "active", uuid,
+        });
+        if (existing && isDeepStrictEqual(existing, { ...next, revision: existing.revision })) return existing;
         return this.#commit(
-            this.#contextsById, input.ctxId,
-            Object.freeze({ ctxId: input.ctxId, entryInstanceId, revision: (existing?.revision ?? 0) + 1, stateless, status: input.status ?? "active", uuid }),
+            this.#contextsById, input.ctxId, next,
             { ctxId: input.ctxId, instanceId: entryInstanceId, kind: "context", path: `/contexts/${input.ctxId}`, targetUuid: uuid },
         );
     }
 
     removeContext(ctxId: string): boolean {
-        const existing = this.#contextsById.get(ctxId);
-        if (existing === undefined) return false;
-        this.#contextsById.delete(ctxId);
         const ownedSecrets = this.#secretNodesByContext.get(ctxId);
         if (ownedSecrets !== undefined) {
             this.#secretNodesByContext.delete(ctxId);
             for (const secretPath of ownedSecrets) this.removeControlObject(secretPath);
         }
+        const existing = this.#contextsById.get(ctxId);
+        if (existing === undefined) return false;
+        this.#contextsById.delete(ctxId);
         this.bumpPolicyEpoch({ ctxId, instanceId: existing.entryInstanceId, kind: "context", path: `/contexts/${ctxId}`, removed: true, targetUuid: existing.uuid });
         return true;
     }

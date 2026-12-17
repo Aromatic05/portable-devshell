@@ -344,7 +344,7 @@ it("mounted Messages restores both projections and exactly one new stream each a
     const { server, session } = peer();
     let replacement = false;
     const catalog = bindObject(server, ({ method, path }) =>
-        path === "/control/instances" && method === "snapshotInstances"
+        path === "/instances" && method === "snapshotInstances"
             ? { revision: replacement ? 2 : 1, instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] }
             : path === "/contexts" && method === "snapshot" ? { revision: 0, contexts: [] } : {});
     const context = { close() {} };

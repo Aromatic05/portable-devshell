@@ -16,7 +16,7 @@ import { buildBootstrapCatalog } from "./model/Bridge.js";
 import { QuickJsEngine, type QuickJsHostBridge } from "./runtime/Engine.js";
 import { emitCodeModeLarkGrammar } from "./schema/LarkGrammarEmitter.js";
 import { validateMethodInput } from "./schema/Validate.js";
-import { TargetResolver } from "./TargetResolver.js";
+import { createCodeTargetRouting, type CodeTargetRouting } from "./Routing.js";
 import { resolveCodeEvalTimeoutMs } from "./Timeout.js";
 import { isRecord } from "../util/Input.js";
 
@@ -36,7 +36,7 @@ export class CodeService implements CodeRuntime {
     readonly #endpoint?: Endpoint;
     readonly #engine: QuickJsEngine;
     readonly #instances?: InstanceRegistry;
-    readonly #targets: TargetResolver;
+    readonly #targets: CodeTargetRouting;
 
     constructor(options: CodeServiceOptions = {}) {
         this.#catalog = new DescriptorCatalog(options.providers);
@@ -44,7 +44,7 @@ export class CodeService implements CodeRuntime {
         this.#endpoint = options.endpoint;
         this.#engine = new QuickJsEngine(options.limits);
         this.#instances = options.instances;
-        this.#targets = new TargetResolver(opt({ config: options.config, contexts: options.contexts, instances: options.instances }));
+        this.#targets = createCodeTargetRouting(opt({ config: options.config, contexts: options.contexts, instances: options.instances }));
     }
 
     registerProvider(provider: CodeObjectProvider): () => void {

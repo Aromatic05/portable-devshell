@@ -198,7 +198,7 @@ export class ModelCommandBroker {
         if (p.commandId === "instance" && isControlInstanceAdminOperation(p.argv[0])) {
             const adminError = await this.#checkDelegatedInstanceAdmin(p.argv[0], p.argv[1], p);
             if (adminError !== undefined) {
-                return deny("/control/instances", p.argv[0], adminError.includes("masked") ? "mask" : adminError.includes("accessible") ? "remote-acl" : "visibility", adminError);
+                return deny("/instances", p.argv[0], adminError.includes("masked") ? "mask" : adminError.includes("accessible") ? "remote-acl" : "visibility", adminError);
             }
         }
         let resolvedMethod: string | undefined;
@@ -300,7 +300,7 @@ export class ModelCommandBroker {
         if (core) {
             const ctxId = scope.stateless ? undefined : scope.ctxId;
             const p = ctxId && !core.registry.getContext(ctxId) ? undefined : this.#modelPrincipal(scope.entryInstance, ctxId ?? "", !ctxId, `cli:${ctxId ?? "stateless"}`);
-            allowed = p ? core.dispatcher.explain(p, "/control/instances", adminOp).allowed : false;
+            allowed = p ? core.dispatcher.explain(p, "/instances", adminOp).allowed : false;
         }
         if (!(allowed ?? scope.entryControlInstances.includes(adminOp))) {
             return `Instance administration (${adminOp}) is not mounted on ${scope.entryInstance}; configure [security.control].instances or use Owner authority.`;

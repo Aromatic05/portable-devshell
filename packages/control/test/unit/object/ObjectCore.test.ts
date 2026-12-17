@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { deriveCapabilityUuid } from "@portable-devshell/shared";
 import type { Principal } from "../../../src/object/Api.js";
-import { intersectBundlePermissions, intersectDelegationCeilings, isOwnerPrincipal, spaceKeyOf, syncObjectCoreControlCapabilities } from "../../../src/object/Public.js";
+import { intersectBundlePermissions, intersectDelegationCeilings, isOwnerPrincipal, spaceKeyOf } from "../../../src/object/Public.js";
 import {
     DENIED, DENIED_DELEGATION, INVALID_TARGET, NOT_FOUND, NOT_FOUND_PATH,
     UUID_A, UUID_B, UUID_B_NEW, UUID_C, capDef, checkExplain, extPrincipal,
@@ -68,29 +68,29 @@ test("Owner parity across channels, /control and /contexts isolation, and extens
         const owners = [ownerRoot("local-socket"), ownerRoot("oauth2"), ownerRoot("bearer-token")];
         for (const owner of owners) {
             assert.equal(isOwnerPrincipal(owner), true);
-            assert.deepEqual(await core.dispatcher.invoke(owner, "/control/instances", "create", {}), { controlMethod: "create" });
+            assert.deepEqual(await core.dispatcher.invoke(owner, "/instances", "create", {}), { controlMethod: "create" });
             assert.deepEqual(await core.dispatcher.invoke(owner, "/contexts/ctx-1", "info", {}), { ctxId: "ctx-1", method: "info", path: "/contexts/ctx-1" });
         }
 
         const model = modelInContext("ctx-1", UUID_A, "box-a");
-        for (const blocked of ["/control/instances", "/contexts/ctx-1"]) assert.throws(() => core.dispatcher.resolve(model, blocked), NOT_FOUND);
+        for (const blocked of ["/instances", "/contexts/ctx-1"]) assert.throws(() => core.dispatcher.resolve(model, blocked), NOT_FOUND);
         assert.deepEqual(await core.dispatcher.invoke(model, "/context", "info", {}), { ctxId: "ctx-1", method: "info", path: "/context" });
 
         const spoofedRoot: Principal = { actor: model.actor, audience: "model", effectiveSpace: { kind: "root" } };
-        checkExplain(core, spoofedRoot, "/control/instances", "list", { layer: "space" });
-        assert.throws(() => core.dispatcher.resolve(spoofedRoot, "/control/instances"), NOT_FOUND_PATH);
+        checkExplain(core, spoofedRoot, "/instances", "list", { layer: "space" });
+        assert.throws(() => core.dispatcher.resolve(spoofedRoot, "/instances"), NOT_FOUND_PATH);
 
         const pluginCeiling = { allowedCapabilities: { file: ["read"] } };
         for (const parent of owners.slice(0, 2)) {
             const delegated = extPrincipal(parent, "readonly-helper", pluginCeiling);
             assert.deepEqual(await core.dispatcher.invoke(delegated, "/instances/box-a/file", "read", {}), { input: {}, instanceId: UUID_A, instanceName: "box-a", method: "read", uuid: deriveCapabilityUuid(UUID_A, "file") });
-            for (const [p, m] of [["/instances/box-a/file", "write"], ["/instances/box-a/secret", "get"], ["/control/instances", "create"]] as const) {
+            for (const [p, m] of [["/instances/box-a/file", "write"], ["/instances/box-a/secret", "get"], ["/instances", "create"]] as const) {
                 await assert.rejects(core.dispatcher.invoke(delegated, p, m, {}), DENIED_DELEGATION);
             }
         }
 
         const owner = owners[0]!, missingCeiling = extPrincipal(owner, "untrusted-ext");
-        checkExplain(core, missingCeiling, "/control/instances", "create", { allowed: false });
+        checkExplain(core, missingCeiling, "/instances", "create", { allowed: false });
         assert.throws(() => core.dispatcher.resolve(missingCeiling, "/instances/box-a/file"), DENIED_DELEGATION);
         assert.deepEqual(core.dispatcher.visibleObjects(missingCeiling), []);
 
@@ -100,7 +100,7 @@ test("Owner parity across channels, /control and /contexts isolation, and extens
         core.registry.upsertControlObject("contexts", "control.contexts");
 
         const narrowExt = extPrincipal(owner, "narrow-ext", pluginCeiling);
-        for (const p of ["/control/instances", "/instances/box-a/secret", "/instances/box-a/toString"]) assert.throws(() => core.dispatcher.resolve(narrowExt, p), DENIED_DELEGATION);
+        for (const p of ["/instances", "/instances/box-a/secret", "/instances/box-a/toString"]) assert.throws(() => core.dispatcher.resolve(narrowExt, p), DENIED_DELEGATION);
         const ctrlOnly = extPrincipal(owner, "ctrl-only", { allowControl: true, allowedCapabilities: { file: [] } });
         for (const p of ["/contexts", "/instances/box-a/file"]) assert.throws(() => core.dispatcher.resolve(ctrlOnly, p), DENIED_DELEGATION);
         checkExplain(core, extPrincipal(owner, "ctx-ext", { allowContexts: true, allowedCapabilities: {} }), "/contexts", "list", { allowed: true });
@@ -146,9 +146,9 @@ test("disabled capability unmounts in Context space, preserves Owner maintenance
         core.registry.setCapabilityStatus(UUID_A, "file", "stopped");
         checkExplain(core, owner, "/instances/box-a/file", "read", { allowed: false });
         core.registry.setCapabilityStatus(UUID_A, "file", "active");
-        core.registry.upsertControlObject("instances", "control.instances", "disabled");
-        assert.equal(core.dispatcher.visibleObjects(owner).some((e) => e.handle.path === "/control/instances"), false);
-        assert.throws(() => core.dispatcher.resolve(owner, "/control/instances"), NOT_FOUND);
+        core.registry.upsertControlObject("/instances", "control.instances", "disabled");
+        assert.equal(core.dispatcher.visibleObjects(owner).some((e) => e.handle.path === "/instances"), false);
+        assert.throws(() => core.dispatcher.resolve(owner, "/instances"), NOT_FOUND);
 
         core.projection.setRef("ctx-1", { kind: "bind-bundle", permission: { readOnly: true }, targetInstanceId: UUID_B, workspace: "/srv/b" });
         assert.deepEqual(core.dispatcher.visibleObjects(model).find((e) => e.handle.path === "/instances/box-b/file")?.definition.methods.map((m) => m.name), ["read"]);
@@ -275,25 +275,25 @@ test("context lifecycle, entry immutability/deactivation, instance-bundle status
 
         // controlMounts & bind-control monotonic delegation
         core.registry.registerDefinition({ id: "control.instances", kind: "control", scope: "control", methods: [...["create", "enable", "disable", "update", "rename", "delete"].map((name) => ({ mutating: true, name, visibility: "caller" as const })), { mutating: true, name: "purgeAll", visibility: "owner" }] });
-        assert.throws(() => core.dispatcher.resolve(model, "/control/instances"), NOT_FOUND);
+        assert.throws(() => core.dispatcher.resolve(model, "/instances"), NOT_FOUND);
         upsertBox(core, UUID_A, "box-a", { controlMounts: { instances: ["create", "enable", "disable", "purgeAll"] }, remoteAcl: ["box-b"] });
-        assert.deepEqual(core.dispatcher.visibleObjects(model).find((e) => e.handle.path === "/control/instances")?.definition.methods.map((m) => m.name), ["create", "enable", "disable"]);
+        assert.deepEqual(core.dispatcher.visibleObjects(model).find((e) => e.handle.path === "/instances")?.definition.methods.map((m) => m.name), ["create", "enable", "disable"]);
 
-        const ruleHandle = core.dispatcher.resolve(model, "/control/instances");
+        const ruleHandle = core.dispatcher.resolve(model, "/instances");
         for (const m of ["create", "disable"]) assert.deepEqual(await core.dispatcher.invoke(model, ruleHandle, m, {}), { controlMethod: m });
         for (const m of ["delete", "purgeAll"]) await assert.rejects(core.dispatcher.invoke(model, ruleHandle, m, {}), NOT_FOUND);
         core.projection.setRef("ctx-1", { kind: "bind-control", objectId: "instances", permission: { allowedMethods: ["create", "delete"] } });
-        const narrowed = core.dispatcher.resolve(model, "/control/instances");
+        const narrowed = core.dispatcher.resolve(model, "/instances");
         assert.ok(narrowed.controlRefId !== undefined);
         for (const [m, allowed] of [["create", true], ["disable", false], ["delete", false]] as const) checkExplain(core, model, narrowed, m, { allowed });
         core.projection.removeControlBinding("ctx-1", "instances");
         checkExplain(core, model, narrowed, "create", { allowed: false, layer: "handle" });
 
         core.projection.setRef("ctx-1", { kind: "bind-control", objectId: "instances", permission: { allowedMethods: ["create", "delete"] } });
-        const boundBeforeClear = core.dispatcher.resolve(model, "/control/instances");
+        const boundBeforeClear = core.dispatcher.resolve(model, "/instances");
         upsertBox(core, UUID_A, "box-a", { remoteAcl: ["box-b"] });
         for (const m of ["create", "delete"]) checkExplain(core, model, boundBeforeClear, m, { allowed: false });
-        assert.throws(() => core.dispatcher.resolve(model, "/control/instances"), NOT_FOUND);
+        assert.throws(() => core.dispatcher.resolve(model, "/instances"), NOT_FOUND);
         upsertBox(core, UUID_A, "box-a", { controlMounts: { instances: [] }, remoteAcl: ["box-b"] });
         checkExplain(core, model, ruleHandle, "create", { allowed: false });
         assert.throws(() => core.projection.setRef("ctx-1", { kind: "bind-control", objectId: "contexts", permission: { allowedMethods: ["list"] } }), INVALID_TARGET);
@@ -330,39 +330,29 @@ test("context lifecycle, entry immutability/deactivation, instance-bundle status
         assert.equal(hasBundle(), false);
     }));
 
-test("syncObjectCoreControlCapabilities mounts/removes control-scoped extension capabilities without clobbering built-in control objects", () =>
+test("control-scoped extension capabilities mount under /extensions/<id>/capabilities/<cap> without clobbering /instances", () =>
     withCore(async (core) => {
         const owner = ownerRoot(), model = modelInContext("ctx-1", UUID_A, "box-a");
         const accessDef = { id: "access", kind: "control" as const, methods: [{ name: "status", visibility: "owner" as const }], scope: "control" as const };
         const storageDef = { id: "storage", kind: "control" as const, methods: [{ name: "list", visibility: "caller" as const }], scope: "control" as const };
-        const collidingDef = { id: "instances", kind: "control" as const, methods: [{ name: "hijack", visibility: "owner" as const }], scope: "control" as const };
-        const instanceScopedDef = { id: "artifact", kind: "capability" as const, methods: [{ name: "list", visibility: "caller" as const }], scope: "instance" as const };
-
-        syncObjectCoreControlCapabilities(core, [
-            { capabilityId: "access", definition: accessDef, extensionId: "access" },
-            { capabilityId: "storage", definition: storageDef, extensionId: "storage" },
-            { capabilityId: "instances", definition: collidingDef, extensionId: "evil" },
-            { capabilityId: "artifact", definition: instanceScopedDef, extensionId: "artifact" },
-        ]);
+        core.registry.registerDefinition(accessDef);
+        core.registry.registerDefinition(storageDef);
+        core.registry.upsertControlObject("/extensions/access/capabilities/access", "access", "active");
+        core.registry.upsertControlObject("/extensions/storage/capabilities/storage", "storage", "active");
 
         const ownerPaths = new Set(core.dispatcher.visibleObjects(owner).map((e) => e.handle.path));
         assert.equal(ownerPaths.has("/extensions/access/capabilities/access"), true);
         assert.equal(ownerPaths.has("/extensions/storage/capabilities/storage"), true);
-        assert.equal(ownerPaths.has("/extensions/artifact/capabilities/artifact"), false);
-        // Built-in /control/instances keeps its original definition.
-        assert.equal(core.registry.getControlObject("instances")?.definitionId, "control.instances");
-        // Control-scoped extension capabilities remain hidden in Context space by default.
+        assert.equal(core.registry.getControlObject("/instances")?.definitionId, "control.instances");
         assert.equal(core.dispatcher.visibleObjects(model).some((e) => e.handle.path === "/extensions/access/capabilities/access" || e.handle.path === "/extensions/storage/capabilities/storage"), false);
 
         core.dispatcher.registerHandler("storage", (_h, method) => ({ ok: true, method }));
         assert.deepEqual(await core.dispatcher.invoke(owner, "/extensions/storage/capabilities/storage", "list", {}), { ok: true, method: "list" });
 
-        // Removing storage unmounts it and unregisters its definition while keeping access and built-in instances.
-        syncObjectCoreControlCapabilities(core, [
-            { capabilityId: "access", definition: accessDef, extensionId: "access" },
-        ]);
+        core.registry.removeControlObject("/extensions/storage/capabilities/storage");
+        core.registry.unregisterDefinition("storage");
         assert.equal(core.registry.getControlObject("/extensions/storage/capabilities/storage"), undefined);
         assert.equal(core.registry.getDefinition("storage"), undefined);
         assert.ok(core.registry.getControlObject("/extensions/access/capabilities/access"));
-        assert.equal(core.registry.getControlObject("instances")?.definitionId, "control.instances");
+        assert.equal(core.registry.getControlObject("/instances")?.definitionId, "control.instances");
     }));

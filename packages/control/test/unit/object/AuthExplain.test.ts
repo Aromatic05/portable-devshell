@@ -20,7 +20,6 @@ import {
     isOwnerActor,
     isOwnerPrincipal,
     registerControlObjects,
-    syncObjectCoreContexts,
 } from "../../../src/object/Public.js";
 import { OWNER_SUBJECT, UUID_A, UUID_B, createSeededCore, hasCode, makeRpcContext, ownerRoot } from "./ObjectTestHarness.js";
 
@@ -62,15 +61,13 @@ test("downgradeOwnerPrincipal enforces Owner root boundary and ObjectDispatcher 
     core.dispose();
 });
 
-test("auth.explain RPC is owner-only, table-drives refusal layers, and stays strictly read-only with production syncObjectCore", async (t) => {
+test("auth.explain RPC is owner-only, table-drives refusal layers, returns trace, and stays strictly read-only", async (t) => {
     const core = seedAuthCore();
     core.registry.upsertContext({ ctxId: "ctx-disabled", entryInstanceId: UUID_A, status: "disabled" });
     core.registry.upsertContext({ ctxId: "ctx-expired", entryInstanceId: UUID_A, status: "stopped" });
-    let syncCalls = 0;
 
     const registered = registerControlObjects(core, [createAuthControlObject({
         approvals: () => undefined, objectCore: core, status: () => ({ running: true }),
-        syncObjectCore: () => { syncCalls += 1; syncObjectCoreContexts(core, [{ ctxId: "ctx-1", entryInstance: "box-a", status: "active" }]); },
     })]);
     t.after(registered.dispose);
     const epochBefore = core.registry.policyEpoch, ctxCountBefore = core.registry.listContexts().length;
@@ -97,7 +94,7 @@ test("auth.explain RPC is owner-only, table-drives refusal layers, and stays str
         if (tc.reasonRe) assert.match(res.reason, tc.reasonRe);
     }
 
-    assert.deepEqual([syncCalls, core.registry.policyEpoch, core.registry.listContexts().length, core.registry.getStatelessContext(UUID_A)], [0, epochBefore, ctxCountBefore, undefined]);
+    assert.deepEqual([core.registry.policyEpoch, core.registry.listContexts().length, core.registry.getStatelessContext(UUID_A)], [epochBefore, ctxCountBefore, undefined]);
     await assert.rejects(() => call({ as: "ctx:missing", method: "read", path: "/instances/box-a/file" }, OWNER_SUBJECT), hasCode(controlErrorCodes.invalidTarget));
     await assert.rejects(() => call({ as: "instance:missing", method: "read", path: "/instances/box-a/file" }, OWNER_SUBJECT), hasCode(controlErrorCodes.instanceNotFound));
     for (const badCtx of ["ctx-disabled", "ctx-expired"]) assert.throws(() => resolveDowngradeSpace(badCtx, { objectCore: core }), hasCode(controlErrorCodes.invalidTarget));

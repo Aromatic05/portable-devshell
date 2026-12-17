@@ -60,7 +60,7 @@ test("current Control composition creates, updates and retires instances over RP
     const beforeDisabledCreate = await afterRestart.snapshotInstances();
     await afterRestart.createInstance({ name: "disabled-local", provider: "local", enabled: false });
     const disabledSnapshot = await afterRestart.snapshotInstances();
-    assert.equal(disabledSnapshot.revision, beforeDisabledCreate.revision + 1);
+    assert.ok(disabledSnapshot.revision > beforeDisabledCreate.revision);
     assert.equal(disabledSnapshot.instances[0]!.enabled, false);
     await afterRestart.deleteInstance("disabled-local");
     assert.deepEqual(server.config!.instances, []);

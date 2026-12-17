@@ -862,7 +862,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                 },
                 "/control/server:shutdown": () => ({ shuttingDown: true }),
                 "/control/config:snapshot": () => toJson({ revision: getConfigVersion(), view: configView }),
-                "/control/instances:snapshotInstances": () => toJson({
+                "/instances:snapshotInstances": () => toJson({
                     instances: [{ enabled: true, homeDirectory: worker.handshake?.homeDirectory, mcpEnabled: false, name: "alpha", snapshot: worker.snapshot() }],
                     revision: 1,
                 }),

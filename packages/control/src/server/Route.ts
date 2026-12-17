@@ -43,7 +43,6 @@ import {
     createObjectRouteModule,
     downgradeOwnerPrincipal,
     ownerPrincipalFromControlSubject,
-    registerBuiltInObjectCoreDefinitions,
     registerControlObjects,
 } from "../object/Public.js";
 import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
@@ -222,7 +221,6 @@ export interface ControlRouteRegistryOptions {
     reverseIngress?: ReverseIngress;
     sandboxEnabled?: boolean;
     shutdown(): Promise<void> | void;
-    syncObjectCore?: () => void;
     tuiPages?: TuiPagePort;
     webApplications?: WebApplicationCatalogPort;
     webPages?: WebPagePort;
@@ -246,7 +244,6 @@ export class ControlRouteRegistry {
             this.#objectCore = options.objectCore;
         } else {
             const owned = createObjectCore();
-            registerBuiltInObjectCoreDefinitions(owned);
             this.#ownedObjectCore = owned;
             this.#objectCore = owned;
         }
@@ -275,7 +272,6 @@ export class ControlRouteRegistry {
                     ? {}
                     : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
                 status: options.mcpStatus ?? (() => ({ running: false, reason: "MCP runtime is disabled." })),
-                ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),
             }),
             createOperationalOverviewControlObject(this.#overview),
             createConfigControlObject(
@@ -394,7 +390,6 @@ export class ControlRouteRegistry {
                                 ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
                                 objectCore,
                                 ...(options.resolveContextEntryInstance === undefined ? {} : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
-                                sync: false,
                             }).space);
                         };
                         const left = new Map(objectCore.dispatcher.headers(resolveSpace(rec.left)).map((h) => [h.path, h]));
@@ -451,10 +446,8 @@ export class ControlRouteRegistry {
                 ...(options.resolveContextEntryInstance === undefined
                     ? {}
                     : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
-                sync: false,
             }),
             subscriptions: registered.subscriptions,
-            ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),
         });
         this.#hosts = this.#build();
         this.#unsubscribeExtensions =
@@ -512,9 +505,6 @@ export class ControlRouteRegistry {
                                             resolveContextEntryInstance:
                                                 this.#options.resolveContextEntryInstance,
                                         }),
-                                  ...(this.#options.syncObjectCore === undefined
-                                      ? {}
-                                      : { syncObjectCore: this.#options.syncObjectCore }),
                               }),
                           ]),
                     ...(this.#options.cliCommands === undefined
@@ -544,9 +534,6 @@ export class ControlRouteRegistry {
                                             resolveContextEntryInstance:
                                                 this.#options.resolveContextEntryInstance,
                                         }),
-                                  ...(this.#options.syncObjectCore === undefined
-                                      ? {}
-                                      : { syncObjectCore: this.#options.syncObjectCore }),
                               }),
                           ]),
                     ...(this.#options.tuiPages === undefined

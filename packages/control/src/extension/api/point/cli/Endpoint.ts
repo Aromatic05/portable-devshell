@@ -43,7 +43,6 @@ export interface CliRouteModuleOptions {
     readonly modelCommands?: DowngradedCliCommandExecutor;
     readonly objectCore?: ObjectCoreRuntime;
     readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined;
-    readonly syncObjectCore?: () => void;
 }
 
 const CLI_ONLY_MSG = "CLI command access is available only to CLI clients.";

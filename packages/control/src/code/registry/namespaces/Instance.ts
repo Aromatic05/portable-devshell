@@ -237,7 +237,7 @@ function checkDelegatedAdmin(
             ...(ctx.stateless === true ? { stateless: true } : {}),
         },
     };
-    return { allowed: core.dispatcher.explain(objectPrincipal, "/control/instances", operation).allowed, policy };
+    return { allowed: core.dispatcher.explain(objectPrincipal, "/instances", operation).allowed, policy };
 }
 
 const isAdminVisible = (p: CodeExecutionPrincipal, deps: ControlNamespaceDeps, op: ControlInstanceAdminOperation) =>

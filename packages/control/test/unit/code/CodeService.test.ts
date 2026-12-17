@@ -10,7 +10,7 @@ import type {
     CodeObjectDescriptor,
     CodeObjectProvider,
 } from "../../../src/code/Api.js";
-import { ControlNativeCodeObjectProvider } from "../../../src/code/registry/ControlNativeProvider.js";
+import { createControlCodeObjectProvider } from "../../../src/code/Public.js";
 import { ToolCallCodeObjectProvider } from "../../../src/code/registry/ToolCallProvider.js";
 import { schemaToTsType } from "../../../src/code/schema/DtsEmitter.js";
 import { validateMethodInput } from "../../../src/code/schema/Validate.js";
@@ -417,9 +417,9 @@ test("QuickJsEngine enforces sync CPU limits, export deadlines, async resolution
     assert.deepEqual(invocations.map((c) => c.method), ["list"]);
 
     const disabled: string[] = [];
-    const extProvider = new ControlNativeCodeObjectProvider({
+    const extProvider = createControlCodeObjectProvider({
         extensionControl: { disable: async (id: string) => { disabled.push(id); } },
-    } as unknown as ConstructorParameters<typeof ControlNativeCodeObjectProvider>[0]);
+    } as unknown as Parameters<typeof createControlCodeObjectProvider>[0]);
     await assert.rejects(
         new CodeService({ limits: { maxSyncCpuMs: 100 }, providers: [extProvider] }).eval(
             { source: 'devshell.extension.disable({ id: "demo" }); while (true) {}' },
@@ -737,7 +737,7 @@ test("mcpEnabled=false keeps worker tools visible to native Code Mode while hidi
     const provider = new ToolCallCodeObjectProvider({ endpoint: {} as never, toolRegistry: modelToolRegistry });
     const modelService = new CodeService({
         instances: modelInstances,
-        providers: [new ControlNativeCodeObjectProvider({ endpoint: {} as never, instances: modelInstances }), provider],
+        providers: [createControlCodeObjectProvider({ endpoint: {} as never, instances: modelInstances }), provider],
     });
     const modelPrincipal = createTestPrincipal({ audience: "model", autoRemote: true, instance: "mcp-entry", localOwner: false, workspace: "/srv/entry" });
 

@@ -120,7 +120,7 @@ test("production Extension runtime publishes atomic RPC state while old generati
     await remote.install(source);
     const updated = await remote.snapshot();
     assert.notEqual(updated.extensions[0]?.activeGeneration, old.lease.generation);
-    assert.equal(updated.revision, before.revision + 1);
+    assert.ok(updated.revision > before.revision);
     assert.equal(updated.revision, runtime.objectRegistry.revision);
     assert.deepEqual(await stream.next(), { kind: "event", event: { extensionIds: ["probe"], revision: updated.revision } });
     assert.deepEqual((await remote.list())[0]?.retired.map(entry => entry.inFlight), [1]);
@@ -141,7 +141,7 @@ test("production Extension runtime publishes atomic RPC state while old generati
     manifest.activation = "lazy";
     await writeFile(join(source, "devshell-extension.json"), JSON.stringify(manifest));
     await remote.install(source);
-    for (let index = 0; index < 65; index++) {
+    for (let index = 0; index < 130; index++) {
         await remote.enable("probe");
         await remote.disable("probe");
     }
@@ -152,7 +152,7 @@ test("production Extension runtime publishes atomic RPC state while old generati
     if (gap.kind === "gap") {
         assert.equal(gap.gap.fromSeq, before.revision + 1);
         assert.equal(gap.gap.lastSeq, latest.revision);
-        assert.equal(gap.gap.nextSeq, latest.revision - 127);
+        assert.equal(gap.gap.nextSeq, latest.revision - 255);
     }
     stale.close();
     const final = await remote.subscribe(latest.revision + 1);

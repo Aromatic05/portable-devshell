@@ -40,7 +40,7 @@ export interface ObjectMethodDescriptor {
 export interface ObjectDefinition { readonly id: string; readonly kind: DevObjectKind; readonly methods: readonly ObjectMethodDescriptor[]; readonly scope: "context" | "control" | "instance"; readonly summary?: string; }
 export interface DevObject { readonly ctxId?: string; readonly definitionId: string; readonly instanceId?: string; readonly instanceName?: string; readonly kind: DevObjectKind; readonly nodeKind?: TreeNodeKind; readonly objectId: string; readonly path?: string; readonly revision: number; readonly status: DevObjectStatus; readonly uuid: string; }
 export interface InstanceObjectRecord { readonly controlMounts?: Readonly<Record<string, readonly string[]>>; readonly enabled: boolean; readonly id: string; readonly name: string; readonly provider: "docker" | "local" | "podman" | "reverse" | "ssh"; readonly remoteAcl: readonly string[]; readonly revision: number; readonly status: DevObjectStatus; }
-export interface ContextObjectRecord { readonly ctxId: string; readonly entryInstanceId: string; readonly revision: number; readonly stateless: boolean; readonly status: DevObjectStatus; readonly uuid: string; }
+export interface ContextObjectRecord { readonly ctxId: string; readonly entryInstanceId: string; readonly maskedInstanceIds?: readonly string[]; readonly revision: number; readonly stateless: boolean; readonly status: DevObjectStatus; readonly uuid: string; }
 export interface ObjectHandle {
     readonly bundlePermission?: BundlePermission; readonly bundleRefId?: string; readonly capabilityId?: string;
     readonly capabilityPermission?: CapabilityPermission; readonly capabilityRefId?: string; readonly controlRefId?: string;

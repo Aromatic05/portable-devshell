@@ -95,22 +95,26 @@ test("artifact.startTransfer accepts an explicit source instance", async () => {
         shutdown() {},
     });
     const control = routes.hosts().find((host) => host.host === "@control")!;
-    const artifact = control.ports.find((port) => port.name === "artifact")!;
-    const handler = artifact.operations.find(
-        (operation) => operation.name === "startTransfer",
+    const objectPort = control.ports.find((port) => port.name === "object")!;
+    const handler = objectPort.operations.find(
+        (operation) => operation.name === "invoke",
     )!.handle;
 
     const result = await handler(
         {
             id: "artifact-start",
-            name: "startTransfer",
+            name: "invoke",
             payload: {
-                instance: "source-a",
-                sourcePath: "./result.bin",
-                sourceWorkspace: "/source",
-                targetInstance: "target-b",
-                targetPath: "/tmp/result.bin",
-                targetWorkspace: "/tmp",
+                input: {
+                    instance: "source-a",
+                    sourcePath: "./result.bin",
+                    sourceWorkspace: "/source",
+                    targetInstance: "target-b",
+                    targetPath: "/tmp/result.bin",
+                    targetWorkspace: "/tmp",
+                },
+                method: "startTransfer",
+                path: "/control/artifacts",
             },
         },
         createContext("@control"),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,7 +20,7 @@ import {
     type ProcessTransport,
 } from "@portable-devshell/shared";
 
-import { TargetResolver } from "../../../src/code/TargetResolver.ts";
+import { createCodeTargetRouting } from "../../../src/code/Routing.ts";
 import type { ContextApi } from "../../../src/context/Api.ts";
 import { createContextRuntime } from "../../../src/context/index.ts";
 import {
@@ -687,8 +687,15 @@ for (const anchor of ["local", "remote"]) {
             process: () => processTransport,
             runtime: () => instanceRuntimeTransport,
         };
+        let readFailed = false;
         const runtime = createContextRuntime(options);
-        const uninstall = installContextTools(runtime.api, registry, { ...options, workspaceEnv: { isRemoteAllowed: () => true, resolve: (instance, workspace) => store.resolve(instance, workspace) } });
+        const uninstall = installContextTools(runtime.api, registry, {
+            ...options,
+            workspaceEnv: {
+                isRemoteAllowed: () => true,
+                resolve: (instance, workspace) => readFailed ? Promise.reject(new Error("unreadable declaration")) : store.resolve(instance, workspace),
+            },
+        });
         t.after(async () => {
             uninstall();
             unbind();
@@ -700,13 +707,13 @@ for (const anchor of ["local", "remote"]) {
         const info = () => toolRuntime.api.call("local", "environ_info", { ctxId, workspace: checkout }, { contextMode: "explicit", source: "mcp" });
         await info();
         assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace, "/project");
-        await writeFile(record.filePath, "not = [toml");
-        await assert.rejects(store.resolve("local", checkout));
+        readFailed = true;
         const result = await info() as { comment: string[] };
         assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace, "/project");
         assert.ok(result.comment.includes("Workspace env unavailable: declaration could not be read."));
 
-        await rm(record.filePath);
+        readFailed = false;
+        await store.unset({ instance: record.instance, targetInstance: record.environments[0]!.instance, workspace: record.workspace });
         await info();
         assert.equal(await runtime.api.registry.resolveEnvironment(ctxId, "remote"), undefined);
     });
@@ -724,8 +731,9 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
         await mkdir(corruptWorkspace, { recursive: true });
         const store = new WorkspaceEnvStore(home, instance => instance === "local");
         await store.set({ instance: "local", workspace: original, environments: [{ instance: "automatic", workspace: "/original" }] });
-        const corrupt = await store.set({ instance: "local", workspace: corruptWorkspace, environments: [{ instance: "automatic", workspace: "/other" }] });
+        await store.set({ instance: "local", workspace: corruptWorkspace, environments: [{ instance: "automatic", workspace: "/other" }] });
         let cleanupAttempts = 0;
+        let corruptUnreadable = false;
         const options = {
             contextFile: join(home, "context.jsonl"),
             environment: () => ({
@@ -740,7 +748,13 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
             runtime: () => instanceRuntimeTransport,
         };
         const runtime = createContextRuntime(options);
-        const uninstall = installContextTools(runtime.api, registry, { ...options, workspaceEnv: { isRemoteAllowed: () => true, resolve: (instance, workspace) => store.resolve(instance, workspace) } });
+        const uninstall = installContextTools(runtime.api, registry, {
+            ...options,
+            workspaceEnv: {
+                isRemoteAllowed: () => true,
+                resolve: (instance, workspace) => corruptUnreadable ? Promise.reject(new Error("unreadable declaration")) : store.resolve(instance, workspace),
+            },
+        });
         t.after(async () => {
             uninstall();
             unbind();
@@ -761,7 +775,7 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
         await call("environ_remote", { command: "attach", handle: manual.handle, workspace: "/manual" });
         assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace, "/manual");
 
-        await writeFile(corrupt.filePath, "not = [toml");
+        corruptUnreadable = true;
         await assert.rejects(call("environ_info", { workspace: destination }), /Context environment cleanup was incomplete/u);
         assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, destination);
         assert.equal(await runtime.api.registry.resolveEnvironment(ctxId, "automatic"), undefined);
@@ -773,7 +787,7 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
         assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, destination);
         assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace, "/manual");
 
-        const resolver = new TargetResolver({ contexts: runtime.api });
+        const resolver = createCodeTargetRouting({ contexts: runtime.api });
         const principal = { audience: "model", ctxId, instance: "local", localOwner: true, requestId: "workspace-switch" } as const;
         const resolvedInstance = await resolver.resolveTargetInstance(principal, "local", automatic.handle);
         await assert.rejects(resolver.resolveTargetWorkspace({

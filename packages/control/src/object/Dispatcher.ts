@@ -453,6 +453,7 @@ function parseObjectPath(rawPath: string): ParsedObjectPath | undefined {
     if (head === "control" && segments.length === 2) return { kind: "control", objectId: second! };
     if (head === "contexts" && segments.length <= 2) return second ? { ctxId: second, kind: "contexts" } : { kind: "contexts" };
     if (head === "context" && segments.length === 1) return { kind: "context" };
+    if (head === "instances" && segments.length === 1) return { kind: "control", objectId: "/instances" };
     if (head === "instances" && (segments.length === 2 || segments.length === 3)) return third ? { capabilityId: third, instanceKey: second!, kind: "instance" } : { instanceKey: second!, kind: "instance" };
     return undefined;
 }

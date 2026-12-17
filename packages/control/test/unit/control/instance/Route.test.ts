@@ -21,7 +21,7 @@ test("config instance route exposes list and revisioned snapshot", async (t) => 
         objectRegistry,
         registry: new InstanceRegistry([]),
     });
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/instances" };
     const ctx = { signal: new AbortController().signal };
 
     assert.deepEqual(
@@ -57,7 +57,7 @@ test("config instance route reports the live Worker state and home", async (t) =
         registry: new InstanceRegistry([runtime]),
     });
     const entries = (await spec.handler(
-        { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" },
+        { definitionId: spec.definition.id, objectId: spec.objectId, path: "/instances" },
         "listInstances",
         null,
         { signal: new AbortController().signal },
@@ -86,7 +86,7 @@ test("orphan cleanup retry gives manual-action-required without touching remote 
             async reconcileCleanupDebt() { retired++; },
         } as never,
     });
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/instances" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/instances" };
     assert.deepEqual(
         await spec.handler(handle, "listCleanupDebts", null, { signal: new AbortController().signal }),
         debts,
@@ -144,11 +144,11 @@ test("instance admin routes enforce Owner parity across channels and reject non-
 
     for (const kind of ["local-owner", "web-session", "bearer", "oauth2", "pair-code"]) {
         await invokeOp.handle(
-            { id: `c-${kind}`, name: "invoke", payload: { input: {}, method: "createInstance", path: "/control/instances" } },
+            { id: `c-${kind}`, name: "invoke", payload: { input: {}, method: "createInstance", path: "/instances" } },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
         await invokeOp.handle(
-            { id: `d-${kind}`, name: "invoke", payload: { input: {}, method: "deleteInstance", path: "/control/instances" } },
+            { id: `d-${kind}`, name: "invoke", payload: { input: {}, method: "deleteInstance", path: "/instances" } },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
     }
@@ -158,7 +158,7 @@ test("instance admin routes enforce Owner parity across channels and reject non-
         await assert.rejects(
             async () =>
                 await invokeOp.handle(
-                    { id: "deny", name: "invoke", payload: { input: {}, method: "createInstance", path: "/control/instances" } },
+                    { id: "deny", name: "invoke", payload: { input: {}, method: "createInstance", path: "/instances" } },
                     { subject } as never,
                 ),
             (error: unknown) =>

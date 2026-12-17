@@ -138,7 +138,7 @@ export class SpaceProjection {
     #projectContext(space: Extract<EffectiveSpace, { kind: "context" }>): ProjectedSpaceView {
         const contextRecord = this.#registry.getContext(space.ctxId);
         const refState = this.#refsByContext.get(space.ctxId);
-        const maskedInstanceIds = new Set<string>(refState?.masks ?? []);
+        const maskedInstanceIds = new Set<string>([...(refState?.masks ?? []), ...(contextRecord?.maskedInstanceIds ?? [])]);
         const normalizedEntryId = space.entryInstanceId.trim().toLowerCase();
         const entryInstance = (contextRecord?.status === "active" && contextRecord.entryInstanceId === normalizedEntryId) || (contextRecord === undefined && space.stateless === true && space.ctxId === `stateless-${normalizedEntryId}`)
             ? this.#registry.getInstanceById(normalizedEntryId) : undefined;
@@ -151,13 +151,15 @@ export class SpaceProjection {
         if (contextActive && entryInstance !== undefined) {
             for (const objectId of Object.keys(entryInstance.controlMounts ?? {})) {
                 if (objectId === "contexts") continue;
-                const live = this.#registry.getControlObject(objectId);
+                const live = this.#registry.getControlObject(objectId) ?? this.#registry.getControlObject(`/${objectId}`);
                 const ruleMethods = own(entryInstance.controlMounts, objectId);
                 if (live?.status !== "active" || ruleMethods === undefined) continue;
                 const rulePerm: CapabilityPermission = Object.freeze({ allowedMethods: Object.freeze([...ruleMethods]) });
-                const storedControl = refState?.bindControls.get(objectId);
+                const storedControl = refState?.bindControls.get(objectId) ?? refState?.bindControls.get(live.objectId);
                 const effectivePerm = storedControl ? intersectCapabilityPermissions(rulePerm, storedControl.ref.permission) : rulePerm;
-                if (effectivePerm && effectivePerm.allowedMethods?.length !== 0) controlObjects.set(objectId, compact<ProjectedControlMount>({ controlRefId: storedControl?.refId, object: live, permission: effectivePerm }));
+                if (effectivePerm && effectivePerm.allowedMethods?.length !== 0) {
+                    controlObjects.set(live.objectId, compact<ProjectedControlMount>({ controlRefId: storedControl?.refId, object: live, permission: effectivePerm }));
+                }
             }
         }
         return compact<ProjectedSpaceView>({

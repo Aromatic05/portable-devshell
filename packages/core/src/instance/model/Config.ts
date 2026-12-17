@@ -8,7 +8,7 @@ import {
 } from "@portable-devshell/shared";
 
 export interface InstanceConfig {
-    /** Mounted `/control/instances` operations delegated to Context spaces entering via this instance. */
+    /** Mounted `/instances` operations delegated to Context spaces entering via this instance. */
     readonly controlInstances?: readonly ControlInstanceAdminOperation[];
     readonly createdAt?: string;
     readonly description?: string;

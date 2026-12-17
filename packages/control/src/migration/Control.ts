@@ -18,7 +18,6 @@ import { ExtensionPathLayout } from "../extension/state/Layout.js";
 import { createExtensionRegistryPort } from "../extension/state/Model.js";
 import { ObjectRegistry } from "../object/Public.js";
 import { inspectAuditMigration, migrateAuditState } from "./Audit.js";
-import { inspectContextMigration, migrateContextState } from "./Context.js";
 
 export interface ControlMigrationResult {
     changed: boolean;
@@ -72,23 +71,17 @@ export async function migrateControlState(
     options: ControlMigrationOptions = {},
 ): Promise<ControlMigrationResult> {
     await inspectAuditMigration(options.homeDirectory, options.environment);
-    await inspectContextMigration(options.homeDirectory, options.environment);
     const config = await new ControlConfigStore().migrate(
         options.homeDirectory,
-    );
-    const contextChanged = await migrateContextState(
-        options.homeDirectory,
-        options.environment,
     );
     const auditChanged = await migrateAuditState(
         options.homeDirectory,
         options.environment,
     );
     return {
-        changed: config.changed || contextChanged || auditChanged,
+        changed: config.changed || auditChanged,
         domains: [
             ...(config.changed ? ["config"] : []),
-            ...(contextChanged ? ["context"] : []),
             ...(auditChanged ? ["audit"] : []),
         ],
     };
@@ -168,10 +161,6 @@ export async function preflightControlUpdate(
         options.homeDirectory,
         options.environment,
     );
-    const context = await inspectContextMigration(
-        options.homeDirectory,
-        options.environment,
-    );
     const protocols = await inspectProtocolCompatibility(
         options.currentApplicationDirectory,
     );
@@ -233,10 +222,9 @@ export async function preflightControlUpdate(
     } finally {
         resolver.dispose();
     }
-    const required = config.changed || context.required || audit.required;
+    const required = config.changed || audit.required;
     const domains = [
         ...(config.changed ? ["config"] : []),
-        ...(context.required ? ["context"] : []),
         ...(audit.required ? ["audit"] : []),
     ];
     const rollbackBlockers: ControlUpdateRollbackBlocker[] = required

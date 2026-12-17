@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createContextRuntime } from "../../../../src/context/index.ts";
 import type { ContextEnvironmentRetiredEvent } from "../../../../src/context/Api.ts";
+
+const liveContexts = (runtime: ReturnType<typeof createContextRuntime>) =>
+    Object.values(
+        runtime.api.registry.objectRegistry.getState<{
+            live: Record<string, { cleanupPending?: boolean; retiredEnvironmentInstances?: string[] }>;
+        }>("/contexts/state")!.get().live,
+    );
 
 for (const reason of ["disabled", "expired"] as const) {
     test(reason === "disabled"
@@ -37,7 +44,7 @@ for (const reason of ["disabled", "expired"] as const) {
         if (reason === "expired") {
             await runtime.reconcile();
             assert.deepEqual(events, []);
-            assert.deepEqual(JSON.parse(await readFile(contextFile, "utf8")).contexts, []);
+            assert.deepEqual(liveContexts(runtime), []);
             runtime.close();
             const restarted = createContextRuntime(options);
             await restarted.initialize();
@@ -49,7 +56,7 @@ for (const reason of ["disabled", "expired"] as const) {
             return;
         }
         await assert.rejects(runtime.api.disable(record.ctxId), /cleanup was incomplete/u);
-        const stored = JSON.parse(await readFile(contextFile, "utf8")).contexts[0];
+        const stored = liveContexts(runtime)[0]!;
         assert.equal(stored.cleanupPending, true);
         assert.deepEqual(stored.retiredEnvironmentInstances, ["alpha"]);
         assert.equal((await runtime.api.registry.listCleanupPending()).length, 1);
@@ -62,7 +69,7 @@ for (const reason of ["disabled", "expired"] as const) {
         await restarted.api.disable(record.ctxId);
         assert.deepEqual(events, ["alpha", "beta", "beta"].map((instance) => ({ ctxId: record.ctxId, instance, reason })));
         assert.deepEqual(await restarted.api.registry.listCleanupPending(), []);
-        assert.equal(JSON.parse(await readFile(contextFile, "utf8")).contexts[0].cleanupPending, false);
+        assert.equal(liveContexts(restarted)[0]?.cleanupPending, false);
         restarted.close();
     });
 }

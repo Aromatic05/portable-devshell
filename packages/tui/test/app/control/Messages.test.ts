@@ -774,7 +774,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                         "/control/server:ping": () => ({ pong: true }),
                         "/control/server:status": () => ({ instanceCount: 1, ok: true }),
                         "/control/config:snapshot": () => ({ revision: 1, view: configView }),
-                        "/control/instances:snapshotInstances": () => ({
+                        "/instances:snapshotInstances": () => ({
                             instances: [{ enabled: true, homeDirectory: "/workspace/alpha", mcpEnabled: true, name: "alpha", snapshot }],
                             revision: 1,
                         }),

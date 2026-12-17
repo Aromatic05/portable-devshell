@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +8,9 @@ import { createContextRuntime } from "../../../src/context/index.ts";
 import { ContextService } from "../../../src/context/service/index.ts";
 import { ContextCleanupService } from "../../../src/context/service/Cleanup.ts";
 import { WorkerOwnership } from "../../../../core/src/instance/runtime/supervision/Ownership.ts";
+
+const liveContexts = (runtime: ReturnType<typeof createContextRuntime>) =>
+    Object.values(runtime.api.registry.objectRegistry.getState<{ live: Record<string, { cleanupPending?: boolean }> }>("/contexts/state")!.get().live);
 
 test("startup retains cleanup debt and permits Control to start when an Instance is absent", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "devshell-context-cleanup-"));
@@ -49,7 +52,7 @@ test("startup retains cleanup debt and permits Control to start when an Instance
         await runtime.reconcile();
         assert.ok(reported.length > 0, "Deferred cleanup must remain visible in diagnostics");
         assert.equal((await runtime.api.registry.listEnvironmentCleanup()).length, 1);
-        assert.equal(JSON.parse(await readFile(contextFile, "utf8")).contexts[0].cleanupPending, true);
+        assert.equal(liveContexts(runtime)[0]?.cleanupPending, true);
         await assert.rejects(runtime.api.reconcileInstance("removed"), /cleanup was incomplete/u);
         available = true;
         await runtime.api.reconcileInstance("removed");
@@ -138,7 +141,7 @@ test("Context cleanup retains Worker stop debt until the same reference is succe
     assert.equal(stops, 1);
     assert.equal(ownership.owned, true);
     assert.equal((await runtime.api.registry.listEnvironmentCleanup()).length, 1);
-    assert.equal(JSON.parse(await readFile(contextFile, "utf8")).contexts[0].cleanupPending, true);
+    assert.equal(liveContexts(runtime)[0]?.cleanupPending, true);
     stop = async () => { ready = false; };
     await runtime.api.reconcileInstance("worker-a");
     assert.equal(stops, 2);
@@ -146,7 +149,7 @@ test("Context cleanup retains Worker stop debt until the same reference is succe
     assert.equal(ready, false);
     assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(), []);
     await runtime.reconcile();
-    assert.deepEqual(JSON.parse(await readFile(contextFile, "utf8")).contexts, []);
+    assert.deepEqual(liveContexts(runtime), []);
     assert.equal((await runtime.api.registry.lookup(ctxId, { principal: "test-principal" })).status, "expired");
     assert.equal(stops, 2);
 });

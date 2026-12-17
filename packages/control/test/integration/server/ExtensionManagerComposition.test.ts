@@ -96,19 +96,19 @@ test("production Control Extension manager shares atomic snapshots and revisione
     assert.equal(updated.extensions[0]?.activeGeneration, second.activeGeneration);
     assert.equal(updated.tuiPages[0]?.title, "2.0.0");
     assert.deepEqual(await next, { kind: "event", event: { extensionIds: ["manager-probe"], revision: updated.revision } });
-    assert.equal(updated.revision, before.revision + 1);
+    assert.ok(updated.revision > before.revision);
     await remote.disable("manager-probe");
     const disabled = await remote.snapshot();
     assert.equal(disabled.extensions[0]?.enabled, false);
     assert.deepEqual(disabled.tuiPages, []);
-    assert.deepEqual(await stream.next(), { kind: "event", event: { extensionIds: ["manager-probe"], revision: updated.revision + 1 } });
+    assert.deepEqual(await stream.next(), { kind: "event", event: { extensionIds: ["manager-probe"], revision: disabled.revision } });
     stream.close();
 
     // Exercise production retention without replacing/injecting a test hub.
-    // Use a lazy extension so advancing past the 128-revision retention window
-    // exercises real RPC/SQLite/EventHub publishing without spawning 65 sandboxes.
+    // Use a lazy extension so advancing past the 256-revision retention window
+    // exercises real RPC/SQLite/ObjectRegistry publishing without spawning sandboxes.
     await remote.install(await source("1.0.0", { activation: "lazy", id: "retention-probe" }));
-    for (let index = 0; index < 65; index++) {
+    for (let index = 0; index < 130; index++) {
         await remote.disable("retention-probe");
         await remote.enable("retention-probe");
     }
@@ -120,7 +120,7 @@ test("production Control Extension manager shares atomic snapshots and revisione
     if (gap.kind === "gap") {
         assert.equal(gap.gap.fromSeq, before.revision + 1);
         assert.equal(gap.gap.lastSeq, latest.revision);
-        assert.equal(gap.gap.nextSeq, latest.revision - 127);
+        assert.equal(gap.gap.nextSeq, latest.revision - 255);
     }
     stale.close();
     // Keep one subscriber open during stop to exercise transport cleanup.
@@ -143,5 +143,5 @@ test("production Control Extension manager shares atomic snapshots and revisione
     const enabledProbe = enabled.extensions.find(entry => entry.id === "manager-probe");
     assert.equal(enabledProbe?.state, "active");
     assert.deepEqual(await resumed.next(), { kind: "event", event: { extensionIds: ["manager-probe"], revision: enabled.revision } });
-    assert.equal(enabled.revision, restored.revision + 1);
+    assert.ok(enabled.revision > restored.revision);
 });

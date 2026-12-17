@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
 import { ContextRegistry as McpContextRegistry } from "../../../control/src/context/registry/index.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
+
+const readPersistedState = (registry: McpContextRegistry) =>
+    registry.objectRegistry.getState<{ live: Record<string, Record<string, unknown>> }>("/contexts/state")!.get();
 
 test("McpContextRegistry persists active contexts and renews their sliding expiry", async () => {
     const root = await createTestTempDirectory("context");
@@ -66,7 +69,7 @@ test("McpContextRegistry persists active contexts and renews their sliding expir
             )?.workspace,
             "/remote-workspace",
         );
-        assert.match(await readFile(filePath, "utf8"), /ctx-persisted/u);
+        assert.match(JSON.stringify(readPersistedState(reloaded)), /ctx-persisted/u);
     } finally {
         await rm(root, { force: true, recursive: true });
     }
@@ -170,17 +173,9 @@ test("McpContextRegistry keeps remote handles private and makes masking durable 
         assert.equal("maskedInstances" in publicRecord, false);
         assert.equal("remoteInstanceHandles" in publicRecord, false);
 
-        const persisted = JSON.parse(await readFile(filePath, "utf8")) as {
-            contexts?: Array<{
-                maskedInstances?: string[];
-                remoteInstanceHandles?: Array<{
-                    handle: string;
-                    instance: string;
-                }>;
-            }>;
-        };
-        assert.deepEqual(persisted.contexts?.[0]?.maskedInstances, ["beta"]);
-        assert.deepEqual(persisted.contexts?.[0]?.remoteInstanceHandles, [
+        const persisted = Object.values(readPersistedState(registry).live);
+        assert.deepEqual(persisted[0]?.maskedInstances, ["beta"]);
+        assert.deepEqual(persisted[0]?.remoteInstanceHandles, [
             { handle: currentReference!.handle!, instance: "alpha" },
             { handle: first!.handle!, instance: "beta" },
         ]);
@@ -239,7 +234,7 @@ test("McpContextRegistry batches sliding lease persistence until the durable lea
             "1970-01-01T00:01:10.000Z",
         );
         assert.equal(
-            JSON.parse(await readFile(filePath, "utf8")).contexts[0].expiresAt,
+            Object.values(readPersistedState(registry).live)[0]?.expiresAt,
             "1970-01-01T00:01:00.000Z",
         );
 
@@ -248,7 +243,7 @@ test("McpContextRegistry batches sliding lease persistence until the durable lea
             principal: "subject",
         });
         assert.equal(
-            JSON.parse(await readFile(filePath, "utf8")).contexts[0].expiresAt,
+            Object.values(readPersistedState(registry).live)[0]?.expiresAt,
             "1970-01-01T00:01:31.000Z",
         );
     } finally {
@@ -404,8 +399,8 @@ test("McpContextRegistry keeps external bindings private and does not retire the
             }))?.ctxId,
             current.ctxId,
         );
-        assert.match(await readFile(filePath, "utf8"), /test\/session/u);
-        assert.match(await readFile(filePath, "utf8"), /chat-session-1/u);
+        assert.match(JSON.stringify(readPersistedState(reloaded)), /test\/session/u);
+        assert.match(JSON.stringify(readPersistedState(reloaded)), /chat-session-1/u);
         assert.equal(
             (await reloaded.list()).some(
                 (record) => "externalBindings" in record,
@@ -513,7 +508,7 @@ test("McpContextRegistry rolls back in-memory mutations when persistence fails",
             idFactory: () => "ctx-create-failure",
         });
         await createRegistry.initialize();
-        await mkdir(createPath);
+        createRegistry.objectRegistry.dispose();
 
         await assert.rejects(createRegistry.create(binding));
         assert.deepEqual(await createRegistry.list(), []);
@@ -525,8 +520,7 @@ test("McpContextRegistry rolls back in-memory mutations when persistence fails",
         });
         await updateRegistry.initialize();
         await updateRegistry.create(binding);
-        await rm(updatePath, { force: true });
-        await mkdir(updatePath);
+        updateRegistry.objectRegistry.dispose();
 
         await assert.rejects(updateRegistry.disable("ctx-update-failure"));
         const listed = await updateRegistry.list();
@@ -561,8 +555,7 @@ test("McpContextRegistry rolls back in-memory mutations when persistence fails",
             ],
             principal: "local",
         });
-        await rm(atomicPath, { force: true });
-        await mkdir(atomicPath);
+        atomicRegistry.objectRegistry.dispose();
 
         await assert.rejects(
             atomicRegistry.attachEnvironment(

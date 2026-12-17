@@ -22,7 +22,6 @@ export interface CodeRouteModuleOptions {
     readonly instances?: Pick<InstanceRegistry, "get">;
     readonly objectCore?: ObjectCoreRuntime;
     readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined;
-    readonly syncObjectCore?: () => void;
 }
 
 const CODE_CLI_ONLY = "Code Mode route access is currently restricted to CLI clients.";

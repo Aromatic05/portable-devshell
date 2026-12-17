@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import type { Instance } from "@portable-devshell/core";
-import type { ControlPortContext } from "@portable-devshell/shared";
-import type { AuthDecisionLayer, DelegationCeiling, ObjectAuthAuditEvent, ObjectDefinition, ObjectErrorCode, ObjectHandle, ObjectMethodDescriptor, Principal } from "../../../src/object/Api.js";
-import { ObjectError, createObjectCore, ownerPrincipalFromControlSubject } from "../../../src/object/Public.js";
+import { isInstanceExtensionEnabled, resolveInstanceControlPermissions, resolveRemoteInstanceAcl, type ControlInstanceConfig, type ControlPortContext } from "@portable-devshell/shared";
+import type { AuthDecisionLayer, DelegationCeiling, DevObjectStatus, ObjectAuthAuditEvent, ObjectDefinition, ObjectErrorCode, ObjectHandle, ObjectMethodDescriptor, Principal } from "../../../src/object/Api.js";
+import { ObjectError, createObjectCore, ownerPrincipalFromControlSubject, resolveConfiguredInstanceObjectId } from "../../../src/object/Public.js";
 
 export const UUID_A = "11111111-1111-4111-8111-111111111111", UUID_B = "22222222-2222-4222-8222-222222222222";
 export const UUID_C = "33333333-3333-4333-8333-333333333333", UUID_B_NEW = "44444444-4444-4444-8444-444444444444";
@@ -54,7 +54,7 @@ export function createSeededCore(opts: { audit?: ObjectAuthAuditEvent[]; onAuthA
     const onAuthAudit = opts.onAuthAudit ?? (opts.audit ? (e: ObjectAuthAuditEvent) => { opts.audit!.push(e); } : undefined);
     const core = createObjectCore(onAuthAudit ? { onAuthAudit } : {});
     for (const def of BASE_DEFS) core.registry.registerDefinition(def);
-    core.registry.upsertControlObject("instances", "control.instances");
+    core.registry.upsertControlObject("/instances", "control.instances");
     core.dispatcher.registerHandler("file", (h, method, input) => ({ input, instanceId: h.instanceId ?? null, instanceName: h.instanceName ?? null, method, uuid: h.uuid }));
     core.dispatcher.registerHandler("secret", (h, method) => ({ instanceId: h.instanceId ?? null, method }));
     core.dispatcher.registerHandler("artifact", (h, method) => ({ disabledMaintenanceFacet: h.disabledMaintenanceFacet === true, instanceId: h.instanceId ?? null, method }));
@@ -80,6 +80,60 @@ export function withCore<T>(fn: (core: TestCore) => T, opts?: Parameters<typeof 
 export const makeRpcContext = (subject?: { id: string; kind: string }): ControlPortContext => ({
     afterReply: () => undefined, connectionId: "conn-1", host: "@control", peer: "cli", requestId: "req-1", signal: new AbortController().signal, sourceHost: "cli-1", ...(subject ? { subject } : {}),
 });
+
+export function syncTestInstances(
+    core: TestCore,
+    configured: readonly ControlInstanceConfig[],
+    resolveStatus?: (inst: ControlInstanceConfig) => DevObjectStatus,
+): void {
+    const resolved = configured.map((inst) => ({ id: resolveConfiguredInstanceObjectId(inst), inst }));
+    const nextIds = new Set(resolved.map((entry) => entry.id));
+    for (const existing of core.registry.listInstances()) {
+        if (!nextIds.has(existing.id)) core.registry.removeInstance(existing.id);
+    }
+    for (const { id, inst } of resolved) {
+        const ctrl = resolveInstanceControlPermissions(inst.security);
+        core.registry.upsertInstance({
+            ...(ctrl.length ? { controlMounts: { instances: [...ctrl] } } : {}),
+            enabled: inst.enabled,
+            id,
+            name: inst.name,
+            provider: inst.provider,
+            remoteAcl: resolveRemoteInstanceAcl(inst.security.remote),
+            ...(resolveStatus ? { status: resolveStatus(inst) } : {}),
+        });
+    }
+}
+
+const testManagedCaps = new WeakMap<TestCore, Map<string, string>>();
+export function syncTestInstanceCaps(
+    core: TestCore,
+    configured: readonly ControlInstanceConfig[],
+    caps: readonly { readonly capabilityId: string; readonly definition: ObjectDefinition; readonly extensionId: string }[],
+): void {
+    const prev = testManagedCaps.get(core) ?? new Map<string, string>();
+    const next = new Map<string, string>();
+    for (const cap of caps) {
+        if (cap.definition.scope !== "instance") continue;
+        core.registry.registerDefinition(cap.definition);
+        for (const inst of configured) {
+            const instanceId = resolveConfiguredInstanceObjectId(inst);
+            if (!core.registry.getInstanceById(instanceId)) continue;
+            const status = isInstanceExtensionEnabled(inst.extensions, cap.extensionId) ? "active" : "disabled";
+            next.set(`${instanceId}:${cap.capabilityId}`, cap.definition.id);
+            core.registry.upsertCapability({ capabilityId: cap.capabilityId, definitionId: cap.definition.id, instanceId, status });
+        }
+    }
+    for (const key of prev.keys()) {
+        if (!next.has(key)) {
+            const i = key.indexOf(":");
+            core.registry.removeCapability(key.slice(0, i), key.slice(i + 1));
+        }
+    }
+    const activeDefs = new Set(next.values());
+    for (const defId of new Set(prev.values())) if (!activeDefs.has(defId)) core.registry.unregisterDefinition(defId);
+    testManagedCaps.set(core, next);
+}
 
 export function createBrokerInstance(config: Record<string, unknown>) {
     const opened: Array<(req: BrokerSessionReq) => void> = [], completions: Array<{ exitCode: number; sessionId: string }> = [], stderrChunks: string[] = [];

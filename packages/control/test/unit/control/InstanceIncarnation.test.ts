@@ -24,7 +24,7 @@ test("catalog publishes native Instance creation identity across updates and sam
         const route = createInstanceConfigControlObject({ objectRegistry, registry });
         const snapshot = async () =>
             await route.handler(
-                { definitionId: route.definition.id, objectId: route.objectId, path: "/control/instances" },
+                { definitionId: route.definition.id, objectId: route.objectId, path: "/instances" },
                 "snapshotInstances",
                 null,
                 { signal: new AbortController().signal },

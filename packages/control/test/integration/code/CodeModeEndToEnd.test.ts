@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { createToolCallRuntime, normalizeConfigDraft, type JsonValue, type ToolDefinition } from "@portable-devshell/shared";
 
-import { ControlNativeCodeObjectProvider } from "../../../src/code/registry/ControlNativeProvider.js";
+import { createControlCodeObjectProvider } from "../../../src/code/Public.js";
 import { CodeService } from "../../../src/code/Service.js";
 import { codeEvalToolName } from "../../../src/code/tool/Definition.js";
 import { installCodeTools } from "../../../src/code/tool/Installer.js";
@@ -143,7 +143,7 @@ test("Code Mode loads computer and browser extensions, emits dynamic devshell.* 
 
     const code = new CodeService({
         instances,
-        providers: [new ControlNativeCodeObjectProvider({ endpoint: {} as never, instances }), new CodeExtensionObjectService(extensions)],
+        providers: [createControlCodeObjectProvider({ endpoint: {} as never, instances }), new CodeExtensionObjectService(extensions)],
     });
     const principal = {
         allowedExtensions: ["browser", "computer"], audience: "model" as const, instance: "desktop-a", localOwner: false, requestId: "req-computer-e2e",

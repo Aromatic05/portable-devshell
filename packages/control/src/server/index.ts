@@ -94,7 +94,6 @@ export interface ControlServerOptions {
     };
     shutdown: () => Promise<void>;
     socketPath: string;
-    syncObjectCore?: () => void;
     web: ControlWebRuntime;
 }
 
@@ -334,7 +333,6 @@ export class ControlServer {
             reverseIngress: this.#reverseIngress,
             ...(options.extensionSandbox === false ? { sandboxEnabled: false } : {}),
             shutdown: options.shutdown,
-            ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),
             tuiPages,
             webApplications,
             webPages,

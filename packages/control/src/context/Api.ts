@@ -104,12 +104,7 @@ export interface ContextRegistryPort extends
     getEntryInstance?(ctxId: string): string | undefined;
     getMaskedInstances?(ctxId: string): readonly string[];
     isInstanceMasked?(ctxId: string, instance: string): boolean;
-    snapshotObjectCoreContexts?(): readonly {
-        readonly ctxId: string;
-        readonly entryInstance: string;
-        readonly maskedInstances?: readonly string[];
-        readonly status: "active" | "disabled" | "expired";
-    }[];
+    syncObjectRegistry?(): void;
 }
 
 export interface ContextCleanupPort {

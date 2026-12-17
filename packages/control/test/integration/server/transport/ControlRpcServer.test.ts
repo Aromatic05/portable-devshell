@@ -1131,7 +1131,7 @@ const CONTROL_OBJECT_PATHS: Readonly<Record<string, string>> = {
     context: "/contexts",
     debug: "/debug/patches",
     extension: "/control/extensions",
-    instance: "/control/instances",
+    instance: "/instances",
     overview: "/control/overview",
     peer: "/network/peers",
     secret: "/control/secret",

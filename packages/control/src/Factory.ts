@@ -17,6 +17,7 @@ import {
     listDisabledInstanceExtensions,
     resolveEffectiveInstanceId,
     resolveInstanceControlPermissions,
+    resolveRemoteInstanceAcl,
 } from "@portable-devshell/shared";
 import {
     compileCapabilityToObjectDefinition,
@@ -48,12 +49,8 @@ import type { ControlInstances } from "./instance/index.js";
 import { readInstanceRemoteAcl } from "./instance/Public.js";
 import {
     createObjectCore,
-    registerBuiltInObjectCoreDefinitions,
     registerEventStreams,
-    syncObjectCoreConfiguredInstances,
-    syncObjectCoreContexts,
-    syncObjectCoreControlCapabilities,
-    syncObjectCoreInstanceCapabilities,
+    resolveConfiguredInstanceObjectId,
 } from "./object/Public.js";
 import type { ObjectAuthAuditEvent, StreamNode } from "./object/Api.js";
 import { createToolCallRegistry } from "./toolcall/index.js";
@@ -142,7 +139,6 @@ export class ControlFactory {
                 }
             },
         });
-        registerBuiltInObjectCoreDefinitions(objectCore);
         const openStream = registerEventStreams(objectCore);
         auditRef.stream = openStream("/debug/audit");
         const eventsStream = openStream("/debug/events");
@@ -154,27 +150,50 @@ export class ControlFactory {
             objectRegistry: objectCore.registry,
         });
         const objectCoreCleanups: Array<() => void> = [];
+        const mountedLogStreams = new Set<string>();
         let syncingInstances = false;
-        const syncObjectCoreInstancesNow = () => {
+        const syncInstancesNow = () => {
             if (syncingInstances) return;
             syncingInstances = true;
             try {
-                syncObjectCoreConfiguredInstances(
-                    objectCore,
-                    getConfig().instances,
-                    (instance) => resolveInstanceControlPermissions(instance.security),
-                    (instance) => !instance.enabled ? "disabled" : options.instances.registry.get(instance.name) !== undefined ? "active" : "stopped",
-                );
-                for (const entry of objectCore.registry.listInstances()) objectCore.registry.ensureStatelessContext(entry.id);
+                const configured = getConfig().instances;
+                const resolved = configured.map((inst) => ({ id: resolveConfiguredInstanceObjectId(inst), inst }));
+                const nextIds = new Set(resolved.map((entry) => entry.id));
+                const nextLogs = new Set<string>();
+                for (const existing of objectCore.registry.listInstances()) {
+                    if (!nextIds.has(existing.id)) objectCore.registry.removeInstance(existing.id);
+                }
+                for (const { id, inst } of resolved) {
+                    const controlInstances = resolveInstanceControlPermissions(inst.security);
+                    const status = !inst.enabled ? "disabled" : options.instances.registry.get(inst.name) !== undefined ? "active" : "stopped";
+                    objectCore.registry.upsertInstance({
+                        ...(controlInstances.length > 0 ? { controlMounts: { instances: [...controlInstances] } } : {}),
+                        enabled: inst.enabled,
+                        id,
+                        name: inst.name,
+                        provider: inst.provider,
+                        remoteAcl: resolveRemoteInstanceAcl(inst.security.remote),
+                        status,
+                    });
+                    objectCore.registry.ensureStatelessContext(id);
+                    const logPath = `/instances/${inst.name}/logs`;
+                    nextLogs.add(logPath);
+                    if (!objectCore.registry.getControlObject(logPath)) openStream(logPath, id, "logs");
+                }
+                for (const logPath of mountedLogStreams) {
+                    if (!nextLogs.has(logPath)) objectCore.registry.removeControlObject(logPath);
+                }
+                mountedLogStreams.clear();
+                for (const logPath of nextLogs) mountedLogStreams.add(logPath);
             } finally {
                 syncingInstances = false;
             }
         };
-        syncObjectCoreInstancesNow();
+        syncInstancesNow();
         objectCoreCleanups.push(
             objectCore.registry.onChange((event) => {
                 if (event.kind === "config") {
-                    syncObjectCoreInstancesNow();
+                    syncInstancesNow();
                     const detail = event.detail;
                     if (
                         typeof detail === "object" && detail !== null && !Array.isArray(detail) &&
@@ -185,7 +204,7 @@ export class ControlFactory {
                     }
                     return;
                 }
-                if (event.kind === "instance" && event.detail !== undefined) syncObjectCoreInstancesNow();
+                if (event.kind === "instance" && event.detail !== undefined) syncInstancesNow();
             }),
         );
         try {
@@ -307,7 +326,7 @@ export class ControlFactory {
             const reloadConfig = async () => await configMutationRunner.runExclusive(async () => {
                 await options.config.load(options.homeDirectory);
                 syncConfigInstanceNodes();
-                syncObjectCoreInstancesNow();
+                syncInstancesNow();
                 objectCore.registry.notify("config", { paths: ["control", "mcp", "web", "network", "instances"] }, "/config");
                 return configEngine.getConfigView();
             });
@@ -537,17 +556,11 @@ export class ControlFactory {
             instanceEditor.registerInstanceGenerationRetirement(async (instance) => {
                 await artifact.service.retireInstance(instance.name, resolveEffectiveInstanceId(instance));
             });
-            let contextsDirty = true;
-            const syncObjectCoreContextsNow = () => {
-                syncObjectCoreContexts(objectCore, contexts.api.registry.snapshotObjectCoreContexts?.() ?? []);
-                contextsDirty = false;
-            };
-            const syncObjectCoreIfDirty = () => {
-                if (contextsDirty) syncObjectCoreContextsNow();
-            };
             let disposeCapabilityHandlers: (() => void) | undefined;
             objectCoreCleanups.push(() => { disposeCapabilityHandlers?.(); disposeCapabilityHandlers = undefined; });
-            const syncObjectCoreCapabilitiesNow = () => {
+            const mountedInstCaps = new Map<string, string>();
+            const mountedCtrlCaps = new Map<string, string>();
+            const syncCapabilitiesNow = () => {
                 disposeCapabilityHandlers?.();
                 disposeCapabilityHandlers = syncCapabilityObjectHandlers({
                     dispatcher: objectCore.dispatcher,
@@ -556,37 +569,59 @@ export class ControlFactory {
                     resolveInstanceId: resolveConfiguredInstanceId,
                     secretService: () => composedState?.secretService,
                 });
-                const instanceCapabilities = [];
-                const controlCapabilities = [];
+                const nextInst = new Map<string, string>();
+                const nextCtrl = new Map<string, string>();
+                const configured = getConfig().instances;
                 for (const registration of extensions.listDeclarations(capabilityObjectPoint.id)) {
                     const decl = registration.declaration as CanonicalCapabilityObjectDescriptor;
-                    const entry = { capabilityId: decl.id, definition: compileCapabilityToObjectDefinition(decl), extensionId: registration.extensionId };
-                    if (decl.scopeLevel === "instance") instanceCapabilities.push(entry);
-                    else if (decl.scopeLevel === "control") controlCapabilities.push(entry);
+                    const def = compileCapabilityToObjectDefinition(decl);
+                    const curDef = objectCore.registry.getDefinition(def.id);
+                    if (!curDef || JSON.stringify(curDef) !== JSON.stringify(def)) objectCore.registry.registerDefinition(def);
+                    if (decl.scopeLevel === "instance") {
+                        for (const inst of configured) {
+                            const instanceId = resolveConfiguredInstanceObjectId(inst);
+                            if (!objectCore.registry.getInstanceById(instanceId)) continue;
+                            const status = isInstanceExtensionEnabled(inst.extensions, registration.extensionId) ? "active" : "disabled";
+                            nextInst.set(`${instanceId}:${decl.id}`, def.id);
+                            objectCore.registry.upsertCapability({ capabilityId: decl.id, definitionId: def.id, instanceId, status });
+                        }
+                    } else if (decl.scopeLevel === "control") {
+                        const objectId = `/extensions/${registration.extensionId}/capabilities/${decl.id}`;
+                        nextCtrl.set(objectId, def.id);
+                        objectCore.registry.upsertControlObject(objectId, def.id, "active");
+                    }
                 }
-                syncObjectCoreInstanceCapabilities(objectCore, getConfig().instances, instanceCapabilities);
-                syncObjectCoreControlCapabilities(objectCore, controlCapabilities);
+                for (const key of mountedInstCaps.keys()) {
+                    if (!nextInst.has(key)) {
+                        const i = key.indexOf(":");
+                        objectCore.registry.removeCapability(key.slice(0, i), key.slice(i + 1));
+                    }
+                }
+                for (const id of mountedCtrlCaps.keys()) {
+                    if (!nextCtrl.has(id)) objectCore.registry.removeControlObject(id);
+                }
+                const activeDefs = new Set([...nextInst.values(), ...nextCtrl.values()]);
+                for (const defId of new Set([...mountedInstCaps.values(), ...mountedCtrlCaps.values()])) {
+                    if (!activeDefs.has(defId)) objectCore.registry.unregisterDefinition(defId);
+                }
+                mountedInstCaps.clear(); for (const [k, v] of nextInst) mountedInstCaps.set(k, v);
+                mountedCtrlCaps.clear(); for (const [k, v] of nextCtrl) mountedCtrlCaps.set(k, v);
             };
-            syncObjectCoreContextsNow();
-            syncObjectCoreCapabilitiesNow();
+            contexts.api.registry.syncObjectRegistry?.();
+            syncCapabilitiesNow();
             objectCoreCleanups.push(
                 objectCore.registry.onChange((event) => {
-                    if (event.kind === "context" && event.detail !== undefined) {
-                        contextsDirty = true;
-                        syncObjectCoreContextsNow();
-                    } else if (event.kind === "config") {
-                        contextsDirty = true;
+                    if (event.kind === "config") {
                         syncConfigInstanceNodes();
-                        syncObjectCoreContextsNow();
-                        syncObjectCoreCapabilitiesNow();
+                        contexts.api.registry.syncObjectRegistry?.();
+                        syncCapabilitiesNow();
                         toolRegistry.refreshCatalog?.();
                     } else if (event.kind === "instance" && event.detail !== undefined) {
-                        contextsDirty = true;
-                        syncObjectCoreContextsNow();
-                        syncObjectCoreCapabilitiesNow();
+                        contexts.api.registry.syncObjectRegistry?.();
+                        syncCapabilitiesNow();
                     }
                 }),
-                extensions.onChange(syncObjectCoreCapabilitiesNow),
+                extensions.onChange(syncCapabilitiesNow),
             );
             const code = createCodeRuntime({
                 config: getConfig,
@@ -658,7 +693,6 @@ export class ControlFactory {
                 reverse: { credentials: reverseCredentials, directHost: reverseDirectHost, ingress: reverseIngress },
                 shutdown: options.shutdown,
                 socketPath: options.socketPath,
-                syncObjectCore: syncObjectCoreIfDirty,
                 web,
             });
             server = composedServer;

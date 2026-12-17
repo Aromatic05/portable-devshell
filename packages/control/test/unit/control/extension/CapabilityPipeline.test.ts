@@ -12,7 +12,8 @@ import { capabilityObjectsSandboxCodec, createCapabilityObjectSandboxBinding } f
 import { CodeExtensionObjectService } from "../../../../src/extension/api/point/code/Service.ts";
 import { McpExtensionService } from "../../../../src/extension/api/point/mcp/index.ts";
 import { createControlExtensionPointRegistry, createControlExtensionSandboxPointRegistry } from "../../../../src/extension/registration/Points.ts";
-import { createObjectCore, ownerPrincipalFromControlSubject, registerBuiltInObjectCoreDefinitions, syncObjectCoreConfiguredInstances, syncObjectCoreInstanceCapabilities } from "../../../../src/object/Public.ts";
+import { createObjectCore, ownerPrincipalFromControlSubject } from "../../../../src/object/Public.ts";
+import { syncTestInstanceCaps, syncTestInstances } from "../../object/ObjectTestHarness.ts";
 import { ToolCallRegistryState } from "../../../../src/toolcall/Registry.ts";
 import { capCtx, deferred } from "./host/SandboxHarness.ts";
 
@@ -43,7 +44,7 @@ const hasCode = (code: string) => (err: unknown) => typeof err === "object" && e
 const modelCliCtx = (instance: string, requestId: string) => ({ context: { instanceReference: async () => undefined }, ctxId: "ctx-1", entryInstance: instance, instance, requestId, signal: new AbortController().signal, workspace: "/ws" });
 const nativeCliCtx = (instance: string, requestId: string) => ({ defaultInstance: instance, localOwner: true, requestId, signal: new AbortController().signal });
 const syncCap = (core: ReturnType<typeof createObjectCore>, instances: ReturnType<typeof createDefaultControlConfig>["instances"], caps: readonly { descriptor: CanonicalCapabilityObjectDescriptor; extensionId: string; id: string }[]) =>
-    syncObjectCoreInstanceCapabilities(core, instances, caps.map((c) => ({ capabilityId: c.id, definition: compileCapabilityToObjectDefinition(c.descriptor), extensionId: c.extensionId })));
+    syncTestInstanceCaps(core, instances, caps.map((c) => ({ capabilityId: c.id, definition: compileCapabilityToObjectDefinition(c.descriptor), extensionId: c.extensionId })));
 
 test("single defineCapabilityObject declaration drives PointRegistry, ObjectCore, Code Mode, Native/Model CLI, and MCP uniformly", async () => {
     const cap = defineCapabilityObject({
@@ -79,8 +80,7 @@ test("single defineCapabilityObject declaration drives PointRegistry, ObjectCore
     const isExtensionEnabled = (inst: string, extId: string) => { const f = cfg.instances.find((i) => i.name === inst); return f === undefined ? true : isInstanceExtensionEnabled(f.extensions, extId); };
 
     const objectCore = createObjectCore();
-    registerBuiltInObjectCoreDefinitions(objectCore);
-    syncObjectCoreConfiguredInstances(objectCore, cfg.instances);
+    syncTestInstances(objectCore, cfg.instances);
     syncCap(objectCore, cfg.instances, [{ descriptor: cap.descriptor, extensionId: "demo", id: "demo" }]);
     assert.equal(objectCore.dispatcher.explain(OWNER, "/instances/box-a/demo", "share").allowed, true);
 
@@ -121,7 +121,7 @@ test("single defineCapabilityObject declaration drives PointRegistry, ObjectCore
     assert.equal(invoked.length, 5);
 });
 
-test("CodeExtensionObjectService.owns respects targetInstance, ToolCallRegistry hides disabled tools, and syncObjectCore cleans uninstalled capabilities", async () => {
+test("CodeExtensionObjectService.owns respects targetInstance, ToolCallRegistry hides disabled tools, and ObjectRegistry cleans uninstalled capabilities", async () => {
     const cap = defineCapabilityObject({ id: "demo", methods: [{ mcp: { enabled: true }, name: "ping", summary: "Ping." }], scopeLevel: "instance", summary: "Demo." });
     let installed = true;
     const host = createMockHost(() => installed ? [{ binding: cap.bind({ ping: () => ({ ok: true }) }), declaration: cap.descriptor, extensionId: "demo-ext", id: "demo", pointId: capabilityObjects.id }] : []);
@@ -149,7 +149,7 @@ test("CodeExtensionObjectService.owns respects targetInstance, ToolCallRegistry 
 
     const core = createObjectCore();
     const configured = [normalizeConfigInstanceDraft({ enabled: true, id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "box-a", provider: "local" })];
-    syncObjectCoreConfiguredInstances(core, configured, () => []);
+    syncTestInstances(core, configured);
     syncCap(core, configured, [{ descriptor: cap.descriptor, extensionId: "demo-ext", id: "demo" }]);
     assert.equal(core.dispatcher.explain(OWNER, "/instances/box-a/demo", "ping").allowed, true);
     installed = false;

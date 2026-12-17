@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { asInstanceName, ControlPathHome, Endpoint, Rpc, createDefaultControlConfig } from "@portable-devshell/shared";
@@ -129,12 +129,14 @@ for (const reason of ["disabled", "expired"] as const) {
             ? ["alpha", "beta"].map((instance) => ({ runtime: 1, ctxId: record.ctxId, instance, reason }))
             : []);
         assert.deepEqual(releases.sort(), ["alpha", "beta"]);
-        const persisted = JSON.parse(await readFile(paths.contextsFile, "utf8"));
+        const live = Object.values(
+            state.contexts.api.registry.objectRegistry.getState<{ live: Record<string, { cleanupPending?: boolean }> }>("/contexts/state")!.get().live,
+        );
         if (reason === "expired") {
-            assert.deepEqual(persisted.contexts, []);
+            assert.deepEqual(live, []);
             assert.equal((await state.contexts.api.registry.lookup(record.ctxId, { principal: "test" })).status, "expired");
         } else {
-            assert.equal(persisted.contexts[0].cleanupPending, false);
+            assert.equal(live[0]?.cleanupPending, false);
         }
         assert.deepEqual(disposed, [1]);
     });

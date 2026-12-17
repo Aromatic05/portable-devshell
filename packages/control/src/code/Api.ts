@@ -151,7 +151,7 @@ export interface CodeServiceOptions {
     readonly providers?: readonly CodeObjectProvider[];
 }
 
-export interface ControlNativeCodeObjectProviderOptions {
+export interface ControlCodeObjectProviderOptions {
     readonly config?: () => ControlConfig;
     readonly contexts?: ContextApi;
     readonly endpoint: Endpoint;

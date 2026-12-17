@@ -30,7 +30,6 @@ export interface ObjectRouteModuleOptions {
     readonly objectCore: ObjectCoreRuntime;
     readonly resolveDowngradeSpace?: (asSpace: string) => { readonly space: Extract<EffectiveSpace, { kind: "context" }> };
     readonly subscriptions?: Readonly<Record<string, ControlPortStreamHandler>>;
-    readonly syncObjectCore?: () => void;
 }
 
 const EMPTY_INPUT: JsonValue = Object.freeze({});
@@ -272,7 +271,6 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
         "object",
         {
             list: (request, context) => {
-                options.syncObjectCore?.();
                 const payload = request.payload === undefined ? {} : isRecord(request.payload) ? request.payload : invalidObjectRequest("object.list payload must be an object.");
                 const principal = resolvePrincipal(context, payload.as, options);
                 const prefix = payload.prefix === undefined ? undefined : typeof payload.prefix === "string" ? payload.prefix : invalidObjectRequest("object.list prefix must be a string.");
@@ -286,7 +284,6 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                 } catch (error) { mapObjectError(error); }
             },
             describe: (request, context) => {
-                options.syncObjectCore?.();
                 const payload = requireObjectPayload(request.payload, "describe");
                 const path = requireNonEmptyField(payload, "path", "describe");
                 const principal = resolvePrincipal(context, payload.as, options);
@@ -297,7 +294,6 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                 } catch (error) { mapObjectError(error); }
             },
             invoke: async (request, context) => {
-                options.syncObjectCore?.();
                 const payload = requireObjectPayload(request.payload, "invoke");
                 const path = requireNonEmptyField(payload, "path", "invoke");
                 const method = requireNonEmptyField(payload, "method", "invoke");
@@ -318,7 +314,6 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
         },
         {
             subscribe: async (stream, request, context) => {
-                options.syncObjectCore?.();
                 const payload = requireObjectPayload(request.payload, "subscribe");
                 const path = requireNonEmptyField(payload, "path", "subscribe");
                 const principal = resolvePrincipal(context, payload.as, options);

@@ -139,7 +139,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                             "/control/server:status": () => ({ instanceCount: 0, ok: true, pid: process.pid }),
                             "/control/server:ping": () => ({ pong: true }),
                             "/control/config:snapshot": () => ({ revision: 1, view: configView }),
-                            "/control/instances:snapshotInstances": () => ({
+                            "/instances:snapshotInstances": () => ({
                                 instances: [{ enabled: true, homeDirectory: "/workspace/demo", mcpEnabled: true, name: "demo" }],
                                 revision: 1,
                             }),

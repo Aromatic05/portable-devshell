@@ -225,11 +225,16 @@ test("historical unreachable-provider cleanup debts no longer block same-name re
         const result = await instances.deleteInstance(draft.name);
         assert.equal(result.cleanupPending, false, draft.name);
     }
-    const retained = JSON.parse(await readFile(cleanupFile, "utf8")) as Array<{
-        generationId?: string;
-        orphaned?: boolean;
-        instance: { name: string };
-    }>;
+    const inspectRegistry = new ObjectRegistry(join(new ControlPathHome(home).controlHomeDir, "control.sqlite3"));
+    t.after(() => inspectRegistry.dispose());
+    const retained = Object.values(
+        inspectRegistry.state<Record<string, { generationId?: string; orphaned?: boolean; instance: { name: string } }>>(
+            "/instances/cleanup-debt",
+            "instances.cleanupDebt",
+            {},
+            { kind: "sqlite" },
+        ).get(),
+    );
     assert.ok(retained.every((record) => record.orphaned === true));
     assert.equal(new Set(retained.map((record) => record.generationId)).size, retained.length);
     assert.ok(retained.every((record) => drafts.some((draft) => draft.name === record.instance.name)));

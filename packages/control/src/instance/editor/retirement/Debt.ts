@@ -39,7 +39,7 @@ export interface InstanceCleanupStatus {
     cleanupWarnings?: string[];
 }
 
-const CLEANUP_DEBT_PATH = "/control/instances/cleanup-debt";
+const CLEANUP_DEBT_PATH = "/instances/cleanup-debt";
 
 function migrateLegacyCleanupDebt(filePath: string | undefined) {
     if (!filePath) return undefined;

@@ -42,7 +42,7 @@ export interface InstanceTransport {
 }
 
 export function createInstanceTransport(endpoint: Endpoint): InstanceTransport {
-    const obj = bindObjectPath(endpoint, "/control/instances");
+    const obj = bindObjectPath(endpoint, "/instances");
     return {
         createInstance: (draft, signal) => obj.invoke("createInstance", draft, { signal }),
         createInstanceSchema: () => obj.invoke("createInstanceSchema"),

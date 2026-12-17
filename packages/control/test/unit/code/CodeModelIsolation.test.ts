@@ -10,9 +10,9 @@ import {
 } from "@portable-devshell/shared";
 
 import type { CodeExecutionPrincipal, CodeObjectDescriptor, CodeObjectProvider } from "../../../src/code/Api.js";
-import { ControlNativeCodeObjectProvider } from "../../../src/code/registry/ControlNativeProvider.js";
+import { createControlCodeObjectProvider } from "../../../src/code/Public.js";
 import { CodeService } from "../../../src/code/Service.js";
-import { TargetResolver } from "../../../src/code/TargetResolver.js";
+import { createCodeTargetRouting } from "../../../src/code/Routing.js";
 import type { ContextApi } from "../../../src/context/Api.js";
 import { InstanceRegistry } from "../../../src/instance/Registry.js";
 
@@ -105,7 +105,7 @@ test("model Code Mode hides native-only namespaces, masks hidden instances, and 
         methodFor: (i) => (i === "remote-ssh" ? "remoteRun" : "run"),
         result: (instance, _ws, input) => ({ input, instance: instance ?? null, ok: true }),
     });
-    const nativeProvider = new ControlNativeCodeObjectProvider({ config: () => config, contexts, endpoint, instances: new InstanceRegistry([]) });
+    const nativeProvider = createControlCodeObjectProvider({ config: () => config, contexts, endpoint, instances: new InstanceRegistry([]) });
     const service = new CodeService({ contexts, endpoint, providers: [bashProvider, nativeProvider] });
     const principal = modelPrincipal({ allowedExtensions: ["artifact"], instance: "primary-local" });
 
@@ -174,7 +174,7 @@ test("model Code Mode enforces security.remote ACL and supports autoRemote homeD
         { config: { name: "blocked-prod", remoteAcl: ["*"] } } as never,
     ]);
     const { calls, provider: bashProvider } = makeBashProvider();
-    const nativeProvider = new ControlNativeCodeObjectProvider({ config: () => config, contexts, endpoint, instances: registry });
+    const nativeProvider = createControlCodeObjectProvider({ config: () => config, contexts, endpoint, instances: registry });
     const service = new CodeService({ contexts, endpoint, instances: registry, providers: [bashProvider, nativeProvider] });
     const principal = modelPrincipal({ autoRemote: true, ctxId: "ctx-auto", workspace: "/repo/local" });
 
@@ -231,7 +231,7 @@ test("manual model Code Mode requires remote attachment, validates target specs,
         { name: "open-remote", provider: "local", security: { mode: "disabled", remote: ["*"] } },
     ]);
     const { calls, provider: bashProvider } = makeBashProvider();
-    const nativeProvider = new ControlNativeCodeObjectProvider({ config: () => config, contexts, endpoint, instances: registry });
+    const nativeProvider = createControlCodeObjectProvider({ config: () => config, contexts, endpoint, instances: registry });
     const service = new CodeService({ contexts, endpoint, instances: registry, providers: [bashProvider, nativeProvider] });
     const manualPrincipal = modelPrincipal({ ctxId: "ctx-manual" });
 
@@ -280,7 +280,7 @@ test("instance.list exposes tags/description, filters by tag, matches outputSche
             referenceInstance: async (_ctxId: string, i: string) => (i === "entry-local" ? { current: true } : { current: false, handle: `ih-${i}` }),
         },
     } as unknown as ContextApi;
-    const nativeProvider = new ControlNativeCodeObjectProvider({ config: () => config, contexts, endpoint, instances: registry });
+    const nativeProvider = createControlCodeObjectProvider({ config: () => config, contexts, endpoint, instances: registry });
     const service = new CodeService({ config: () => config, contexts, endpoint, instances: registry, providers: [nativeProvider] });
 
     const autoPrincipal = modelPrincipal({ autoRemote: true, ctxId: "ctx-tags", workspace: "/repo" });
@@ -340,8 +340,8 @@ test("instance.list exposes tags/description, filters by tag, matches outputSche
     );
 });
 
-test("TargetResolver preserves ACL and availability errors for resolved opaque handles in autoRemote mode", async () => {
-    const resolver = new TargetResolver({
+test("Code target routing preserves ACL and availability errors for resolved opaque handles in autoRemote mode", async () => {
+    const resolver = createCodeTargetRouting({
         config: () => makeConfig([
             { name: "entry-box", provider: "local", security: { remote: ["allowed-box", "masked-box"] } },
             { name: "denied-box", provider: "local" },
@@ -381,7 +381,7 @@ test("stateless remote profile handles reject relative workspaces and keep the w
         openHandle: async (_id, profile) => String(profile),
         invokeHandle: async (_id, _h, _m, _i, ctx) => ({ instance: ctx.instance ?? null, workspace: ctx.workspace ?? null }),
     };
-    const service = new CodeService({ instances, providers: [browser, new ControlNativeCodeObjectProvider({ instances, endpoint })] });
+    const service = new CodeService({ instances, providers: [browser, createControlCodeObjectProvider({ instances, endpoint })] });
     const principal: CodeExecutionPrincipal = {
         audience: "model", autoRemote: true, instance: "local", localOwner: false, requestId: "stateless", workspace: "/local/repo", toolCtxId: statelessMcpContextId,
     };
@@ -421,7 +421,7 @@ test("model Code Mode exposes and enforces mounted [security.control].instances 
             },
         } as never,
     } as never;
-    const provider = new ControlNativeCodeObjectProvider({
+    const provider = createControlCodeObjectProvider({
         config: () => cfg, contexts, endpoint, instances: new InstanceRegistry([]),
         instanceCreate: { createInstance: async (draft: unknown) => { actions.push(`create:${(draft as { name?: string }).name ?? ""}`); return { ok: true }; }, getSchema: () => ({}), validateDraft: () => ({}) } as never,
         instanceEditor: {

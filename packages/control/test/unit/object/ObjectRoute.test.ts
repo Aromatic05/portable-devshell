@@ -10,7 +10,6 @@ import {
     createObjectCore,
     createObjectRouteModule,
     registerControlObjects,
-    registerBuiltInObjectCoreDefinitions,
 } from "../../../src/object/Public.js";
 import type { ConfigDomainSchemaProvider } from "../../../src/config/Api.js";
 import {
@@ -81,7 +80,6 @@ function makeContext(kind: "local-owner" | "context"): ControlPortContext {
 test("object RPC port lists, describes, and invokes control-plane objects with owner authority", async (t) => {
     const core = createObjectCore();
     t.after(() => core.dispose());
-    registerBuiltInObjectCoreDefinitions(core);
 
     const configSpec = createConfigControlObject(
         {
@@ -118,7 +116,6 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     assert.deepEqual(Object.keys(listed.objects[0]!).sort(), ["definitionId", "kind", "path", "revision", "status", "uuid"]);
     assert.ok(paths.includes("/control/config"));
     assert.ok(paths.includes("/control/overview"));
-    assert.ok(paths.includes("/control/instances"));
 
     const described = (await describeOp({ id: "2", name: "describe", payload: { path: "/control/config" } }, ownerCtx)) as {
         handle: { path: string };

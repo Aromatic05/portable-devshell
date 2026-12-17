@@ -19,7 +19,7 @@ test("round6 CLI: reconnect replaces shared endpoint and reloads current instanc
         const instanceRpc = new Rpc(endpoint.bind("object", "@control"), {
             invoke: (payload) => {
                 const { method, path } = payload as { method: string; path: string };
-                if (path === "/control/instances" && method === "listInstances") {
+                if (path === "/instances" && method === "listInstances") {
                     listCalls += 1;
                     return [{ mcpEnabled: true, name: "alpha", snapshot: { connectionState: "connected", daemonState: "running", lastSeq: 9, name: "alpha", ready: true, status: "running" } }];
                 }

@@ -399,15 +399,19 @@ test(
 
         const transfer = await request(
             server.socketPath,
-            "artifact.startTransfer",
+            "object.invoke",
             "@control",
             {
-                instance: "reverse-test",
-                sourcePath: `./${artifactSourceName}`,
-                sourceWorkspace: workspace,
-                targetInstance: "reverse-test",
-                targetPath: `./${artifactTargetName}`,
-                targetWorkspace: workspace,
+                input: {
+                    instance: "reverse-test",
+                    sourcePath: `./${artifactSourceName}`,
+                    sourceWorkspace: workspace,
+                    targetInstance: "reverse-test",
+                    targetPath: `./${artifactTargetName}`,
+                    targetWorkspace: workspace,
+                },
+                method: "startTransfer",
+                path: "/control/artifacts",
             },
         );
         const transferId = transfer.transfer.transferId as string;
@@ -415,9 +419,9 @@ test(
             async () => {
                 const status = await request(
                     server.socketPath,
-                    "artifact.getTransfer",
+                    "object.invoke",
                     "@control",
-                    { transferId },
+                    { input: { transferId }, method: "getTransfer", path: "/control/artifacts" },
                 );
                 if (status.status === "failed") {
                     throw new Error(

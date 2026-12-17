@@ -69,7 +69,6 @@ export class ControlState {
     }
     #skillSyncChain: Promise<void> = Promise.resolve();
     #unsubscribeSkillSync?: () => void;
-    #unsubscribeContextSecrets?: () => void;
     #closed = false;
     #extensionsReady = false;
 
@@ -82,7 +81,7 @@ export class ControlState {
             this.objectCore = options.objectCore;
         }
         this.#onClose = options.onClose;
-        this.secrets = new ContextSecretStore();
+        this.secrets = new ContextSecretStore({ objectRegistry: this.contexts.api.registry.objectRegistry });
         this.secretService = new SecretService({
             declaredSlots: () => this.extensions.listSecretSlots?.() ?? [],
             endpoint: options.internalEndpoint,
@@ -105,15 +104,6 @@ export class ControlState {
                 options.persistentSecrets,
             ),
         );
-        this.#unsubscribeContextSecrets =
-            this.contexts.api.registry.objectRegistry.onChange((event) => {
-                if (event.kind !== "context" || typeof event.detail !== "object" || event.detail === null || Array.isArray(event.detail)) return;
-                const terminal = event.detail.terminalCtxIds;
-                if (!Array.isArray(terminal)) return;
-                for (const ctxId of terminal) {
-                    if (typeof ctxId === "string") this.secrets.clearContext(ctxId);
-                }
-            });
         const isExtensionEnabled =
             options.config === undefined
                 ? undefined
@@ -336,8 +326,6 @@ export class ControlState {
     async close(): Promise<void> {
         if (this.#closed) return;
         const failures: unknown[] = [];
-        this.#unsubscribeContextSecrets?.();
-        this.#unsubscribeContextSecrets = undefined;
         this.#onClose?.();
         this.secrets.clearAll();
         this.#modelCommands.close();

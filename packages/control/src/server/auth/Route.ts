@@ -11,9 +11,9 @@ import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } fr
 import { readAuthExplainInput, readMcpApprovalDecision, readMcpApprovalId } from "./Input.js";
 
 export interface ResolvedDowngradeSpace { readonly ctxId: string; readonly entryInstanceId: string; readonly entryInstanceName: string; readonly space: Extract<EffectiveSpace, { kind: "context" }>; readonly stateless: boolean; }
-export interface ResolveDowngradeSpaceOptions { readonly contexts?: Pick<ContextApi, "registry">; readonly objectCore: ObjectCoreRuntime; readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined; readonly sync?: boolean; readonly syncObjectCore?: () => void; }
+export interface ResolveDowngradeSpaceOptions { readonly contexts?: Pick<ContextApi, "registry">; readonly objectCore: ObjectCoreRuntime; readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined; }
 export interface DowngradedOwnerSpace { readonly core: ObjectCoreRuntime; readonly principal: Principal; readonly resolved: ResolvedDowngradeSpace; readonly view: ProjectedSpaceView; }
-export interface AuthControlObjectOptions { approvals(): McpOAuthApprovalService | undefined; contexts?: Pick<ContextApi, "registry">; objectCore?: ObjectCoreRuntime; resolveContextEntryInstance?(ctxId: string): string | undefined; status(): JsonValue; syncObjectCore?: () => void; }
+export interface AuthControlObjectOptions { approvals(): McpOAuthApprovalService | undefined; contexts?: Pick<ContextApi, "registry">; objectCore?: ObjectCoreRuntime; resolveContextEntryInstance?(ctxId: string): string | undefined; status(): JsonValue; }
 
 export function createAuthControlObject(options: AuthControlObjectOptions): ControlObjectSpec {
     const approvals = () => requirePort(options.approvals(), "MCP OAuth approvals are not available.");
@@ -28,7 +28,7 @@ export function createAuthControlObject(options: AuthControlObjectOptions): Cont
                 const core = requirePort(options.objectCore, "Object authorization core is not available.");
                 const parsed = readAuthExplainInput(input);
                 const principal = !parsed.as || parsed.as === "root" ? owner : downgradeOwnerPrincipal(owner, resolveDowngradeSpace(parsed.as, {
-                    contexts: options.contexts, objectCore: core, resolveContextEntryInstance: options.resolveContextEntryInstance, sync: false,
+                    contexts: options.contexts, objectCore: core, resolveContextEntryInstance: options.resolveContextEntryInstance,
                 }).space);
                 const trace: string[] = [];
                 const d = core.dispatcher.explain(principal, parsed.path, parsed.method, trace);
@@ -49,7 +49,6 @@ export function createAuthControlObject(options: AuthControlObjectOptions): Cont
 export function resolveDowngradeSpace(asSpace: string, options: ResolveDowngradeSpaceOptions): ResolvedDowngradeSpace {
     const spec = asSpace.trim();
     if (!spec || spec === "root") throw fail(controlErrorCodes.invalidTarget, `Invalid downgrade space selector "${asSpace}".`);
-    if (options.sync !== false) options.syncObjectCore?.();
     const core = options.objectCore;
     const mk = (ctxId: string, entryInstanceId: string, entryInstanceName: string, stateless: boolean): ResolvedDowngradeSpace => ({
         ctxId, entryInstanceId, entryInstanceName, stateless,
@@ -64,6 +63,7 @@ export function resolveDowngradeSpace(asSpace: string, options: ResolveDowngrade
     }
     const ctxId = (spec.startsWith("ctx:") ? spec.slice(4) : spec).trim();
     if (!ctxId) throw fail(controlErrorCodes.invalidTarget, `Invalid context space selector "${spec}".`);
+    options.contexts?.registry.syncObjectRegistry?.();
     const ctx = core.registry.getContext(ctxId);
     if (ctx) {
         if (ctx.status !== "active") throw fail(controlErrorCodes.invalidTarget, `Context "${ctxId}" is ${ctx.status} and cannot be entered.`);
@@ -71,9 +71,7 @@ export function resolveDowngradeSpace(asSpace: string, options: ResolveDowngrade
         if (!entry) throw fail(controlErrorCodes.instanceNotFound, `Entry instance for context "${ctxId}" was not found.`);
         return mk(ctx.ctxId, ctx.entryInstanceId, entry.name, ctx.stateless);
     }
-    const snap = options.contexts?.registry.snapshotObjectCoreContexts?.().find((i) => i.ctxId === ctxId);
-    if (snap && snap.status !== "active") throw fail(controlErrorCodes.invalidTarget, `Context "${ctxId}" is ${snap.status} and cannot be entered.`);
-    const entryName = snap?.entryInstance ?? options.contexts?.registry.getEntryInstance?.(ctxId) ?? options.resolveContextEntryInstance?.(ctxId);
+    const entryName = options.contexts?.registry.getEntryInstance?.(ctxId) ?? options.resolveContextEntryInstance?.(ctxId);
     const entry = entryName ? core.registry.getInstanceByName(entryName) : undefined;
     if (entry) return mk(ctxId, entry.id, entry.name, false);
     throw fail(controlErrorCodes.invalidTarget, `Context "${ctxId}" was not found.`);

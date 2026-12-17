@@ -32,7 +32,8 @@ export function createInstanceConfigControlObject(
     };
 
     return defineControlObject({
-        objectId: "instances",
+        objectId: "/instances",
+        subscribePath: "/instances",
         extraMethods: CONTROL_INSTANCES_CALLER_METHODS,
         methods: {
             createInstance: ownerWrite(async (input) => (await create().createInstance(input)) as never),

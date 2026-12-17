@@ -13,7 +13,7 @@ import type {
     ToolCallRegistry,
 } from "../../toolcall/Api.js";
 import type { CodeExecutionPrincipal, CodePort } from "../Api.js";
-import { isAbsoluteWorkerPath } from "../TargetResolver.js";
+import { isAbsoluteWorkerPath } from "../Routing.js";
 import { parseCodeEvalTimeoutMs } from "../Timeout.js";
 import { codeEvalDefinition, codeEvalToolName } from "./Definition.js";
 import { isRecord, readString } from "../../util/Input.js";

@@ -421,7 +421,7 @@ test("failed cleanup debt persistence does not leave a phantom in-memory debt", 
         let generationRetirements = 0;
         h.instances.registerInstanceGenerationRetirement(async () => { generationRetirements += 1; });
         await h.instances.reconcileCleanupDebt();
-        const debtState = h.instances.objectRegistry.getState("/control/instances/cleanup-debt")!;
+        const debtState = h.instances.objectRegistry.getState("/instances/cleanup-debt")!;
         const origUpdate = debtState.update.bind(debtState);
         debtState.update = async () => { throw new Error("debt write unavailable"); };
 

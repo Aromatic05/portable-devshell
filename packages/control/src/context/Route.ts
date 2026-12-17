@@ -21,7 +21,9 @@ import { isRecord, readRevisionFromPayload } from "../util/Input.js";
 
 type ContextAdminRegistryPort = Pick<
     ContextRecordSourcePort,
+    | "attachEnvironment"
     | "list"
+    | "maskRemoteInstance"
     | "objectRegistry"
     | "referenceInstance"
     | "snapshot"
@@ -56,8 +58,27 @@ export function createContextControlObject(
         subscribePath: "/contexts",
         extraDefinitions: [{
             definition: BUILTIN_CONTEXT_DEFINITION as ControlObjectSpec["definition"],
-            handler: async (handle, method) => {
+            handler: async (handle, method, input) => {
                 const ctxId = handle.ctxId ?? handle.objectId;
+                if (method === "info") {
+                    const found = (await admin().registry.list()).find((r) => r.ctxId === ctxId);
+                    if (!found) throw invalidContextRequest(`Context not found: ${ctxId}`);
+                    return found as unknown as JsonValue;
+                }
+                if (method === "attach") {
+                    const rec = isRecord(input) ? input : {};
+                    const instance = readInstance(rec);
+                    const workspace = typeof rec.workspace === "string" ? rec.workspace : undefined;
+                    return (await admin().registry.attachEnvironment(ctxId, {
+                        instance,
+                        ...(workspace === undefined ? {} : { workspace }),
+                    })) as unknown as JsonValue;
+                }
+                if (method === "mask") {
+                    const handleId = isRecord(input) && typeof input.handle === "string" ? input.handle : "";
+                    if (!handleId) throw invalidContextRequest("context.mask requires a handle string.");
+                    return (await admin().registry.maskRemoteInstance(ctxId, handleId)) as unknown as JsonValue;
+                }
                 if (method === "disable") return await disable(ctxId);
                 if (method === "renew") return await renew(ctxId);
                 throw invalidContextRequest(`Method "${method}" is not available on "${handle.path}".`);

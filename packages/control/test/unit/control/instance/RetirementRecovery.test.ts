@@ -76,7 +76,7 @@ async function fixture(t: test.TestContext, options: { ready?: boolean; alerts?:
     t.after(async () => { objectRegistry.dispose(); for (const descriptor of descriptors) await descriptor.close(); });
     t.mock.method(console, "warn", () => {});
     const readPersisted = () => Object.values(
-        (objectRegistry.getState<Record<string, { abandonedContextAlerts?: string[]; generationId?: string }>>("/control/instances/cleanup-debt")?.get()) ?? {},
+        (objectRegistry.getState<Record<string, { abandonedContextAlerts?: string[]; generationId?: string }>>("/instances/cleanup-debt")?.get()) ?? {},
     );
     return { editor, creator, instance, instanceRegistry, engine, file, events, contexts, objectRegistry, readPersisted,
         setReady: () => { ready = true; allowAlerts = true; },
@@ -164,7 +164,7 @@ test("Context ledger failure after orphan persistence retries the handoff withou
 test("failed durable orphan write keeps the Context alert obligation pending", async (t) => {
     const f = await fixture(t, { restart: true, alerts: true });
     const [before] = await f.editor.listCleanupDebts();
-    const state = f.objectRegistry.getState("/control/instances/cleanup-debt")!;
+    const state = f.objectRegistry.getState("/instances/cleanup-debt")!;
     const origUpdate = state.update.bind(state);
     state.update = async () => { throw new Error("orphan write unavailable"); };
     await f.editor.reconcileCleanupDebt(f.instance.name);
@@ -181,7 +181,7 @@ test("failed durable orphan write keeps the Context alert obligation pending", a
 test("post-commit orphan write error cannot replay on a recovered connection", async (t) => {
     const f = await fixture(t, { restart: true, alerts: true });
     await f.editor.listCleanupDebts();
-    const state = f.objectRegistry.getState("/control/instances/cleanup-debt")!;
+    const state = f.objectRegistry.getState("/instances/cleanup-debt")!;
     const origUpdate = state.update.bind(state);
     let failures = 0;
     state.update = async (fn, status) => {

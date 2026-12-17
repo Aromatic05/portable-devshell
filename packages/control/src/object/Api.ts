@@ -2,7 +2,6 @@ export type * from "./Types.js";
 export type * from "./Registry.js";
 export type * from "./Projection.js";
 export type * from "./Dispatcher.js";
-export type * from "./Sync.js";
 export type * from "./Lease.js";
 export type * from "./Route.js";
 export type {

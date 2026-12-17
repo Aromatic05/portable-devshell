@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
     controlErrorCodes, createRemoteError, isRemoteInstanceAllowed,
     type ContextBinding, type ContextEnvironment, type ContextEnvironmentBinding,
@@ -11,27 +14,42 @@ import {
     defaultContextTerminalHistory, defaultContextTtlMs, parseContextEnvironments,
     type ContextRegistryOptions, type ContextStoredRecord,
 } from "../Model.js";
+import type { StateNode } from "../../object/Api.js";
 import { ObjectRegistry } from "../../object/Public.js";
+import { isMissing } from "../../util/Fs.js";
+import { isRecord } from "../../util/Input.js";
 import { ContextCleanupLedger } from "./Ledger.js";
-import { ContextRegistryPersistence } from "./Persistence.js";
 import {
-    appendEnvironmentCleanup, bindExternalRecord, cloneRecord, cloneRecordForRead,
-    contextEntryInstance, contextEnvironment, disabledContext, invalidContext,
-    invalidExternalBinding, isCtxId, isExternalBinding, maskedInstance, sameExternalBinding,
+    appendEnvironmentCleanup, bindExternalRecord, cloneContextMap, cloneRecord,
+    cloneRecordForRead, cloneStoredRecord, contextEntryInstance, contextEnvironment,
+    disabledContext, invalidContext, invalidExternalBinding, isCtxId, isDocument,
+    isExternalBinding, maskedInstance, migrateContextDocument, parseRecord,
+    restoreContextMap, sameExternalBinding,
 } from "./Record.js";
 import { ContextRemoteHandleStore } from "./RemoteHandles.js";
 
+interface StoredContextState {
+    archived: Record<string, ContextStoredRecord>;
+    live: Record<string, ContextStoredRecord>;
+}
+
+const CONTEXT_STATE_PATH = "/contexts/state";
+
 export class ContextRegistry implements ContextRegistryPort {
     readonly objectRegistry: ObjectRegistry;
+    readonly #ownedRegistry?: ObjectRegistry;
     readonly #contexts = new Map<string, ContextStoredRecord>();
+    readonly #archived = new Map<string, ContextStoredRecord>();
+    readonly #persistedExpiresAt = new Map<string, number>();
+    readonly #filePath?: string;
     readonly #idFactory: () => string;
     readonly #ledger: ContextCleanupLedger;
+    readonly #maxTerminalContexts: number;
     readonly #now: () => number;
-    readonly #persistence: ContextRegistryPersistence;
-    readonly #publicRecords = new Map<string, string>();
     readonly #remoteAcl?: (entryInstance: string) => readonly string[];
     readonly #remoteHandles: ContextRemoteHandleStore;
     readonly #ttlMs: number;
+    #state?: StateNode<StoredContextState>;
     #initialized = false;
     #operation: Promise<void> = Promise.resolve();
 
@@ -43,46 +61,70 @@ export class ContextRegistry implements ContextRegistryPort {
         if (!Number.isFinite(this.#ttlMs) || this.#ttlMs <= 0)
             throw new Error("MCP context ttlMs must be a positive finite number.");
 
-        this.objectRegistry = options.objectRegistry ?? new ObjectRegistry();
+        this.#filePath = options.filePath;
+        this.#maxTerminalContexts = maxTerminalContexts;
+        this.objectRegistry = options.objectRegistry
+            ?? (options.filePath
+                ? (this.#ownedRegistry = new ObjectRegistry(
+                    basename(options.filePath) === "contexts.json"
+                        ? join(dirname(options.filePath), "control.sqlite3")
+                        : `${options.filePath}.sqlite3`,
+                ))
+                : new ObjectRegistry());
         this.#idFactory = options.idFactory ?? (() => `ctx-${randomUUID()}`);
         this.#now = options.now ?? Date.now;
         this.#remoteAcl = options.remoteAcl;
         this.#initialized = options.filePath === undefined;
 
-        this.#persistence = new ContextRegistryPersistence({
-            contexts: this.#contexts,
-            ...(options.filePath === undefined ? {} : { filePath: options.filePath }),
-            maxTerminalContexts, now: this.#now, ttlMs: this.#ttlMs,
-        });
         this.#ledger = new ContextCleanupLedger({
             records: this.#contexts,
             assertInitialized: () => this.#assertInitialized(),
-            run: (op) => this.#enqueue(op, true),
+            run: (op) => this.#enqueue(op),
             runRead: (op) => this.#enqueue(op),
-            mutate: (op) => this.#persistence.mutateAndPersist(op),
+            mutate: (op) => this.#mutateAndPersist(op),
         });
         this.#remoteHandles = new ContextRemoteHandleStore({
             contexts: this.#contexts,
             activeRecord: (ctxId, warm) => this.#activeRecord(ctxId, warm),
-            archivedByInstance: (instance) => this.#persistence.archivedByInstance(instance),
+            archivedByInstance: (instance) => this.#archivedByInstance(instance),
             assertInitialized: () => this.#assertInitialized(),
             isRemoteAllowed: (entry, target) => this.#isRemoteAllowed(entry, target),
-            mutate: (op) => this.#persistence.mutateAndPersist(op),
+            mutate: (op) => this.#mutateAndPersist(op),
             now: this.#now,
             runRead: (op) => this.#enqueue(op),
-            runWrite: (op) => this.#enqueue(op, true),
+            runWrite: (op) => this.#enqueue(op),
         });
     }
 
     initialize(): Promise<void> {
         return this.#enqueue(async () => {
             if (this.#initialized) return;
-            await this.#persistence.initialize();
+            const state = this.#ensureState();
+            const stored = state.get();
+            this.#contexts.clear();
+            this.#archived.clear();
+            for (const [id, rec] of Object.entries(stored.live)) {
+                const parsed = parseRecord(rec);
+                if (!parsed) throw new Error(`Invalid MCP context registry record: ${id}`);
+                this.#contexts.set(id, parsed);
+            }
+            for (const [id, rec] of Object.entries(stored.archived)) {
+                const parsed = parseRecord(rec);
+                if (!parsed) throw new Error(`Invalid archived Context record: ${id}`);
+                this.#archived.set(id, parsed);
+            }
             this.#initialized = true;
-        }, true);
+            await this.#withRollback(async () => {
+                const expired = this.#expireOverdue(this.#now());
+                const collected = this.#collectAllSettled();
+                const compacted = this.#compactTerminalContexts();
+                if (expired || collected || compacted) await this.#persist();
+            });
+            this.#syncObjectRegistry([...this.#contexts.keys()]);
+        });
     }
 
-    close(): void { this.#persistence.close(); }
+    close(): void { this.#ownedRegistry?.dispose(); }
 
     create(binding: ContextBinding): Promise<ContextRecord> {
         return this.#write(async () => {
@@ -91,7 +133,7 @@ export class ContextRegistry implements ContextRegistryPort {
                 throw new Error("Invalid Context environments: each instance must have at most one valid environment.");
             const now = this.#now();
             let ctxId = this.#idFactory();
-            while (this.#contexts.has(ctxId) || this.#persistence.hasArchived(ctxId)) ctxId = `ctx-${randomUUID()}`;
+            while (this.#contexts.has(ctxId) || this.#archived.has(ctxId)) ctxId = `ctx-${randomUUID()}`;
             const at = new Date(now).toISOString();
             const entryInstance = environments[0]?.instance;
             const record: ContextStoredRecord = {
@@ -102,7 +144,7 @@ export class ContextRegistry implements ContextRegistryPort {
                 lastAccessedAt: at, status: "active",
             };
             for (const env of environments.slice(1)) this.#assertRemoteAclAllowed(record, env.instance);
-            await this.#persistence.mutateAndPersist(() => { this.#contexts.set(ctxId, record); });
+            await this.#mutateAndPersist(() => { this.#contexts.set(ctxId, record); }, [ctxId]);
             return cloneRecord(record);
         });
     }
@@ -128,7 +170,7 @@ export class ContextRegistry implements ContextRegistryPort {
             if (record.status === "expired" || Date.parse(record.expiresAt) <= this.#now())
                 return await this.#renew(record);
             const now = this.#requireActive(record);
-            await this.#persistence.touchRecord(record, now);
+            await this.#touchRecord(record, now);
             return cloneRecord(record);
         });
     }
@@ -168,13 +210,13 @@ export class ContextRegistry implements ContextRegistryPort {
 
     detachInstance(instance: string): Promise<ContextRecord[]> {
         return this.#write(async () => {
-            for (const archived of this.#persistence.archivedByInstance(instance)) this.#record(archived.ctxId);
+            for (const archived of this.#archivedByInstance(instance)) this.#record(archived.ctxId);
             const affected = [...this.#contexts.values()].filter(
                 (r) => r.environments.some((e) => e.instance === instance) ||
                     r.remoteInstanceHandles?.some((ref) => ref.instance === instance) === true,
             );
             if (affected.length === 0) return [];
-            await this.#persistence.mutateAndPersist(() => {
+            await this.#mutateAndPersist(() => {
                 for (const record of affected) {
                     const env = record.environments.find((c) => c.instance === instance);
                     if (env !== undefined) {
@@ -186,7 +228,7 @@ export class ContextRegistry implements ContextRegistryPort {
                     const remaining = record.remoteInstanceHandles?.filter((ref) => ref.instance !== instance);
                     record.remoteInstanceHandles = remaining?.length ? remaining : undefined;
                 }
-            });
+            }, affected.map((r) => r.ctxId));
             return affected.map(cloneRecord);
         });
     }
@@ -201,14 +243,17 @@ export class ContextRegistry implements ContextRegistryPort {
             const record = this.#record(ctxId);
             this.#requireActive(record);
             this.#assertAllowedForRecord(record, binding.instance);
+            const affectedIds = new Set<string>([ctxId]);
             if (external !== undefined) {
                 if (record.principal !== external.principal || external.bindings.some((c) => !isExternalBinding(c)))
                     throw invalidExternalBinding();
                 for (const ext of external.bindings)
-                    for (const prev of this.#persistence.archivedByExternal(ext, external.principal))
+                    for (const prev of this.#archivedByExternal(ext, external.principal)) {
                         this.#record(prev.ctxId);
+                        affectedIds.add(prev.ctxId);
+                    }
             }
-            await this.#persistence.mutateAndPersist(() => {
+            await this.#mutateAndPersist(() => {
                 workspaceSwitch?.signal?.throwIfAborted();
                 record.entryInstance ??= binding.instance;
                 const index = record.environments.findIndex((e) => e.instance === binding.instance);
@@ -226,7 +271,6 @@ export class ContextRegistry implements ContextRegistryPort {
                 if (index < 0) record.environments.push(next);
                 else record.environments[index] = next;
                 if (workspaceSwitch !== undefined && binding.workspace !== undefined && current?.workspace !== binding.workspace) {
-                    // The new entry workspace and retirement of its old peers are one commit.
                     this.#retireDeferredEnvironments(
                         record,
                         record.environments.filter((e) => e.workspaceEnvEntry === binding.instance),
@@ -236,7 +280,7 @@ export class ContextRegistry implements ContextRegistryPort {
                     for (const ext of external.bindings)
                         bindExternalRecord(this.#contexts.values(), record, ext, external.principal);
                 }
-            });
+            }, [...affectedIds]);
             return cloneRecord(record);
         });
     }
@@ -245,10 +289,10 @@ export class ContextRegistry implements ContextRegistryPort {
         return this.#write(async () => {
             const record = this.#record(ctxId, undefined, false);
             if (!record.environments.some((e) => e.instance === instance)) return cloneRecord(record);
-            await this.#persistence.mutateAndPersist(() => {
+            await this.#mutateAndPersist(() => {
                 if (!this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
                 record.environments = record.environments.filter((e) => e.instance !== instance);
-            });
+            }, [ctxId]);
             return cloneRecord(record);
         });
     }
@@ -260,7 +304,7 @@ export class ContextRegistry implements ContextRegistryPort {
                 ({ instance, workspaceEnvEntry }) => workspaceEnvEntry === entryInstance && !retained.has(instance),
             );
             if (stale.length === 0) return;
-            await this.#persistence.mutateAndPersist(() => this.#retireDeferredEnvironments(record, stale));
+            await this.#mutateAndPersist(() => this.#retireDeferredEnvironments(record, stale), [ctxId]);
         });
     }
 
@@ -296,9 +340,8 @@ export class ContextRegistry implements ContextRegistryPort {
     snapshot(): Promise<ContextSnapshot> {
         return this.#read(() => {
             const now = this.#now();
-            this.#publishPublicChanges(now);
             return {
-                contexts: this.#persistence.allRecords().map((r) => cloneRecordForRead(r, now)),
+                contexts: this.#allRecords().map((r) => cloneRecordForRead(r, now)),
                 revision: this.objectRegistry.revision,
             };
         });
@@ -307,7 +350,7 @@ export class ContextRegistry implements ContextRegistryPort {
     list(query: ContextQuery = {}): Promise<ContextRecord[]> {
         return this.#read(() => {
             const now = this.#now();
-            const source = query.status === "active" ? [...this.#contexts.values()] : this.#persistence.allRecords();
+            const source = query.status === "active" ? [...this.#contexts.values()] : this.#allRecords();
             return source
                 .map((r) => cloneRecordForRead(r, now))
                 .filter((r) =>
@@ -325,15 +368,16 @@ export class ContextRegistry implements ContextRegistryPort {
     async listCleanupPending(): Promise<ContextRecord[]> {
         await this.#write(async () => {
             const now = this.#now();
-            if (![...this.#contexts.values()].some((r) =>
+            const overdue = [...this.#contexts.values()].filter((r) =>
                 (r.status === "active" && Date.parse(r.expiresAt) <= now) ||
                 (r.status !== "active" && r.cleanupPending === undefined),
-            )) return;
-            await this.#persistence.mutateAndPersist(() => {
-                this.#persistence.expireOverdue(this.#now());
+            );
+            if (overdue.length === 0) return;
+            await this.#mutateAndPersist(() => {
+                this.#expireOverdue(this.#now());
                 for (const r of this.#contexts.values())
                     if (r.status !== "active" && r.cleanupPending === undefined) r.cleanupPending = true;
-            });
+            }, overdue.map((r) => r.ctxId));
         });
         return this.#ledger.listCleanupPending();
     }
@@ -347,11 +391,11 @@ export class ContextRegistry implements ContextRegistryPort {
         return this.#write(async () => {
             const record = this.#record(ctxId, undefined, false);
             if (record.status !== "disabled" || record.cleanupPending === undefined) {
-                await this.#persistence.mutateAndPersist(() => {
+                await this.#mutateAndPersist(() => {
                     if (!this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
                     record.status = "disabled";
                     record.cleanupPending = true;
-                });
+                }, [ctxId]);
             }
             return cloneRecord(record);
         });
@@ -372,9 +416,11 @@ export class ContextRegistry implements ContextRegistryPort {
     discard(ctxId: string): Promise<ContextRecord> {
         return this.#write(async () => {
             const record = this.#record(ctxId, undefined, false);
-            if (this.#contexts.has(ctxId))
-                await this.#persistence.mutateAndPersist(() => { this.#contexts.delete(ctxId); });
-            this.#persistence.forget(ctxId);
+            await this.#mutateAndPersist(() => {
+                this.#contexts.delete(ctxId);
+                this.#archived.delete(ctxId);
+                this.#persistedExpiresAt.delete(ctxId);
+            }, [ctxId]);
             return cloneRecord(record);
         });
     }
@@ -398,35 +444,74 @@ export class ContextRegistry implements ContextRegistryPort {
             this.#assertAllowedForRecord(record, instance);
             const env = contextEnvironment(record, instance);
             if (env === undefined) throw invalidContext(ctxId);
-            await this.#persistence.mutateAndPersist(() => {
+            await this.#mutateAndPersist(() => {
                 this.#queueWorkspaceAlertsCleanup(record, instance, env.workspace, binding.workspace);
                 env.workspace = binding.workspace;
                 env.temporaryDirectory = binding.temporaryDirectory;
-            });
+            }, [ctxId]);
             return cloneRecord(record);
         });
     }
 
-    snapshotObjectCoreContexts(): readonly {
-        readonly ctxId: string; readonly entryInstance: string;
-        readonly maskedInstances?: readonly string[]; readonly status: "active" | "disabled" | "expired";
-    }[] {
-        return [...this.#contexts.values()].flatMap((record) => {
-            const entryInstance = contextEntryInstance(record);
-            if (entryInstance === undefined) return [];
-            const maskedInstances = record.maskedInstances?.length ? [...record.maskedInstances].sort() : undefined;
-            return [{
-                ctxId: record.ctxId, entryInstance,
-                ...(maskedInstances === undefined ? {} : { maskedInstances }),
-                status: record.status,
-            }];
-        });
+    syncObjectRegistry(): void {
+        if (!this.#initialized) return;
+        const activeIds = new Set<string>();
+        for (const record of this.#contexts.values()) {
+            const entry = contextEntryInstance(record);
+            const entryId = entry ? this.objectRegistry.getInstanceByName(entry)?.id : undefined;
+            if (!entryId) continue;
+            activeIds.add(record.ctxId);
+            const objStatus = record.status === "disabled" ? "disabled" : record.status === "expired" ? "stopped" : "active";
+            const maskIds = (record.maskedInstances ?? [])
+                .map((name) => this.objectRegistry.getInstanceByName(name)?.id)
+                .filter((id): id is string => id !== undefined);
+            this.objectRegistry.upsertContext({
+                ctxId: record.ctxId,
+                entryInstanceId: entryId,
+                ...(maskIds.length > 0 ? { maskedInstanceIds: maskIds } : {}),
+                status: objStatus,
+            });
+        }
+        for (const existing of this.objectRegistry.listContexts()) {
+            if (!existing.stateless && !activeIds.has(existing.ctxId)) {
+                this.objectRegistry.removeContext(existing.ctxId);
+            }
+        }
+    }
+
+    #ensureState(): StateNode<StoredContextState> {
+        return (this.#state ??=
+            this.objectRegistry.getState<StoredContextState>(CONTEXT_STATE_PATH)
+            ?? this.objectRegistry.state<StoredContextState>(
+                CONTEXT_STATE_PATH,
+                "contexts.state",
+                { archived: {}, live: {} },
+                { kind: "sqlite", migrate: () => migrateLegacyContextFiles(this.#filePath) },
+            ));
+    }
+
+    #allRecords(): ContextStoredRecord[] {
+        return [
+            ...this.#contexts.values(),
+            ...[...this.#archived.values()].filter((r) => !this.#contexts.has(r.ctxId)),
+        ];
+    }
+
+    #archivedByInstance(instance: string): ContextStoredRecord[] {
+        return [...this.#archived.values()].filter((r) =>
+            r.environments.some((e) => e.instance === instance) ||
+            r.remoteInstanceHandles?.some((h) => h.instance === instance) === true,
+        );
+    }
+
+    #archivedByExternal(external: ContextExternalBinding, principal: string): ContextStoredRecord[] {
+        return [...this.#archived.values()].filter((r) =>
+            r.principal === principal && (r.externalBindings ?? []).some((c) => sameExternalBinding(c, external)),
+        );
     }
 
     #peekRecord(ctxId: string): ContextStoredRecord | undefined {
-        return this.#initialized && isCtxId(ctxId)
-            ? (this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId))
-            : undefined;
+        return this.#initialized && isCtxId(ctxId) ? (this.#contexts.get(ctxId) ?? this.#archived.get(ctxId)) : undefined;
     }
 
     #activeRecord(ctxId: string, warm = true): ContextStoredRecord {
@@ -436,11 +521,11 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     #record(ctxId: string, principal?: string, warm = true): ContextStoredRecord {
-        const record = isCtxId(ctxId) ? (this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId)) : undefined;
+        const record = isCtxId(ctxId) ? (this.#contexts.get(ctxId) ?? this.#archived.get(ctxId)) : undefined;
         if (record === undefined || (principal !== undefined && record.principal !== principal))
             throw invalidContext(ctxId);
-        if (warm && !this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
-        return record;
+        if (warm && !this.#contexts.has(ctxId)) this.#contexts.set(ctxId, cloneStoredRecord(record));
+        return this.#contexts.get(ctxId) ?? record;
     }
 
     #queueWorkspaceAlertsCleanup(
@@ -467,14 +552,13 @@ export class ContextRegistry implements ContextRegistryPort {
         if (record.status === "disabled") throw disabledContext(record.ctxId);
         const now = this.#now();
         if (record.status === "active" && Date.parse(record.expiresAt) > now) {
-            await this.#persistence.touchRecord(record, now);
+            await this.#touchRecord(record, now);
             return cloneRecord(record);
         }
-        await this.#persistence.mutateAndPersist(() => {
+        await this.#mutateAndPersist(() => {
             record.status = "active";
             record.cleanupPending = undefined;
             record.retiredEnvironmentInstances = undefined;
-            // Re-evaluate attached remote environments against current ACL and monotonic masks.
             const entryInstance = contextEntryInstance(record);
             if (entryInstance !== undefined) {
                 const masked = new Set(record.maskedInstances ?? []);
@@ -486,8 +570,149 @@ export class ContextRegistry implements ContextRegistryPort {
             }
             record.lastAccessedAt = new Date(now).toISOString();
             record.expiresAt = new Date(now + this.#ttlMs).toISOString();
-        });
+        }, [record.ctxId]);
         return cloneRecord(record);
+    }
+
+    async #touchRecord(record: ContextStoredRecord, now: number): Promise<void> {
+        const previous = cloneStoredRecord(record);
+        const persistedUntil = this.#persistedExpiresAt.get(record.ctxId) ?? Date.parse(record.expiresAt);
+        this.#persistedExpiresAt.set(record.ctxId, persistedUntil);
+        record.lastAccessedAt = new Date(now).toISOString();
+        record.expiresAt = new Date(now + this.#ttlMs).toISOString();
+        if (persistedUntil - now > this.#ttlMs / 2) return;
+        try { await this.#persist(); } catch (error) {
+            this.#contexts.set(previous.ctxId, previous);
+            throw error;
+        }
+    }
+
+    #expireOverdue(now: number): boolean {
+        let changed = false;
+        for (const record of this.#contexts.values()) {
+            if (record.status === "active" && Date.parse(record.expiresAt) <= now) {
+                record.status = "expired";
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    #archiveIfSettled(record: ContextStoredRecord | undefined): boolean {
+        if (
+            this.#filePath === undefined ||
+            record?.status !== "expired" ||
+            record.cleanupPending !== false ||
+            (record.pendingEnvironmentCleanup?.length ?? 0) !== 0
+        ) return false;
+        const entryInstance = contextEntryInstance(record);
+        this.#archived.set(record.ctxId, {
+            ...(record.autoRemote === undefined ? {} : { autoRemote: record.autoRemote }),
+            createdAt: record.createdAt,
+            ctxId: record.ctxId,
+            ...(entryInstance === undefined ? {} : { entryInstance }),
+            environments: record.environments.map(({ instance, workspace, workspaceEnvEntry }) => ({
+                instance,
+                ...(workspace === undefined ? {} : { workspace }),
+                ...(workspaceEnvEntry === undefined ? {} : { workspaceEnvEntry }),
+            })),
+            expiresAt: record.expiresAt,
+            lastAccessedAt: record.lastAccessedAt,
+            principal: record.principal,
+            status: "expired",
+            cleanupPending: false,
+            ...(record.externalBindings === undefined ? {} : { externalBindings: record.externalBindings }),
+            ...(record.remoteInstanceHandles === undefined ? {} : { remoteInstanceHandles: record.remoteInstanceHandles }),
+            ...(record.maskedInstances === undefined ? {} : { maskedInstances: record.maskedInstances }),
+        });
+        return true;
+    }
+
+    #collectAllSettled(): boolean {
+        let collected = false;
+        for (const record of this.#contexts.values()) {
+            if (!this.#archiveIfSettled(record)) continue;
+            this.#contexts.delete(record.ctxId);
+            this.#persistedExpiresAt.delete(record.ctxId);
+            collected = true;
+        }
+        return collected;
+    }
+
+    #compactTerminalContexts(): boolean {
+        const terminal = [...this.#contexts.values()]
+            .filter((r) => r.status === "disabled")
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.ctxId.localeCompare(b.ctxId));
+        let changed = false;
+        for (const record of terminal.slice(0, Math.max(0, terminal.length - this.#maxTerminalContexts))) {
+            if (record.cleanupPending === false) {
+                this.#contexts.delete(record.ctxId);
+                this.#persistedExpiresAt.delete(record.ctxId);
+                changed = true;
+            } else if (record.cleanupPending !== true) {
+                record.cleanupPending = true;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    async #persist(): Promise<void> {
+        if (this.#filePath === undefined && this.#state === undefined) return;
+        const state = this.#ensureState();
+        for (const id of this.#contexts.keys()) this.#archived.delete(id);
+        const live = Object.fromEntries([...this.#contexts.entries()].map(([k, v]) => [k, cloneStoredRecord(v)]));
+        const archived = Object.fromEntries([...this.#archived.entries()].map(([k, v]) => [k, cloneStoredRecord(v)]));
+        await state.update(() => ({ archived, live }));
+        for (const record of this.#contexts.values()) {
+            this.#persistedExpiresAt.set(record.ctxId, Date.parse(record.expiresAt));
+        }
+    }
+
+    async #withRollback(operation: () => Promise<void>): Promise<void> {
+        const prevLive = cloneContextMap(this.#contexts);
+        const prevArchived = cloneContextMap(this.#archived);
+        try { await operation(); } catch (error) {
+            restoreContextMap(this.#contexts, prevLive);
+            restoreContextMap(this.#archived, prevArchived);
+            throw error;
+        }
+    }
+
+    async #mutateAndPersist(mutate: () => void, hintedIds?: readonly string[]): Promise<void> {
+        const beforeIds = new Set(this.#contexts.keys());
+        await this.#withRollback(async () => {
+            mutate();
+            this.#expireOverdue(this.#now());
+            this.#compactTerminalContexts();
+            await this.#persist();
+        });
+        const changed = new Set<string>(hintedIds ?? []);
+        for (const id of beforeIds) if (!this.#contexts.has(id)) changed.add(id);
+        for (const id of this.#contexts.keys()) if (!beforeIds.has(id) || hintedIds === undefined) changed.add(id);
+        this.#syncObjectRegistry([...changed]);
+    }
+
+    #syncObjectRegistry(changedIds: readonly string[]): void {
+        if (!this.#initialized) return;
+        this.syncObjectRegistry();
+        const unique = [...new Set(changedIds)].sort();
+        if (unique.length === 0) return;
+        const terminal = unique.filter((ctxId) => {
+            const record = this.#contexts.get(ctxId);
+            return record?.status === "disabled" || (record === undefined && !this.#archived.has(ctxId));
+        });
+        for (const ctxId of terminal) {
+            this.objectRegistry.removeContext(ctxId);
+        }
+        this.objectRegistry.notify(
+            "context",
+            {
+                ctxIds: unique,
+                ...(terminal.length === 0 ? {} : { terminalCtxIds: terminal }),
+            },
+            "/contexts",
+        );
     }
 
     #isRemoteAllowed(entryInstance: string, targetInstance: string): boolean {
@@ -521,65 +746,85 @@ export class ContextRegistry implements ContextRegistryPort {
         const hot = [...this.#contexts.values()].filter(
             (r) => r.principal === principal && (r.externalBindings ?? []).some((c) => sameExternalBinding(c, external)),
         );
-        const cold = this.#persistence.archivedByExternal(external, principal).filter((r) => !this.#contexts.has(r.ctxId));
+        const cold = this.#archivedByExternal(external, principal).filter((r) => !this.#contexts.has(r.ctxId));
         return [...hot, ...cold];
     }
 
     #collectSettled(ctxId: string): Promise<void> {
-        return this.#enqueue(() => this.#persistence.collectSettled(ctxId), true);
+        return this.#enqueue(async () => {
+            if (!this.#archiveIfSettled(this.#contexts.get(ctxId))) return;
+            await this.#mutateAndPersist(() => {
+                this.#contexts.delete(ctxId);
+                this.#persistedExpiresAt.delete(ctxId);
+            }, [ctxId]);
+        });
     }
 
     #assertInitialized(): void {
         if (!this.#initialized) throw new Error("MCP context registry is not initialized.");
     }
 
-    #publishPublicChanges(now?: number): void {
-        if (!this.#initialized) return;
-        const observedAt = now ?? this.#now();
-        const current = new Map([...this.#contexts.values()].map((record) => [
-            record.ctxId,
-            JSON.stringify({
-                entryInstance: contextEntryInstance(record) ?? null,
-                maskedInstances: [...(record.maskedInstances ?? [])].sort(),
-                publicRecord: cloneRecordForRead(record, observedAt),
-            }),
-        ]));
-        const changed = [...new Set([...this.#publicRecords.keys(), ...current.keys()])].filter(
-            (ctxId) => this.#publicRecords.get(ctxId) !== current.get(ctxId),
-        );
-        this.#publicRecords.clear();
-        for (const [ctxId, record] of current) this.#publicRecords.set(ctxId, record);
-        const terminal = changed.filter((ctxId) => {
-            const record = this.#contexts.get(ctxId);
-            return record?.status === "disabled" || (record === undefined && !this.#persistence.hasArchived(ctxId));
+    #enqueue<T>(operation: () => Promise<T>): Promise<T> {
+        const next = this.#operation.then(operation, operation);
+        this.#operation = next.then(() => undefined, () => undefined);
+        return next;
+    }
+
+    #read<Result>(operation: () => Promise<Result> | Result): Promise<Result> {
+        return this.#enqueue(async () => {
+            this.#assertInitialized();
+            return await operation();
         });
-        const unique = [...new Set(changed)].sort();
-        if (unique.length > 0) {
-            this.objectRegistry.notify(
-                "context",
-                {
-                    ctxIds: unique,
-                    ...(terminal.length === 0 ? {} : { terminalCtxIds: [...new Set(terminal)] }),
-                },
-                "/contexts",
-            );
+    }
+
+    #write<Result>(operation: () => Promise<Result> | Result): Promise<Result> {
+        return this.#enqueue(async () => {
+            this.#assertInitialized();
+            return await operation();
+        });
+    }
+}
+
+function migrateLegacyContextFiles(filePath: string | undefined) {
+    if (!filePath) return undefined;
+    const live: Record<string, ContextStoredRecord> = {};
+    const archived: Record<string, ContextStoredRecord> = {};
+    const cleanupFiles: string[] = [];
+
+    let raw: string | undefined;
+    try { raw = readFileSync(filePath, "utf8"); }
+    catch (error) { if (!isMissing(error)) throw error; }
+    if (raw !== undefined) {
+        let parsed = JSON.parse(raw) as unknown;
+        if (isRecord(parsed) && parsed.version === 1) parsed = migrateContextDocument(parsed);
+        if (!isDocument(parsed)) throw new Error(`Invalid MCP context registry: ${filePath}`);
+        for (const value of parsed.contexts) {
+            const record = parseRecord(value);
+            if (!record) throw new Error(`Invalid MCP context registry record: ${filePath}`);
+            live[record.ctxId] = record;
         }
+        cleanupFiles.push(filePath);
     }
 
-    #enqueue<T>(operation: () => Promise<T>, publishAfter = false): Promise<T> {
-        const run = publishAfter
-            ? async () => { try { return await operation(); } finally { this.#publishPublicChanges(); } }
-            : operation;
-        const result = this.#operation.then(run, run);
-        this.#operation = result.then(() => undefined, () => undefined);
-        return result;
+    const archivePath = `${filePath}.identity.sqlite3`;
+    if (existsSync(archivePath)) {
+        const db = new DatabaseSync(archivePath, { readOnly: true });
+        try {
+            const rows = db.prepare("SELECT ctx_id, record FROM context_identity").all() as Array<{ ctx_id: string; record: unknown }>;
+            for (const row of rows) {
+                if (typeof row.record !== "string") continue;
+                const record = parseRecord(JSON.parse(row.record) as unknown);
+                if (record && record.ctxId === row.ctx_id && !(row.ctx_id in live)) archived[row.ctx_id] = record;
+            }
+        } finally {
+            db.close();
+        }
+        cleanupFiles.push(archivePath, `${archivePath}-wal`, `${archivePath}-shm`);
     }
 
-    #read<T>(op: () => Promise<T> | T): Promise<T> {
-        return this.#enqueue(async () => { this.#assertInitialized(); return await op(); });
-    }
-
-    #write<T>(op: () => Promise<T> | T): Promise<T> {
-        return this.#enqueue(async () => { this.#assertInitialized(); return await op(); }, true);
-    }
+    if (cleanupFiles.length === 0) return undefined;
+    return {
+        value: { archived, live },
+        finalize: () => { for (const f of cleanupFiles) rmSync(f, { force: true }); },
+    };
 }
