@@ -13,12 +13,7 @@ export interface ObjectMethodSummary {
 }
 
 export interface VisibleObjectSummary {
-    readonly definition: {
-        readonly id: string;
-        readonly kind: string;
-        readonly scope: string;
-        readonly summary?: string;
-    };
+    readonly definition: { readonly id: string; readonly kind: string; readonly scope: string; readonly summary?: string };
     readonly disabledMaintenanceFacet?: boolean;
     readonly handle: {
         readonly ctxId?: string;
@@ -44,74 +39,47 @@ export interface ObjectInvokeOptions {
 }
 
 export interface ObjectClient {
-    describe(
-        path: string,
-        options?: ObjectInvokeOptions,
-    ): Promise<VisibleObjectSummary>;
-    invoke<Result = JsonValue>(
-        path: string,
-        method: string,
-        input?: unknown,
-        options?: ObjectInvokeOptions,
-    ): Promise<Result>;
-    list(options?: {
-        readonly as?: string;
-        readonly prefix?: string;
-        readonly signal?: AbortSignal;
-    }): Promise<ObjectListResponse>;
-    subscribe(
-        path: string,
-        options?: {
-            readonly as?: string;
-            readonly fromRevision?: number;
-        },
-    ): Promise<MessageStream>;
+    describe(path: string, options?: ObjectInvokeOptions): Promise<VisibleObjectSummary>;
+    invoke<Result = JsonValue>(path: string, method: string, input?: unknown, options?: ObjectInvokeOptions): Promise<Result>;
+    list(options?: { readonly as?: string; readonly prefix?: string; readonly signal?: AbortSignal }): Promise<ObjectListResponse>;
+    subscribe(path: string, options?: { readonly as?: string; readonly fromRevision?: number }): Promise<MessageStream>;
+}
+
+export interface BoundObjectClient {
+    invoke<Result = JsonValue>(method: string, input?: unknown, options?: ObjectInvokeOptions): Promise<Result>;
+    subscribe(options?: { readonly as?: string; readonly fromRevision?: number }): Promise<MessageStream>;
 }
 
 export function createObjectClient(endpoint: Endpoint): ObjectClient {
     const port = createPortClient(endpoint, CONTROL_HOST, "object");
+    const optAs = (as?: string) => (as === undefined ? {} : { as });
     return {
-        describe: (path, options) =>
-            port.request<VisibleObjectSummary>(
-                "describe",
-                {
-                    ...(options?.as === undefined ? {} : { as: options.as }),
-                    path,
-                },
-                options?.signal,
-            ),
-        invoke: <Result = JsonValue>(
-            path: string,
-            method: string,
-            input?: unknown,
-            options?: ObjectInvokeOptions,
-        ) =>
+        describe: (path, options) => port.request<VisibleObjectSummary>("describe", { ...optAs(options?.as), path }, options?.signal),
+        invoke: <Result = JsonValue>(path: string, method: string, input?: unknown, options?: ObjectInvokeOptions) =>
             port.request<Result>(
                 "invoke",
-                {
-                    ...(options?.as === undefined ? {} : { as: options.as }),
-                    ...(input === undefined ? {} : { input: input as JsonValue }),
-                    method,
-                    path,
-                },
+                { ...optAs(options?.as), ...(input === undefined ? {} : { input: input as JsonValue }), method, path },
                 options?.signal,
             ),
         list: (options) =>
             port.request<ObjectListResponse>(
                 "list",
-                {
-                    ...(options?.as === undefined ? {} : { as: options.as }),
-                    ...(options?.prefix === undefined ? {} : { prefix: options.prefix }),
-                },
+                { ...optAs(options?.as), ...(options?.prefix === undefined ? {} : { prefix: options.prefix }) },
                 options?.signal,
             ),
         subscribe: (path, options) =>
             port.open("subscribe", {
-                ...(options?.as === undefined ? {} : { as: options.as }),
-                ...(options?.fromRevision === undefined
-                    ? {}
-                    : { fromRevision: options.fromRevision }),
+                ...optAs(options?.as),
+                ...(options?.fromRevision === undefined ? {} : { fromRevision: options.fromRevision }),
                 path,
             }),
+    };
+}
+
+export function bindObjectPath(endpoint: Endpoint, path: string): BoundObjectClient {
+    const objects = createObjectClient(endpoint);
+    return {
+        invoke: (method, input, options) => objects.invoke(path, method, input, options),
+        subscribe: (options) => objects.subscribe(path, options),
     };
 }

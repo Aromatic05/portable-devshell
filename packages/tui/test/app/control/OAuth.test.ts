@@ -30,6 +30,7 @@ import {
     topTuiOverlay,
 } from "../../../src/testing.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
+import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
 {
     test("real TUI keyboard approval completes first-party client onboarding, authorization, token exchange and modern MCP login", async (t) => {
@@ -138,102 +139,32 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
                             },
                             { subscribe: emptySubscription },
                         ),
-                        routeModule(
-                            "object",
-                            {
-                                invoke: async (incoming, context) => {
-                                    const request = (incoming.payload ?? {}) as {
-                                        input?: JsonValue;
-                                        method: string;
-                                        path: string;
-                                    };
-                                    const authPort = createAuthRouteModule({
-                                        approvals: () => host.oauthApprovals,
-                                        status: () => {
-                                            const status = host.status();
-                                            return {
-                                                authMode: status.authMode,
-                                                oauthReady: status.oauthReady,
-                                                running: status.running,
-                                                ...(status.publicBaseUrl ===
-                                                undefined
-                                                    ? {}
-                                                    : {
-                                                          publicBaseUrl:
-                                                              status.publicBaseUrl,
-                                                      }),
-                                            };
-                                        },
-                                    });
-                                    const key = `${request.path}:${request.method}`;
-                                    let value: JsonValue;
-                                    if (request.path === "/control/auth") {
-                                        const op = authPort.operations.find(
-                                            (entry) =>
-                                                entry.name === request.method,
-                                        );
-                                        if (op === undefined) {
-                                            throw new Error(
-                                                `Unexpected auth method: ${request.method}`,
-                                            );
-                                        }
-                                        value = await op.handle(
-                                            {
-                                                id: incoming.id,
-                                                name: request.method,
-                                                payload: request.input ?? null,
-                                            },
-                                            context,
-                                        ) ?? null;
-                                    } else {
-                                        switch (key) {
-                                            case "/control/server:status":
-                                                value = {
-                                                    instanceCount: 0,
-                                                    ok: true,
-                                                    pid: process.pid,
-                                                };
-                                                break;
-                                            case "/control/server:ping":
-                                                value = { pong: true };
-                                                break;
-                                            case "/control/config:snapshot":
-                                                value = {
-                                                    revision: 1,
-                                                    view: configView,
-                                                };
-                                                break;
-                                            case "/control/instances:snapshotInstances":
-                                                value = {
-                                                    instances: [
-                                                        {
-                                                            enabled: true,
-                                                            homeDirectory:
-                                                                "/workspace/demo",
-                                                            mcpEnabled: true,
-                                                            name: "demo",
-                                                        },
-                                                    ],
-                                                    revision: 1,
-                                                };
-                                                break;
-                                            case "/contexts:snapshot":
-                                                value = {
-                                                    contexts: [],
-                                                    revision: 1,
-                                                };
-                                                break;
-                                            default:
-                                                throw new Error(
-                                                    `Unexpected object invoke: ${key}`,
-                                                );
-                                        }
-                                    }
-                                    return value;
-                                },
+                        createMockObjectPort({
+                            "/control/server:status": () => ({ instanceCount: 0, ok: true, pid: process.pid }),
+                            "/control/server:ping": () => ({ pong: true }),
+                            "/control/config:snapshot": () => ({ revision: 1, view: configView }),
+                            "/control/instances:snapshotInstances": () => ({
+                                instances: [{ enabled: true, homeDirectory: "/workspace/demo", mcpEnabled: true, name: "demo" }],
+                                revision: 1,
+                            }),
+                            "/contexts:snapshot": () => ({ contexts: [], revision: 1 }),
+                        }, {
+                            ports: {
+                                "/control/auth": createAuthRouteModule({
+                                    approvals: () => host.oauthApprovals,
+                                    status: () => {
+                                        const status = host.status();
+                                        return {
+                                            authMode: status.authMode,
+                                            oauthReady: status.oauthReady,
+                                            running: status.running,
+                                            ...(status.publicBaseUrl === undefined ? {} : { publicBaseUrl: status.publicBaseUrl }),
+                                        };
+                                    },
+                                }),
                             },
-                            { subscribe: emptySubscription },
-                        ),
+                            subscribe: emptySubscription,
+                        }),
                     ],
                 },
             ],

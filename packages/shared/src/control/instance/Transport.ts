@@ -1,12 +1,9 @@
-import { createObjectClient } from "../../client/Object.js";
+import { bindObjectPath } from "../../client/Object.js";
 import { EventStreamReader } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { MessageStream } from "../../transport/packet/Stream.js";
 import type { JsonValue } from "../../types/Json.js";
-import type {
-    ConfigUpdateInstanceRequest,
-    ConfigView,
-} from "../config/Model.js";
+import type { ConfigUpdateInstanceRequest, ConfigView } from "../config/Model.js";
 import type {
     WorkspaceEnvLookupInput,
     WorkspaceEnvRecord,
@@ -22,11 +19,7 @@ import type {
     InstanceCreateSummary,
     InstanceListEnvelope,
 } from "./Model.js";
-import {
-    type InstanceChangeStreamPort,
-    readInstanceChangeEvent,
-    readInstanceChangeStreamGapPayload,
-} from "./Revision.js";
+import { type InstanceChangeStreamPort, readInstanceChangeEvent, readInstanceChangeStreamGapPayload } from "./Revision.js";
 
 export interface InstanceTransport {
     createInstance(draft: InstanceCreateDraft, signal?: AbortSignal): Promise<InstanceCreateResult>;
@@ -45,130 +38,36 @@ export interface InstanceTransport {
     subscribeInstances(fromRevision: number): Promise<InstanceChangeStreamPort>;
     unsetWorkspaceEnv(input: WorkspaceEnvUnsetInput): Promise<{ deleted: boolean; record: WorkspaceEnvRecord | null }>;
     updateInstance(request: ConfigUpdateInstanceRequest): Promise<ConfigView>;
-    validateInstanceCreate(
-        draft: InstanceCreateDraft,
-    ): Promise<InstanceCreateSummary>;
+    validateInstanceCreate(draft: InstanceCreateDraft): Promise<InstanceCreateSummary>;
     validateWorkspaceEnv(input: WorkspaceEnvLookupInput): Promise<WorkspaceEnvValidationResult>;
 }
 
 export function createInstanceTransport(endpoint: Endpoint): InstanceTransport {
-    const objects = createObjectClient(endpoint);
+    const obj = bindObjectPath(endpoint, "/control/instances");
     return {
-        createInstance: (draft, signal) =>
-            objects.invoke<InstanceCreateResult>(
-                "/control/instances",
-                "createInstance",
-                draft,
-                { signal },
-            ),
-        createInstanceSchema: () =>
-            objects.invoke<InstanceCreateSchema>(
-                "/control/instances",
-                "createInstanceSchema",
-            ),
-        deleteInstance: (instanceName, signal) =>
-            objects.invoke<Record<string, JsonValue>>(
-                "/control/instances",
-                "deleteInstance",
-                { instanceName },
-                { signal },
-            ),
-        deleteWorkspaceEnv: (input) =>
-            objects.invoke<{ deleted: boolean; key: string }>(
-                "/control/instances",
-                "deleteWorkspaceEnv",
-                input,
-            ),
-        disableInstance: (instanceName, signal) =>
-            objects.invoke<Record<string, JsonValue>>(
-                "/control/instances",
-                "disableInstance",
-                { instanceName },
-                { signal },
-            ),
-        enableInstance: (instanceName, signal) =>
-            objects.invoke<Record<string, JsonValue>>(
-                "/control/instances",
-                "enableInstance",
-                { instanceName },
-                { signal },
-            ),
-        getWorkspaceEnv: (input) =>
-            objects.invoke<WorkspaceEnvRecord | null>(
-                "/control/instances",
-                "getWorkspaceEnv",
-                input,
-            ),
-        listCleanupDebts: () =>
-            objects.invoke<Array<Record<string, string>>>(
-                "/control/instances",
-                "listCleanupDebts",
-            ),
-        listWorkspaceEnvs: () =>
-            objects.invoke<WorkspaceEnvRecord[]>(
-                "/control/instances",
-                "listWorkspaceEnvs",
-            ),
-        retryCleanupDebt: (instanceName) =>
-            objects.invoke<Array<Record<string, string>>>(
-                "/control/instances",
-                "retryCleanupDebt",
-                { instanceName },
-            ),
-        setWorkspaceEnv: (input) =>
-            objects.invoke<WorkspaceEnvRecord>(
-                "/control/instances",
-                "setWorkspaceEnv",
-                input,
-            ),
-        listInstances: () =>
-            objects.invoke<InstanceListEnvelope["instances"]>(
-                "/control/instances",
-                "listInstances",
-            ),
-        snapshotInstances: (signal) =>
-            objects.invoke<InstanceListEnvelope>(
-                "/control/instances",
-                "snapshotInstances",
-                undefined,
-                { signal },
-            ),
-        subscribeInstances: async (fromRevision) =>
-            new InstanceChangeStream(
-                await objects.subscribe("/control/instances", { fromRevision }),
-            ),
-        unsetWorkspaceEnv: (input) =>
-            objects.invoke<{ deleted: boolean; record: WorkspaceEnvRecord | null }>(
-                "/control/instances",
-                "unsetWorkspaceEnv",
-                input,
-            ),
-        updateInstance: (request) =>
-            objects.invoke<ConfigView>(
-                "/control/instances",
-                "updateInstance",
-                request,
-            ),
-        validateInstanceCreate: (draft) =>
-            objects.invoke<InstanceCreateSummary>(
-                "/control/instances",
-                "validateInstanceCreate",
-                draft,
-            ),
-        validateWorkspaceEnv: (input) =>
-            objects.invoke<WorkspaceEnvValidationResult>(
-                "/control/instances",
-                "validateWorkspaceEnv",
-                input,
-            ),
+        createInstance: (draft, signal) => obj.invoke("createInstance", draft, { signal }),
+        createInstanceSchema: () => obj.invoke("createInstanceSchema"),
+        deleteInstance: (instanceName, signal) => obj.invoke("deleteInstance", { instanceName }, { signal }),
+        deleteWorkspaceEnv: (input) => obj.invoke("deleteWorkspaceEnv", input),
+        disableInstance: (instanceName, signal) => obj.invoke("disableInstance", { instanceName }, { signal }),
+        enableInstance: (instanceName, signal) => obj.invoke("enableInstance", { instanceName }, { signal }),
+        getWorkspaceEnv: (input) => obj.invoke("getWorkspaceEnv", input),
+        listCleanupDebts: () => obj.invoke("listCleanupDebts"),
+        listInstances: () => obj.invoke("listInstances"),
+        listWorkspaceEnvs: () => obj.invoke("listWorkspaceEnvs"),
+        retryCleanupDebt: (instanceName) => obj.invoke("retryCleanupDebt", { instanceName }),
+        setWorkspaceEnv: (input) => obj.invoke("setWorkspaceEnv", input),
+        snapshotInstances: (signal) => obj.invoke("snapshotInstances", undefined, { signal }),
+        subscribeInstances: async (fromRevision) => new InstanceChangeStream(await obj.subscribe({ fromRevision })),
+        unsetWorkspaceEnv: (input) => obj.invoke("unsetWorkspaceEnv", input),
+        updateInstance: (request) => obj.invoke("updateInstance", request),
+        validateInstanceCreate: (draft) => obj.invoke("validateInstanceCreate", draft),
+        validateWorkspaceEnv: (input) => obj.invoke("validateWorkspaceEnv", input),
     };
 }
 
 class InstanceChangeStream extends EventStreamReader<InstanceChangeEvent> {
     constructor(stream: MessageStream) {
-        super(stream, {
-            decodeEvent: readInstanceChangeEvent,
-            readGap: readInstanceChangeStreamGapPayload,
-        });
+        super(stream, { decodeEvent: readInstanceChangeEvent, readGap: readInstanceChangeStreamGapPayload });
     }
 }

@@ -1,5 +1,5 @@
 import { CONTROL_HOST } from "../../client/Control.js";
-import { createObjectClient } from "../../client/Object.js";
+import { bindObjectPath } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type { JsonValue } from "../../types/Json.js";
@@ -20,43 +20,15 @@ export interface ServerTransport {
     status(options?: { includeMemory?: boolean }): Promise<ControlServerStatus>;
 }
 
-export function createServerTransport(
-    endpoint: Endpoint,
-    options: { clientKind: ControlClientKind },
-): ServerTransport {
+export function createServerTransport(endpoint: Endpoint, options: { clientKind: ControlClientKind }): ServerTransport {
     const port = createPortClient(endpoint, CONTROL_HOST, "server");
-    const objects = createObjectClient(endpoint);
+    const obj = bindObjectPath(endpoint, "/control/server");
     return {
-        createMobilePair: () =>
-            objects.invoke<ControlMobilePairResult>(
-                "/control/server",
-                "createMobilePair",
-            ),
-        hello: () =>
-            port.request<ControlProtocolHelloResponse>("hello", {
-                clientKind: options.clientKind,
-                protocolRange: CONTROL_PROTOCOL_RANGE,
-            }),
-        ping: () => objects.invoke<{ pong: boolean }>("/control/server", "ping"),
-        restart: (signal) =>
-            objects.invoke<Record<string, JsonValue>>(
-                "/control/server",
-                "restart",
-                undefined,
-                { signal },
-            ),
-        shutdown: () =>
-            objects.invoke<Record<string, JsonValue>>(
-                "/control/server",
-                "shutdown",
-            ),
-        status: (requestOptions) =>
-            objects.invoke<ControlServerStatus>(
-                "/control/server",
-                "status",
-                requestOptions?.includeMemory === true
-                    ? { includeMemory: true }
-                    : undefined,
-            ),
+        createMobilePair: () => obj.invoke("createMobilePair"),
+        hello: () => port.request("hello", { clientKind: options.clientKind, protocolRange: CONTROL_PROTOCOL_RANGE }),
+        ping: () => obj.invoke("ping"),
+        restart: (signal) => obj.invoke("restart", undefined, { signal }),
+        shutdown: () => obj.invoke("shutdown"),
+        status: (req) => obj.invoke("status", req?.includeMemory === true ? { includeMemory: true } : undefined),
     };
 }

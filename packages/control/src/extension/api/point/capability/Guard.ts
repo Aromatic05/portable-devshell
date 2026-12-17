@@ -105,43 +105,19 @@ export async function acquireAndInvokeCapability(options: AcquireAndInvokeCapabi
     }
 }
 
-export interface LazyCapabilityBindingOptions {
-    readonly authorizeMethod?: ((method: string) => void) | undefined;
-    readonly decl: Pick<CodeObjectDeclaration, "id" | "methods" | "scopeLevel">;
-    readonly detailKey?: "objectId" | "toolName" | undefined;
-    readonly extensionId: string;
-    readonly extensions: Pick<ExtensionHost, "acquireRegistration">;
-    readonly hostInterfaceGrants?: CapabilityHostInterfaceGrants | undefined;
-    readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
-    readonly onAcquireError?: ((error: unknown) => never) | undefined;
-    readonly resolveInstanceId?: InstanceIdResolver | undefined;
-    readonly secretService?: (() => SecretServiceApi | undefined) | undefined;
-    readonly subjectId?: string | undefined;
-    readonly surfaceLabel: "Command" | "Namespace" | "Tool";
-}
+export type LazyCapabilityBindingOptions =
+    Omit<AcquireAndInvokeCapabilityOptions, "context" | "decl" | "extensionId" | "input" | "method" | "objectId"> & {
+        readonly authorizeMethod?: ((method: string) => void) | undefined;
+        readonly decl: Pick<CodeObjectDeclaration, "id" | "methods" | "scopeLevel">;
+        readonly extensionId: string;
+    };
 
 /** Shared lazy-activation binding wrapper used across CLI, MCP, and ObjectDispatcher surfaces. */
 export function createLazyCapabilityBinding(options: LazyCapabilityBindingOptions): CodeObjectBinding {
     return {
         invoke: async (method, input, invocation) => {
             options.authorizeMethod?.(method);
-            return await acquireAndInvokeCapability({
-                context: invocation,
-                decl: options.decl,
-                detailKey: options.detailKey,
-                extensionId: options.extensionId,
-                extensions: options.extensions,
-                hostInterfaceGrants: options.hostInterfaceGrants,
-                input,
-                isExtensionEnabled: options.isExtensionEnabled,
-                method,
-                objectId: options.decl.id,
-                onAcquireError: options.onAcquireError,
-                resolveInstanceId: options.resolveInstanceId,
-                secretService: options.secretService,
-                subjectId: options.subjectId,
-                surfaceLabel: options.surfaceLabel,
-            });
+            return await acquireAndInvokeCapability({ ...options, context: invocation, input, method, objectId: options.decl.id });
         },
     };
 }
