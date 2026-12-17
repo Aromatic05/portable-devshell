@@ -159,7 +159,7 @@ export { type Channel, ChannelBase, StreamChannel } from "./transport/endpoint/c
 export { LocalChannel } from "./transport/endpoint/channel/Local.js";
 export { WebChannel, WebServerChannel, type WebSocketClientLike } from "./transport/endpoint/channel/Web.js";
 export { WebRtcDataChannel, connectBrowserControlChannel, connectWebRtcChannel, deriveWebRtcEndpoints, type BrowserControlChannelOptions, type BrowserIceCandidateType, type BrowserTransportLinkInfo, type BrowserTransportMode, type BrowserWebRtcDiagnostics, type RtcDataChannelLike, type RtcPeerConnectionFactory, type RtcPeerConnectionLike, type WebRtcConnectOptions, type WebRtcFetchLike } from "./transport/endpoint/channel/WebRtc.js";
-export { isLocalHostControlSubject, isOwnerControlSubject, mergeControlPorts, mergeControlPortsByName, type OwnerControlChannel, requireOwnerControlSubject, requirePort, resolveOwnerControlChannel, routeModule, type ControlHostDefinition, type ControlPeerSubject, type ControlPortContext, type ControlPortDefinition, type ControlPortHandler, type ControlPortStreamHandler, type ControlStreamMessage } from "./control/server/Route.js";
+export { isLocalHostControlSubject, isOwnerControlSubject, mergeControlPorts, mergeControlPortsByName, type OwnerControlChannel, requirePort, resolveOwnerControlChannel, routeModule, type ControlHostDefinition, type ControlPeerSubject, type ControlPortContext, type ControlPortDefinition, type ControlPortHandler, type ControlPortStreamHandler, type ControlStreamMessage } from "./control/server/Route.js";
 export { Port } from "./transport/endpoint/route/Route.js";
 export { Event } from "./transport/packet/Event.js";
 export { Rpc, type RpcContext } from "./transport/packet/Rpc.js";

@@ -8,7 +8,7 @@ Supported desktop targets:
 
 ## Model & CLI Interfaces
 
-- **Code Mode (`code.objects`)**: injected native `devshell.computer` object (`scopeLevel: "instance"`, `requiresWorkspace: false`, `callable: true`) with scoped window/display handles (`devshell.computer({ windowId })`) and dynamic `devshell.*` island Lark CFG support.
+- **Code Mode (`capability.objects`)**: injected native `devshell.computer` object (`scopeLevel: "instance"`, `requiresWorkspace: false`, `callable: true`) with scoped window/display handles (`devshell.computer({ windowId })`) and dynamic `devshell.*` island Lark CFG support.
 - **CLI (`devshell computer`)**:
   - Direct subcommands (`doctor`, `displays`, `windows`, `observe`, `act`, `click`, `type`, `key`, `screenshot`, `status`, `takeover`, `release`, `mode`, `close`, `runtime install|list|use`).
   - Restricted QuickJS script entry for non-Code-Mode single-turn orchestration: `devshell computer run '<js>'`.

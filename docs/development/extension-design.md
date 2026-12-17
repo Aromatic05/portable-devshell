@@ -4,7 +4,7 @@
 >
 > 已实现 API **5.0.0**、manifest schema **1.2.0**：十二项 capabilities（`artifacts / assets / config.core / context.observe / database / instance.events.publish / instance.manage / instance.observe / processes / toolcall.history / worker.delegate / worker.execute`）；十二个 points（`cli.native-commands / cli.model-commands / control.routes / control.streams / execution.environment / execution.sandbox / mcp.tools / toolcall.review / toolcall.rewrite / web.applications / web.pages / tui.pages`）；generation-owned resources/registrations、static catalog、lazy/eager activation、`activate/deactivate` 与两个精确 terminal notifications。
 >
-> 历史第一阶段范围见第 21–22 节；`agent.providers`、Extension-owned points、`/agent` 和 `/tools` exports 仍为提案。ToolCall 实际顺序与 KNOWN 安全偏差见 [Extension ABI](../concepts/extensions.md#executionmcp-与-toolcall-points)，不能用下文设计原则代替当前执行保证。
+> 历史第一阶段范围见第 21–22 节；`agent.providers`、Extension-owned points、`/agent` 和 `/tools` exports 仍为提案。ToolCall 实际顺序与 KNOWN 安全偏差见 [Extension ABI](../concepts/extensions.md#execution-与-toolcall-points)，不能用下文设计原则代替当前执行保证。
 
 ## 1. 设计目标
 
@@ -1315,7 +1315,7 @@ message budget exceeded
 
 历史迁移目标中的 generic command/rpc/web/lifecycle contribution object、`extension.call` 与 `onInstanceRetire` 不属于当前 API。Generation-owned registrations、Control-owned resources 与两个窄化 terminal notifications 已落实。
 
-当前 Agent、Comment、Access、Direnv、Artifact、Instance、MCP、Recall、Secret、Skill、Storage 的 manifest 映射见[现行 builtin 表](../concepts/extensions.md#builtin-extension-映射)。其中 Agent 使用 `database`；Access 同时使用 owned config 和 `config.core`；Skill/Secret 通过 `worker.execute` 提供 model workspace 命令；Comment 注册 control、MCP 和 ToolCall points 并协调 Worker Memory/Mailing。不要把最初五个 builtin 的缩减映射当作当前 manifest。
+当前 Agent、Comment、Access、Direnv、Artifact、Instance、MCP、Recall、Secret、Skill、Storage 的 manifest 映射见[现行 builtin 表](../concepts/extensions.md#builtin-与官方-extension-映射)。其中 Agent 使用 `database`；Access 同时使用 owned config 和 `config.core`；Skill/Secret 通过 `worker.execute` 提供 model workspace 命令；Comment 注册 control、MCP 和 ToolCall points 并协调 Worker Memory/Mailing。不要把最初五个 builtin 的缩减映射当作当前 manifest。
 
 ## 22. 仍未实现的提案与明确边界
 

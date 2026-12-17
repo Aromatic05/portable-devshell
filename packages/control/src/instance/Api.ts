@@ -34,7 +34,7 @@ export interface InstanceEditorPort {
     updateInstanceConfig(params?: JsonValue): Promise<JsonValue>;
 }
 
-export interface InstanceConfigRouteModuleOptions {
+export interface InstanceConfigControlObjectOptions {
     changes: InstanceChangeHub;
     configuredInstances?: () => readonly ControlConfig["instances"][number][];
     create?: InstanceCreatePort;

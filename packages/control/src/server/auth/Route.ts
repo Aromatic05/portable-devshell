@@ -13,9 +13,9 @@ import { readAuthExplainInput, readMcpApprovalDecision, readMcpApprovalId } from
 export interface ResolvedDowngradeSpace { readonly ctxId: string; readonly entryInstanceId: string; readonly entryInstanceName: string; readonly space: Extract<EffectiveSpace, { kind: "context" }>; readonly stateless: boolean; }
 export interface ResolveDowngradeSpaceOptions { readonly contexts?: Pick<ContextApi, "registry">; readonly objectCore: ObjectCoreRuntime; readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined; readonly sync?: boolean; readonly syncObjectCore?: () => void; }
 export interface DowngradedOwnerSpace { readonly core: ObjectCoreRuntime; readonly principal: Principal; readonly resolved: ResolvedDowngradeSpace; readonly view: ProjectedSpaceView; }
-export interface AuthRouteModuleOptions { approvals(): McpOAuthApprovalService | undefined; contexts?: Pick<ContextApi, "registry">; objectCore?: ObjectCoreRuntime; resolveContextEntryInstance?(ctxId: string): string | undefined; status(): JsonValue; syncObjectCore?: () => void; }
+export interface AuthControlObjectOptions { approvals(): McpOAuthApprovalService | undefined; contexts?: Pick<ContextApi, "registry">; objectCore?: ObjectCoreRuntime; resolveContextEntryInstance?(ctxId: string): string | undefined; status(): JsonValue; syncObjectCore?: () => void; }
 
-export function createAuthControlObject(options: AuthRouteModuleOptions): ControlObjectSpec {
+export function createAuthControlObject(options: AuthControlObjectOptions): ControlObjectSpec {
     const approvals = () => requirePort(options.approvals(), "MCP OAuth approvals are not available.");
     return defineControlObject({
         objectId: "auth",

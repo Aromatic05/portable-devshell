@@ -28,7 +28,7 @@ import {
 } from "../../util/Input.js";
 import { attachRevisionChangeStream } from "../../util/RevisionStream.js";
 
-export interface ExtensionRouteControlOptions {
+export interface ExtensionControlObjectOptions {
     changes?: ExtensionChangeHub;
     cliCommands?: CliCommandPort;
     configuredDefault?: () => string | undefined;
@@ -40,7 +40,7 @@ export interface ExtensionRouteControlOptions {
 
 export function createExtensionControlObject(
     port: ExtensionControlPort,
-    control?: ExtensionRouteControlOptions,
+    control?: ExtensionControlObjectOptions,
 ): ControlObjectSpec {
     const revisioned = () => {
         const changes = requirePort(

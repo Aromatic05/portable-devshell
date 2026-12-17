@@ -1068,7 +1068,10 @@ async function pointProxyAtControlMcp(
     proxy: LoopbackHttpProxy,
     socketPath: string,
 ): Promise<void> {
-    const status = (await request(socketPath, "mcp.status", "@control")) as {
+    const status = (await request(socketPath, "object.invoke", "@control", {
+        method: "status",
+        path: "/control/auth",
+    })) as {
         listenAddress?: string;
     };
     assert.equal(typeof status.listenAddress, "string");

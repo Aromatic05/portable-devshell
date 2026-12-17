@@ -83,7 +83,7 @@ remote = ["*"] # 全部受管 instance；可收窄为 ["aromatic-pc", "build-box
    - ACL 始终绑定在**会话/请求的入口 Instance** 上；
    - 若入口 A 允许 B、B 允许 C，从 A 发起的任何调用（含 `code_eval`、远程 `bash_run` 等）仍按 A 的 ACL 校验，不能经 B 跳到 C。
 2. **发现与执行同源**：
-   - **发现面**：`bash_run` 中模型侧 `devshell` shim 的 `devshell instance list/status/logs`（经 [Broker.ts](../../packages/control/src/extension/api/point/cli/command/Broker.ts) 与 [InstanceCommand.ts](../../extensions/instance/src/builtin/InstanceCommand.ts)）以及 Code Mode 的 `devshell.instance.list/status/logs`（[ControlNativeProvider.ts](../../packages/control/src/code/registry/ControlNativeProvider.ts)）严格按入口 ACL 过滤显示，未授权 Instance 彻底不可见；
+   - **发现面**：`bash_run` 中模型侧 `devshell` shim 的 `devshell instance list/status/logs`（经 [Broker.ts](../../packages/control/src/extension/api/point/cli/command/Broker.ts) 与 [InstanceCapability.ts](../../extensions/instance/src/builtin/InstanceCapability.ts)）以及 Code Mode 的 `devshell.instance.list/status/logs`（[ControlNativeProvider.ts](../../packages/control/src/code/registry/ControlNativeProvider.ts)）严格按入口 ACL 过滤显示，未授权 Instance 彻底不可见；
    - **执行面**：`environ_remote(attach/mask)`、MCP `instance` 路由、`/stateless` `instance` 路由、`code_eval` 的 `devshell.instance(...)`、自动端点工具路由全部经过同一校验点。
 3. **实例创建门禁（仅 `"*"` 允许 `devshell instance create`）**：
    - 模型侧 `devshell instance create` 仅在入口 Instance 的 `security.remote` 包含 `"*"`（即全量管理权限）时允许执行；
@@ -237,7 +237,7 @@ Pi Adapter     OpenCode    ExplicitMcpShim
 - [packages/control/src/code/Service.ts](../../packages/control/src/code/Service.ts)、[packages/control/src/code/registry/ControlNativeProvider.ts](../../packages/control/src/code/registry/ControlNativeProvider.ts)、[packages/control/src/code/tool/Installer.ts](../../packages/control/src/code/tool/Installer.ts)
   - `devshell.instance.list/status/logs` 与 `devshell.instance(...)` 接入入口 ACL 过滤与校验；
   - 自动管理会话支持按名称（省略 `workspace` 时自动回退远程 `homeDirectory`）解析跨机目标。
-- [packages/control/src/extension/api/point/cli/command/Broker.ts](../../packages/control/src/extension/api/point/cli/command/Broker.ts) & [extensions/instance/src/builtin/InstanceCommand.ts](../../extensions/instance/src/builtin/InstanceCommand.ts)
+- [packages/control/src/extension/api/point/cli/command/Broker.ts](../../packages/control/src/extension/api/point/cli/command/Broker.ts) & [extensions/instance/src/builtin/InstanceCapability.ts](../../extensions/instance/src/builtin/InstanceCapability.ts)
   - `devshell` shim 的 `devshell instance list/status/logs` 在 Control 侧（`instanceReference` / Broker 边界）严格按入口 ACL 过滤显示；在自动管理端点中可展示可见目标状态而不强制要求 `environ_remote` handle 流程；
   - 对 `devshell instance create` 强制校验入口 `security.remote` 必须包含 `"*"`，非 `"*"` 时在 Control 侧直接拒绝。
 - [packages/control/src/extension/api/cap/worker/index.ts](../../packages/control/src/extension/api/cap/worker/index.ts) & Control Tool Session / Route

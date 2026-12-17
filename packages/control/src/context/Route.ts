@@ -10,7 +10,6 @@ import type {
     JsonValue,
 } from "@portable-devshell/shared";
 import {
-    requireOwnerControlSubject,
     requirePort,
     createRemoteError,
     controlErrorCodes,
@@ -92,8 +91,7 @@ export function createContextControlObject(
                 return (await admin().registry.validateForInstance(ctxId, instance)) as unknown as JsonValue;
             }),
         },
-        subscribe: (stream, request, context) => {
-            requireOwnerControlSubject(context, "Subscribing to /contexts requires Owner authority.");
+        subscribe: (stream, request) => {
             attachRevisionChangeStream(
                 stream,
                 admin().registry.changes,

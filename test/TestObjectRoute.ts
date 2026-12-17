@@ -26,7 +26,6 @@ export function createMockObjectPort(
     handlers: Readonly<Record<string, MockObjectHandler>>,
     options?: {
         readonly objects?: Readonly<Record<string, MockControlObjectLike>>;
-        readonly ports?: Readonly<Record<string, ControlPortDefinition>>;
         readonly subscribe?: ControlPortStreamHandler;
     },
 ): ControlPortDefinition {
@@ -47,12 +46,6 @@ export function createMockObjectPort(
                         input ?? null,
                         { portContext: context, signal: context.signal },
                     )) ?? null;
-                }
-                const delegate = options?.ports?.[path];
-                if (delegate) {
-                    const op = delegate.operations.find((entry) => entry.name === method);
-                    if (!op) throw new Error(`Unexpected object invoke: ${path}:${method}`);
-                    return (await op.handle({ id: incoming.id, name: method, payload: input ?? null }, context)) ?? null;
                 }
                 const handler = handlers[`${path}:${method}`];
                 if (!handler) throw new Error(`Unexpected object invoke: ${path}:${method}`);

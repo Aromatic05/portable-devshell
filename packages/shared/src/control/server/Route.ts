@@ -56,20 +56,6 @@ export function isLocalHostControlSubject(
     return subject?.kind === "local-owner";
 }
 
-export function requireOwnerControlSubject(
-    context: Pick<ControlPortContext, "subject">,
-    message = "Operation requires Owner authority under /control.",
-    code: string = controlErrorCodes.ownerAccessDenied,
-): OwnerControlChannel {
-    const channel = resolveOwnerControlChannel(context.subject);
-    if (channel !== undefined) return channel;
-    throw createRemoteError({
-        code,
-        message,
-        retryable: false,
-    });
-}
-
 export interface ControlPortRequest {
     readonly id: string;
     readonly name: string;

@@ -37,7 +37,7 @@ import type { SecretServiceApi } from "../secret/Api.js";
 import type {
     InstanceCreatePort,
     InstanceEditorPort,
-    InstanceConfigRouteModuleOptions,
+    InstanceConfigControlObjectOptions,
     WorkspaceEnvStore,
 } from "../instance/Api.js";
 import type { ObjectCoreRuntime } from "../object/Api.js";
@@ -60,7 +60,7 @@ import {
 } from "./web/extension/application/Route.js";
 import { createPeerRouteModule, type PeerCoordinator } from "./peer/index.js";
 
-export interface ServerRouteModuleOptions {
+export interface ServerControlObjectOptions {
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     createMobilePair?: () => JsonValue | Promise<JsonValue>;
     degradedServices?: () => readonly string[] | Promise<readonly string[]>;
@@ -110,7 +110,7 @@ export function createServerHandshakePort(): ControlPortDefinition {
 }
 
 export function createServerControlObject(
-    options: ServerRouteModuleOptions,
+    options: ServerControlObjectOptions,
 ): ControlObjectSpec {
     return defineControlObject({
         objectId: "server",
@@ -187,7 +187,6 @@ export interface ControlRouteRegistryOptions {
     configRegistry?: ConfigDomainSchemaProvider;
     contexts?: Pick<ContextApi, "registry">;
     contextAdmin?: ContextAdminPort;
-    controlPorts?: readonly ControlPortDefinition[];
     /**
      * Reports whether Control finished `startHosts` + `state.reconcile`.
      * Defaults to `true` for bare route registries; the running server
@@ -208,7 +207,7 @@ export interface ControlRouteRegistryOptions {
     instanceEnvStore?: WorkspaceEnvStore;
     instanceLoadFailures?: () => readonly ControlInstanceLoadFailure[];
     configuredDefaultInstance?: () => string | undefined;
-    configuredInstances?: InstanceConfigRouteModuleOptions["configuredInstances"];
+    configuredInstances?: InstanceConfigControlObjectOptions["configuredInstances"];
     instances: InstanceRegistry;
     isRuntimeStale?: () => boolean;
     mcpStatus?: () => JsonValue;
@@ -424,14 +423,6 @@ export class ControlRouteRegistry {
                                   this.#options.webPages,
                               ),
                           ]),
-                    routeModule("mcp", {
-                        status: () =>
-                            this.#options.mcpStatus?.() ?? {
-                                running: false,
-                                reason: "MCP runtime is disabled.",
-                            },
-                    }),
-                    ...(this.#options.controlPorts ?? []),
                     ...(this.#options.extensionRoutes?.modules("control") ??
                         []),
                     createConnectionRouteModule(this.#options.reverse),

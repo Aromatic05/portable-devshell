@@ -17,12 +17,12 @@ import { CONTROL_INSTANCES_CALLER_METHODS } from "../object/Public.js";
 import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
 
 import type { InstanceChange } from "./Change.js";
-import type { InstanceConfigRouteModuleOptions } from "./Api.js";
+import type { InstanceConfigControlObjectOptions } from "./Api.js";
 import { isRecord } from "../util/Input.js";
 import { readRevisionFromPayload } from "../util/RevisionStream.js";
 
 export function createInstanceConfigControlObject(
-    options: InstanceConfigRouteModuleOptions,
+    options: InstanceConfigControlObjectOptions,
 ): ControlObjectSpec {
     const create = () => requirePort(options.create, "Instance creation is not available.");
     const editor = () => requirePort(options.editor, "Config editing is not available.");
@@ -135,7 +135,7 @@ export function createInstanceConfigControlObject(
     });
 }
 
-function readInstances(options: InstanceConfigRouteModuleOptions): InstanceListEntry[] {
+function readInstances(options: InstanceConfigControlObjectOptions): InstanceListEntry[] {
     const configured = options.configuredInstances?.() ?? options.registry.list().map((d) => ({
         enabled: true,
         ...(d.config.id === undefined ? {} : { id: d.config.id }),
