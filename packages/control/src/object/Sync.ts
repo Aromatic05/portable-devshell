@@ -87,3 +87,27 @@ export function syncObjectCoreInstanceCapabilities(core: ObjectCoreRuntime, conf
     for (const id of new Set(prev.values())) if (!activeDefs.has(id)) core.registry.unregisterDefinition(id);
     managedCaps.set(core, next);
 }
+
+const managedControlCaps = new WeakMap<ObjectCoreRuntime, Map<string, string>>();
+export function syncObjectCoreControlCapabilities(core: ObjectCoreRuntime, capabilities: readonly SyncObjectCoreCapabilityInput[]): void {
+    const prev = managedControlCaps.get(core) ?? new Map<string, string>();
+    const next = new Map<string, string>();
+    const caps = capabilities.filter((c) => c.definition.scope === "control");
+    for (const cap of caps) {
+        // Never overwrite built-in control objects registered outside extension sync.
+        const existingObj = core.registry.getControlObject(cap.capabilityId);
+        if (existingObj !== undefined && !prev.has(cap.capabilityId)) continue;
+        next.set(cap.capabilityId, cap.definition.id);
+        const curDef = core.registry.getDefinition(cap.definition.id);
+        if (!curDef || JSON.stringify(curDef) !== JSON.stringify(cap.definition)) core.registry.registerDefinition(cap.definition);
+        if (!existingObj || existingObj.status !== "active" || existingObj.definitionId !== cap.definition.id) {
+            core.registry.upsertControlObject(cap.capabilityId, cap.definition.id, "active");
+        }
+    }
+    for (const id of prev.keys()) {
+        if (!next.has(id)) core.registry.removeControlObject(id);
+    }
+    const activeDefs = new Set(next.values());
+    for (const id of new Set(prev.values())) if (!activeDefs.has(id)) core.registry.unregisterDefinition(id);
+    managedControlCaps.set(core, next);
+}

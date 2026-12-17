@@ -52,6 +52,7 @@ import {
     registerBuiltInObjectCoreDefinitions,
     syncObjectCoreConfiguredInstances,
     syncObjectCoreContexts,
+    syncObjectCoreControlCapabilities,
     syncObjectCoreInstanceCapabilities,
 } from "./object/Public.js";
 import { createToolCallRegistry } from "./toolcall/index.js";
@@ -486,13 +487,16 @@ export class ControlFactory {
                     resolveInstanceId: resolveConfiguredInstanceId,
                     secretService: () => composedState?.secretService,
                 });
-                const capabilities = extensions.listDeclarations(capabilityObjectPoint.id).flatMap((registration) => {
+                const instanceCapabilities = [];
+                const controlCapabilities = [];
+                for (const registration of extensions.listDeclarations(capabilityObjectPoint.id)) {
                     const decl = registration.declaration as CanonicalCapabilityObjectDescriptor;
-                    return decl.scopeLevel === "instance"
-                        ? [{ capabilityId: decl.id, definition: compileCapabilityToObjectDefinition(decl), extensionId: registration.extensionId }]
-                        : [];
-                });
-                syncObjectCoreInstanceCapabilities(objectCore, getConfig().instances, capabilities);
+                    const entry = { capabilityId: decl.id, definition: compileCapabilityToObjectDefinition(decl), extensionId: registration.extensionId };
+                    if (decl.scopeLevel === "instance") instanceCapabilities.push(entry);
+                    else if (decl.scopeLevel === "control") controlCapabilities.push(entry);
+                }
+                syncObjectCoreInstanceCapabilities(objectCore, getConfig().instances, instanceCapabilities);
+                syncObjectCoreControlCapabilities(objectCore, controlCapabilities);
             };
             syncObjectCoreContextsNow();
             syncObjectCoreCapabilitiesNow();

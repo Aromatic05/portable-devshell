@@ -61,6 +61,14 @@ export class ObjectRegistry {
         return this.#commit(this.#controlObjects, objectId, Object.freeze({ definitionId, kind: "control" as const, objectId, revision: (this.#controlObjects.get(objectId)?.revision ?? 0) + 1, status, uuid }), { kind: "control", targetUuid: uuid });
     }
 
+    removeControlObject(objectId: string): boolean {
+        const existing = this.#controlObjects.get(objectId);
+        if (existing === undefined) return false;
+        this.#controlObjects.delete(objectId);
+        this.bumpPolicyEpoch({ kind: "control", removed: true, targetUuid: existing.uuid });
+        return true;
+    }
+
     upsertInstance(input: UpsertInstanceObjectInput): InstanceObjectRecord {
         const id = normalizeUuid(input.id);
         assertSegment(input.name, "instance name");
