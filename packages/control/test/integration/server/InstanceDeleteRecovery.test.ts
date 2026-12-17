@@ -184,19 +184,18 @@ test("historical unreachable-provider cleanup debts no longer block same-name re
             mcp: { enabled: true },
         },
     ] as const;
-    const cleanupFile = new ControlPathHome(home).lifecycleCleanupFile;
-    await mkdir(dirname(cleanupFile), { recursive: true });
-    await writeFile(
-        cleanupFile,
-        JSON.stringify(
-            drafts.map((draft) => ({
-                instance: toConfigInstanceDraft(
-                    normalizeConfigInstanceDraft(draft),
-                ),
+    const seedRegistry = new ObjectRegistry(join(new ControlPathHome(home).controlHomeDir, "control.sqlite3"));
+    await seedRegistry.state<Record<string, unknown>>("/instances/cleanup-debt", "instances.cleanupDebt", {}, "sqlite").update(() =>
+        Object.fromEntries(drafts.map((draft) => [
+            `legacy:${draft.name}`,
+            {
+                generationId: `legacy:${draft.name}`,
+                instance: toConfigInstanceDraft(normalizeConfigInstanceDraft(draft)),
                 operation: "delete",
-            })),
-        ),
+            },
+        ])),
     );
+    seedRegistry.dispose();
 
     const control = new Control({
         configStore: store,
@@ -232,7 +231,7 @@ test("historical unreachable-provider cleanup debts no longer block same-name re
             "/instances/cleanup-debt",
             "instances.cleanupDebt",
             {},
-            { kind: "sqlite" },
+            "sqlite",
         ).get(),
     );
     assert.ok(retained.every((record) => record.orphaned === true));
@@ -280,9 +279,7 @@ test("same-name creation waits for old provider cleanup and recovery cannot eras
         finalizeRuntimeInstance: async (descriptor: typeof original) => descriptor.close(),
         engine, objectRegistry, instanceRegistry: registry,
     };
-    const editor = new InstanceEditorCoordinator({
-        ...runtime, cleanupDebtFile: new ControlPathHome(home).lifecycleCleanupFile,
-    });
+    const editor = new InstanceEditorCoordinator(runtime);
     const creator = new InstanceCreateCoordinator({
         ...runtime,
         assertCleanupSettled(name, reconcile) {

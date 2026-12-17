@@ -58,7 +58,7 @@ export interface WebPageTransport {
 }
 
 export function createExtensionRuntimeTransport(endpoint: Endpoint): ExtensionRuntimeTransport {
-    const obj = bindObjectPath(endpoint, "/control/extensions");
+    const obj = bindObjectPath(endpoint, "/extensions");
     return {
         snapshot: () => obj.invoke("snapshot"),
         subscribe: async (fromRevision) => new EventStreamReader<ExtensionChangeEvent>(
@@ -118,20 +118,20 @@ export function createCliCommandTransport(endpoint: Endpoint): CliCommandTranspo
 }
 
 export function createTuiPageTransport(endpoint: Endpoint): TuiPageTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "extension");
+    const obj = bindObjectPath(endpoint, "/extensions");
     return {
-        action: (pageId, actionId, itemId) => port.request("tuiPage", { actionId, ...(itemId === undefined ? {} : { itemId }), kind: "action", pageId }),
-        page: (pageId) => port.request("tuiPage", { kind: "read", pageId }),
-        pages: () => port.request("tuiPages"),
+        action: (pageId, actionId, itemId) => obj.invoke("tuiPage", { actionId, ...(itemId === undefined ? {} : { itemId }), kind: "action", pageId }),
+        page: (pageId) => obj.invoke("tuiPage", { kind: "read", pageId }),
+        pages: () => obj.invoke("tuiPages"),
     };
 }
 
 export function createWebPageTransport(endpoint: Endpoint): WebPageTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "extension");
+    const obj = bindObjectPath(endpoint, "/extensions");
     return {
-        action: (pageId, actionId, rowId) => port.request("webPage", { actionId, kind: "action", pageId, ...(rowId === undefined ? {} : { rowId }) }),
-        applications: () => port.request("webApplications"),
-        page: (pageId) => port.request("webPage", { kind: "read", pageId }),
-        pages: () => port.request("webPages"),
+        action: (pageId, actionId, rowId) => obj.invoke("webPage", { actionId, kind: "action", pageId, ...(rowId === undefined ? {} : { rowId }) }),
+        applications: () => obj.invoke("webApplications"),
+        page: (pageId) => obj.invoke("webPage", { kind: "read", pageId }),
+        pages: () => obj.invoke("webPages"),
     };
 }

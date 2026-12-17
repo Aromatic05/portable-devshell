@@ -37,7 +37,7 @@ test("Extension registry persists selected and last-known-good generations atomi
     });
     const objectRegistry = new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
     t.after(() => objectRegistry.dispose());
-    const store = createExtensionRegistryPort(objectRegistry, paths.registryFile);
+    const store = createExtensionRegistryPort(objectRegistry);
 
     assert.deepEqual(await store.read(), { extensions: {}, schemaVersion: 1 });
     await store.write({
@@ -64,7 +64,7 @@ test("Extension registry persists selected and last-known-good generations atomi
     const reopened = new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
     t.after(() => reopened.dispose());
     assert.equal(
-        (await createExtensionRegistryPort(reopened, paths.registryFile).read()).extensions.agent?.lastKnownGoodGeneration,
+        (await createExtensionRegistryPort(reopened).read()).extensions.agent?.lastKnownGoodGeneration,
         "0.1.0-good",
     );
 });
@@ -80,7 +80,7 @@ test("update preflight validates referenced installed Extension generations befo
     });
     const objectRegistry = new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
     t.after(() => objectRegistry.dispose());
-    const store = createExtensionRegistryPort(objectRegistry, paths.registryFile);
+    const store = createExtensionRegistryPort(objectRegistry);
     const id = "example";
     const generation = "1.0.0-test";
     await mkdir(paths.generationDirectory(id, generation), { recursive: true });

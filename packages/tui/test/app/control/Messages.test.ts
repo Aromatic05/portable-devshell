@@ -773,7 +773,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                     createMockObjectPort({
                         "/control/server:ping": () => ({ pong: true }),
                         "/control/server:status": () => ({ instanceCount: 1, ok: true }),
-                        "/control/config:snapshot": () => ({ revision: 1, view: configView }),
+                        "/config:snapshot": () => ({ revision: 1, view: configView }),
                         "/instances:snapshotInstances": () => ({
                             instances: [{ enabled: true, homeDirectory: "/workspace/alpha", mcpEnabled: true, name: "alpha", snapshot }],
                             revision: 1,
@@ -795,14 +795,9 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                         "/control/auth:status": () => ({ running: false }),
                         "/control/auth:listApprovals": () => [],
                         "/control/overview:get": () => overview(),
+                        "/extensions:tuiPages": () => [],
+                        "/extensions:tuiPage": () => ({}),
                     }, { subscribe: emptySubscription }),
-                    {
-                        name: "extension",
-                        operations: [
-                            { name: "tuiPages", handle: () => [] },
-                            { name: "tuiPage", handle: () => ({}) },
-                        ],
-                    },
                     {
                         name: "artifact",
                         operations: [

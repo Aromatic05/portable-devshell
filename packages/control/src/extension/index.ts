@@ -66,7 +66,7 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
             configRegistry,
             loader,
             objectRegistry: registry,
-            registry: createExtensionRegistryPort(registry, paths.registryFile),
+            registry: createExtensionRegistryPort(registry),
             shouldActivateEager: async (id) =>
                 id !== "access" ||
                 (await hasEnabledAccessEndpoints(registry, paths.stateDirectory(id))),

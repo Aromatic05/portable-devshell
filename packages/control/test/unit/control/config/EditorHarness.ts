@@ -55,17 +55,18 @@ export async function captureWarnings(operation: () => Promise<unknown>): Promis
 
 export class TestInstanceEditorCoordinator extends ProductionInstanceEditorCoordinator {
     readonly objectRegistry: ObjectRegistry;
-    constructor(options: Pick<InstanceEditorCoordinatorOptions, "engine" | "instanceRegistry"> & Partial<InstanceEditorCoordinatorOptions>) {
-        const objectRegistry = options.objectRegistry
-            ?? (options.cleanupDebtFile ? new ObjectRegistry(join(dirname(options.cleanupDebtFile), "control.sqlite3")) : new ObjectRegistry());
-        super({ ...testRuntimeHooks(), objectRegistry, ...options });
+    constructor(options: Pick<InstanceEditorCoordinatorOptions, "engine" | "instanceRegistry"> & Partial<InstanceEditorCoordinatorOptions> & { cleanupDebtFile?: string }) {
+        const { cleanupDebtFile, ...rest } = options;
+        const objectRegistry = rest.objectRegistry
+            ?? (cleanupDebtFile ? new ObjectRegistry(join(dirname(cleanupDebtFile), "control.sqlite3")) : new ObjectRegistry());
+        super({ ...testRuntimeHooks(), objectRegistry, ...rest });
         this.objectRegistry = objectRegistry;
     }
 }
 
 export type EditorHarnessOptions = Partial<
     Pick<ConfigEngineOptions, "configStore" | "onConfigChange" | "runtimeApply" | "runtimePreflight"> &
-    Pick<InstanceEditorCoordinatorOptions, "cleanupDebtFile" | "createRuntimeInstance" | "detachContextInstance" | "mcp" | "reconcileContextInstanceCleanup">
+    Pick<InstanceEditorCoordinatorOptions, "createRuntimeInstance" | "detachContextInstance" | "mcp" | "reconcileContextInstanceCleanup"> & { cleanupDebtFile?: string }
 > & {
     config?: ControlConfig;
     instances?: Instance[];

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ControlPathHome, controlErrorCodes, createRemoteError, type ReverseMigrationDirective } from "@portable-devshell/shared";
 import type { StateNode } from "../../../object/Api.js";
@@ -15,10 +14,7 @@ export class ReverseMigrationStore {
         const paths = new ControlPathHome(homeDirectory);
         const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3")));
         this.#state = registry.getState<ReverseMigrationDirective | null>(STATE_PATH)
-            ?? registry.state<ReverseMigrationDirective | null>(STATE_PATH, "network.reverse.migration", null, {
-                kind: "sqlite",
-                migrate: () => migrateLegacyMigration(join(paths.reverseDir, "migration.json")),
-            });
+            ?? registry.state<ReverseMigrationDirective | null>(STATE_PATH, "network.reverse.migration", null, "sqlite");
     }
 
     dispose(): void { this.#ownedRegistry?.dispose(); }
@@ -76,16 +72,6 @@ export class ReverseMigrationStore {
             return current;
         });
         return ok;
-    }
-}
-
-function migrateLegacyMigration(filePath: string) {
-    try {
-        const parsed = JSON.parse(readFileSync(filePath, "utf8")) as { directive?: ReverseMigrationDirective; version?: number };
-        if (parsed.version !== 1 || typeof parsed.directive?.migrationId !== "string" || typeof parsed.directive.controllerUrl !== "string") return undefined;
-        return { value: parsed.directive, finalize: () => rmSync(filePath, { force: true }) };
-    } catch {
-        return undefined;
     }
 }
 

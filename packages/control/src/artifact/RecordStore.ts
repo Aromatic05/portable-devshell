@@ -1,4 +1,3 @@
-import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
     createRemoteError,
@@ -149,7 +148,7 @@ interface StoredArtifactState {
     transfers: Record<string, StoredArtifactTransfer>;
 }
 
-const ARTIFACT_STATE_PATH = "/control/artifacts/state";
+const ARTIFACT_STATE_PATH = "/artifacts/state";
 
 export class ArtifactRecordStore {
     readonly #ownedRegistry?: ObjectRegistry;
@@ -158,10 +157,7 @@ export class ArtifactRecordStore {
     constructor(storageDir: string, objectRegistry?: ObjectRegistry) {
         const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(storageDir, "control.sqlite3")));
         this.#state = registry.getState<StoredArtifactState>(ARTIFACT_STATE_PATH)
-            ?? registry.state<StoredArtifactState>(ARTIFACT_STATE_PATH, "control.artifacts.state", { shares: {}, transfers: {} }, {
-                kind: "sqlite",
-                migrate: () => migrateLegacyArtifactRecords(storageDir),
-            });
+            ?? registry.state<StoredArtifactState>(ARTIFACT_STATE_PATH, "artifacts.state", { shares: {}, transfers: {} }, "sqlite");
     }
 
     dispose(): void { this.#ownedRegistry?.dispose(); }
@@ -190,31 +186,4 @@ export class ArtifactRecordStore {
             return { ...state, transfers };
         });
     }
-}
-
-function migrateLegacyArtifactRecords(storageDir: string) {
-    const shares: Record<string, StoredArtifactShare> = {};
-    const transfers: Record<string, StoredArtifactTransfer> = {};
-    const files: string[] = [];
-    for (const [sub, target] of [
-        ["shares", (item: StoredArtifactShare) => { shares[item.result.shareId] = item; }],
-        ["transfers", (item: StoredArtifactTransfer) => { transfers[item.record.transferId] = item; }],
-    ] as const) {
-        const dir = join(storageDir, sub);
-        let entries: string[];
-        try { entries = readdirSync(dir); } catch { continue; }
-        for (const file of entries) {
-            if (!file.endsWith(".json")) continue;
-            const filePath = join(dir, file);
-            try {
-                const parsed = JSON.parse(readFileSync(filePath, "utf8")) as { version?: number };
-                if (parsed.version === ARTIFACT_RECORD_VERSION) {
-                    (target as (item: unknown) => void)(parsed);
-                    files.push(filePath);
-                }
-            } catch { /* skip malformed legacy files */ }
-        }
-    }
-    if (files.length === 0) return undefined;
-    return { value: { shares, transfers }, finalize: () => { for (const f of files) rmSync(f, { force: true }); } };
 }

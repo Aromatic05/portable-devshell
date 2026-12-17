@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import { asInstanceName, ControlPathHome, Endpoint, Rpc, createDefaultControlConfig } from "@portable-devshell/shared";
 import { EXTENSION_API_VERSION, EXTENSION_MANIFEST_SCHEMA_VERSION, type ExtensionManifest } from "@portable-devshell/extension";
@@ -10,6 +10,7 @@ import { ControlInstances } from "../../../src/instance/index.ts";
 import { ExtensionLoader } from "../../../src/extension/discovery/Loader.ts";
 import { ExtensionGeneration } from "../../../src/extension/registration/Generation.ts";
 import { ExtensionRegistrationSet } from "../../../src/extension/registration/Registration.ts";
+import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
 function deferred() {
@@ -26,10 +27,11 @@ for (const reason of ["disabled", "expired"] as const) {
         t.mock.method(Date, "now", () => clock);
         const home = await createTestTempDirectory(`context-terminal-${reason}`);
         const paths = new ControlPathHome(home);
-        const registryFile = join(paths.controlHomeDir, "extensions", "registry.json");
-        await mkdir(dirname(registryFile), { recursive: true });
         const hash = "a".repeat(64);
-        await writeFile(registryFile, JSON.stringify({ schemaVersion: 1, extensions: { terminal: { enabled: true, selectedGeneration: hash } } }));
+        const seedRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3"));
+        await seedRegistry.state<Record<string, unknown>>("/extensions/registry", "extensions.registry", { extensions: {}, schemaVersion: 1 }, "sqlite")
+            .update(() => ({ extensions: { terminal: { enabled: true, selectedGeneration: hash } }, schemaVersion: 1 }));
+        seedRegistry.dispose();
         const manifest: ExtensionManifest = {
             activation: "eager", apiVersion: EXTENSION_API_VERSION, schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
             capabilities: [], entry: "extension.mjs", hostDependencies: {}, id: "terminal", name: "Terminal", version: "1.0.0", extensions: {},

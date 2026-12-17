@@ -64,7 +64,7 @@ export function createConfigControlObject(
 ): ControlObjectSpec {
     const config = () => requirePort(service, "Config editing is not available.");
     return defineControlObject({
-        objectId: "config",
+        objectId: "/config",
         methods: {
             get: ownerRead(() => config().getConfigView()),
             ...(service?.reload ? { reload: ownerWrite(async () => await config().reload!()) } : {}),

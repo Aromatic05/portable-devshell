@@ -1124,13 +1124,13 @@ interface RequestResult {
 }
 
 const CONTROL_OBJECT_PATHS: Readonly<Record<string, string>> = {
-    artifact: "/control/artifacts",
+    artifact: "/artifacts",
     auth: "/control/auth",
-    config: "/control/config",
+    config: "/config",
     connection: "/network/reverse",
     context: "/contexts",
     debug: "/debug/patches",
-    extension: "/control/extensions",
+    extension: "/extensions",
     instance: "/instances",
     overview: "/control/overview",
     peer: "/network/peers",

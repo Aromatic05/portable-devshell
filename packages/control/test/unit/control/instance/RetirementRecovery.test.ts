@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import fs from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
+import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { createDefaultControlConfig, normalizeConfigInstanceDraft, toConfigInstanceDraft } from "@portable-devshell/shared";
@@ -50,9 +48,16 @@ async function fixture(t: test.TestContext, options: { ready?: boolean; alerts?:
     };
     const instanceRegistry = new InstanceRegistry(config.instances.map(createRuntimeInstance));
     const file = join(home, "cleanup.json");
-    if (options.restart) await writeFile(file, JSON.stringify([{
-        generationId: "old-generation", operation: "delete", instance: toConfigInstanceDraft(instance),
-    }]));
+    const objectRegistry = new ObjectRegistry(join(dirname(file), "control.sqlite3"));
+    if (options.restart) {
+        await objectRegistry.state<Record<string, unknown>>("/instances/cleanup-debt", "instances.cleanupDebt", {}, "sqlite").update(() => ({
+            "old-generation": {
+                generationId: "old-generation",
+                operation: "delete",
+                instance: toConfigInstanceDraft(instance),
+            },
+        }));
+    }
     const contexts = createContextRuntime({
         contextFile: join(home, "contexts.json"), environment: () => ({}) as never,
         process: () => ({}) as never, runtime: () => ({}) as never,
@@ -63,10 +68,9 @@ async function fixture(t: test.TestContext, options: { ready?: boolean; alerts?:
     await contexts.api.registry.attachEnvironment(context.ctxId, {
         instance: instance.name, ...(options.alerts ? { workspace: "/old-workspace" } : {}),
     });
-    const objectRegistry = new ObjectRegistry(join(dirname(file), "control.sqlite3"));
     const shared = { engine, instanceRegistry, objectRegistry,
         createRuntimeInstance, finalizeRuntimeInstance: async (descriptor: ReturnType<typeof createTestInstance>) => descriptor.close() };
-    const editorOptions: ConstructorParameters<typeof InstanceEditorCoordinator>[0] = { ...shared, cleanupDebtFile: file,
+    const editorOptions: ConstructorParameters<typeof InstanceEditorCoordinator>[0] = { ...shared,
         detachContextInstance: (name) => contexts.api.detachInstance(name).then(() => undefined),
         reconcileContextInstanceCleanup: (name, target) => contexts.api.cleanup.reconcileInstance(name, target),
     };

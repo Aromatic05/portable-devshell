@@ -1,5 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -15,8 +16,7 @@ import { FRAME_PROTOCOL_RANGE } from "@portable-devshell/shared/transport/frame"
 import { ControlConfigStore } from "../config/store/index.js";
 import { ExtensionHostModuleResolver } from "../extension/discovery/ModuleResolver.js";
 import { ExtensionPathLayout } from "../extension/state/Layout.js";
-import { createExtensionRegistryPort } from "../extension/state/Model.js";
-import { ObjectRegistry } from "../object/Public.js";
+import { emptyExtensionRegistry, parseExtensionRegistry } from "../extension/state/Model.js";
 import { inspectAuditMigration, migrateAuditState } from "./Audit.js";
 
 export interface ControlMigrationResult {
@@ -169,12 +169,16 @@ export async function preflightControlUpdate(
         homeDirectory: options.homeDirectory,
     });
     const controlHome = new ControlPathHome(options.homeDirectory, options.environment).controlHomeDir;
-    const tempRegistry = new ObjectRegistry(join(controlHome, "control.sqlite3"));
-    let registry;
-    try {
-        registry = await createExtensionRegistryPort(tempRegistry, paths.registryFile).read();
-    } finally {
-        tempRegistry.dispose();
+    const dbPath = join(controlHome, "control.sqlite3");
+    let registry = emptyExtensionRegistry();
+    if (await access(dbPath).then(() => true, () => false)) {
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+            const row = db.prepare("SELECT value_json FROM state_nodes WHERE path = '/extensions/registry'").get() as { value_json?: string } | undefined;
+            if (row?.value_json !== undefined) registry = parseExtensionRegistry(JSON.parse(row.value_json));
+        } finally {
+            db.close();
+        }
     }
     const resolver = new ExtensionHostModuleResolver(import.meta.url);
     let checkedGenerations = 0;

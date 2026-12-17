@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ControlPathHome, controlErrorCodes, createRemoteError, runtimeErrorCodes, type ReverseInviteCreateInput, type ReverseInviteRecord } from "@portable-devshell/shared";
 import type { StateNode } from "../../../object/Api.js";
@@ -41,10 +40,7 @@ export class ReverseInviteStore {
         const paths = new ControlPathHome(homeDirectory);
         const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3")));
         this.#state = registry.getState<Record<string, StoredInviteRecord>>(STATE_PATH)
-            ?? registry.state<Record<string, StoredInviteRecord>>(STATE_PATH, "network.reverse.invites", {}, {
-                kind: "sqlite",
-                migrate: () => migrateLegacyInvites(join(paths.reverseDir, "invites")),
-            });
+            ?? registry.state<Record<string, StoredInviteRecord>>(STATE_PATH, "network.reverse.invites", {}, "sqlite");
     }
 
     dispose(): void { this.#ownedRegistry?.dispose(); }
@@ -256,28 +252,6 @@ export class ReverseInviteStore {
             return remaining.length === current.length ? records : { ...records, [inviteId]: { ...record, pendingReservations: remaining } };
         });
     }
-}
-
-function migrateLegacyInvites(directory: string) {
-    let entries: string[];
-    try { entries = readdirSync(directory); } catch { return undefined; }
-    const records: Record<string, StoredInviteRecord> = {};
-    const files: string[] = [];
-    for (const entry of entries) {
-        if (!entry.endsWith(".json")) continue;
-        const filePath = join(directory, entry);
-        try {
-            const v = JSON.parse(readFileSync(filePath, "utf8")) as Partial<StoredInviteRecord>;
-            if (v.version === 1 && typeof v.inviteId === "string" && typeof v.codeHash === "string" && Array.isArray(v.enrolledInstances)) {
-                records[v.inviteId] = v as StoredInviteRecord;
-                files.push(filePath);
-            }
-        } catch {
-            // Skip malformed legacy invite files.
-        }
-    }
-    if (files.length === 0) return undefined;
-    return { value: records, finalize: () => { for (const f of files) rmSync(f, { force: true }); } };
 }
 
 function findByCode(records: Record<string, StoredInviteRecord>, inviteCode: string): StoredInviteRecord {

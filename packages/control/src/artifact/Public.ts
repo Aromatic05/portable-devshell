@@ -21,7 +21,7 @@ export {
 export function createArtifactControlObject(service?: ArtifactRouteApi): ControlObjectSpec {
     const artifact = () => requirePort(service, "Artifact service is not available.");
     return defineControlObject({
-        objectId: "artifacts",
+        objectId: "/artifacts",
         methods: {
             cancelTransfer: ownerWrite(async (input) => (await artifact().cancelTransfer(readTransferId(input))) as unknown as JsonValue),
             createShare: ownerWrite(async (input) => (await artifact().createShare(readArtifactShareInput(input), readDefaultInstance(input))) as unknown as JsonValue),

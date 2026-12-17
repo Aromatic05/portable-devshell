@@ -861,7 +861,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                     return { restarted: true };
                 },
                 "/control/server:shutdown": () => ({ shuttingDown: true }),
-                "/control/config:snapshot": () => toJson({ revision: getConfigVersion(), view: configView }),
+                "/config:snapshot": () => toJson({ revision: getConfigVersion(), view: configView }),
                 "/instances:snapshotInstances": () => toJson({
                     instances: [{ enabled: true, homeDirectory: worker.handshake?.homeDirectory, mcpEnabled: false, name: "alpha", snapshot: worker.snapshot() }],
                     revision: 1,
@@ -870,11 +870,9 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                 "/control/overview:get": async () => toJson(await overview()),
                 "/control/auth:listApprovals": () => { oauthApprovalReads += 1; return toJson([]); },
                 "/control/auth:status": () => toJson({ running: false }),
+                "/extensions:tuiPage": () => ({}),
+                "/extensions:tuiPages": () => [],
             }, { subscribe: emptySubscription }),
-            routeModule("extension", {
-                tuiPage: () => ({}),
-                tuiPages: () => [],
-            }),
             routeModule(
                 "artifact",
                 {

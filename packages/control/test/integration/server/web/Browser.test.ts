@@ -511,7 +511,7 @@ function createRouteHosts(calls: {
                                     case "/control/server:ping":
                                         value = { pong: true };
                                         break;
-                                    case "/control/config:snapshot":
+                                    case "/config:snapshot":
                                         value = {
                                             revision: 0,
                                             view: {
@@ -531,7 +531,7 @@ function createRouteHosts(calls: {
                                             running: false,
                                         };
                                         break;
-                                    case "/control/extensions:snapshot":
+                                    case "/extensions:snapshot":
                                         value = {
                                             extensions: [],
                                             revision: 0,

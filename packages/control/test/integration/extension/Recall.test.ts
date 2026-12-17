@@ -107,7 +107,7 @@ test("builtin Recall reads real SQLite ToolCall audit with Control provenance th
             points: createControlExtensionPointRegistry(),
             toolCallDecorator: provenance,
         }),
-        registry: createExtensionRegistryPort(objectRegistry, paths.registryFile),
+        registry: createExtensionRegistryPort(objectRegistry),
     });
     await host.start();
     t.after(async () => {

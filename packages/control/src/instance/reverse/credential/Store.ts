@@ -1,11 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { asInstanceName, ControlPathHome, createRemoteError, runtimeErrorCodes, type ReverseEnrollmentState } from "@portable-devshell/shared";
 import type { StateNode } from "../../../object/Api.js";
 import { ObjectRegistry } from "../../../object/Public.js";
 import type { ReverseEnrollmentCredential, StoredReverseDeviceCode } from "../Api.js";
-import { credentialMatches, formatDeviceCode, hashSecret, normalizeDeviceCode, parseCredentialRecord, safeHashEquals, type ReverseCredentialRecord } from "./Record.js";
+import { credentialMatches, formatDeviceCode, hashSecret, normalizeDeviceCode, safeHashEquals, type ReverseCredentialRecord } from "./Record.js";
 
 const DEVICE_CODE_LIFETIME_MS = 10 * 60 * 1000;
 const STATE_PATH = "/network/reverse/credentials";
@@ -19,10 +18,7 @@ export class ReverseCredentialStore {
         const paths = new ControlPathHome(homeDirectory);
         const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3")));
         this.#state = registry.getState<Record<string, ReverseCredentialRecord>>(STATE_PATH)
-            ?? registry.state<Record<string, ReverseCredentialRecord>>(STATE_PATH, "network.reverse.credentials", {}, {
-                kind: "sqlite",
-                migrate: () => migrateLegacyCredentials(paths.reverseDir),
-            });
+            ?? registry.state<Record<string, ReverseCredentialRecord>>(STATE_PATH, "network.reverse.credentials", {}, "sqlite");
     }
 
     dispose(): void { this.#ownedRegistry?.dispose(); }
@@ -210,26 +206,6 @@ export class ReverseCredentialStore {
         void tracked.finally(() => { if (this.#activationQueues.get(instance) === tracked) this.#activationQueues.delete(instance); });
         return await next;
     }
-}
-
-function migrateLegacyCredentials(reverseDir: string) {
-    let entries;
-    try { entries = readdirSync(reverseDir, { withFileTypes: true }); } catch { return undefined; }
-    const records: Record<string, ReverseCredentialRecord> = {};
-    const files: string[] = [];
-    for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name === "migration.json") continue;
-        const filePath = join(reverseDir, entry.name);
-        try {
-            const parsed = parseCredentialRecord(readFileSync(filePath, "utf8"));
-            records[parsed.instance] = parsed;
-            files.push(filePath);
-        } catch {
-            // Skip malformed legacy records.
-        }
-    }
-    if (files.length === 0) return undefined;
-    return { value: records, finalize: () => { for (const f of files) rmSync(f, { force: true }); } };
 }
 
 function requireRecord(records: Record<string, ReverseCredentialRecord>, instance: string): ReverseCredentialRecord {

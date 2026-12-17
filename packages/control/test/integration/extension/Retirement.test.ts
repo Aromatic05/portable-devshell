@@ -91,7 +91,7 @@ async function harness(t: test.TestContext, runtime?: InstanceRuntimeTransport, 
     const objectRegistry = new ObjectRegistry();
     const host = new ExtensionHost({
         objectRegistry,
-        registry: createExtensionRegistryPort(objectRegistry, paths.registryFile),
+        registry: createExtensionRegistryPort(objectRegistry),
         loader: new ExtensionLoader({
             instances, paths, points: createControlExtensionPointRegistry(),
             readToolCalls: async () => [],

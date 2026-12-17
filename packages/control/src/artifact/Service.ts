@@ -105,9 +105,9 @@ export class ArtifactService implements ArtifactApi {
         if (this.#cleanupPending) await this.stop();
         this.#cleanupPending = true;
         this.#streamClosed = false;
-        this.#objectRegistry.removeControlObject("/control/artifacts/events");
+        this.#objectRegistry.removeControlObject("/artifacts/events");
         this.#eventStream = this.#objectRegistry.stream(
-            "/control/artifacts/events",
+            "/artifacts/events",
             "stream",
             randomUUID(),
             { maxAgeMs: 30 * 86_400_000, maxBytes: 16 * 1024 * 1024, maxEntries: this.#eventHistoryLimit },
@@ -146,7 +146,7 @@ export class ArtifactService implements ArtifactApi {
         this.#streamClosed = true;
         for (const wake of [...this.#streamWakers]) wake();
         this.#streamWakers.clear();
-        this.#objectRegistry.removeControlObject("/control/artifacts/events");
+        this.#objectRegistry.removeControlObject("/artifacts/events");
         this.#eventStream = undefined;
         await this.#shareService.stop();
         await this.#transferService.stop();

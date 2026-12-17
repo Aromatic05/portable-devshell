@@ -1,4 +1,3 @@
-import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
@@ -22,14 +21,12 @@ import {
     type WorkspaceEnvValidationIssue,
     type WorkspaceEnvValidationResult,
 } from "@portable-devshell/shared";
-import { parse as parseToml } from "smol-toml";
 import type { StateNode } from "../../object/Api.js";
 import { ObjectRegistry } from "../../object/Public.js";
 
-const WORKSPACE_ENVS_PATH = "/control/workspace-envs";
+const WORKSPACE_ENVS_PATH = "/instances/workspace-envs";
 
 export class WorkspaceEnvStore {
-    readonly #paths: ControlPathHome;
     readonly #isLocalInstance: (instance: string) => boolean;
     readonly #ownedRegistry?: ObjectRegistry;
     readonly #state: StateNode<Record<string, WorkspaceEnvDocument>>;
@@ -39,23 +36,22 @@ export class WorkspaceEnvStore {
         isLocalInstance: (instance: string) => boolean,
         objectRegistry?: ObjectRegistry,
     ) {
-        this.#paths = new ControlPathHome(homeDirectory);
+        const paths = new ControlPathHome(homeDirectory);
         this.#isLocalInstance = isLocalInstance;
-        const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(this.#paths.controlHomeDir, "control.sqlite3")));
+        const registry = objectRegistry ?? (this.#ownedRegistry = new ObjectRegistry(join(paths.controlHomeDir, "control.sqlite3")));
         this.#state = registry.getState<Record<string, WorkspaceEnvDocument>>(WORKSPACE_ENVS_PATH)
             ?? registry.state<Record<string, WorkspaceEnvDocument>>(
                 WORKSPACE_ENVS_PATH,
-                "control.workspaceEnvs",
+                "instances.workspaceEnvs",
                 {},
-                { kind: "sqlite", migrate: () => migrateLegacyWorkspaceEnvs(this.#paths.environmentsDir) },
+                "sqlite",
             );
     }
 
-    get directory(): string { return this.#paths.environmentsDir; }
     dispose(): void { this.#ownedRegistry?.dispose(); }
 
     #toRecord(key: string, document: WorkspaceEnvDocument): WorkspaceEnvRecord {
-        return { ...document, filePath: this.#paths.environmentFile(key), key };
+        return { ...document, filePath: `${WORKSPACE_ENVS_PATH}/${key}`, key };
     }
 
     async list(): Promise<WorkspaceEnvRecord[]> {
@@ -236,22 +232,4 @@ export class WorkspaceEnvStore {
             throw error;
         }
     }
-}
-
-function migrateLegacyWorkspaceEnvs(dir: string) {
-    let entries: string[];
-    try { entries = readdirSync(dir); } catch { return undefined; }
-    const docs: Record<string, WorkspaceEnvDocument> = {};
-    const files: string[] = [];
-    for (const name of entries) {
-        if (!name.endsWith(".toml")) continue;
-        const filePath = join(dir, name);
-        const key = name.slice(0, -".toml".length);
-        try {
-            docs[key] = parseWorkspaceEnvDocument(parseToml(readFileSync(filePath, "utf8")));
-            files.push(filePath);
-        } catch { /* skip corrupt legacy file */ }
-    }
-    if (files.length === 0) return undefined;
-    return { value: docs, finalize: () => { for (const f of files) rmSync(f, { force: true }); } };
 }

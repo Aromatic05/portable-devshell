@@ -19,7 +19,7 @@ export interface ConfigTransport {
 }
 
 export function createConfigTransport(endpoint: Endpoint): ConfigTransport {
-    const obj = bindObjectPath(endpoint, "/control/config");
+    const obj = bindObjectPath(endpoint, "/config");
     return {
         get: () => obj.invoke("get"),
         schema: (domain) => obj.invoke("schema", domain === undefined ? undefined : { domain }),

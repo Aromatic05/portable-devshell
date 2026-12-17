@@ -29,13 +29,7 @@ export interface ObjectRegistryChangeSlice {
 export interface UpsertInstanceObjectInput { readonly controlMounts?: Readonly<Record<string, readonly string[]>>; readonly enabled: boolean; readonly id: string; readonly name: string; readonly provider: InstanceObjectRecord["provider"]; readonly remoteAcl: readonly string[]; readonly status?: DevObjectStatus; }
 export interface UpsertCapabilityObjectInput { readonly capabilityId: string; readonly definitionId: string; readonly instanceId: string; readonly status?: DevObjectStatus; }
 export interface UpsertContextObjectInput { readonly ctxId: string; readonly entryInstanceId: string; readonly maskedInstanceIds?: readonly string[]; readonly stateless?: boolean; readonly status?: DevObjectStatus; readonly uuid?: string; }
-export interface StateMigration<T> { readonly finalize?: () => void; readonly status?: DevObjectStatus; readonly value: T; }
-export type StateBacking<T> =
-    | "ephemeral"
-    | "secret-ephemeral"
-    | "sqlite"
-    | { readonly kind: "sqlite"; readonly migrate?: () => StateMigration<T> | undefined }
-    | { readonly commit: (value: T) => Promise<void>; readonly kind: "toml"; readonly resource: string };
+export type StateBacking = "ephemeral" | "secret-ephemeral" | "sqlite";
 export interface StateNodeOptions { readonly identity?: string; readonly onDispose?: () => void; readonly ownerCtxId?: string; readonly status?: DevObjectStatus; }
 export interface StateNode<T> {
     readonly path: string;
@@ -124,39 +118,26 @@ export class ObjectRegistry {
         return this.listControlObjects().filter((node) => node.path !== undefined && node.path.startsWith(normalized));
     }
     errorCount(prefix: string): number { return this.listChildren(prefix).filter((node) => node.status === "error").length; }
+    hasStored(path: string): boolean { return this.#storage.get(path) !== undefined; }
     listStoredByPrefix(prefix: string): readonly StoredStateRecord[] { return this.#storage.listByPrefix(prefix); }
     getState<T = JsonValue>(path: string): StateNode<T> | undefined {
         return this.#secretPaths.has(path) ? undefined : (this.#states.get(path) as StateNode<T> | undefined);
     }
 
-    state<T>(path: string, definitionId: string, initial: T, backing: StateBacking<T>, options: StateNodeOptions = {}): StateNode<T> {
+    state<T>(path: string, definitionId: string, initial: T, backing: StateBacking, options: StateNodeOptions = {}): StateNode<T> {
         if (!path.startsWith("/")) throw new Error(`StateNode path must be canonical: ${path}`);
         for (const segment of path.slice(1).split("/")) assertSegment(segment, "object path");
         if (this.#controlObjects.has(path)) throw new Error(`Duplicate object: ${path}`);
 
-        const isSqlite = backing === "sqlite" || (typeof backing === "object" && backing.kind === "sqlite");
-        const isToml = typeof backing === "object" && backing.kind === "toml";
+        const isSqlite = backing === "sqlite";
         const isSecret = backing === "secret-ephemeral";
-        const lockKey = isToml ? backing.resource : path;
-
         let stored = isSqlite ? this.#storage.get(path) : undefined;
-        let migrationFinalize: (() => void) | undefined;
-        let initialValue = structuredClone(initial);
-        let initialStatus: DevObjectStatus = options.status ?? "active";
-        if (isSqlite && stored === undefined) {
-            const migrated = typeof backing === "object" ? backing.migrate?.() : undefined;
-            if (migrated !== undefined) {
-                initialValue = structuredClone(migrated.value);
-                if (migrated.status !== undefined) initialStatus = migrated.status;
-                migrationFinalize = migrated.finalize;
-            }
-        }
-
+        const initialValue = structuredClone(initial);
+        const initialStatus: DevObjectStatus = options.status ?? "active";
         const uuid = stored?.uuid ?? options.identity ?? randomUUID();
         if (isSqlite && stored === undefined) {
             stored = { path, revision: 1, status: initialStatus, uuid, value: initialValue as JsonValue };
             this.#storage.save(stored);
-            migrationFinalize?.();
         }
 
         let committed: T = stored ? structuredClone(stored.value as T) : initialValue;
@@ -186,7 +167,7 @@ export class ObjectRegistry {
             return { revision: current.revision, status: current.status, value: structuredClone(committed) };
         };
         const cas = (expectedRevision: number | undefined, change: (value: T) => T, nextStatus?: DevObjectStatus): Promise<number> =>
-            this.#locks.run(lockKey, async () => {
+            this.#locks.run(path, async () => {
                 const current = requireLive();
                 const live = readLiveState();
                 if (expectedRevision !== undefined && expectedRevision !== live.revision) throw new Error(`Stale revision for ${path}`);
@@ -194,7 +175,6 @@ export class ObjectRegistry {
                 const revision = live.revision + 1;
                 const status = nextStatus ?? live.status;
                 if (isSqlite) this.#storage.save({ path, revision, status, uuid, value: nextValue as JsonValue });
-                else if (isToml) await backing.commit(structuredClone(nextValue));
                 if (requireLive() !== current) throw new Error(`Replaced object: ${path}`);
                 publish(nextValue, revision, status);
                 return revision;

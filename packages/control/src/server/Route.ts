@@ -13,7 +13,6 @@ import type { CodePort } from "../code/Api.js";
 import { createCodeRouteModule } from "../code/Public.js";
 import {
     createCliRouteModule,
-    createTuiPageRouteModule,
     createExtensionControlObject,
 } from "../extension/Public.js";
 import type { ContextAdminPort, ContextApi } from "../context/Api.js";
@@ -23,6 +22,8 @@ import type {
     DowngradedCliCommandExecutor,
     TuiPagePort,
     ExtensionControlPort,
+    WebApplicationCatalogPort,
+    WebPagePort,
 } from "../extension/Api.js";
 import type { ConfigDomainSchemaProvider, ConfigEditorPort } from "../config/Api.js";
 import { createConfigControlObject, createConfigSectionControlObjects, resolveControlConfigSchema } from "../config/Public.js";
@@ -53,11 +54,6 @@ import type { OperationalOverviewApi } from "../overview/Api.js";
 import type { ReverseCredentials } from "../instance/Api.js";
 import type { ReverseDirectHost } from "./reverse/DirectHost.js";
 import type { ReverseIngress } from "./reverse/Ingress.js";
-import {
-    createWebApplicationRouteModule,
-    type WebApplicationCatalogPort,
-    type WebPagePort,
-} from "./web/extension/application/Route.js";
 import { createPeerControlObject, type PeerCoordinator } from "./peer/index.js";
 
 export interface ServerControlObjectOptions {
@@ -435,6 +431,9 @@ export class ControlRouteRegistry {
                           ? {}
                           : { configuredDefault: options.configuredDefaultInstance }),
                       instances: options.instances,
+                      ...(options.tuiPages === undefined ? {} : { tuiPages: options.tuiPages }),
+                      ...(options.webApplications === undefined ? {} : { webApplications: options.webApplications }),
+                      ...(options.webPages === undefined ? {} : { webPages: options.webPages }),
                   }),
         ]);
         this.#disposeObjectHandlers = registered.dispose;
@@ -482,73 +481,32 @@ export class ControlRouteRegistry {
 
     #build(): readonly ControlHostDefinition[] {
         const descriptors = this.#options.instances.list();
+        const opt = this.#options;
+        const downgradeDeps = {
+            ...(opt.contexts === undefined ? {} : { contexts: opt.contexts }),
+            instances: opt.instances,
+            objectCore: this.#objectCore,
+            ...(opt.resolveContextEntryInstance === undefined
+                ? {}
+                : { resolveContextEntryInstance: opt.resolveContextEntryInstance }),
+        };
         const definitions: ControlHostDefinition[] = [
             {
                 host: "@control",
                 ports: mergeControlPortsByName([
                     createServerHandshakePort(),
                     this.#objectPort,
-                    ...(this.#options.code === undefined
+                    ...(opt.code === undefined ? [] : [createCodeRouteModule(opt.code, downgradeDeps)]),
+                    ...(opt.cliCommands === undefined
                         ? []
                         : [
-                              createCodeRouteModule(this.#options.code, {
-                                  ...(this.#options.contexts === undefined
-                                      ? {}
-                                      : { contexts: this.#options.contexts }),
-                                  instances: this.#options.instances,
-                                  ...(this.#options.objectCore === undefined
-                                      ? {}
-                                      : { objectCore: this.#options.objectCore }),
-                                  ...(this.#options.resolveContextEntryInstance === undefined
-                                      ? {}
-                                      : {
-                                            resolveContextEntryInstance:
-                                                this.#options.resolveContextEntryInstance,
-                                        }),
+                              createCliRouteModule(opt.cliCommands, {
+                                  ...downgradeDeps,
+                                  ...(opt.configuredDefaultInstance === undefined ? {} : { configuredDefault: opt.configuredDefaultInstance }),
+                                  ...(opt.modelCommands === undefined ? {} : { modelCommands: opt.modelCommands }),
                               }),
                           ]),
-                    ...(this.#options.cliCommands === undefined
-                        ? []
-                        : [
-                              createCliRouteModule(this.#options.cliCommands, {
-                                  ...(this.#options.configuredDefaultInstance === undefined
-                                      ? {}
-                                      : {
-                                            configuredDefault:
-                                                this.#options
-                                                    .configuredDefaultInstance,
-                                        }),
-                                  ...(this.#options.contexts === undefined
-                                      ? {}
-                                      : { contexts: this.#options.contexts }),
-                                  instances: this.#options.instances,
-                                  ...(this.#options.modelCommands === undefined
-                                      ? {}
-                                      : { modelCommands: this.#options.modelCommands }),
-                                  ...(this.#options.objectCore === undefined
-                                      ? {}
-                                      : { objectCore: this.#options.objectCore }),
-                                  ...(this.#options.resolveContextEntryInstance === undefined
-                                      ? {}
-                                      : {
-                                            resolveContextEntryInstance:
-                                                this.#options.resolveContextEntryInstance,
-                                        }),
-                              }),
-                          ]),
-                    ...(this.#options.tuiPages === undefined
-                        ? []
-                        : [createTuiPageRouteModule(this.#options.tuiPages)]),
-                    ...(this.#options.webApplications === undefined
-                        ? []
-                        : [
-                              createWebApplicationRouteModule(
-                                  this.#options.webApplications,
-                                  this.#options.webPages,
-                              ),
-                          ]),
-                    ...(this.#options.extensionRoutes?.modules("control") ??
-                        []),
+                    ...(opt.extensionRoutes?.modules("control") ?? []),
                 ]),
             },
         ];
@@ -591,10 +549,8 @@ async function collectServerMemory(
 function createReverseControlObject(service?: ReverseCredentials): ControlObjectSpec {
     const conn = () => requirePort(service, "Connection management is not available.");
     const invalid = (message: string) => createRemoteError({ code: controlErrorCodes.invalidTarget, message, retryable: false });
-    const reqStr = (params: JsonValue | undefined, field: string, label: string) => {
-        if (!isRecord(params) || typeof params[field] !== "string" || (params[field] as string).length === 0) throw invalid(label);
-        return params[field] as string;
-    };
+    const reqStr = (params: JsonValue | undefined, field: string, label: string) =>
+        readString(isRecord(params) ? params[field] : undefined, label, undefined, () => invalid(label));
     return defineControlObject({
         objectId: "/network/reverse",
         nodeKind: "state",

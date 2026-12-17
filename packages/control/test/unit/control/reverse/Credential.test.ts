@@ -38,23 +38,6 @@ test("reverse device code is single-use and device token is stored in user-only 
     }
 });
 
-test("reverse credentials migrate legacy JSON files into SQLite and remove them", async () => {
-    const home = await createTestTempDirectory("devshell-reverse-migrate");
-    const legacyDir = join(home, ".devshell", "control", "reverse");
-    const { mkdir } = await import("node:fs/promises");
-    await mkdir(legacyDir, { recursive: true });
-    await writeFile(join(legacyDir, "legacy.json"), JSON.stringify({
-        enrollmentState: "enrolled",
-        instance: "legacy",
-        tokenHash: "a".repeat(64),
-        version: 1,
-    }));
-    const store = new ReverseCredentialStore(home);
-    assert.equal(await store.enrollmentState("legacy"), "enrolled");
-    await assert.rejects(stat(join(legacyDir, "legacy.json")), { code: "ENOENT" });
-    store.dispose();
-});
-
 test(
     "reverse credentials use owner-only Windows DACLs",
     {

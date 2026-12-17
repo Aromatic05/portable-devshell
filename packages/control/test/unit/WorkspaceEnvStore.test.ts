@@ -33,9 +33,8 @@ test("WorkspaceEnvStore stores TOML under ~/.devshell/control/environments/<sha2
             "demo-local",
             "/home/aromatic/Applications/OwnProject/portable-devshell",
         );
-        const expectedPath = new ControlPathHome(home).environmentFile(expectedKey);
         assert.equal(created.key, expectedKey);
-        assert.equal(created.filePath, expectedPath);
+        assert.equal(created.filePath, `/instances/workspace-envs/${expectedKey}`);
         assert.equal(created.workspace, "/home/aromatic/Applications/OwnProject/portable-devshell");
         assert.equal(created.description, "Linux primary dev workstation");
         assert.deepEqual(created.environments, [

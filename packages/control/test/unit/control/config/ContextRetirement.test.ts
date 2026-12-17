@@ -136,9 +136,7 @@ for (const descriptorState of ["present", "missing"] as const) {
                 currentConfig = nextConfig;
             },
         });
-        const cleanupDebtFile = join(home, "instance-cleanup.json");
         const coordinator = new InstanceEditorCoordinator({
-            cleanupDebtFile,
             createRuntimeInstance: (runtimeConfig) => {
                 factoryCalls += 1;
                 return createTestInstance(runtimeConfig, workerOverrides());

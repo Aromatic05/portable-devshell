@@ -420,8 +420,7 @@ test("failed cleanup debt persistence does not leave a phantom in-memory debt", 
         });
         let generationRetirements = 0;
         h.instances.registerInstanceGenerationRetirement(async () => { generationRetirements += 1; });
-        await h.instances.reconcileCleanupDebt();
-        const debtState = h.instances.objectRegistry.getState("/instances/cleanup-debt")!;
+        const debtState = h.instances.objectRegistry.state("/instances/cleanup-debt", "instances.cleanupDebt", {}, "sqlite");
         const origUpdate = debtState.update.bind(debtState);
         debtState.update = async () => { throw new Error("debt write unavailable"); };
 
@@ -433,16 +432,6 @@ test("failed cleanup debt persistence does not leave a phantom in-memory debt", 
         await h.instances.enableInstance({ instanceName: "demo-local" });
         assert.equal(generationRetirements, 1);
         assert.equal(h.config.instances[0]?.enabled, true);
-    });
-});
-
-test("invalid cleanup debt remains fail-closed on repeated reads", async () => {
-    await withTempDir("instance-cleanup-debt-invalid", async (root) => {
-        const cleanupDebtFile = join(root, "lifecycle-cleanup.json");
-        await writeFile(cleanupDebtFile, "{invalid", "utf8");
-        const h = createEditorHarness({ cleanupDebtFile, instances: [] });
-        await assert.rejects(h.instances.reconcileCleanupDebt(), SyntaxError);
-        await assert.rejects(h.instances.reconcileCleanupDebt(), SyntaxError);
     });
 });
 

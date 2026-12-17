@@ -1,6 +1,5 @@
 import type { InstanceRegistry } from "../../Registry.js";
 import { randomUUID } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
 import {
     createRemoteError,
     normalizeConfigInstanceDraft,
@@ -15,8 +14,6 @@ import type { InstanceEditorCoordinatorOptions } from "../Options.js";
 import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
 import { closeDescriptorResourcesBestEffort } from "./State.js";
 import type { InstanceRetirementHooks } from "./Hooks.js";
-import { isMissing } from "../../../util/Fs.js";
-import { isRecord } from "../../../util/Input.js";
 
 export interface InstanceCleanupDebtRecord {
     /** Controller retirement record identity; not a remote Worker identifier. */
@@ -41,22 +38,6 @@ export interface InstanceCleanupStatus {
 
 const CLEANUP_DEBT_PATH = "/instances/cleanup-debt";
 
-function migrateLegacyCleanupDebt(filePath: string | undefined) {
-    if (!filePath) return undefined;
-    let source: string;
-    try { source = readFileSync(filePath, "utf8"); }
-    catch (error) { if (isMissing(error)) return undefined; throw error; }
-    const parsed = JSON.parse(source) as unknown;
-    if (!Array.isArray(parsed)) throw new Error(`Invalid lifecycle cleanup state: ${filePath}.`);
-    const records: Record<string, InstanceCleanupDebtRecord> = {};
-    for (const value of parsed) {
-        const record = parseCleanupDebtRecord(value);
-        const generationId = record.generationId ?? `legacy:${record.instance.name}`;
-        records[generationId] = serializeDebtRecord({ ...record, generationId });
-    }
-    return { value: records, finalize: () => rmSync(filePath, { force: true }) };
-}
-
 function findPendingDebt(records: Record<string, InstanceCleanupDebtRecord>, instance: string): [string, InstanceCleanupDebtRecord] | undefined {
     return Object.entries(records).find(([, record]) => record.instance.name === instance && record.orphaned !== true);
 }
@@ -69,61 +50,7 @@ function serializeDebtRecord(record: InstanceCleanupDebtRecord): InstanceCleanup
     return { ...record, instance: toConfigInstanceDraft(record.instance) as unknown as ControlConfig["instances"][number] };
 }
 
-function parseCleanupDebtRecord(value: unknown): InstanceCleanupDebtRecord {
-    if (!isRecord(value)) {
-        throw new Error("Invalid lifecycle cleanup record.");
-    }
-    const record = value as Record<string, unknown>;
-    if (
-        record.operation !== "delete" &&
-        record.operation !== "disable" &&
-        record.operation !== "rebuild"
-    ) {
-        throw new Error("Invalid lifecycle cleanup operation.");
-    }
-    const instance = normalizeConfigInstanceDraft(
-        parseConfigInstanceDraft(record.instance, ["instance"]),
-    );
-    if (
-        record.skipRuntimeRetirement !== undefined &&
-        typeof record.skipRuntimeRetirement !== "boolean"
-    ) {
-        throw new Error("Invalid lifecycle cleanup retirement flag.");
-    }
-    if (record.generationId !== undefined &&
-        (typeof record.generationId !== "string" || record.generationId.length === 0))
-        throw new Error("Invalid lifecycle cleanup generation identity.");
-    if (record.remoteAbandoned !== undefined && typeof record.remoteAbandoned !== "boolean")
-        throw new Error("Invalid lifecycle remote abandonment state.");
-    if (record.orphaned !== undefined && typeof record.orphaned !== "boolean")
-        throw new Error("Invalid lifecycle orphan state.");
-    if (record.createdAt !== undefined && typeof record.createdAt !== "string")
-        throw new Error("Invalid cleanup debt creation time.");
-    if (record.lastFailure !== undefined && typeof record.lastFailure !== "string")
-        throw new Error("Invalid cleanup debt failure description.");
-    if (record.abandonedContextAlerts !== undefined &&
-        (!Array.isArray(record.abandonedContextAlerts) ||
-            !record.abandonedContextAlerts.every((workspace) => typeof workspace === "string")))
-        throw new Error("Invalid abandoned Context alert scopes.");
-    return {
-        ...(record.generationId === undefined ? {} : { generationId: record.generationId as string }),
-        instance,
-        operation: record.operation,
-        ...(record.remoteAbandoned === undefined ? {} : { remoteAbandoned: record.remoteAbandoned as boolean }),
-        ...(record.orphaned === undefined ? {} : { orphaned: record.orphaned as boolean }),
-        ...(record.createdAt === undefined ? {} : { createdAt: record.createdAt as string }),
-        ...(record.lastFailure === undefined ? {} : { lastFailure: record.lastFailure as string }),
-        ...(record.abandonedContextAlerts === undefined ? {} : { abandonedContextAlerts: record.abandonedContextAlerts as string[] }),
-        ...(record.skipRuntimeRetirement === undefined
-            ? {}
-            : {
-                  skipRuntimeRetirement: record.skipRuntimeRetirement,
-              }),
-    };
-}
-
 export class InstanceCleanupDebt {
-    readonly #cleanupDebtFile?: string;
     #debtNode?: StateNode<Record<string, InstanceCleanupDebtRecord>>;
     // A committed retirement owns its name until every cleanup side effect
     // finishes. Reconciliation joins that operation instead of replaying it.
@@ -154,7 +81,6 @@ export class InstanceCleanupDebt {
         ) => Promise<void>,
         syncMcpEndpoint: (instance: string) => Promise<void>,
     ) {
-        this.#cleanupDebtFile = options.cleanupDebtFile;
         this.#engine = options.engine;
         this.#mcp = options.mcp;
         this.#objectRegistry = options.objectRegistry;
@@ -174,17 +100,16 @@ export class InstanceCleanupDebt {
             this.#objectRegistry.getState<Record<string, InstanceCleanupDebtRecord>>(CLEANUP_DEBT_PATH)
             ?? this.#objectRegistry.state<Record<string, InstanceCleanupDebtRecord>>(
                 CLEANUP_DEBT_PATH,
-                "control.instances.cleanupDebt",
+                "instances.cleanupDebt",
                 {},
-                { kind: "sqlite", migrate: () => migrateLegacyCleanupDebt(this.#cleanupDebtFile) },
+                "sqlite",
             ));
     }
 
     #hasStoredDebt(): boolean {
         return this.#debtNode !== undefined
-            || this.#cleanupDebtFile !== undefined
             || this.#objectRegistry.getState(CLEANUP_DEBT_PATH) !== undefined
-            || this.#objectRegistry.listStoredByPrefix(CLEANUP_DEBT_PATH).length > 0;
+            || this.#objectRegistry.hasStored(CLEANUP_DEBT_PATH);
     }
 
     #getDebt(instance: string): InstanceCleanupDebtRecord | undefined {

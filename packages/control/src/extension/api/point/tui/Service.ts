@@ -5,14 +5,9 @@ import {
     type TuiPageRequest,
 } from "@portable-devshell/extension/tui";
 import type {
-    JsonValue,
-    ControlPortContext,
-    ControlPortDefinition,
     TuiPageDescriptor,
     TuiPageSnapshot,
 } from "@portable-devshell/shared";
-
-import { isOwnerControlSubject, routeModule } from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../host/index.js";
 
 export interface TuiPagePort {
@@ -90,65 +85,6 @@ export class TuiExtensionPageService implements TuiPagePort {
             lease.release();
         }
     }
-}
-
-export function createTuiPageRouteModule(
-    port: TuiPagePort,
-): ControlPortDefinition {
-    return routeModule("extension", {
-        tuiPage: async (request, context) => {
-            requireTui(context);
-            const input = readPageRequest(request.payload);
-            return (await port.invoke(input.pageId, input.request, {
-                localOwner: isOwnerControlSubject(context.subject),
-                requestId: context.requestId,
-                signal: context.signal,
-            })) as unknown as JsonValue;
-        },
-        tuiPages: (_request, context) => {
-            requireTui(context);
-            return [...port.list()] as unknown as JsonValue;
-        },
-    });
-}
-
-function readPageRequest(payload: JsonValue | undefined): {
-    pageId: string;
-    request: TuiPageRequest;
-} {
-    if (
-        typeof payload !== "object" ||
-        payload === null ||
-        Array.isArray(payload)
-    )
-        throw new TypeError("tui.page requires an object payload.");
-    const pageId = readText(payload.pageId, "pageId");
-    if (payload.kind === "read") return { pageId, request: { kind: "read" } };
-    if (payload.kind === "action") {
-        return {
-            pageId,
-            request: {
-                actionId: readText(payload.actionId, "actionId"),
-                ...(payload.itemId === undefined
-                    ? {}
-                    : { itemId: readText(payload.itemId, "itemId") }),
-                kind: "action",
-            },
-        };
-    }
-    throw new TypeError("tui.page kind must be read or action.");
-}
-
-function requireTui(context: ControlPortContext): void {
-    if (context.peer !== "tui")
-        throw new TypeError(
-            "TUI page access is available only to TUI clients.",
-        );
-}
-
-function readText(value: JsonValue | undefined, label: string): string {
-    if (typeof value === "string" && value.length > 0) return value;
-    throw new TypeError(`${label} must be a non-empty string.`);
 }
 
 function validateSnapshot(

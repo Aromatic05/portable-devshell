@@ -114,7 +114,7 @@ test("artifact.startTransfer accepts an explicit source instance", async () => {
                     targetWorkspace: "/tmp",
                 },
                 method: "startTransfer",
-                path: "/control/artifacts",
+                path: "/artifacts",
             },
         },
         createContext("@control"),

@@ -20,7 +20,7 @@ test("config route keeps legacy get while snapshot carries revision", async () =
         } as never,
         { get revision() { return revision; }, subscribe: () => undefined },
     );
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/config" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/config" };
     const ctx = { signal: new AbortController().signal };
 
     assert.deepEqual(
@@ -101,7 +101,7 @@ test("config mutation routes require Owner authority across all Owner channels",
 
     for (const kind of ["local-owner", "web-session", "bearer", "oauth2", "pair-code"]) {
         await invokeOp.handle(
-            { id: `u-${kind}`, name: "invoke", payload: { input: {}, method: "update", path: "/control/config" } },
+            { id: `u-${kind}`, name: "invoke", payload: { input: {}, method: "update", path: "/config" } },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
     }
@@ -111,7 +111,7 @@ test("config mutation routes require Owner authority across all Owner channels",
         await assert.rejects(
             async () =>
                 await invokeOp.handle(
-                    { id: "deny", name: "invoke", payload: { input: {}, method: "update", path: "/control/config" } },
+                    { id: "deny", name: "invoke", payload: { input: {}, method: "update", path: "/config" } },
                     { subject } as never,
                 ),
             (error: unknown) =>

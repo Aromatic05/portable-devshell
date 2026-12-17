@@ -54,8 +54,7 @@ export function createContextControlObject(
     const disable = async (ctxId: string): Promise<JsonValue> => (await admin().disable(ctxId)) as unknown as JsonValue;
     const renew = async (ctxId: string): Promise<JsonValue> => (await admin().renew(ctxId)) as unknown as JsonValue;
     return defineControlObject({
-        objectId: "contexts",
-        subscribePath: "/contexts",
+        objectId: "/contexts",
         extraDefinitions: [{
             definition: BUILTIN_CONTEXT_DEFINITION as ControlObjectSpec["definition"],
             handler: async (handle, method, input) => {

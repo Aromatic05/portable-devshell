@@ -97,7 +97,7 @@ test("Owner parity across channels, /control and /contexts isolation, and extens
         core.registry.registerDefinition(capDef("toString", [{ name: "read", visibility: "caller" }]));
         core.registry.upsertCapability({ capabilityId: "toString", definitionId: "toString", instanceId: UUID_A });
         core.registry.registerDefinition({ id: "control.contexts", kind: "control", methods: [{ name: "list", visibility: "owner" }], scope: "control" });
-        core.registry.upsertControlObject("contexts", "control.contexts");
+        core.registry.upsertControlObject("/contexts", "control.contexts");
 
         const narrowExt = extPrincipal(owner, "narrow-ext", pluginCeiling);
         for (const p of ["/instances", "/instances/box-a/secret", "/instances/box-a/toString"]) assert.throws(() => core.dispatcher.resolve(narrowExt, p), DENIED_DELEGATION);

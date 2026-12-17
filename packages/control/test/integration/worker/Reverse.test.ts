@@ -411,7 +411,7 @@ test(
                     targetWorkspace: workspace,
                 },
                 method: "startTransfer",
-                path: "/control/artifacts",
+                path: "/artifacts",
             },
         );
         const transferId = transfer.transfer.transferId as string;
@@ -421,7 +421,7 @@ test(
                     server.socketPath,
                     "object.invoke",
                     "@control",
-                    { input: { transferId }, method: "getTransfer", path: "/control/artifacts" },
+                    { input: { transferId }, method: "getTransfer", path: "/artifacts" },
                 );
                 if (status.status === "failed") {
                     throw new Error(

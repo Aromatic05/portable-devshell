@@ -213,7 +213,7 @@ export class ObjectDispatcher {
         if (parsed.kind === "contexts") {
             if (principal.effectiveSpace.kind !== "root") return fail(this.#deny(principal, "space", `Context administration path "${rawPath}" is only mounted in the owner root space.`, { path: rawPath }));
             if (parsed.ctxId === undefined) {
-                const mount = view.controlObjects.get("contexts");
+                const mount = view.controlObjects.get("/contexts");
                 return mount?.object.status === "active" ? ok(mkControlHandle(view, mount, "/contexts", rawPath)) : fail(notFound("path", "Contexts collection object is not mounted.", { path: rawPath }));
             }
             const ctxMount = view.contexts.get(parsed.ctxId);
@@ -236,7 +236,7 @@ export class ObjectDispatcher {
             const live = mount?.object;
             if (!mount || !live || live.kind !== "control" || live.uuid !== handle.uuid || (live.status !== "active" && live.status !== "error")) return stale(`Control object "${handle.objectId}" is no longer available.`);
             if (handle.controlRefId !== undefined && mount.controlRefId !== handle.controlRefId) return stale(`Explicit control mount for handle "${displayPath}" was revoked or replaced.`);
-            const canonical = handle.path === "/contexts" && live.objectId === "contexts" ? "/contexts" : (live.path ?? `/control/${live.objectId}`);
+            const canonical = live.path ?? `/control/${live.objectId}`;
             return ok(mkControlHandle(view, mount, canonical, displayPath, intersectCapabilityPermissions(handle.capabilityPermission, mount.permission)));
         }
         if (handle.kind === "context") {
@@ -432,7 +432,7 @@ function checkCapabilityPermission(method: ObjectMethodDescriptor, perm: Capabil
 
 function checkDelegation(handle: ObjectHandle, ceiling: DelegationCeiling, methodName?: string): string | undefined {
     if (handle.kind === "control") {
-        const isCtx = handle.path === "/contexts" || handle.objectId === "contexts";
+        const isCtx = handle.path === "/contexts";
         return (isCtx ? ceiling.allowContexts : ceiling.allowControl) === true ? undefined : `Delegated plugin is not permitted to access ${isCtx ? "contexts collection" : "control object"} "${handle.path}".`;
     }
     if (handle.kind === "context") return ceiling.allowContexts === true ? undefined : `Delegated plugin is not permitted to access context object "${handle.path}".`;
@@ -453,7 +453,7 @@ function parseObjectPath(rawPath: string): ParsedObjectPath | undefined {
     if (head === "control" && segments.length === 2) return { kind: "control", objectId: second! };
     if (head === "contexts" && segments.length <= 2) return second ? { ctxId: second, kind: "contexts" } : { kind: "contexts" };
     if (head === "context" && segments.length === 1) return { kind: "context" };
-    if (head === "instances" && segments.length === 1) return { kind: "control", objectId: "/instances" };
+    if ((head === "instances" || head === "config" || head === "extensions" || head === "artifacts") && segments.length === 1) return { kind: "control", objectId: `/${head}` };
     if (head === "instances" && (segments.length === 2 || segments.length === 3)) return third ? { capabilityId: third, instanceKey: second!, kind: "instance" } : { instanceKey: second!, kind: "instance" };
     return undefined;
 }

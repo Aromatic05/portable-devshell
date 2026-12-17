@@ -18,7 +18,13 @@ import {
 
 import { requireRecord } from "./Record.js";
 import { installOfficialExtensionInControl } from "./CatalogInstall.js";
-import type { CliCommandPort, ExtensionControlPort } from "../Api.js";
+import type {
+    CliCommandPort,
+    ExtensionControlPort,
+    TuiPagePort,
+    WebApplicationCatalogPort,
+    WebPagePort,
+} from "../Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
 import type { ObjectRegistry } from "../../object/Api.js";
 import { attachObjectChangeStream } from "../../object/Public.js";
@@ -37,6 +43,9 @@ export interface ExtensionControlObjectOptions {
     instances?: InstanceRegistry;
     objectRegistry?: ObjectRegistry;
     snapshot?: (context: ControlPortContext) => Promise<ExtensionSnapshot>;
+    tuiPages?: TuiPagePort;
+    webApplications?: WebApplicationCatalogPort;
+    webPages?: WebPagePort;
 }
 
 export function createExtensionControlObject(
@@ -54,8 +63,27 @@ export function createExtensionControlObject(
         );
         return { objectRegistry, snapshot };
     };
+    const requirePeer = (context: ControlObjectInvocationContext, peer: "tui" | "web"): void => {
+        if (context.portContext?.peer === peer) return;
+        throw createRemoteError({
+            code: controlErrorCodes.extensionAccessDenied,
+            message: `${peer.toUpperCase()} page access is available only to ${peer.toUpperCase()} clients.`,
+            retryable: false,
+        });
+    };
+    const readPageCall = (payload: JsonValue | undefined, idKey: "itemId" | "rowId", label: string) => {
+        const rec = readRecord(payload, label);
+        const pageId = readString(rec.pageId, `${label} pageId`, undefined, invalid);
+        if (rec.kind === "read") return { pageId, request: { kind: "read" as const } };
+        if (rec.kind === "action") {
+            const actionId = readString(rec.actionId, `${label} actionId`, undefined, invalid);
+            const targetId = rec[idKey] === undefined ? undefined : readString(rec[idKey], `${label} ${idKey}`, undefined, invalid);
+            return { pageId, request: { actionId, kind: "action" as const, ...(targetId === undefined ? {} : { [idKey]: targetId }) } };
+        }
+        throw invalid(`${label} kind must be read or action.`);
+    };
     return defineControlObject({
-        objectId: "extensions",
+        objectId: "/extensions",
         methods: {
             disable: ownerWrite(async (input, context) => {
                 requireLifecycleManagement(context);
@@ -119,6 +147,38 @@ export function createExtensionControlObject(
             }),
             snapshot: ownerRead(async (_input, context) =>
                 await revisioned().snapshot(context.portContext ?? ({ signal: context.signal } as ControlPortContext)) as unknown as JsonValue),
+            tuiPage: ownerWrite(async (input, context) => {
+                requirePeer(context, "tui");
+                const tuiPages = requirePort(control?.tuiPages, "TUI pages are not available.");
+                const call = readPageCall(input, "itemId", "tui.page");
+                return (await tuiPages.invoke(call.pageId, call.request as Parameters<TuiPagePort["invoke"]>[1], {
+                    localOwner: isOwnerControlSubject(context.portContext?.subject),
+                    requestId: context.portContext?.requestId ?? "object-internal",
+                    signal: context.signal,
+                })) as unknown as JsonValue;
+            }),
+            tuiPages: ownerRead((_input, context) => {
+                requirePeer(context, "tui");
+                return [...requirePort(control?.tuiPages, "TUI pages are not available.").list()] as unknown as JsonValue;
+            }),
+            webApplications: ownerRead((_input, context) => {
+                requirePeer(context, "web");
+                return [...requirePort(control?.webApplications, "Web applications are not available.").list()] as unknown as JsonValue;
+            }),
+            webPage: ownerWrite(async (input, context) => {
+                requirePeer(context, "web");
+                const webPages = requirePort(control?.webPages, "Web pages are not available.");
+                const call = readPageCall(input, "rowId", "web.page");
+                return (await webPages.invoke(call.pageId, call.request as Parameters<WebPagePort["invoke"]>[1], {
+                    localOwner: isOwnerControlSubject(context.portContext?.subject),
+                    requestId: context.portContext?.requestId ?? "object-internal",
+                    signal: context.signal,
+                })) as unknown as JsonValue;
+            }),
+            webPages: ownerRead((_input, context) => {
+                requirePeer(context, "web");
+                return [...(control?.webPages?.list() ?? [])] as unknown as JsonValue;
+            }),
         },
         subscribe: (stream, request) => {
             const value = readRecord(request.payload, "extension.subscribe");

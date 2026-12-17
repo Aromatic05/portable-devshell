@@ -246,3 +246,103 @@ export class SnapshotProjection<
         }
     }
 }
+
+export const toViewModelError = (error: unknown): Error =>
+    error instanceof Error ? error : new Error(String(error));
+
+export class ObservableState<State extends object> {
+    readonly #initial: () => State;
+    readonly #listeners = new Set<() => void>();
+    #state: Readonly<State>;
+
+    constructor(initial: () => State) {
+        this.#initial = initial;
+        this.#state = Object.freeze(initial());
+    }
+
+    get state(): Readonly<State> { return this.#state; }
+    subscribe(listener: () => void): () => void {
+        this.#listeners.add(listener);
+        return () => { this.#listeners.delete(listener); };
+    }
+    patch(update: Partial<State> | ((current: Readonly<State>) => Partial<State>)): void {
+        const next = typeof update === "function" ? update(this.#state) : update;
+        this.#state = Object.freeze({ ...this.#state, ...next });
+        for (const listener of [...this.#listeners]) listener();
+    }
+    reset(): void {
+        this.#listeners.clear();
+        this.#state = Object.freeze(this.#initial());
+    }
+}
+
+export class PollingProjection<State extends object> {
+    readonly #store: ObservableState<State>;
+    readonly #pollIntervalMs: number;
+    readonly #run: (ctx: { generation: number; isCurrent: () => boolean; signal: AbortSignal }) => Promise<void>;
+    readonly #scheduleDelayMs: number;
+    #activeRead?: AbortController;
+    #generation = 0;
+    #intervalTimer?: ReturnType<typeof setInterval>;
+    #refresh?: Promise<void>;
+    #refreshTimer?: ReturnType<typeof setTimeout>;
+
+    constructor(
+        initial: () => State,
+        run: (ctx: { generation: number; isCurrent: () => boolean; signal: AbortSignal }) => Promise<void>,
+        options: { pollIntervalMs?: number; scheduleDelayMs?: number } = {},
+    ) {
+        this.#store = new ObservableState(initial);
+        this.#run = run;
+        this.#pollIntervalMs = options.pollIntervalMs ?? 0;
+        this.#scheduleDelayMs = options.scheduleDelayMs ?? 100;
+    }
+
+    get generation(): number { return this.#generation; }
+    get state(): Readonly<State> { return this.#store.state; }
+    subscribe(listener: () => void): () => void { return this.#store.subscribe(listener); }
+    patch(update: Partial<State> | ((current: Readonly<State>) => Partial<State>)): void { this.#store.patch(update); }
+    async load(): Promise<void> {
+        const generation = ++this.#generation;
+        this.#activeRead?.abort();
+        if (this.#refresh !== undefined) await this.#refresh;
+        if (generation !== this.#generation) return;
+        await this.refresh();
+    }
+    refresh(): Promise<void> {
+        if (this.#refresh !== undefined) return this.#refresh;
+        const generation = this.#generation;
+        const controller = new AbortController();
+        this.#activeRead = controller;
+        const pending = this.#run({ generation, isCurrent: () => generation === this.#generation, signal: controller.signal }).finally(() => {
+            controller.abort();
+            if (this.#activeRead === controller) this.#activeRead = undefined;
+            if (this.#refresh === pending) this.#refresh = undefined;
+        });
+        this.#refresh = pending;
+        return pending;
+    }
+    scheduleRefresh(delayMs = this.#scheduleDelayMs): void {
+        if (this.#refreshTimer !== undefined) clearTimeout(this.#refreshTimer);
+        this.#refreshTimer = setTimeout(() => {
+            this.#refreshTimer = undefined;
+            void this.refresh().catch(() => undefined);
+        }, delayMs);
+    }
+    start(): void {
+        if (this.#intervalTimer !== undefined || this.#pollIntervalMs <= 0) return;
+        this.#intervalTimer = setInterval(() => { void this.refresh().catch(() => undefined); }, this.#pollIntervalMs);
+    }
+    stop(): void {
+        if (this.#intervalTimer !== undefined) { clearInterval(this.#intervalTimer); this.#intervalTimer = undefined; }
+        if (this.#refreshTimer !== undefined) { clearTimeout(this.#refreshTimer); this.#refreshTimer = undefined; }
+    }
+    close(): void {
+        this.stop();
+        this.#generation += 1;
+        this.#activeRead?.abort();
+        this.#activeRead = undefined;
+        this.#refresh = undefined;
+        this.#store.reset();
+    }
+}

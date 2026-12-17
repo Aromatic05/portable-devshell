@@ -233,7 +233,6 @@ export class ControlFactory {
             const procTransport = (name: string) => createProcessTransport(internalEndpoint, name);
             const runtimeTransport = (name: string) => createInstanceRuntimeTransport(internalEndpoint, name);
             const contexts = createContextRuntime({
-                contextFile: controlPaths.contextsFile,
                 environmentRetired: async (event) => {
                     if (composedState === undefined) throw new Error("Control composition is unavailable for Context retirement.");
                     await composedState.retireContextEnvironment(event);
@@ -284,7 +283,6 @@ export class ControlFactory {
             const instanceEditor = new InstanceEditorCoordinator({
                 createRuntimeInstance: (config) => options.instances.createRuntimeInstance(config),
                 finalizeRuntimeInstance: (descriptor) => descriptor.close(),
-                cleanupDebtFile: controlPaths.lifecycleCleanupFile,
                 engine: configEngine,
                 detachContextInstance: async (instance) => { await contexts.api.detachInstance(instance); },
                 reconcileContextInstanceCleanup: async (instance, target) => await contexts.api.cleanup.reconcileInstance(instance, target),

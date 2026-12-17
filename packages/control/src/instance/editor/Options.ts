@@ -7,7 +7,6 @@ import type { ConfigEngine } from "../../config/engine/index.js";
 import type { InstanceMcpRuntimePort } from "../Mcp.js";
 
 export interface InstanceEditorCoordinatorOptions {
-    cleanupDebtFile?: string;
     createRuntimeInstance(
         config: ControlConfig["instances"][number],
     ): Instance;

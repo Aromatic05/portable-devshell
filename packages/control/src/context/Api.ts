@@ -206,7 +206,7 @@ export interface ContextApi {
 }
 
 export interface ContextRuntimeOptions {
-    contextFile: string;
+    contextFile?: string;
     environmentRetired?: ContextEnvironmentRetiredCallback;
     environment(instance: string): EnvironmentTransport;
     leaseInstance(instance: string): { release(): void };

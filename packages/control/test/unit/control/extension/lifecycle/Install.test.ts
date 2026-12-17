@@ -47,7 +47,7 @@ function makeHost(paths: ExtensionPathLayout, extraLoader: Record<string, unknow
             readToolCalls: async () => [],
             ...extraLoader,
         }),
-        registry: extraRegistry?.registry ?? createExtensionRegistryPort(objectRegistry, paths.registryFile),
+        registry: extraRegistry?.registry ?? createExtensionRegistryPort(objectRegistry),
     });
 }
 
@@ -376,7 +376,7 @@ test("post-commit and pre-commit registry persistence failures preserve durabili
     const paths1 = new ExtensionPathLayout({ dataHome: join(root1, "data"), homeDirectory: join(root1, "home"), runtimeRoot: join(root1, "runtime") });
     const regObj1 = new ObjectRegistry(join(dirname(paths1.stateRoot), "control.sqlite3"));
     t.after(() => regObj1.dispose());
-    const basePort1 = createExtensionRegistryPort(regObj1, paths1.registryFile);
+    const basePort1 = createExtensionRegistryPort(regObj1);
     let failAfterWrite = false;
     const host1 = makeHost(paths1, {}, {
         objectRegistry: regObj1,
@@ -420,7 +420,7 @@ test("post-commit and pre-commit registry persistence failures preserve durabili
     const paths2 = new ExtensionPathLayout({ dataHome: join(root2, "data"), homeDirectory: join(root2, "home"), runtimeRoot: join(root2, "runtime") });
     const regObj2 = new ObjectRegistry(join(dirname(paths2.stateRoot), "control.sqlite3"));
     t.after(() => regObj2.dispose());
-    const basePort2 = createExtensionRegistryPort(regObj2, paths2.registryFile);
+    const basePort2 = createExtensionRegistryPort(regObj2);
     let failBeforeWrite = false;
     const host2 = makeHost(paths2, {}, {
         objectRegistry: regObj2,

@@ -1,6 +1,4 @@
-import { readFileSync, rmSync } from "node:fs";
 import type { ObjectRegistry } from "../../object/Api.js";
-import { isMissing } from "../../util/Fs.js";
 import { assertOnlyKeys, isRecord } from "../../util/Input.js";
 
 export interface ExtensionRegistryPort {
@@ -12,7 +10,6 @@ const EXTENSION_REGISTRY_PATH = "/extensions/registry";
 
 export function createExtensionRegistryPort(
     objectRegistry: ObjectRegistry,
-    legacyFilePath?: string,
 ): ExtensionRegistryPort {
     const ensureState = () =>
         objectRegistry.getState<ExtensionRegistrySnapshot>(EXTENSION_REGISTRY_PATH)
@@ -20,19 +17,7 @@ export function createExtensionRegistryPort(
             EXTENSION_REGISTRY_PATH,
             "extensions.registry",
             emptyExtensionRegistry(),
-            {
-                kind: "sqlite",
-                migrate: () => {
-                    if (!legacyFilePath) return undefined;
-                    let source: string;
-                    try { source = readFileSync(legacyFilePath, "utf8"); }
-                    catch (error) { if (isMissing(error)) return undefined; throw error; }
-                    return {
-                        value: parseExtensionRegistry(JSON.parse(source) as unknown),
-                        finalize: () => rmSync(legacyFilePath, { force: true }),
-                    };
-                },
-            },
+            "sqlite",
         );
     return {
         read: async () => cloneExtensionRegistry(parseExtensionRegistry(ensureState().get())),

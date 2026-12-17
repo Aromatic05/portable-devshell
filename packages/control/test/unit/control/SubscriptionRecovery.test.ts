@@ -16,10 +16,10 @@ const tick = async () => await new Promise<void>((resolve) => setImmediate(resol
 test("Artifact stream replay emits a gap for a cursor from the previous Control process", () => {
     const quota = { maxAgeMs: 60_000, maxBytes: 1024 * 1024, maxEntries: 8 };
     const oldReg = new ObjectRegistry();
-    const old = oldReg.stream("/control/artifacts/events", "stream", "old-run", quota);
+    const old = oldReg.stream("/artifacts/events", "stream", "old-run", quota);
     old.append("artifact.shareCreated", "info", { instance: "alpha" });
     const nextReg = new ObjectRegistry();
-    const next = nextReg.stream("/control/artifacts/events", "stream", "next-run", quota);
+    const next = nextReg.stream("/artifacts/events", "stream", "next-run", quota);
     assert.equal(next.read({ fromSeq: old.headSeq + 1 }).gap, true);
     assert.equal(next.read({ fromSeq: 1 }).gap, false);
     next.append("artifact.shareCreated", "info", { instance: "alpha" });

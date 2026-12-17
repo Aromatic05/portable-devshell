@@ -5,27 +5,15 @@ import { join } from "node:path";
 import test from "node:test";
 import { ObjectRegistry } from "../../../src/object/Public.js";
 
-test("shared-resource TOML CAS serializes writes and failed commit publishes nothing", async (t) => {
+test("state node CAS serializes writes and rejects stale revisions", async (t) => {
     const registry = new ObjectRegistry();
     t.after(() => registry.dispose());
-    let rejectCommit!: (error: Error) => void;
-    const pending = new Promise<void>((_, fail) => { rejectCommit = fail; });
-    const first = registry.state<number>("/config/a", "a", 1, { commit: () => pending, kind: "toml", resource: "config.toml" });
-    const second = registry.state<number>("/config/b", "b", 1, { commit: async () => {}, kind: "toml", resource: "config.toml" });
+    const node = registry.state<number>("/config/a", "a", 1, "sqlite");
 
     const before = registry.revision;
-    const write = first.cas(1, () => 2);
-    const queued = second.update((value) => value + 1);
-    await Promise.resolve();
-    assert.equal(first.get(), 1);
-    assert.equal(second.get(), 1);
-
-    rejectCommit(new Error("write failed"));
-    await assert.rejects(write, /write failed/);
-    assert.equal(await queued, 2);
-    await assert.rejects(second.cas(1, () => 3), /Stale revision/);
-    assert.equal(first.get(), 1);
-    assert.equal(second.get(), 2);
+    assert.equal(await node.cas(1, () => 2), 2);
+    await assert.rejects(node.cas(1, () => 3), /Stale revision/);
+    assert.equal(node.get(), 2);
     assert.equal(registry.revision, before + 1);
 });
 

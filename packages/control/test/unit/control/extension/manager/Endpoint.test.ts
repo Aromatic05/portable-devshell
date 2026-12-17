@@ -63,7 +63,7 @@ test("extension route snapshot delegates to its contextual atomic snapshot provi
     });
     assert.deepEqual(
         await spec.handler(
-            { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/extensions" },
+            { definitionId: spec.definition.id, objectId: spec.objectId, path: "/extensions" },
             "snapshot",
             null,
             { portContext: context as never, signal: new AbortController().signal },
@@ -231,7 +231,7 @@ function operation(
 ) {
     if (!spec.definition.methods.some((candidate) => candidate.name === name))
         throw new Error(`extension.${name} operation is missing`);
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/control/extensions" };
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/extensions" };
     return {
         name,
         handle: async (

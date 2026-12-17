@@ -1,12 +1,10 @@
-import { readFile } from "node:fs/promises";
 import {
     contextErrorCodes, createRemoteError, type ContextEnvironment, type ContextEnvironmentCleanup,
     type ContextExternalBinding, type ContextRecord,
 } from "@portable-devshell/shared";
 import {
-    parseContextEnvironments, type ContextDocument, type ContextRemoteInstanceHandle, type ContextStoredRecord,
+    parseContextEnvironments, type ContextRemoteInstanceHandle, type ContextStoredRecord,
 } from "../Model.js";
-import { atomicWriteJson } from "../../util/Fs.js";
 import { isRecord as isObject } from "../../util/Input.js";
 
 const contextError = (code: string, message: string, details?: Record<string, string>) =>
@@ -62,9 +60,6 @@ export function restoreContextMap(
     contexts.clear();
     for (const [ctxId, record] of cloneContextMap(previous)) contexts.set(ctxId, record);
 }
-
-export const isDocument = (value: unknown): value is ContextDocument =>
-    isObject(value) && value.version === 2 && Array.isArray(value.contexts);
 
 export function parseRecord(value: unknown): ContextStoredRecord | undefined {
     if (!isObject(value)) return undefined;
@@ -171,45 +166,6 @@ export interface ContextStatePort {
     run<Result>(operation: () => Promise<Result>): Promise<Result>;
     runRead?<Result>(operation: () => Promise<Result>): Promise<Result>;
     mutate(operation: () => void): Promise<void>;
-}
-
-export async function upgradeContextDocument(filePath: string): Promise<void> {
-    await atomicWriteJson(filePath, migrateContextDocument(JSON.parse(await readFile(filePath, "utf8")) as unknown), { ensureDir: true });
-}
-
-export function migrateContextDocument(value: unknown): Record<string, unknown> {
-    if (!isObject(value) || value.version !== 1 || !Array.isArray(value.contexts))
-        throw new Error("Invalid Context registry v1 document.");
-    const contexts = value.contexts.map((item, index) => {
-        if (!isObject(item) || !Array.isArray(item.environments))
-            throw new Error(`Context registry migration needed: record ${index} has missing environments.`);
-        const hasLegacyIdentity =
-            item.externalSelector !== undefined || item.openAiSessionId !== undefined || item.sessionId !== undefined;
-        if (hasLegacyIdentity && (!Array.isArray(item.externalBindings) || item.externalBindings.length === 0)) {
-            throw new Error(
-                `Context registry migration needed: record ${index} has legacy external identity without canonical externalBindings.`,
-            );
-        }
-        if (
-            !hasValidCommonFields(item) ||
-            typeof item.instance !== "string" ||
-            typeof item.workspace !== "string" ||
-            (item.temporaryDirectory !== undefined && typeof item.temporaryDirectory !== "string") ||
-            parseContextEnvironments(item.environments) === undefined ||
-            parseList(item.externalBindings, parseExternalBinding, true) === undefined ||
-            parseList(item.maskedInstances, parseNonEmptyString, true) === undefined ||
-            parseList(item.remoteInstanceHandles, parseRemoteInstanceHandle, true) === undefined ||
-            parseList(item.pendingEnvironmentCleanup, parseEnvironmentCleanup, true) === undefined
-        ) {
-            throw new Error(`Invalid Context registry v1 environments in record ${index}; file was not rewritten.`);
-        }
-        const {
-            instance: _i, workspace: _w, temporaryDirectory: _t,
-            externalSelector: _e, openAiSessionId: _o, sessionId: _s, ...migrated
-        } = item;
-        return migrated;
-    });
-    return { contexts, version: 2 };
 }
 
 const isNonEmptyString = (value: unknown): value is string => typeof value === "string" && value.length > 0;

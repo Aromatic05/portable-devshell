@@ -108,30 +108,30 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     const describeOp = findOp(objectPort, "describe");
     const invokeOp = findOp(objectPort, "invoke");
 
-    const listed = (await listOp({ id: "1", name: "list", payload: { prefix: "/control" } }, ownerCtx)) as {
+    const listed = (await listOp({ id: "1", name: "list", payload: {} }, ownerCtx)) as {
         objects: Array<{ path: string }>;
         revision: number;
     };
     const paths = listed.objects.map((o) => o.path);
     assert.deepEqual(Object.keys(listed.objects[0]!).sort(), ["definitionId", "kind", "path", "revision", "status", "uuid"]);
-    assert.ok(paths.includes("/control/config"));
+    assert.ok(paths.includes("/config"));
     assert.ok(paths.includes("/control/overview"));
 
-    const described = (await describeOp({ id: "2", name: "describe", payload: { path: "/control/config" } }, ownerCtx)) as {
+    const described = (await describeOp({ id: "2", name: "describe", payload: { path: "/config" } }, ownerCtx)) as {
         handle: { path: string };
         methods: Array<{ name: string; allowed: boolean }>;
     };
-    assert.equal(described.handle.path, "/control/config");
+    assert.equal(described.handle.path, "/config");
     assert.ok(described.methods.some((m) => m.name === "schema" && m.allowed));
 
     const schemaResult = (await invokeOp(
-        { id: "3", name: "invoke", payload: { method: "schema", path: "/control/config" } },
+        { id: "3", name: "invoke", payload: { method: "schema", path: "/config" } },
         ownerCtx,
     )) as Record<string, unknown>;
     assert.ok("core" in schemaResult && "domains" in schemaResult);
 
     const viewResult = (await invokeOp(
-        { id: "4", name: "invoke", payload: { method: "get", path: "/control/config" } },
+        { id: "4", name: "invoke", payload: { method: "get", path: "/config" } },
         ownerCtx,
     )) as { control: { logLevel: string } };
     assert.equal(viewResult.control.logLevel, "info");
@@ -143,7 +143,7 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     assert.equal(overviewResult.healthy, true);
 
     await assert.rejects(
-        async () => await invokeOp({ id: "6", name: "invoke", payload: { method: "get", path: "/control/config" } }, ctxCtx),
+        async () => await invokeOp({ id: "6", name: "invoke", payload: { method: "get", path: "/config" } }, ctxCtx),
         (error: unknown) => (error as { code?: string }).code === controlErrorCodes.ownerAccessDenied,
     );
 
@@ -152,18 +152,18 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
         objectCore: core,
         resolveDowngradeSpace: () => ({ space: { ctxId: "ctx-demo", entryInstanceId: "local", entryInstanceName: "local", kind: "context" } }),
         subscriptions: {
-            "/control/config": async () => { subscribed += 1; },
+            "/config": async () => { subscribed += 1; },
         },
     });
     const subscribeOp = guardedPort.streams?.find((entry) => entry.name === "subscribe")?.handle;
     assert.ok(subscribeOp);
     const dummyStream = {} as never;
-    await subscribeOp(dummyStream, { id: "7", name: "subscribe", payload: { path: "/control/config" } }, ownerCtx);
+    await subscribeOp(dummyStream, { id: "7", name: "subscribe", payload: { path: "/config" } }, ownerCtx);
     assert.equal(subscribed, 1);
     await assert.rejects(
         async () => await subscribeOp(
             dummyStream,
-            { id: "8", name: "subscribe", payload: { as: "ctx-demo", path: "/control/config" } },
+            { id: "8", name: "subscribe", payload: { as: "ctx-demo", path: "/config" } },
             ownerCtx,
         ),
         (error: unknown) => (error as { code?: string }).code === controlErrorCodes.invalidTarget,

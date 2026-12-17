@@ -21,7 +21,7 @@ export interface ArtifactTransport {
 }
 
 export function createArtifactTransport(endpoint: Endpoint): ArtifactTransport {
-    const obj = bindObjectPath(endpoint, "/control/artifacts");
+    const obj = bindObjectPath(endpoint, "/artifacts");
     return {
         cancelTransfer: (transferId, signal) => obj.invoke("cancelTransfer", { transferId }, { signal }),
         createShare: (defaultInstance, input, signal) => obj.invoke("createShare", { ...input, defaultInstance }, { signal }),

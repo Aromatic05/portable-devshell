@@ -134,7 +134,7 @@ test("explicit no-sandbox runs native ESM on the main thread and retires before 
         sandboxFactory: () => { throw new Error("sandbox must not be constructed"); },
     });
     const objectRegistry = new ObjectRegistry();
-    const registry = createExtensionRegistryPort(objectRegistry, h.paths.registryFile);
+    const registry = createExtensionRegistryPort(objectRegistry);
     await registry.write({ extensions: { [id]: { enabled: true, selectedGeneration: generation } }, schemaVersion: 1 });
     const host = new ExtensionHost({ loader, objectRegistry, registry });
     await host.start();

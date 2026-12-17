@@ -34,7 +34,7 @@ export async function deletionFixture(home: string, overrides: TestInstanceRunti
     const objectRegistry = new ObjectRegistry(join(new ControlPathHome(home).controlHomeDir, "control.sqlite3"));
     const options = { engine, instanceRegistry: registry, objectRegistry,
         createRuntimeInstance, finalizeRuntimeInstance: async (descriptor: ReturnType<typeof createTestInstance>) => descriptor.close() };
-    const editor = new InstanceEditorCoordinator({ ...options, cleanupDebtFile: new ControlPathHome(home).lifecycleCleanupFile });
+    const editor = new InstanceEditorCoordinator(options);
     const creator = new InstanceCreateCoordinator({ ...options,
         assertCleanupSettled: (name, reconcile) => editor.assertInstanceCleanupSettled(name, reconcile) });
     return { home, store, engine, registry, editor, creator, descriptors, draft,

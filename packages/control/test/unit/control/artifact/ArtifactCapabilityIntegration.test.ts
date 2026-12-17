@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,6 +12,7 @@ import { CliExtensionCommandService } from "../../../../src/extension/api/point/
 import { CodeExtensionObjectService } from "../../../../src/extension/api/point/code/Service.js";
 import { createExtensionRuntime } from "../../../../src/extension/index.js";
 import { InstanceRegistry } from "../../../../src/instance/Registry.js";
+import { ObjectRegistry } from "../../../../src/object/Public.js";
 
 const ARTIFACT_DIST_DIR = fileURLToPath(new URL("../../../../../../extensions/artifact/dist/builtin", import.meta.url));
 const shareUrl = (tok: string) => `http://127.0.0.1:9999/shares/${tok}`;
@@ -157,13 +158,16 @@ test("Artifact lifecycle regressions: queued transfer target rename, persistent 
     assert.deepEqual([completed.status, completed.target.instance], ["completed", "box-c"]);
     await xferSvc.stop();
 
-    // 2. Legacy share without UUID migrates & persists once without drifting across restarts
+    // 2. Stored share without UUID binds & persists once without drifting across restarts
     const writeLegacyShare = async (dir: string, id: string, instance: string, token: string) => {
-        const sharesDir = join(dir, "shares");
-        await mkdir(sharesDir, { recursive: true });
-        const file = join(sharesDir, `${id}.json`);
-        await writeFile(file, JSON.stringify({ authorityInstance: instance, payloadClosed: false, payloadId: `p-${id}`, result: { blake3: "b3", bytes: 5, downloadCount: 0, downloadName: "a.txt", expiresAtMs: Date.now() + 60_000, mediaType: "text/plain", shareId: id, source: { instance, path: "./a.txt", workspace: "/ws" }, state: "active", url: shareUrl(token) }, sourceInstance: instance, token, version: 1 }), "utf8");
-        return file;
+        const reg = new ObjectRegistry(join(dir, "control.sqlite3"));
+        await reg.state<Record<string, unknown>>("/artifacts/state", "artifacts.state", { shares: {}, transfers: {} }, "sqlite").update(() => ({
+            shares: {
+                [id]: { authorityInstance: instance, payloadClosed: false, payloadId: `p-${id}`, result: { blake3: "b3", bytes: 5, downloadCount: 0, downloadName: "a.txt", expiresAtMs: Date.now() + 60_000, mediaType: "text/plain", shareId: id, source: { instance, path: "./a.txt", workspace: "/ws" }, state: "active", url: shareUrl(token) }, sourceInstance: instance, token, version: 1 },
+            },
+            transfers: {},
+        }));
+        reg.dispose();
     };
     const u1 = "11111111-1111-4111-8111-111111111111", u9 = "99999999-9999-4999-8999-999999999999";
     const legacyDir = join(home, "legacy");
@@ -194,8 +198,14 @@ test("Artifact lifecycle regressions: queued transfer target rename, persistent 
 
     // 4. Interrupted transfer recovery cleanup NEVER calls closeArtifactPayload on recreated same-name instance
     const cleanupDir = join(home, "cleanup");
-    await mkdir(join(cleanupDir, "transfers"), { recursive: true });
-    await writeFile(join(cleanupDir, "transfers", "xfer-old.json"), JSON.stringify({ cancelRequested: false, defaultInstance: "src-box", ownerInstanceId: u1, payloadId: "old-payload", record: { createdAt: "2026-01-01T00:00:00.000Z", ownerInstanceId: u1, source: { instance: "src-box", path: "./a", workspace: "/ws" }, status: "transferring", target: { instance: "dst-box", path: "./b", workspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", transferId: "xfer-old", transferredBytes: 0, updatedAt: "2026-01-01T00:00:00.000Z" }, request: { instance: "src-box", operation: "start", sourcePath: "./a", sourceWorkspace: "/ws", targetInstance: "dst-box", targetPath: "./b", targetWorkspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", version: 1 }), "utf8");
+    const cleanupSeed = new ObjectRegistry(join(cleanupDir, "control.sqlite3"));
+    await cleanupSeed.state<Record<string, unknown>>("/artifacts/state", "artifacts.state", { shares: {}, transfers: {} }, "sqlite").update(() => ({
+        shares: {},
+        transfers: {
+            "xfer-old": { cancelRequested: false, defaultInstance: "src-box", ownerInstanceId: u1, payloadId: "old-payload", record: { createdAt: "2026-01-01T00:00:00.000Z", ownerInstanceId: u1, source: { instance: "src-box", path: "./a", workspace: "/ws" }, status: "transferring", target: { instance: "dst-box", path: "./b", workspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", transferId: "xfer-old", transferredBytes: 0, updatedAt: "2026-01-01T00:00:00.000Z" }, request: { instance: "src-box", operation: "start", sourcePath: "./a", sourceWorkspace: "/ws", targetInstance: "dst-box", targetPath: "./b", targetWorkspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", version: 1 },
+        },
+    }));
+    cleanupSeed.dispose();
     const closes: string[] = [];
     const cleanupSvc = new ArtifactService({ resolveEndpoint: (n) => (n === "src-box" ? makeWorker("new", { closeArtifactPayload: async (id) => { closes.push(id); } }) : undefined), resolveInstanceId: (n) => (n === "src-box" ? u9 : undefined), resolveInstanceName: (id) => (id === u9 ? "src-box" : undefined), shareUrl, storageDir: cleanupDir });
     await cleanupSvc.initialize();

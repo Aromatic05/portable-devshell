@@ -1,10 +1,14 @@
 import type { ExtensionSecretSlotDeclaration } from "@portable-devshell/extension";
 import type { ExtensionContextEnvironmentRetiredEvent } from "@portable-devshell/extension/context";
+import type { WebPageRequest } from "@portable-devshell/extension/web";
 import type {
     ExtensionCatalogSnapshot,
     ExtensionSnapshot,
     ExtensionRemoveResult,
     ExtensionRuntimeRecord,
+    WebApplicationDescriptor,
+    WebPageDescriptor,
+    WebPageSnapshot,
 } from "@portable-devshell/shared";
 
 import type { ExtensionCatalogRegistration } from "./discovery/Catalog.js";
@@ -16,6 +20,19 @@ export type {
     DowngradedCliCommandExecutor,
 } from "./api/point/cli/Endpoint.js";
 export type { TuiPagePort } from "./api/point/tui/Service.js";
+
+export interface WebApplicationCatalogPort {
+    list(): readonly WebApplicationDescriptor[];
+}
+
+export interface WebPagePort {
+    invoke(
+        pageId: string,
+        request: WebPageRequest,
+        context: { localOwner?: boolean; requestId: string; signal: AbortSignal },
+    ): Promise<WebPageSnapshot>;
+    list(): readonly WebPageDescriptor[];
+}
 
 export interface ExtensionRegistrationLease {
     extensionId: string;
