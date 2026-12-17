@@ -5,7 +5,7 @@ Start with `devshell doctor` (works offline even when Control is stopped or conf
 | Symptom | First Commands to Run | Typical Cause & Fix |
 | :--- | :--- | :--- |
 | `devshell` not found | `ls -l ~/.local/bin/devshell` | Add `export PATH="$HOME/.local/bin:$PATH"` to shell profile, or run the release installer ([install.md](install.md)). |
-| `CLI command <id> is unavailable.` | `devshell extension list --json` / `devshell extension inspect <id>` | Extension is not installed, disabled, or failed activation. Install/enable it (`devshell extension enable <id>`). Note: inside `bash_run`, only `cli.model-commands` are exposed by the shim. |
+| `CLI command <id> is unavailable.` | `devshell extension list --json` / `devshell extension inspect <id>` | Extension is not installed, disabled, or failed activation. Install/enable it (`devshell extension enable <id>`). Note: inside `bash_run`, only model-visible `capability.objects` CLI commands are exposed by the shim. |
 | `[WARN] devshell-worker X differs from CLI Y` | `devshell doctor --section host` | Worker binary drifted from Control/CLI. Run `devshell update` (release) or `pnpm build:worker` / `pnpm install:local` (source). |
 | `host.node_version` fails | `node -v` | Upgrade to Node.js >= 24.12.0. |
 | `host.orphan_tmp` warning | `devshell doctor --fix` | Safely removes stale `devshell-worker-*` temp dirs owned by current user with no live sockets (>60s old). |
