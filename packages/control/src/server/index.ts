@@ -330,6 +330,8 @@ export class ControlServer {
                 options.contexts.api.registry.getEntryInstance?.(ctxId),
             restart: options.restart,
             reverse: this.#reverseCredentials,
+            reverseDirectHost: this.#reverseDirectHost,
+            reverseIngress: this.#reverseIngress,
             ...(options.extensionSandbox === false ? { sandboxEnabled: false } : {}),
             shutdown: options.shutdown,
             ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),

@@ -14,13 +14,28 @@ import {
     routeModule,
 } from "@portable-devshell/shared";
 import {
-    createPeerRouteModule,
+    createPeerControlObject,
     defaultPeerLinkPolicy,
     defaultPeerPolicy,
     defaultPeerVisibility,
     PeerCoordinator,
     type PeerAuditEvent,
 } from "../../src/server/peer/index.js";
+
+function createPeerTestAdapter(coordinator: PeerCoordinator) {
+    const spec = createPeerControlObject(coordinator);
+    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/network/peers" };
+    return {
+        operations: spec.definition.methods.map((m) => ({
+            name: m.name,
+            handle: (request: { id: string; name: string; payload?: unknown }, context: { signal?: AbortSignal }) =>
+                spec.handler(handle, m.name, request.payload as never, {
+                    portContext: context as never,
+                    signal: context.signal ?? new AbortController().signal,
+                }),
+        })),
+    };
+}
 import { isEntryInstanceAllowedTarget } from "../../src/instance/Public.js";
 import { ControlTransportServer } from "../../src/server/transport/endpoint/Server.js";
 import type {
@@ -276,7 +291,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             acceptOffer: async () => ({ answerSdp: "ans-1" }),
         });
 
-        const portDef = createPeerRouteModule(coordinator);
+        const portDef = createPeerTestAdapter(coordinator);
         const op = (name: string) => {
             const found = portDef.operations.find((o) => o.name === name);
             assert.ok(found, `missing operation ${name}`);
@@ -504,7 +519,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         workerBOnline = true;
 
         // P0-2: peer.connect rejects unprivileged remote caller trying to control worker-a.
-        const portDef = createPeerRouteModule(coordinator);
+        const portDef = createPeerTestAdapter(coordinator);
         const connectOp = portDef.operations.find((o) => o.name === "connect")!.handle;
         await assert.rejects(
             async () =>
@@ -943,7 +958,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         worker.close();
 
         // The public signing route binds the initiator to the authenticated session.
-        const authorize = createPeerRouteModule(coordinator).operations.find(op => op.name === "authorize")!.handle;
+        const authorize = createPeerTestAdapter(coordinator).operations.find(op => op.name === "authorize")!.handle;
         await assert.rejects(async () => authorize({
             id: "ts-2", name: "authorize", payload: {
                 targetHost: "alpha-worker", allowedPorts: ["terminal"],
@@ -1019,7 +1034,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             offerSdp: "offer-1",
         });
 
-        const peerMod = createPeerRouteModule(coordinator);
+        const peerMod = createPeerTestAdapter(coordinator);
         const grantsOp = peerMod.operations.find((op) => op.name === "grants")!.handle;
         const revokeOp = peerMod.operations.find((op) => op.name === "revoke")!.handle;
 
@@ -1295,7 +1310,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         coordinator.registerNode({ host: "tui-1", kind: "tui", capabilities: ["peer_direct"] });
         coordinator.registerNode({ host: "web-1", kind: "web", capabilities: ["peer_direct"] });
 
-        const peerMod = createPeerRouteModule(coordinator);
+        const peerMod = createPeerTestAdapter(coordinator);
         const op = (name: string) => peerMod.operations.find((o) => o.name === name)!.handle;
         const makeCtx = (
             sourceHost: string,
@@ -1560,7 +1575,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             dialOffer: async () => ({ dialId: "dial-2", offerSdp: "v=0-offer-2" }),
             completeDial: async () => undefined,
         });
-        const peerMod = createPeerRouteModule(coordinator);
+        const peerMod = createPeerTestAdapter(coordinator);
         const connectOp = peerMod.operations.find((o) => o.name === "connect")!.handle;
         const connected = (await connectOp(
             {

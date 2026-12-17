@@ -2,7 +2,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import {
-    ControlLogger,
     ControlPathHome,
     CONTROL_PROTOCOL_RANGE,
     Endpoint,
@@ -50,12 +49,13 @@ import { readInstanceRemoteAcl } from "./instance/Public.js";
 import {
     createObjectCore,
     registerBuiltInObjectCoreDefinitions,
+    registerEventStreams,
     syncObjectCoreConfiguredInstances,
     syncObjectCoreContexts,
     syncObjectCoreControlCapabilities,
     syncObjectCoreInstanceCapabilities,
 } from "./object/Public.js";
-import type { ObjectAuthAuditEvent } from "./object/Api.js";
+import type { ObjectAuthAuditEvent, StreamNode } from "./object/Api.js";
 import { createToolCallRegistry } from "./toolcall/index.js";
 import { createContextRuntime } from "./context/index.js";
 import { McpControlModule } from "./server/mcp/Module.js";
@@ -122,44 +122,37 @@ export class ControlFactory {
             return configured === undefined ? undefined : resolveEffectiveInstanceId(configured);
         };
         const toolRegistry = createToolCallRegistry({ isExtensionEnabled: isExtensionEnabledOnInstance });
-        const requestLog = new ControlLogger(options.homeDirectory);
-        const pendingLogLines: string[] = [];
-        let flushingLogs = false;
-        const flushLogs = (): void => {
-            if (flushingLogs || pendingLogLines.length === 0) return;
-            flushingLogs = true;
-            const batch = pendingLogLines.splice(0, pendingLogLines.length);
-            void requestLog.infoBatch(batch)
-                .catch((error) => console.warn("Control logging failed:", error))
-                .finally(() => {
-                    flushingLogs = false;
-                    if (pendingLogLines.length > 0) flushLogs();
-                });
-        };
-        const enqueueLog = (line: string): void => {
-            pendingLogLines.push(line);
-            if (!flushingLogs) queueMicrotask(flushLogs);
-        };
         const http = new ControlHttpServer();
-        const artifact = createArtifactRuntime({
-            config: getConfig,
-            controlPaths,
-            homeDirectory: options.homeDirectory,
-            instances: options.instances.registry,
-        });
         let composedState: ControlState | undefined;
         let server: ControlServer | undefined;
         let mcpOwner: McpControlModule | undefined;
         let webOwner: ControlWebRuntime | undefined;
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
+        const auditRef: { stream?: StreamNode } = {};
         const objectCore = createObjectCore({
             database: join(controlPaths.controlHomeDir, "control.sqlite3"),
             onAuthAudit: (event) => {
-                if (shouldLogAuthAuditEvent(event)) enqueueLog(`AUTH_AUDIT ${JSON.stringify(event)}`);
+                if (shouldLogAuthAuditEvent(event)) {
+                    auditRef.stream?.append(
+                        event.decision === "allow" ? "auth.allow" : "auth.deny",
+                        event.decision === "allow" ? "info" : "warn",
+                        event as unknown as import("@portable-devshell/shared").JsonValue,
+                    );
+                }
             },
         });
         registerBuiltInObjectCoreDefinitions(objectCore);
+        const openStream = registerEventStreams(objectCore);
+        auditRef.stream = openStream("/debug/audit");
+        const eventsStream = openStream("/debug/events");
+        const artifact = createArtifactRuntime({
+            config: getConfig,
+            controlPaths,
+            homeDirectory: options.homeDirectory,
+            instances: options.instances.registry,
+            objectRegistry: objectCore.registry,
+        });
         const objectCoreCleanups: Array<() => void> = [];
         let syncingInstances = false;
         const syncObjectCoreInstancesNow = () => {
@@ -245,7 +238,7 @@ export class ControlFactory {
                 factory: this.#mcpFactory,
                 instances: options.instances.registry,
                 toolRegistry,
-                requestLogger: (line) => enqueueLog(`MCP HTTP ${line}`),
+                requestLogger: (line) => { eventsStream.append("mcp.request", "info", { line }); },
             });
             mcpOwner = mcp;
             const configEngine = new ConfigEngine({
@@ -458,7 +451,7 @@ export class ControlFactory {
                 const connections = new ReverseConnections({ instances: options.instances.registry });
                 reverseConnections = connections;
                 reverseCredentials = new ReverseCredentials({
-                    credentialStore: new ReverseCredentialStore(options.homeDirectory),
+                    credentialStore: new ReverseCredentialStore(options.homeDirectory, objectCore.registry),
                     lookupInviteInstance: async (name) => await configEngine.runExclusive(async () => {
                         const instance = configEngine.current.instances.find((entry) => entry.name === name);
                         return instance === undefined ? undefined : {
@@ -482,11 +475,16 @@ export class ControlFactory {
                     },
                     instanceRegistry: options.instances.registry,
                     inviteLandingUrl: () => web.inviteLandingUrl(),
+                    objectRegistry: objectCore.registry,
                     publicBaseUrl: reversePublicBaseUrl,
                 });
                 await reverseCredentials.restoreEnrollmentStates();
                 reverseCredentials.setDisconnectHandler((instance) => connections.disconnect(instance));
-                reverseIngress = new ReverseIngress({ connections, credentials: reverseCredentials, publicBaseUrl: reversePublicBaseUrl });
+                reverseIngress = new ReverseIngress({
+                    connections,
+                    credentials: reverseCredentials,
+                    publicBaseUrl: reversePublicBaseUrl,
+                });
                 const ingress = reverseIngress;
                 reverseCredentials.setMigrationBroadcaster((message, targets) => { ingress.broadcastMigration(message, targets); });
                 if (reverseConfig.network?.direct === true) {
@@ -646,9 +644,9 @@ export class ControlFactory {
             }
             if (composedState === undefined) {
                 for (const cleanup of objectCoreCleanups.splice(0)) cleanup();
-                objectCore.dispose();
                 await extensionsOwner?.stop().catch((failure) => cleanupFailures.push(failure));
                 await artifact.stop().catch((failure) => cleanupFailures.push(failure));
+                objectCore.dispose();
             } else {
                 await composedState.close().catch((failure) => cleanupFailures.push(failure));
             }

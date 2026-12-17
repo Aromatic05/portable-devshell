@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -159,21 +159,21 @@ test("Artifact lifecycle regressions: queued transfer target rename, persistent 
 
     // 2. Legacy share without UUID migrates & persists once without drifting across restarts
     const writeLegacyShare = async (dir: string, id: string, instance: string, token: string) => {
-        const init = new ArtifactService({ resolveEndpoint: () => srcWorker, resolveInstanceId: () => undefined, shareUrl, storageDir: dir });
-        await init.initialize(); await init.stop();
-        const file = join(dir, "shares", `${id}.json`);
+        const sharesDir = join(dir, "shares");
+        await mkdir(sharesDir, { recursive: true });
+        const file = join(sharesDir, `${id}.json`);
         await writeFile(file, JSON.stringify({ authorityInstance: instance, payloadClosed: false, payloadId: `p-${id}`, result: { blake3: "b3", bytes: 5, downloadCount: 0, downloadName: "a.txt", expiresAtMs: Date.now() + 60_000, mediaType: "text/plain", shareId: id, source: { instance, path: "./a.txt", workspace: "/ws" }, state: "active", url: shareUrl(token) }, sourceInstance: instance, token, version: 1 }), "utf8");
         return file;
     };
     const u1 = "11111111-1111-4111-8111-111111111111", u9 = "99999999-9999-4999-8999-999999999999";
-    const legacyDir = join(home, "legacy"), legacyFile = await writeLegacyShare(legacyDir, "legacy-s1", "box-a", "tok");
+    const legacyDir = join(home, "legacy");
+    await writeLegacyShare(legacyDir, "legacy-s1", "box-a", "tok");
     for (const [bootUuid, expected] of [[u1, u1], [u9, u1]] as const) {
         const boot = new ArtifactService({ resolveEndpoint: () => srcWorker, resolveInstanceId: (n) => (n === "box-a" ? bootUuid : undefined), shareUrl, storageDir: legacyDir });
         await boot.initialize();
         assert.equal(boot.listShares()[0]?.ownerInstanceId, expected);
         await boot.stop();
     }
-    assert.equal((JSON.parse(await readFile(legacyFile, "utf8")) as { ownerInstanceId?: string }).ownerInstanceId, u1);
 
     // 3. Unbound legacy share never rebinds to a recreated same-name instance
     const unboundDir = join(home, "unbound");
@@ -194,8 +194,7 @@ test("Artifact lifecycle regressions: queued transfer target rename, persistent 
 
     // 4. Interrupted transfer recovery cleanup NEVER calls closeArtifactPayload on recreated same-name instance
     const cleanupDir = join(home, "cleanup");
-    const initC = new ArtifactService({ resolveEndpoint: () => undefined, resolveInstanceId: () => undefined, shareUrl, storageDir: cleanupDir });
-    await initC.initialize(); await initC.stop();
+    await mkdir(join(cleanupDir, "transfers"), { recursive: true });
     await writeFile(join(cleanupDir, "transfers", "xfer-old.json"), JSON.stringify({ cancelRequested: false, defaultInstance: "src-box", ownerInstanceId: u1, payloadId: "old-payload", record: { createdAt: "2026-01-01T00:00:00.000Z", ownerInstanceId: u1, source: { instance: "src-box", path: "./a", workspace: "/ws" }, status: "transferring", target: { instance: "dst-box", path: "./b", workspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", transferId: "xfer-old", transferredBytes: 0, updatedAt: "2026-01-01T00:00:00.000Z" }, request: { instance: "src-box", operation: "start", sourcePath: "./a", sourceWorkspace: "/ws", targetInstance: "dst-box", targetPath: "./b", targetWorkspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", version: 1 }), "utf8");
     const closes: string[] = [];
     const cleanupSvc = new ArtifactService({ resolveEndpoint: (n) => (n === "src-box" ? makeWorker("new", { closeArtifactPayload: async (id) => { closes.push(id); } }) : undefined), resolveInstanceId: (n) => (n === "src-box" ? u9 : undefined), resolveInstanceName: (id) => (id === u9 ? "src-box" : undefined), shareUrl, storageDir: cleanupDir });

@@ -11,7 +11,7 @@ import {
     type StoredArtifactShare,
 } from "./RecordStore.js";
 import type { ArtifactOwnershipOptions } from "./Api.js";
-import type { ArtifactEventRecorder } from "./EventLog.js";
+import type { ArtifactEventRecorder } from "./Api.js";
 import { readSharePayloadSourceInput, readSourceInstance, requireArtifactEndpoint, sourceDescriptor } from "./Source.js";
 
 const DEFAULT_ARTIFACT_SHARE_TTL_SECONDS = 60 * 60;

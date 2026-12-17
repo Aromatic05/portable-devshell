@@ -316,27 +316,25 @@ test("transfer restart recovery, in-flight commit drain on stop, stop retry, and
 
     // Stop retries cleanup after persistence recovers
     const retryGate = deferred(), retrySrc = new MemoryEndpoint(Buffer.from("blocked"), { openGate: retryGate });
-    const { service: sRetry, storageDir: retryDir, svcOpts: rOpts } = await setupSvc(t, "artifact-stop-retry", { "source-a": retrySrc, "target-b": tgt }, {}, false);
+    const { service: sRetry, svcOpts: rOpts } = await setupSvc(t, "artifact-stop-retry", { "source-a": retrySrc, "target-b": tgt }, {}, false);
     const rTr = await sRetry.startTransfer(xferReq(), "source-a");
     await waitForStatus(sRetry, rTr.transfer.transferId, "preparing");
     await retrySrc.openStarted.promise;
-    const rDir = join(retryDir, "transfers");
-    await rm(rDir, { force: true, recursive: true }); await writeFile(rDir, "not a dir", "utf8");
+    const failRetryPersist = t.mock.method(ArtifactRecordStore.prototype, "persistTransfer", async () => { throw new Error("persist unavailable"); });
     await assert.rejects(sRetry.stop());
     await retrySrc.openAborted.promise;
-    await rm(rDir); await mkdir(rDir, { mode: 0o700 });
+    failRetryPersist.mock.restore();
     await sRetry.stop();
     const relRetry = new ArtifactService(rOpts); await relRetry.initialize(); t.after(() => relRetry.stop());
     assert.equal(relRetry.getTransfer(rTr.transfer.transferId).status, "interrupted");
 
     // Cancel rolls back in-memory state when persistence fails
     const sched2: Array<() => void> = [];
-    const { service: sCancel, storageDir: cancelDir } = await setupSvc(t, "artifact-cancel-persist", { "source-a": srcQ, "target-b": tgt }, { schedule: (fn) => sched2.push(fn) }, false);
+    const { service: sCancel } = await setupSvc(t, "artifact-cancel-persist", { "source-a": srcQ, "target-b": tgt }, { schedule: (fn) => sched2.push(fn) }, false);
     const c2 = await sCancel.startTransfer(xferReq(), "source-a");
     assert.equal(sched2.length, 1);
-    const cDir = join(cancelDir, "transfers");
-    await rm(cDir, { force: true, recursive: true }); await writeFile(cDir, "not a dir", "utf8");
-    await assert.rejects(sCancel.cancelTransfer(c2.transfer.transferId));
+    const failCancelPersist = t.mock.method(ArtifactRecordStore.prototype, "persistTransfer", async () => { throw new Error("persist unavailable"); });
+    try { await assert.rejects(sCancel.cancelTransfer(c2.transfer.transferId)); } finally { failCancelPersist.mock.restore(); }
     assert.equal(sCancel.getTransfer(c2.transfer.transferId).status, "queued");
 });
 
@@ -363,16 +361,14 @@ test("artifact share lifecycle: lease close, maxDownloads persistence/reservatio
 
     // Reserves maxDownloads slots & releases failed download; rolls back quota on persistence failure
     const sRes = new MemoryEndpoint(Buffer.from("share"));
-    const { service: svc3, storageDir: resDir } = await setupSvc(t, "artifact-share-res", { "source-a": sRes });
+    const { service: svc3 } = await setupSvc(t, "artifact-share-res", { "source-a": sRes });
     const sh3 = await svc3.createShare({ maxDownloads: 1, path: "./share.bin", workspace: "/workspace" }, "source-a");
     const tok3 = tokenOf(sh3);
     await svc3.beginShareDownload(tok3);
     await assert.rejects(svc3.beginShareDownload(tok3), (e: unknown) => (e as { code?: string })?.code === "artifact.shareExhausted");
-    const shDir = join(resDir, "shares");
-    await rm(shDir, { force: true, recursive: true }); await writeFile(shDir, "not a dir", "utf8");
-    await assert.rejects(svc3.finishShareDownload(tok3, true));
+    const failQuotaPersist = t.mock.method(ArtifactRecordStore.prototype, "persistShare", async () => { throw new Error("persist unavailable"); });
+    try { await assert.rejects(svc3.finishShareDownload(tok3, true)); } finally { failQuotaPersist.mock.restore(); }
     assert.deepEqual([svc3.listShares()[0]?.downloadCount, svc3.listShares()[0]?.state], [0, "active"]);
-    await rm(shDir, { force: true }); await mkdir(shDir, { recursive: true });
     await svc3.beginShareDownload(tok3); await svc3.finishShareDownload(tok3, false);
     await svc3.beginShareDownload(tok3); await svc3.finishShareDownload(tok3, true);
     assert.deepEqual([svc3.listShares()[0]?.state, svc3.listShares()[0]?.downloadCount], ["exhausted", 1]);
@@ -382,10 +378,12 @@ test("artifact share lifecycle: lease close, maxDownloads persistence/reservatio
     const { service: svc4, storageDir: expDir, svcOpts: expOpts } = await setupSvc(t, "artifact-share-exp", { "source-a": sExp }, {}, false);
     const sh4 = await svc4.createShare({ path: "./expired.bin", workspace: "/workspace" }, "source-a");
     await svc4.stop();
-    const recPath = join(expDir, "shares", `${sh4.shareId}.json`);
-    const rec = JSON.parse(await readFile(recPath, "utf8")) as { result: { expiresAtMs: number } };
-    rec.result.expiresAtMs = Date.now() - 1;
-    await writeFile(recPath, `${JSON.stringify(rec)}\n`, { mode: 0o600 });
+    const expStore = new ArtifactRecordStore(expDir);
+    try {
+        const rec = (await expStore.loadShares()).find((item) => item.result.shareId === sh4.shareId)!;
+        rec.result.expiresAtMs = Date.now() - 1;
+        await expStore.persistShare(rec);
+    } finally { expStore.dispose(); }
     const rel4 = new ArtifactService(expOpts); await rel4.initialize(); t.after(() => rel4.stop());
     assert.deepEqual([rel4.listShares()[0]?.state, sExp.closedPayloads], ["expired", ["payload-1"]]);
     await assert.rejects(rel4.resolveShare(tokenOf(sh4)), (e: unknown) => (e as { code?: string })?.code === "artifact.shareExpired");
@@ -531,7 +529,9 @@ test("createShare rollback races: stop+reinit, rollback persist failure, and sta
         const pending = service.createShare({ path: "./stale.bin", workspace: "/src" }, "source-a");
         await persisted.promise; await service.stop(); await service.initialize(); resume.resolve();
         try { await assert.rejects(pending, (e: unknown) => (e as { code?: string })?.code === "control.instanceNotFound"); } finally { m.mock.restore(); }
-        const onDisk = JSON.parse(await readFile(join(storageDir, "shares", `${pausedId}.json`), "utf8")) as { payloadClosed: boolean; result: { state: string } };
+        const checkStore = new ArtifactRecordStore(storageDir);
+        const onDisk = (await checkStore.loadShares()).find((item) => item.result.shareId === pausedId)!;
+        checkStore.dispose();
         assert.deepEqual([src.closedPayloads, onDisk.result.state, onDisk.payloadClosed, service.listShares().some((s) => s.state === "active")], [["payload-1"], "revoked", true, false]);
     }
 

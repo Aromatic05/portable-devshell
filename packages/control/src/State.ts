@@ -339,7 +339,6 @@ export class ControlState {
         this.#unsubscribeContextSecrets?.();
         this.#unsubscribeContextSecrets = undefined;
         this.#onClose?.();
-        this.objectCore?.dispose();
         this.secrets.clearAll();
         this.#modelCommands.close();
         for (const unregister of this.#toolCallHookUnregister.splice(0).reverse()) {
@@ -357,6 +356,7 @@ export class ControlState {
         await this.debug.close().catch((error) => failures.push(error));
         await this.artifact.stop().catch((error) => failures.push(error));
         this.contexts.close();
+        this.objectCore?.dispose();
         if (failures.length > 0) {
             throw new AggregateError(
                 failures,

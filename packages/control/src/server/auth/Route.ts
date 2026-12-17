@@ -30,11 +30,13 @@ export function createAuthControlObject(options: AuthControlObjectOptions): Cont
                 const principal = !parsed.as || parsed.as === "root" ? owner : downgradeOwnerPrincipal(owner, resolveDowngradeSpace(parsed.as, {
                     contexts: options.contexts, objectCore: core, resolveContextEntryInstance: options.resolveContextEntryInstance, sync: false,
                 }).space);
-                const d = core.dispatcher.explain(principal, parsed.path, parsed.method);
+                const trace: string[] = [];
+                const d = core.dispatcher.explain(principal, parsed.path, parsed.method, trace);
                 const res: AuthExplainResult = {
                     actor: principal.actor, allowed: d.allowed, ...(d.code ? { code: d.code } : {}), effectiveSpace: principal.effectiveSpace,
                     layer: d.layer, method: d.method ?? parsed.method, path: d.path ?? parsed.path, reason: d.reason,
                     ...(d.targetUuid ? { targetUuid: d.targetUuid } : {}),
+                    trace,
                 };
                 return res as unknown as JsonValue;
             }),

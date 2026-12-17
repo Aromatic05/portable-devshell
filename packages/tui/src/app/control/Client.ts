@@ -12,13 +12,12 @@ import { type SignedPeerCredential,
     AuthViewModel,
     MessageViewModel,
     OverviewViewModel,
-    PEER_CONTROL_PORT,
     PeerLinkManager,
     ProcessViewModel,
     ServerSession,
     ToolCallViewModel,
+    bindObjectPath,
     connectControlChannel,
-    createPortClient,
     createApprovalTransport,
     createArtifactTransport,
     createConfigTransport,
@@ -86,7 +85,7 @@ export class TuiDomainSession {
     readonly serverTransport: ServerTransport;
     readonly secretTransport: SecretTransport;
     readonly peerManager: PeerLinkManager;
-    readonly #peerControlPort: ReturnType<typeof createPortClient>;
+    readonly #peerControlPort: ReturnType<typeof bindObjectPath>;
 
     readonly #approvals = new Map<string, ApprovalViewModel>();
     readonly #endpoint: Endpoint;
@@ -105,24 +104,20 @@ export class TuiDomainSession {
         const endpoint = this.server.endpoint;
         this.serverTransport = this.server.transport;
         this.#endpoint = endpoint;
-        const peerControlPort = createPortClient(
-            endpoint,
-            "@control",
-            PEER_CONTROL_PORT,
-        );
+        const peerControlPort = bindObjectPath(endpoint, "/network/peers");
         this.#peerControlPort = peerControlPort;
         this.peerManager = new PeerLinkManager({
             endpoint,
             dialer: createWorkerBridgePeerDialer(),
             signaler: {
                 exchangeOffer: async (input, signal) =>
-                    (await peerControlPort.request(
+                    (await peerControlPort.invoke(
                         "offer",
                         {
                             targetHost: input.targetHost,
                             offerSdp: input.offerSdp,
                         },
-                        signal,
+                        { signal },
                     )) as unknown as PeerOfferExchangeResult,
             },
         });
@@ -211,13 +206,13 @@ export class TuiDomainSession {
     ): Promise<PeerRoutedTerminalScope> {
         // Capture the actual authenticated management connection. A new
         // Control process is a new trust epoch; a routed packet cannot change it.
-        await this.#endpoint.connect("@control", PEER_CONTROL_PORT, signal);
+        await this.#endpoint.connect("@control", "object", signal);
         const connection = this.#endpoint.connectionIdentity;
         const checkConnection = () => {
             if (!connection || connection !== this.#endpoint.connectionIdentity)
                 throw new Error("Control connection changed during peer authorization.");
         };
-        const issued = await this.#peerControlPort.request<SignedPeerCredential & {
+        const issued = await this.#peerControlPort.invoke<SignedPeerCredential & {
             grantId: string; expiresAt: number; terminalScope: PeerRoutedTerminalScope;
         }>("authorize", {
             targetHost: input.targetHost, allowedPorts: ["terminal"],
@@ -226,7 +221,7 @@ export class TuiDomainSession {
                 terminalId: input.terminalId, generation: input.generation,
                 ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
             },
-        }, signal);
+        }, { signal });
         checkConnection();
         if (!issued.terminalScope || !issued.grantId || !Number.isSafeInteger(issued.expiresAt))
             throw new Error("Terminal credential is missing its scope or lease.");
@@ -241,9 +236,9 @@ export class TuiDomainSession {
                 expiresAt: issued.expiresAt,
                 refresh: async signal => {
                     checkConnection();
-                    const renewed = await this.#peerControlPort.request<SignedPeerCredential & {
+                    const renewed = await this.#peerControlPort.invoke<SignedPeerCredential & {
                         grantId: string; expiresAt: number;
-                    }>("renew", { grantId: issued.grantId }, signal);
+                    }>("renew", { grantId: issued.grantId }, { signal });
                     checkConnection();
                     if (released || renewed.grantId !== issued.grantId ||
                         !Number.isSafeInteger(renewed.expiresAt) || renewed.expiresAt <= Date.now())
@@ -256,8 +251,8 @@ export class TuiDomainSession {
                     released = true;
                     this.#endpoint.revokePeerCredential(issued.grantId, issued.expiresAt);
                     if (connection === this.#endpoint.connectionIdentity)
-                        void this.#peerControlPort.request("revoke", { grantId: issued.grantId },
-                            AbortSignal.timeout(5000)).catch(() => undefined);
+                        void this.#peerControlPort.invoke("revoke", { grantId: issued.grantId },
+                            { signal: AbortSignal.timeout(5000) }).catch(() => undefined);
                 },
             },
         };
@@ -284,10 +279,10 @@ export class TuiDomainSession {
         this.peerManager.resetCooldown(workerHost);
         if (linkGrantId !== undefined && this.#endpoint.connected) {
             void this.#peerControlPort
-                .request(
+                .invoke(
                     "revoke",
                     { grantId: linkGrantId, reason: "Instance released." },
-                    AbortSignal.timeout(5000),
+                    { signal: AbortSignal.timeout(5000) },
                 )
                 .catch(() => undefined);
         }

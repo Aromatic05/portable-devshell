@@ -1,9 +1,8 @@
 // Reverse enrollment belongs to the Control connection domain; observed
 // connection state belongs to the instance process snapshot.
 
-import { CONTROL_HOST } from "../../client/Control.js";
+import { bindObjectPath } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
-import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type {
     ReverseDeviceCodeResult,
     ReverseInviteCreateInput,
@@ -15,65 +14,26 @@ import type {
 export interface ConnectionTransport {
     cancelMigration(signal?: AbortSignal): Promise<{ cancelled: boolean }>;
     createCode(instance: string, signal?: AbortSignal): Promise<ReverseDeviceCodeResult>;
-    createInvite(
-        input?: ReverseInviteCreateInput,
-        signal?: AbortSignal,
-    ): Promise<ReverseInviteCreateResult>;
-    getMigrationStatus(
-        signal?: AbortSignal,
-    ): Promise<{ migration: ReverseMigrationDirective | null }>;
+    createInvite(input?: ReverseInviteCreateInput, signal?: AbortSignal): Promise<ReverseInviteCreateResult>;
+    getMigrationStatus(signal?: AbortSignal): Promise<{ migration: ReverseMigrationDirective | null }>;
     listInvites(signal?: AbortSignal): Promise<{ invites: ReverseInviteRecord[] }>;
-    revokeInvite(
-        inviteId: string,
-        signal?: AbortSignal,
-    ): Promise<{ inviteId: string; revoked: true }>;
+    revokeInvite(inviteId: string, signal?: AbortSignal): Promise<{ inviteId: string; revoked: true }>;
     revokeToken(instance: string, signal?: AbortSignal): Promise<{ instance: string; revoked: true }>;
-    rotateToken(
-        instance: string,
-        signal?: AbortSignal,
-    ): Promise<{ deviceToken: string; instance: string }>;
-    startMigration(
-        input: { controllerUrl: string; spkiSha256?: string },
-        signal?: AbortSignal,
-    ): Promise<ReverseMigrationDirective>;
+    rotateToken(instance: string, signal?: AbortSignal): Promise<{ deviceToken: string; instance: string }>;
+    startMigration(input: { controllerUrl: string; spkiSha256?: string }, signal?: AbortSignal): Promise<ReverseMigrationDirective>;
 }
 
-export function createConnectionTransport(
-    endpoint: Endpoint,
-): ConnectionTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "connection");
+export function createConnectionTransport(endpoint: Endpoint): ConnectionTransport {
+    const obj = bindObjectPath(endpoint, "/network/reverse");
     return {
-        cancelMigration: (signal) =>
-            port.request<{ cancelled: boolean }>("cancelMigration", {}, signal),
-        createCode: (instance, signal) =>
-            port.request<ReverseDeviceCodeResult>("createCode", { instance }, signal),
-        createInvite: (input = {}, signal) =>
-            port.request<ReverseInviteCreateResult>("createInvite", { ...input }, signal),
-        getMigrationStatus: (signal) =>
-            port.request<{ migration: ReverseMigrationDirective | null }>(
-                "getMigrationStatus",
-                {},
-                signal,
-            ),
-        listInvites: (signal) =>
-            port.request<{ invites: ReverseInviteRecord[] }>("listInvites", {}, signal),
-        revokeInvite: (inviteId, signal) =>
-            port.request<{ inviteId: string; revoked: true }>(
-                "revokeInvite",
-                { inviteId },
-                signal,
-            ),
-        revokeToken: (instance, signal) =>
-            port.request<{ instance: string; revoked: true }>("revokeToken", {
-                instance,
-            }, signal),
-        rotateToken: (instance, signal) =>
-            port.request<{ deviceToken: string; instance: string }>(
-                "rotateToken",
-                { instance },
-                signal,
-            ),
-        startMigration: (input, signal) =>
-            port.request<ReverseMigrationDirective>("startMigration", input, signal),
+        cancelMigration: (signal) => obj.invoke("cancelMigration", {}, { signal }),
+        createCode: (instance, signal) => obj.invoke("createCode", { instance }, { signal }),
+        createInvite: (input = {}, signal) => obj.invoke("createInvite", { ...input }, { signal }),
+        getMigrationStatus: (signal) => obj.invoke("getMigrationStatus", {}, { signal }),
+        listInvites: (signal) => obj.invoke("listInvites", {}, { signal }),
+        revokeInvite: (inviteId, signal) => obj.invoke("revokeInvite", { inviteId }, { signal }),
+        revokeToken: (instance, signal) => obj.invoke("revokeToken", { instance }, { signal }),
+        rotateToken: (instance, signal) => obj.invoke("rotateToken", { instance }, { signal }),
+        startMigration: (input, signal) => obj.invoke("startMigration", input, { signal }),
     };
 }

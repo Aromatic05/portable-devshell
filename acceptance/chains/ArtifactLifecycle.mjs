@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
@@ -225,6 +226,13 @@ async function jsonFile(path) { return JSON.parse(await readFile(path, "utf8"));
 async function absent(path) {
     await assert.rejects(readFile(path), { code: "ENOENT" });
 }
+function readArtifactState(fixture) {
+    const db = new DatabaseSync(join(fixture.devshell, "control", "control.sqlite3"), { readOnly: true });
+    try {
+        const row = db.prepare("SELECT value_json FROM state_nodes WHERE path = '/artifacts/state'").get();
+        return row ? JSON.parse(row.value_json) : { shares: {}, transfers: {} };
+    } finally { db.close(); }
+}
 
 async function terminal(fixture, id) {
     const deadline = Date.now() + 45_000;
@@ -234,8 +242,8 @@ async function terminal(fixture, id) {
         if (["completed", "failed", "cancelled", "interrupted"].includes(record.status)) {
             // Terminal status is published before resource cleanup; wait for the
             // persisted cleanup transaction, rather than racing that transaction.
-            const stored = await jsonFile(join(fixture.devshell, "control", "artifacts", "transfers", `${id}.json`));
-            if (stored.payloadId === undefined && stored.receiveId === undefined) return record;
+            const stored = readArtifactState(fixture).transfers[id];
+            if (stored && stored.payloadId === undefined && stored.receiveId === undefined) return record;
         }
         await delay(100);
     } while (Date.now() < deadline);
@@ -310,8 +318,7 @@ export async function runArtifactChain() {
         assert.equal(share.blake3, metadata.blake3);
         assert.equal(share.bytes, expected.length);
         assert.equal(share.state, "active");
-        const sharesDir = join(fixture.devshell, "control", "artifacts", "shares");
-        const storedShare = await jsonFile(join(sharesDir, `${share.shareId}.json`));
+        const storedShare = readArtifactState(fixture).shares[share.shareId];
         const payloadFile = join(store, "payloads", `${storedShare.payloadId}.json`);
         const payload = await jsonFile(payloadFile);
         assert.equal(payload.backing.kind, "artifactLease");
@@ -346,8 +353,7 @@ export async function runArtifactChain() {
         assert.equal(first.transferredBytes, expected.length);
         assert.equal(first.payload.payloadBlake3, metadata.blake3);
         await verifyTarget(target, fixture);
-        const transferDir = join(fixture.devshell, "control", "artifacts", "transfers");
-        assert.equal((await jsonFile(join(transferDir, `${first.transferId}.json`))).record.status, "completed");
+        assert.equal(readArtifactState(fixture).transfers[first.transferId].record.status, "completed");
         const duplicate = await terminal(fixture, fixture.json(transferArgs).transfer.transferId);
         assert.equal(duplicate.status, "failed", JSON.stringify(duplicate));
         assert.equal(duplicate.failure.code, "artifact.targetExists");
@@ -387,7 +393,7 @@ export async function runArtifactChain() {
 
         // Path snapshots have payload-owned bytes: revoke must collect those bytes.
         const snapshot = fixture.json(["share", names[0], "path:./payload.txt", "--workspace", fixture.workspaces[0]]);
-        const snapshotRecord = await jsonFile(join(sharesDir, `${snapshot.shareId}.json`));
+        const snapshotRecord = readArtifactState(fixture).shares[snapshot.shareId];
         const snapshotBase = join(store, "payloads", snapshotRecord.payloadId);
         assert.deepEqual(await readFile(`${snapshotBase}.bin`), expected);
         await download(snapshot.url);
@@ -400,7 +406,7 @@ export async function runArtifactChain() {
         await absent(payloadFile);
         await absent(leaseFile);
         assert.deepEqual(await readdir(join(store, "leases")), []);
-        const closed = await jsonFile(join(sharesDir, `${share.shareId}.json`));
+        const closed = readArtifactState(fixture).shares[share.shareId];
         assert.equal(closed.payloadClosed, true);
         assert.equal(closed.result.state, "revoked");
         for (const url of [share.url, snapshot.url]) {
@@ -478,8 +484,7 @@ async function cancelAndRecover(fixture, source) {
     const destination = join(fixture.root, "cancel-destination");
     await mkdir(destination);
     const context = await fixture.connect(1, destination);
-    const directory = join(fixture.devshell, "control", "artifacts", "transfers");
-    const before = new Set(await readdir(directory));
+    const before = new Set(Object.keys(readArtifactState(fixture).transfers));
     const args = ["artifact", "transfer", names[0], "path:./cancel-source.bin", names[1], "cancelled.bin",
         "--source-workspace", fixture.workspaces[0], "--target-workspace", destination];
     const running = fixture.startCli(args);
@@ -487,8 +492,8 @@ async function cancelAndRecover(fixture, source) {
     let workerPid;
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline && observed === undefined) {
-        for (const file of (await readdir(directory)).filter((file) => file.endsWith(".json") && !before.has(file))) {
-            const stored = await jsonFile(join(directory, file));
+        for (const [transferId, stored] of Object.entries(readArtifactState(fixture).transfers)) {
+            if (before.has(transferId)) continue;
             const record = stored.record;
             assert.notEqual(record.status, "completed", "transfer outran fault injection; no cancellation was exercised");
             assert.notEqual(record.status, "failed", JSON.stringify(record));
@@ -526,7 +531,7 @@ async function cancelAndRecover(fixture, source) {
     assert.equal(fixture.json(["transfer", "cancel", id]).transfer.status, "cancelled");
     await absent(join(destination, "cancelled.bin"));
     await verifyWorkspaceFiles(destination, []);
-    const persisted = await jsonFile(join(directory, `${id}.json`));
+    const persisted = readArtifactState(fixture).transfers[id];
     assert.equal(persisted.cancelRequested, true);
     assert.equal(persisted.payloadId, undefined);
     assert.equal(persisted.receiveId, undefined);

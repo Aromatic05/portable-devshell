@@ -333,7 +333,14 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                 if (!subscriber) invalidObjectRequest(`Object "${path}" does not support subscriptions.`);
                 await subscriber(
                     stream,
-                    { id: request.id, name: request.name, payload: payload.fromRevision === undefined ? {} : { fromRevision: payload.fromRevision } },
+                    {
+                        id: request.id,
+                        name: request.name,
+                        payload: {
+                            ...(payload.fromRevision === undefined ? {} : { fromRevision: payload.fromRevision }),
+                            ...(payload.fromSeq === undefined ? {} : { fromSeq: payload.fromSeq }),
+                        },
+                    },
                     context,
                 );
             },

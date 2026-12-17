@@ -1,5 +1,4 @@
 export { createInstanceConfigControlObject } from "./Route.js";
-export { createConnectionRouteModule } from "./reverse/Route.js";
 
 export { InstanceRegistry } from "./Registry.js";
 export {

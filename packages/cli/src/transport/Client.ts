@@ -1,9 +1,8 @@
 import {
     CONTROL_PROTOCOL_VERSION,
     Endpoint,
-    PEER_CONTROL_PORT,
+    bindObjectPath,
     connectControlChannel,
-    createPortClient,
     createApprovalTransport,
     createCliCommandTransport,
     createCodeTransport,
@@ -89,7 +88,7 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
     const endpoint = new Endpoint({
         connectChannel: (signal) => connectControlChannel(options, signal),
     });
-    const peerPort = createPortClient(endpoint, "@control", PEER_CONTROL_PORT);
+    const peerPort = bindObjectPath(endpoint, "/network/peers");
     return {
         approval: (instance) => createApprovalTransport(endpoint, instance),
         cli: createCliCommandAdapter(
@@ -106,12 +105,12 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
         mcp: createAuthTransport(endpoint),
         overview: createOverviewTransport(endpoint),
         peer: {
-            discover: (targetHost) => peerPort.request("discover", { targetHost }),
-            list: () => peerPort.request("list", {}),
-            connect: (input) => peerPort.request("connect", input),
-            revoke: (input) => peerPort.request("revoke", input),
+            discover: (targetHost) => peerPort.invoke("discover", { targetHost }),
+            list: () => peerPort.invoke("list", {}),
+            connect: (input) => peerPort.invoke("connect", input),
+            revoke: (input) => peerPort.invoke("revoke", input),
             grants: (host) =>
-                peerPort.request("grants", host === undefined ? {} : { host }),
+                peerPort.invoke("grants", host === undefined ? {} : { host }),
         },
         reverse: createConnectionTransport(endpoint),
         runtime: (instance) => {

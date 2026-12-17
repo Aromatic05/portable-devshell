@@ -11,7 +11,7 @@ export interface DebugTransport {
 }
 
 export function createDebugTransport(endpoint: Endpoint): DebugTransport {
-    const obj = bindObjectPath(endpoint, "/control/debug");
+    const obj = bindObjectPath(endpoint, "/debug/patches");
     return {
         list: () => obj.invoke("list"),
         load: (patch) => obj.invoke("load", patch),

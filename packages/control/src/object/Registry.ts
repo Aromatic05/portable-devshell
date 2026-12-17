@@ -174,13 +174,22 @@ export class ObjectRegistry {
             if (node?.uuid !== uuid) throw new Error(`Removed object: ${path}`);
             return node;
         };
+        const readLiveState = (): { revision: number; status: DevObjectStatus; value: T } => {
+            const current = requireLive();
+            if (isSqlite) {
+                const fresh = this.#storage.get(path);
+                if (fresh !== undefined) return { revision: fresh.revision, status: fresh.status, value: fresh.value as T };
+            }
+            return { revision: current.revision, status: current.status, value: structuredClone(committed) };
+        };
         const cas = (expectedRevision: number | undefined, change: (value: T) => T, nextStatus?: DevObjectStatus): Promise<number> =>
             this.#locks.run(lockKey, async () => {
                 const current = requireLive();
-                if (expectedRevision !== undefined && expectedRevision !== current.revision) throw new Error(`Stale revision for ${path}`);
-                const nextValue = structuredClone(change(structuredClone(committed)));
-                const revision = current.revision + 1;
-                const status = nextStatus ?? current.status;
+                const live = readLiveState();
+                if (expectedRevision !== undefined && expectedRevision !== live.revision) throw new Error(`Stale revision for ${path}`);
+                const nextValue = structuredClone(change(structuredClone(live.value)));
+                const revision = live.revision + 1;
+                const status = nextStatus ?? live.status;
                 if (isSqlite) this.#storage.save({ path, revision, status, uuid, value: nextValue as JsonValue });
                 else if (isToml) await backing.commit(structuredClone(nextValue));
                 if (requireLive() !== current) throw new Error(`Replaced object: ${path}`);
@@ -190,10 +199,10 @@ export class ObjectRegistry {
 
         const handle: StateNode<T> = {
             cas,
-            get: () => { requireLive(); return structuredClone(committed); },
+            get: () => readLiveState().value,
             get path() { return path; },
-            get revision() { return requireLive().revision; },
-            get status() { return requireLive().status; },
+            get revision() { return readLiveState().revision; },
+            get status() { return readLiveState().status; },
             subscribe: (listener) => { watchers.add(listener); return () => watchers.delete(listener); },
             update: (change, status) => cas(undefined, change, status),
             uuid,

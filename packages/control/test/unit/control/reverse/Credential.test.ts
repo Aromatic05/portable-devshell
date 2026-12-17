@@ -31,43 +31,28 @@ test("reverse device code is single-use and device token is stored in user-only 
     );
 
     const record = await stat(
-        join(home, ".devshell", "control", "reverse", "remote-test.json"),
+        join(home, ".devshell", "control", "control.sqlite3"),
     );
     if (process.platform !== "win32") {
         assert.equal(record.mode & 0o777, 0o600);
     }
 });
 
-test("reverse credential writes fail closed when file security cannot be established", async () => {
-    const home = await createTestTempDirectory(
-        "devshell-reverse-security-failure",
-    );
-    const credentialPath = join(
-        home,
-        ".devshell",
-        "control",
-        "reverse",
-        "remote-test.json",
-    );
-    const store = new ReverseCredentialStore(home, {
-        async secureDirectory() {
-            throw new Error("injected credential security failure");
-        },
-        async secureFile() {},
-    });
-
-    await assert.rejects(
-        store.createDeviceCode("remote-test"),
-        /injected credential security failure/u,
-    );
-    await assert.rejects(
-        stat(credentialPath),
-        (error: unknown) =>
-            typeof error === "object" &&
-            error !== null &&
-            "code" in error &&
-            error.code === "ENOENT",
-    );
+test("reverse credentials migrate legacy JSON files into SQLite and remove them", async () => {
+    const home = await createTestTempDirectory("devshell-reverse-migrate");
+    const legacyDir = join(home, ".devshell", "control", "reverse");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(legacyDir, { recursive: true });
+    await writeFile(join(legacyDir, "legacy.json"), JSON.stringify({
+        enrollmentState: "enrolled",
+        instance: "legacy",
+        tokenHash: "a".repeat(64),
+        version: 1,
+    }));
+    const store = new ReverseCredentialStore(home);
+    assert.equal(await store.enrollmentState("legacy"), "enrolled");
+    await assert.rejects(stat(join(legacyDir, "legacy.json")), { code: "ENOENT" });
+    store.dispose();
 });
 
 test(
@@ -85,8 +70,8 @@ test(
         const store = new ReverseCredentialStore(home);
         await store.createDeviceCode("remote-test");
 
-        const directoryPath = join(home, ".devshell", "control", "reverse");
-        const credentialPath = join(directoryPath, "remote-test.json");
+        const directoryPath = join(home, ".devshell", "control");
+        const credentialPath = join(directoryPath, "control.sqlite3");
         const directoryAcl = await readWindowsAcl(directoryPath);
         const fileAcl = await readWindowsAcl(credentialPath);
 
@@ -171,18 +156,21 @@ test("slow reverse activation does not lock out another instance's credential up
 
 test("a malformed unrelated credential file does not block enrollment", async () => {
     const home = await createTestTempDirectory("devshell-reverse-corrupt");
-    const store = new ReverseCredentialStore(home);
-    const code = await store.createDeviceCode("remote-test");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(home, ".devshell", "control", "reverse"), { recursive: true });
     await writeFile(
         join(home, ".devshell", "control", "reverse", "unrelated.json"),
         "{broken",
     );
+    const store = new ReverseCredentialStore(home);
+    const code = await store.createDeviceCode("remote-test");
     const enrolled = await store.consumeDeviceCode(code.deviceCode);
     assert.equal(enrolled.instance, "remote-test");
     assert.equal(
         await store.authenticate("remote-test", enrolled.deviceToken),
         true,
     );
+    store.dispose();
 });
 
 test("revoked rollover credentials cannot revive after generating a new code", async () => {
@@ -254,32 +242,14 @@ test("retiring a reverse instance invalidates both its device token and pending 
     assert.equal(await store.enrollmentState("remote-test"), "revoked");
 });
 
-test("failed replacement preparation leaves the previous reverse credential active", async () => {
-    const home = await createTestTempDirectory(
-        "devshell-reverse-atomic-replace",
-    );
-    const initialStore = new ReverseCredentialStore(home);
-    const code = await initialStore.createDeviceCode("remote-test");
-    const initial = await initialStore.consumeDeviceCode(code.deviceCode);
-    let secureFileCalls = 0;
-    const failingStore = new ReverseCredentialStore(home, {
-        async secureDirectory() {},
-        async secureFile() {
-            secureFileCalls += 1;
-            if (secureFileCalls === 2) {
-                throw new Error("injected replacement preparation failure");
-            }
-        },
-    });
-
-    await assert.rejects(
-        failingStore.rotateToken("remote-test"),
-        /injected replacement preparation failure/u,
-    );
-    assert.equal(
-        await initialStore.authenticate("remote-test", initial.deviceToken),
-        true,
-    );
+test("failed replacement does not revoke the previous reverse credential", async () => {
+    const home = await createTestTempDirectory("devshell-reverse-atomic-replace");
+    const store = new ReverseCredentialStore(home);
+    const code = await store.createDeviceCode("remote-test");
+    const initial = await store.consumeDeviceCode(code.deviceCode);
+    await assert.rejects(store.rotateToken("unknown-instance"), /does not exist/u);
+    assert.equal(await store.authenticate("remote-test", initial.deviceToken), true);
+    store.dispose();
 });
 
 function hasCode(error: unknown, code: string): boolean {

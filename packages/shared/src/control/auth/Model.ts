@@ -58,6 +58,7 @@ export interface AuthExplainResult {
     readonly path: string;
     readonly reason: string;
     readonly targetUuid?: string;
+    readonly trace?: readonly string[];
 }
 
 export interface OAuthApprovalTokenRandomSource {

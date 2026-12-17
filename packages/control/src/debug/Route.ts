@@ -31,7 +31,8 @@ export function createDebugControlObject(port: DebugApi): ControlObjectSpec {
         };
 
     return defineControlObject({
-        objectId: "debug",
+        objectId: "/debug/patches",
+        nodeKind: "state",
         methods: {
             list: ownerRead(local(() => port.listPatches() as unknown as JsonValue)),
             load: ownerWrite(local(async (p) => (await port.load(readLoadRequest(p))) as unknown as JsonValue)),

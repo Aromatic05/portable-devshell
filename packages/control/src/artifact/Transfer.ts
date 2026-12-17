@@ -11,7 +11,7 @@ import {
     resolveInstanceSlotId, resolveLiveInstanceName, toJsonValue, type StoredArtifactTransfer,
 } from "./RecordStore.js";
 import type { ArtifactOwnershipOptions } from "./Api.js";
-import type { ArtifactEventRecorder } from "./EventLog.js";
+import type { ArtifactEventRecorder } from "./Api.js";
 import type { RevocationLease } from "../object/Api.js";
 import {
     readSourceInstance, readTransferPayloadSourceInput, requireArtifactEndpoint,

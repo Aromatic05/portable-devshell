@@ -162,11 +162,11 @@ function peer() {
 function bindObject(
     server: Endpoint,
     invoke: (payload: { method: string; path: string }) => unknown,
-    onStream?: (stream: MessageStream) => void,
+    onStream?: (stream: MessageStream, payload?: { path?: string }) => void,
 ) {
     const rpc = new Rpc(server.bind("object", "@control"), { invoke: (p) => invoke(p as { method: string; path: string }) });
     const streams = new Stream(server.bind("object", "@control"));
-    streams.onOpen((stream) => onStream?.(stream));
+    streams.onOpen((stream, _name, message) => onStream?.(stream, message as { path?: string } | undefined));
     return { close() { streams.close(); rpc.close(); } };
 }
 
@@ -175,12 +175,19 @@ it("offline bootstrap then repeated reconnect establishes one Context and Artifa
     const { server, session } = peer();
     let revision = 7, seq = 8;
     const contextStreams: MessageStream[] = [], artifactStreams: MessageStream[] = [];
-    const object = bindObject(server, ({ method, path }) =>
-        path === "/contexts" && method === "snapshot" ? { revision, contexts: [] } : {},
-    (stream) => { contextStreams.push(stream); });
-    const artifactRpc = new Rpc(server.bind("artifact", "@control"), { snapshot: () => ({ lastSeq: seq, shares: [], transfers: [] }) });
-    const artifactStream = new Stream(server.bind("artifact", "@control"));
-    artifactStream.onOpen((stream) => { artifactStreams.push(stream); });
+    const object = bindObject(
+        server,
+        ({ method, path }) =>
+            path === "/contexts" && method === "snapshot"
+                ? { revision, contexts: [] }
+                : path === "/control/artifacts" && method === "snapshot"
+                  ? { lastSeq: seq, shares: [], transfers: [] }
+                  : {},
+        (stream, payload) => {
+            if (payload?.path === "/control/artifacts") artifactStreams.push(stream);
+            else if (payload?.path === "/contexts") contextStreams.push(stream);
+        },
+    );
     Object.assign(session.server, { connect: async () => { throw new Error("offline"); }, reconnect: async () => {} });
     Object.assign(session.config, { refresh: async () => {} });
     Object.assign(session.instances, { refresh: async () => {} });
@@ -203,19 +210,25 @@ it("offline bootstrap then repeated reconnect establishes one Context and Artifa
         expect(session.context.state.revision).toBe(8);
         expect(session.artifact.state.lastSeq).toBe(9);
     } finally {
-        session.close(); object.close(); artifactStream.close(); artifactRpc.close(); server.close();
+        session.close(); object.close(); server.close();
     }
 });
 
 it("Artifact mutation completing across Session.close never reopens the real Endpoint", async () => {
     const { server, session, connects } = peer();
     let reads = 0;
-    const service = new Rpc(server.bind("artifact", "@control"), {
-        snapshot: () => { reads++; return { lastSeq: 7, shares: [], transfers: [] }; },
-        revokeShare: () => ({ revoked: true, shareId: "share" }),
-    });
     const objectService = new Rpc(server.bind("object", "@control"), {
-        invoke: () => ({ instanceCount: 1, ok: true }),
+        invoke: (raw: unknown) => {
+            const payload = raw as { method?: string; path?: string } | undefined;
+            if (payload?.path === "/control/artifacts" && payload?.method === "snapshot") {
+                reads++;
+                return { lastSeq: 7, shares: [], transfers: [] };
+            }
+            if (payload?.path === "/control/artifacts" && payload?.method === "revokeShare") {
+                return { revoked: true, shareId: "share" };
+            }
+            return { instanceCount: 1, ok: true };
+        },
     });
     try {
         await session.artifact.refresh();
@@ -229,7 +242,7 @@ it("Artifact mutation completing across Session.close never reopens the real End
         expect(connects()).toBe(1);
         expect(reads).toBe(1);
         expect(session.artifact.state.lastSeq).toBe(0);
-    } finally { session.close(); service.close(); objectService.close(); server.close(); }
+    } finally { session.close(); objectService.close(); server.close(); }
 });
 
 class MemoryChannel implements Channel {

@@ -4,7 +4,6 @@ import test from "node:test";
 
 import type { MessageStream } from "@portable-devshell/shared";
 import { ArtifactService } from "../../../src/artifact/Service.ts";
-import { ArtifactEventLog } from "../../../src/artifact/EventLog.ts";
 import { createConfigControlObject } from "../../../src/config/Route.ts";
 import { createContextControlObject } from "../../../src/context/Route.ts";
 import { createExtensionControlObject } from "../../../src/extension/manager/Endpoint.ts";
@@ -14,15 +13,20 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
 
 const tick = async () => await new Promise<void>((resolve) => setImmediate(resolve));
 
-test("Artifact replay emits a gap for a cursor from the previous Control process", () => {
-    const old = new ArtifactEventLog(8);
-    old.record("alpha", "artifact.shareCreated" as never);
-    const next = new ArtifactEventLog(8);
-    assert.equal(next.read(old.lastSeq + 1).kind, "gap");
-    assert.equal(next.read(1).kind, "events");
-    next.record("alpha", "artifact.shareCreated" as never);
-    assert.equal(next.read(2).kind, "events");
-    assert.equal(next.read(3).kind, "gap");
+test("Artifact stream replay emits a gap for a cursor from the previous Control process", () => {
+    const quota = { maxAgeMs: 60_000, maxBytes: 1024 * 1024, maxEntries: 8 };
+    const oldReg = new ObjectRegistry();
+    const old = oldReg.stream("/control/artifacts/events", "stream", "old-run", quota);
+    old.append("artifact.shareCreated", "info", { instance: "alpha" });
+    const nextReg = new ObjectRegistry();
+    const next = nextReg.stream("/control/artifacts/events", "stream", "next-run", quota);
+    assert.equal(next.read({ fromSeq: old.headSeq + 1 }).gap, true);
+    assert.equal(next.read({ fromSeq: 1 }).gap, false);
+    next.append("artifact.shareCreated", "info", { instance: "alpha" });
+    assert.equal(next.read({ fromSeq: 2 }).gap, false);
+    assert.equal(next.read({ fromSeq: 3 }).gap, true);
+    oldReg.dispose();
+    nextReg.dispose();
 });
 
 test("all four Control subscriptions end remote streams after send failure", async () => {

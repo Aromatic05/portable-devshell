@@ -1,4 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import type {
+    ArtifactEvent,
     ArtifactEventType,
     ArtifactImageContent,
     ArtifactSnapshot,
@@ -15,10 +18,8 @@ import type {
     MessageStream,
     WorkerArtifactApi,
 } from "@portable-devshell/shared";
-import {
-    ArtifactEventLog,
-    DEFAULT_ARTIFACT_EVENT_HISTORY_LIMIT,
-} from "./EventLog.js";
+import type { StreamEvent, StreamNode } from "../object/Api.js";
+import { ObjectRegistry } from "../object/Public.js";
 import { ArtifactRecordStore } from "./RecordStore.js";
 import { ArtifactImageService } from "./Image.js";
 import {
@@ -30,43 +31,40 @@ import { requireArtifactEndpoint } from "./Source.js";
 import type { ArtifactApi, ArtifactOwnershipOptions } from "./Api.js";
 
 export class ArtifactService implements ArtifactApi {
-    readonly #resolveEndpoint: ArtifactServiceOptions["resolveEndpoint"];
-    readonly #eventLog: ArtifactEventLog;
+    readonly #eventHistoryLimit: number;
     readonly #imageService: ArtifactImageService;
+    readonly #objectRegistry: ObjectRegistry;
     readonly #recordStore: ArtifactRecordStore;
+    readonly #resolveEndpoint: ArtifactServiceOptions["resolveEndpoint"];
     readonly #shareService: ArtifactShareService;
+    readonly #streamWakers = new Set<() => void>();
     readonly #transferService: ArtifactTransferService;
+    #eventStream?: StreamNode;
     #initialized = false;
     #cleanupPending = false;
+    #streamClosed = false;
 
     constructor(options: ArtifactServiceOptions) {
         this.#resolveEndpoint = options.resolveEndpoint;
         const chunkBytes = options.chunkBytes ?? DEFAULT_ARTIFACT_CHUNK_BYTES;
         if (!Number.isInteger(chunkBytes) || chunkBytes <= 0) {
-            throw new TypeError(
-                "Artifact chunkBytes must be a positive integer.",
-            );
+            throw new TypeError("Artifact chunkBytes must be a positive integer.");
         }
-        const terminalHistoryLimit =
-            options.terminalHistoryLimit ??
-            DEFAULT_ARTIFACT_TERMINAL_HISTORY_LIMIT;
-        if (
-            !Number.isSafeInteger(terminalHistoryLimit) ||
-            terminalHistoryLimit < 0
-        ) {
-            throw new TypeError(
-                "Artifact terminalHistoryLimit must be a non-negative safe integer.",
-            );
+        const terminalHistoryLimit = options.terminalHistoryLimit ?? DEFAULT_ARTIFACT_TERMINAL_HISTORY_LIMIT;
+        if (!Number.isSafeInteger(terminalHistoryLimit) || terminalHistoryLimit < 0) {
+            throw new TypeError("Artifact terminalHistoryLimit must be a non-negative safe integer.");
         }
-        this.#eventLog = new ArtifactEventLog(
-            options.eventHistoryLimit ?? DEFAULT_ARTIFACT_EVENT_HISTORY_LIMIT,
-        );
+        this.#eventHistoryLimit = options.eventHistoryLimit ?? DEFAULT_ARTIFACT_EVENT_HISTORY_LIMIT;
+        if (!Number.isSafeInteger(this.#eventHistoryLimit) || this.#eventHistoryLimit < 1) {
+            throw new TypeError("Artifact eventHistoryLimit must be a positive integer.");
+        }
+        this.#objectRegistry = options.objectRegistry ?? new ObjectRegistry(join(options.storageDir, "control.sqlite3"));
         this.#imageService = new ArtifactImageService({
             chunkBytes,
             resolveEndpoint: options.resolveEndpoint,
             storageDir: options.storageDir,
         });
-        this.#recordStore = new ArtifactRecordStore(options.storageDir);
+        this.#recordStore = new ArtifactRecordStore(options.storageDir, this.#objectRegistry);
         this.#shareService = new ArtifactShareService({
             recordEvent: (instance, type, data) =>
                 this.#recordEvent(instance, type, data),
@@ -106,7 +104,14 @@ export class ArtifactService implements ArtifactApi {
 
         if (this.#cleanupPending) await this.stop();
         this.#cleanupPending = true;
-        this.#eventLog.reset();
+        this.#streamClosed = false;
+        this.#objectRegistry.removeControlObject("/control/artifacts/events");
+        this.#eventStream = this.#objectRegistry.stream(
+            "/control/artifacts/events",
+            "stream",
+            randomUUID(),
+            { maxAgeMs: 30 * 86_400_000, maxBytes: 16 * 1024 * 1024, maxEntries: this.#eventHistoryLimit },
+        );
 
         try {
             await this.#imageService.initialize();
@@ -138,7 +143,11 @@ export class ArtifactService implements ArtifactApi {
 
         this.#initialized = false;
         this.#cleanupPending = true;
-        this.#eventLog.close();
+        this.#streamClosed = true;
+        for (const wake of [...this.#streamWakers]) wake();
+        this.#streamWakers.clear();
+        this.#objectRegistry.removeControlObject("/control/artifacts/events");
+        this.#eventStream = undefined;
         await this.#shareService.stop();
         await this.#transferService.stop();
         this.#cleanupPending = false;
@@ -306,100 +315,72 @@ export class ArtifactService implements ArtifactApi {
             throw new Error("ArtifactService is not initialized.");
         }
         return {
-            lastSeq: this.#eventLog.lastSeq,
+            lastSeq: this.#eventStream?.headSeq ?? 0,
             shares: this.#shareService.listShares(),
             transfers: this.#transferService.listTransfers(),
         };
     }
 
-    /**
-     * Serves one cursor-resumable artifact event stream: an initial seed (or a
-     * stream.gap when the cursor fell out of the bounded replay window), then
-     * live events as they are recorded. The handler stays pending until the
-     * client closes the stream or aborts.
-     */
     async subscribe(
         stream: MessageStream,
         fromSeq: number,
         signal?: AbortSignal,
     ): Promise<void> {
-        if (!this.#initialized) {
+        if (!this.#initialized || this.#eventStream === undefined) {
             throw new Error("ArtifactService is not initialized.");
         }
+        const eventStream = this.#eventStream;
         let cursor = Math.max(1, fromSeq);
-        const initial = this.#eventLog.read(cursor);
-        if (initial.kind === "gap") {
+        const initial = eventStream.read({ fromSeq: cursor, limit: 1000 });
+        if (initial.gap) {
             await stream.send({
                 name: "gap",
-                payload: {
-                    latestSeq: initial.lastSeq,
-                    oldestAvailableSeq: initial.nextSeq,
-                    requestedFromSeq: cursor,
-                },
-                seq: initial.lastSeq,
+                payload: { latestSeq: initial.headSeq, oldestAvailableSeq: initial.oldestSeq, requestedFromSeq: cursor },
+                seq: initial.headSeq,
             });
-            cursor = initial.nextSeq;
+            cursor = initial.oldestSeq;
         } else {
             await stream.send({
                 name: "seed",
-                payload: {
-                    events: initial.events as unknown as JsonValue,
-                    lastSeq: initial.lastSeq,
-                },
+                payload: { events: initial.events.map(toArtifactEvent) as unknown as JsonValue, lastSeq: initial.headSeq },
             });
-            cursor = initial.lastSeq + 1;
+            cursor = initial.headSeq + 1;
         }
 
         let closed = false;
         let wake: (() => void) | undefined;
-        const unsubscribe = this.#eventLog.subscribe(() => wake?.());
-        const onClose = () => {
-            closed = true;
-            wake?.();
-        };
+        const notify = () => wake?.();
+        const unsubscribe = eventStream.subscribe(notify);
+        this.#streamWakers.add(notify);
+        const onClose = () => { closed = true; wake?.(); };
         stream.onClose(onClose);
         stream.onCancel(onClose);
-        const onAbort = () => {
-            closed = true;
-            wake?.();
-        };
+        const onAbort = () => { closed = true; wake?.(); };
         signal?.addEventListener("abort", onAbort, { once: true });
 
         try {
-            while (!closed && !this.#eventLog.closed) {
-                const slice = this.#eventLog.read(cursor);
-                if (slice.kind === "gap") {
+            while (!closed && !this.#streamClosed) {
+                const page = eventStream.read({ fromSeq: cursor, limit: 1000 });
+                if (page.gap) {
                     await stream.send({
                         name: "gap",
-                        payload: {
-                            latestSeq: slice.lastSeq,
-                            oldestAvailableSeq: slice.nextSeq,
-                            requestedFromSeq: cursor,
-                        },
-                        seq: slice.lastSeq,
+                        payload: { latestSeq: page.headSeq, oldestAvailableSeq: page.oldestSeq, requestedFromSeq: cursor },
+                        seq: page.headSeq,
                     });
-                    cursor = slice.nextSeq;
+                    cursor = page.oldestSeq;
                     continue;
                 }
-                if (slice.events.length > 0) {
-                    for (const event of slice.events) {
-                        await stream.send({
-                            name: "event",
-                            payload: event as unknown as JsonValue,
-                            seq: event.seq,
-                        });
-                        cursor = event.seq + 1;
+                if (page.events.length > 0) {
+                    for (const entry of page.events) {
+                        await stream.send({ name: "event", payload: toArtifactEvent(entry) as unknown as JsonValue, seq: entry.seq });
+                        cursor = entry.seq + 1;
                         if (closed) break;
                     }
                     continue;
                 }
                 await new Promise<void>((resolve) => {
                     wake = resolve;
-                    if (
-                        closed ||
-                        this.#eventLog.closed ||
-                        this.#eventLog.lastSeq >= cursor
-                    ) {
+                    if (closed || this.#streamClosed || eventStream.headSeq >= cursor) {
                         wake = undefined;
                         resolve();
                     }
@@ -409,6 +390,7 @@ export class ArtifactService implements ArtifactApi {
         } catch {
             // The client closed the stream or a send failed; stop serving it.
         } finally {
+            this.#streamWakers.delete(notify);
             unsubscribe();
             signal?.removeEventListener("abort", onAbort);
             void stream.close().catch((error: unknown) => console.warn(error));
@@ -423,22 +405,35 @@ export class ArtifactService implements ArtifactApi {
         return await this.#transferService.waitForTransfer(transferId);
     }
 
-    #recordEvent(
-        instance: string,
-        type: ArtifactEventType,
-        data?: JsonValue,
-    ): void {
-        this.#eventLog.record(instance, type, data);
+    #recordEvent(instance: string, type: ArtifactEventType, data?: JsonValue): void {
+        if (this.#eventStream === undefined || this.#streamClosed) return;
+        const seq = this.#eventStream.append(type, "info", { instance, ...(data === undefined ? {} : { data }) });
+        if (seq > this.#eventHistoryLimit) this.#objectRegistry.sweep();
     }
 }
 
+function toArtifactEvent(entry: StreamEvent): ArtifactEvent {
+    const raw = typeof entry.data === "object" && entry.data !== null && !Array.isArray(entry.data)
+        ? entry.data as { data?: JsonValue; instance?: string }
+        : {};
+    return {
+        at: entry.at,
+        ...(raw.data === undefined ? {} : { data: raw.data }),
+        instance: raw.instance ?? "",
+        seq: entry.seq,
+        type: entry.type as ArtifactEventType,
+    };
+}
+
 const DEFAULT_ARTIFACT_CHUNK_BYTES = 1024 * 1024;
+const DEFAULT_ARTIFACT_EVENT_HISTORY_LIMIT = 512;
 const DEFAULT_ARTIFACT_TERMINAL_HISTORY_LIMIT = 256;
 
 interface ArtifactServiceOptions {
     chunkBytes?: number;
     directTransfer?: boolean;
     eventHistoryLimit?: number;
+    objectRegistry?: ObjectRegistry;
     resolveEndpoint: (
         instance: string,
         authorityInstance?: string,

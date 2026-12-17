@@ -16,10 +16,8 @@ import {
 } from "@portable-devshell/shared";
 
 import type { Instance } from "@portable-devshell/core";
-import type {
-    ReverseEnrollmentCredential,
-    ReverseInstanceLookup,
-} from "./Api.js";
+import type { ObjectRegistry } from "../../object/Api.js";
+import type { ReverseEnrollmentCredential, ReverseInstanceLookup } from "./Api.js";
 import { ReverseCredentialStore } from "./credential/Store.js";
 import { ReverseInviteStore } from "./invite/Store.js";
 import { ReverseMigrationStore } from "./migration/Store.js";
@@ -74,6 +72,7 @@ export class ReverseCredentials {
         inviteStore?: ReverseInviteStore;
         inviteLandingUrl?: () => string | undefined;
         migrationStore?: ReverseMigrationStore;
+        objectRegistry?: ObjectRegistry;
         publicBaseUrl: string;
     }) {
         this.#credentialStore = options.credentialStore;
@@ -85,10 +84,10 @@ export class ReverseCredentials {
         this.#instanceRegistry = options.instanceRegistry;
         this.#inviteStore =
             options.inviteStore ??
-            new ReverseInviteStore(options.homeDirectory);
+            new ReverseInviteStore(options.homeDirectory, options.objectRegistry);
         this.#migrationStore =
             options.migrationStore ??
-            new ReverseMigrationStore(options.homeDirectory);
+            new ReverseMigrationStore(options.homeDirectory, options.objectRegistry);
         this.#publicBaseUrl = options.publicBaseUrl;
         this.#inviteLandingUrl = options.inviteLandingUrl;
     }

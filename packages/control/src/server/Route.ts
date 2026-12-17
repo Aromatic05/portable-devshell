@@ -2,16 +2,13 @@ import { statSync } from "node:fs";
 import v8 from "node:v8";
 
 import type { InstanceRegistry } from "../instance/Api.js";
-import { controlErrorCodes, createRemoteError, routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlInstanceLoadFailure, type ControlPortDefinition, type ToolCallProvenanceApi, type JsonValue } from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, requirePort, routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlInstanceLoadFailure, type ControlPortDefinition, type ToolCallProvenanceApi, type JsonValue } from "@portable-devshell/shared";
 
 import { negotiateControlProtocol } from "./Protocol.js";
 import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
-import {
-    createConnectionRouteModule,
-    createInstanceConfigControlObject,
-} from "../instance/Public.js";
+import { createInstanceConfigControlObject } from "../instance/Public.js";
 import type { ArtifactRouteApi } from "../artifact/Api.js";
-import { createArtifactRouteModule } from "../artifact/Public.js";
+import { createArtifactControlObject } from "../artifact/Public.js";
 import type { CodePort } from "../code/Api.js";
 import { createCodeRouteModule } from "../code/Public.js";
 import {
@@ -44,21 +41,25 @@ import {
     attachObjectChangeStream,
     createObjectCore,
     createObjectRouteModule,
+    downgradeOwnerPrincipal,
+    ownerPrincipalFromControlSubject,
     registerBuiltInObjectCoreDefinitions,
     registerControlObjects,
 } from "../object/Public.js";
 import { defineControlObject, ownerRead, ownerWrite, type ControlObjectSpec } from "../util/ControlObject.js";
-import { isRecord } from "../util/Input.js";
+import { isRecord, readRevisionFromPayload, readString } from "../util/Input.js";
 import { createAuthControlObject, resolveDowngradeSpace } from "./auth/Route.js";
 import { createOperationalOverviewControlObject } from "../overview/Public.js";
 import type { OperationalOverviewApi } from "../overview/Api.js";
 import type { ReverseCredentials } from "../instance/Api.js";
+import type { ReverseDirectHost } from "./reverse/DirectHost.js";
+import type { ReverseIngress } from "./reverse/Ingress.js";
 import {
     createWebApplicationRouteModule,
     type WebApplicationCatalogPort,
     type WebPagePort,
 } from "./web/extension/application/Route.js";
-import { createPeerRouteModule, type PeerCoordinator } from "./peer/index.js";
+import { createPeerControlObject, type PeerCoordinator } from "./peer/index.js";
 
 export interface ServerControlObjectOptions {
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
@@ -217,6 +218,8 @@ export interface ControlRouteRegistryOptions {
     resolveContextEntryInstance?: (ctxId: string) => string | undefined;
     restart?: () => Promise<void> | void;
     reverse?: ReverseCredentials;
+    reverseDirectHost?: ReverseDirectHost;
+    reverseIngress?: ReverseIngress;
     sandboxEnabled?: boolean;
     shutdown(): Promise<void> | void;
     syncObjectCore?: () => void;
@@ -299,6 +302,89 @@ export class ControlRouteRegistry {
             }),
             options.contextAdmin === undefined ? undefined : createContextControlObject(options.contextAdmin),
             options.debug === undefined ? undefined : createDebugControlObject(options.debug),
+            defineControlObject({
+                objectId: "/debug/leases",
+                nodeKind: "collection",
+                methods: {
+                    list: ownerRead(() => objectCore.leases.list() as unknown as JsonValue),
+                    revoke: ownerWrite(async (input) => {
+                        const rec = isRecord(input) ? input : {};
+                        const leaseId = readString(rec.leaseId ?? rec.id, "debug.leases.revoke leaseId");
+                        const reason = typeof rec.reason === "string" ? rec.reason : undefined;
+                        return { revoked: await objectCore.leases.revoke(leaseId, reason) };
+                    }),
+                },
+                subscribe: (stream, request) => {
+                    attachObjectChangeStream(
+                        stream,
+                        objectCore.registry,
+                        readRevisionFromPayload(request.payload, "debug.leases.subscribe"),
+                        (change) => change.path === "/debug/leases",
+                        (change) => ({ leases: objectCore.leases.list(), revision: change.revision }) as unknown as JsonValue,
+                    );
+                },
+            }),
+            defineControlObject({
+                objectId: "/debug/runtime",
+                methods: {
+                    get: ownerRead(async () => ({
+                        memory: await collectServerMemory(options.activeExtensions),
+                        pid: process.pid,
+                        ready: (options.controlReady ?? (() => true))(),
+                        runtimeStale: (options.isRuntimeStale ?? defaultIsRuntimeStale)(),
+                        uptimeSeconds: Math.floor(process.uptime()),
+                    })),
+                },
+            }),
+            defineControlObject({
+                objectId: "/debug/projection",
+                methods: {
+                    diff: ownerRead((input, ctx) => {
+                        const owner = ownerPrincipalFromControlSubject(ctx.portContext?.subject);
+                        if (!owner) throw createRemoteError({ code: controlErrorCodes.ownerAccessDenied, message: "Projection diff requires Owner authority.", retryable: false });
+                        const rec = isRecord(input) ? input : {};
+                        const resolveSpace = (selector: unknown) => {
+                            if (selector === undefined || selector === null || selector === "" || selector === "root") return owner;
+                            return downgradeOwnerPrincipal(owner, resolveDowngradeSpace(String(selector), {
+                                ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
+                                objectCore,
+                                ...(options.resolveContextEntryInstance === undefined ? {} : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
+                                sync: false,
+                            }).space);
+                        };
+                        const left = new Map(objectCore.dispatcher.headers(resolveSpace(rec.left)).map((h) => [h.path, h]));
+                        const right = new Map(objectCore.dispatcher.headers(resolveSpace(rec.right)).map((h) => [h.path, h]));
+                        const onlyLeft = [...left.values()].filter((h) => !right.has(h.path));
+                        const onlyRight = [...right.values()].filter((h) => !left.has(h.path));
+                        const common = [...left.values()].filter((h) => right.has(h.path));
+                        return {
+                            common, definitionRevision: objectCore.registry.definitionRevision,
+                            onlyLeft, onlyRight, policyEpoch: objectCore.registry.policyEpoch,
+                            revision: objectCore.registry.revision,
+                        } as unknown as JsonValue;
+                    }),
+                    get: ownerRead(() => ({
+                        definitionRevision: objectCore.registry.definitionRevision,
+                        policyEpoch: objectCore.registry.policyEpoch,
+                        revision: objectCore.registry.revision,
+                    })),
+                },
+            }),
+            createReverseControlObject(options.reverse),
+            defineControlObject({
+                objectId: "/network/direct",
+                nodeKind: "state",
+                methods: {
+                    get: ownerRead(() => ({
+                        endpoints: options.reverseDirectHost?.createEndpointsMessage({ allowEmpty: true }) ?? null,
+                        listeningPort: options.reverseDirectHost?.listeningPort ?? null,
+                        spkiSha256: options.reverseDirectHost?.spkiSha256 ?? null,
+                    }) as unknown as JsonValue),
+                    reprobe: ownerWrite(() => ({ delivered: options.reverseIngress?.broadcastDirectEndpoints() ?? 0 })),
+                },
+            }),
+            options.peer === undefined ? undefined : createPeerControlObject(options.peer),
+            createArtifactControlObject(options.artifact),
             options.secret === undefined ? undefined : createSecretControlObject(options.secret),
             options.extension === undefined
                 ? undefined
@@ -431,11 +517,6 @@ export class ControlRouteRegistry {
                           ]),
                     ...(this.#options.extensionRoutes?.modules("control") ??
                         []),
-                    createConnectionRouteModule(this.#options.reverse),
-                    createArtifactRouteModule(this.#options.artifact),
-                    ...(this.#options.peer === undefined
-                        ? []
-                        : [createPeerRouteModule(this.#options.peer)]),
                 ]),
             },
         ];
@@ -473,4 +554,40 @@ async function collectServerMemory(
         mallocedMemoryBytes: heap.malloced_memory,
         rssBytes: usage.rss,
     };
+}
+
+function createReverseControlObject(service?: ReverseCredentials): ControlObjectSpec {
+    const conn = () => requirePort(service, "Connection management is not available.");
+    const invalid = (message: string) => createRemoteError({ code: controlErrorCodes.invalidTarget, message, retryable: false });
+    const reqStr = (params: JsonValue | undefined, field: string, label: string) => {
+        if (!isRecord(params) || typeof params[field] !== "string" || (params[field] as string).length === 0) throw invalid(label);
+        return params[field] as string;
+    };
+    return defineControlObject({
+        objectId: "/network/reverse",
+        nodeKind: "state",
+        methods: {
+            cancelMigration: ownerWrite(async () => (await conn().cancelMigration()) as unknown as JsonValue),
+            createCode: ownerWrite(async (input) => (await conn().createDeviceCode(reqStr(input, "instance", "Reverse connection operation requires instance."))) as unknown as JsonValue),
+            createInvite: ownerWrite(async (input) => {
+                if (input !== undefined && input !== null && !isRecord(input)) throw invalid("createInvite payload must be an object.");
+                const p = isRecord(input) ? input : {};
+                return (await conn().createInvite({
+                    ...(typeof p.label === "string" ? { label: p.label } : {}),
+                    ...(typeof p.maxUses === "number" ? { maxUses: p.maxUses } : {}),
+                    ...(typeof p.ttlSeconds === "number" ? { ttlSeconds: p.ttlSeconds } : {}),
+                })) as unknown as JsonValue;
+            }),
+            getMigrationStatus: ownerRead(async () => (await conn().getMigrationStatus()) as unknown as JsonValue),
+            listInvites: ownerRead(async () => (await conn().listInvites()) as unknown as JsonValue),
+            revokeInvite: ownerWrite(async (input) => (await conn().revokeInvite(reqStr(input, "inviteId", "revokeInvite requires inviteId."))) as unknown as JsonValue),
+            revokeToken: ownerWrite(async (input) => (await conn().revokeDeviceToken(reqStr(input, "instance", "Reverse connection operation requires instance."))) as unknown as JsonValue),
+            rotateToken: ownerWrite(async (input) => (await conn().rotateDeviceToken(reqStr(input, "instance", "Reverse connection operation requires instance."))) as unknown as JsonValue),
+            startMigration: ownerWrite(async (input) => {
+                const controllerUrl = reqStr(input, "controllerUrl", "startMigration requires controllerUrl.");
+                const spkiSha256 = isRecord(input) && typeof input.spkiSha256 === "string" ? input.spkiSha256 : undefined;
+                return (await conn().startMigration({ controllerUrl, ...(spkiSha256 === undefined ? {} : { spkiSha256 }) })) as unknown as JsonValue;
+            }),
+        },
+    });
 }

@@ -147,7 +147,7 @@ test("Artifact startup can be retried after initialization is repaired", async (
     const home = join(root, "home");
     const artifacts = join(home, ".devshell", "control", "artifacts");
     await mkdir(join(artifacts, "shares"), { recursive: true });
-    await writeFile(join(artifacts, "transfers"), "blocked", "utf8");
+    await writeFile(join(artifacts, "images"), "blocked", "utf8");
     const config = createDefaultControlConfig();
     const runtime = createArtifactRuntime({
         config: () => config,
@@ -166,7 +166,7 @@ test("Artifact startup can be retried after initialization is repaired", async (
 
     await assert.rejects(runtime.start());
     await runtime.stop();
-    await rm(join(artifacts, "transfers"));
+    await rm(join(artifacts, "images"));
     await runtime.start();
     assert.ok(runtime.service);
 });
