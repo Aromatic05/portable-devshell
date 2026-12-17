@@ -246,15 +246,22 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
         },
         {
             subscribe: async (stream, request, context) => {
+                options.syncObjectCore?.();
                 const payload = requireObjectPayload(request.payload, "subscribe");
                 const path = requireNonEmptyField(payload, "path", "subscribe");
-                resolvePrincipal(context, payload.as, options);
+                const principal = resolvePrincipal(context, payload.as, options);
+                try {
+                    options.objectCore.dispatcher.resolve(principal, path);
+                } catch (error) { mapObjectError(error); }
                 const subscriber = options.subscriptions?.[path];
                 if (!subscriber) invalidObjectRequest(`Object "${path}" does not support subscriptions.`);
+                const effectiveContext = isOwnerPrincipal(principal)
+                    ? context
+                    : { ...context, subject: { id: "downgraded", kind: "context" as const } };
                 await subscriber(
                     stream,
                     { id: request.id, name: request.name, payload: payload.fromRevision === undefined ? {} : { fromRevision: payload.fromRevision } },
-                    context,
+                    effectiveContext,
                 );
             },
         },

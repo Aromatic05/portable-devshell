@@ -158,4 +158,27 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
         async () => await invokeOp({ id: "6", name: "invoke", payload: { method: "get", path: "/control/config" } }, ctxCtx),
         (error: unknown) => (error as { code?: string }).code === controlErrorCodes.ownerAccessDenied,
     );
+
+    let subscribed = 0;
+    const guardedPort = createObjectRouteModule({
+        objectCore: core,
+        resolveDowngradeSpace: () => ({ space: { ctxId: "ctx-demo", entryInstanceId: "local", entryInstanceName: "local", kind: "context" } }),
+        subscriptions: {
+            "/control/config": async () => { subscribed += 1; },
+        },
+    });
+    const subscribeOp = guardedPort.streams?.find((entry) => entry.name === "subscribe")?.handle;
+    assert.ok(subscribeOp);
+    const dummyStream = {} as never;
+    await subscribeOp(dummyStream, { id: "7", name: "subscribe", payload: { path: "/control/config" } }, ownerCtx);
+    assert.equal(subscribed, 1);
+    await assert.rejects(
+        async () => await subscribeOp(
+            dummyStream,
+            { id: "8", name: "subscribe", payload: { as: "ctx-demo", path: "/control/config" } },
+            ownerCtx,
+        ),
+        (error: unknown) => (error as { code?: string }).code === controlErrorCodes.invalidTarget,
+    );
+    assert.equal(subscribed, 1);
 });
