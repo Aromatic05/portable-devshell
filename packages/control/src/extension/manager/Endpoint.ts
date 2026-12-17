@@ -133,6 +133,37 @@ export function createExtensionControlObject(
                 (change) => ({ extensionIds: (change.detail as { extensionIds: JsonValue[] }).extensionIds, revision: change.revision }),
             );
         },
+        extraDefinitions: [{
+            definition: {
+                id: "extension.node",
+                kind: "control",
+                methods: [
+                    { name: "get", visibility: "owner" },
+                    { name: "enable", visibility: "owner" },
+                    { name: "disable", visibility: "owner" },
+                    { name: "reload", visibility: "owner" },
+                    { name: "remove", visibility: "owner" },
+                ],
+                scope: "control",
+            },
+            handler: async (handle, method, input, context) => {
+                const id = handle.path.slice("/extensions/".length);
+                if (method === "get") return (await requireRecord(port, id)) as unknown as JsonValue;
+                requireLifecycleManagement(context);
+                if (method === "enable") { await port.enable(id); return (await requireRecord(port, id)) as unknown as JsonValue; }
+                if (method === "disable") {
+                    const cascade = isRecord(input) && input.cascade === true;
+                    await port.disable(id, cascade ? { cascade: true } : undefined);
+                    return (await requireRecord(port, id)) as unknown as JsonValue;
+                }
+                if (method === "reload") { await port.reload(id); return (await requireRecord(port, id)) as unknown as JsonValue; }
+                if (method === "remove") {
+                    const purge = isRecord(input) && input.purge === true;
+                    return (await port.remove(id, purge)) as unknown as JsonValue;
+                }
+                throw invalid(`Unsupported extension node method: ${method}`);
+            },
+        }],
     });
 }
 

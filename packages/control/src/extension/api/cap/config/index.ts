@@ -1,3 +1,4 @@
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import type {
@@ -18,13 +19,13 @@ import type {
 } from "../../../../config/Api.js";
 import {
     ConfigDomainController,
-    ConfigDomainStore,
     diffConfigPaths,
     getConfigPathValue,
     parseConfigPath,
     setConfigPathValue,
 } from "../../../../config/Public.js";
 import type { ObjectRegistry, ObjectRegistryChangeEvent } from "../../../../object/Api.js";
+import { isMissing } from "../../../../util/Fs.js";
 import { isRecord } from "../../../../util/Input.js";
 
 export interface ExtensionConfigControlOptions {
@@ -120,13 +121,24 @@ class ExtensionOwnedConfigControl implements ExtensionOwnedConfigRuntime {
     constructor(options: ExtensionOwnedConfigControlOptions) {
         this.#objectRegistry = options.objectRegistry;
         this.#extensionId = options.extensionId;
+        const statePath = `/config/extensions/${options.definition.id}`;
+        const legacyFile = join(options.stateDirectory, "config.json");
+        const ensureState = () =>
+            options.objectRegistry.getState<Readonly<Record<string, JsonValue>> | null>(statePath)
+            ?? options.objectRegistry.state<Readonly<Record<string, JsonValue>> | null>(
+                statePath,
+                "config.extension",
+                null,
+                { kind: "sqlite", migrate: () => migrateLegacyConfigDomain(legacyFile) },
+            );
         this.#controller = new ConfigDomainController({
             definition: options.definition,
             mutationRunner: options.mutationRunner,
             registry: options.registry,
-            store: new ConfigDomainStore(
-                join(options.stateDirectory, "config.json"),
-            ),
+            store: {
+                read: () => ensureState().get() ?? undefined,
+                write: async (value) => { await ensureState().update(() => value); },
+            },
         });
         this.#unsubscribeChanges = options.objectRegistry.onChange((event) => {
             const paths = readConfigChangePaths(event);
@@ -377,4 +389,27 @@ function allows(
     if (required === "read")
         return granted === "read" || granted === "read-write";
     return granted === "read-write";
+}
+
+function migrateLegacyConfigDomain(filePath: string) {
+    let source: string;
+    try {
+        source = readFileSync(filePath, "utf8");
+    } catch (error) {
+        if (isMissing(error)) return undefined;
+        throw error;
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(source);
+    } catch (error) {
+        throw new Error(`Config domain file ${filePath} is not valid JSON.`, { cause: error });
+    }
+    if (!isRecord(parsed)) {
+        throw new TypeError(`Config domain file ${filePath} must contain a JSON object.`);
+    }
+    return {
+        value: parsed as Readonly<Record<string, JsonValue>>,
+        finalize: () => rmSync(filePath, { force: true }),
+    };
 }

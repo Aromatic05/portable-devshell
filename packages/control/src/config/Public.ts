@@ -2,10 +2,10 @@
 // The Config domain retains lifecycle, persistence and authorization ownership.
 export {
     createConfigControlObject,
+    createConfigSectionControlObjects,
     resolveControlConfigSchema,
 } from "./Route.js";
 export { ConfigDomainController } from "./domain/Controller.js";
-export { ConfigDomainStore } from "./domain/Store.js";
 export { ConfigRegistry, createCoreConfigRegistry } from "./domain/Registry.js";
 export {
     diffConfigPaths,

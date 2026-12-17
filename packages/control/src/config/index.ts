@@ -5,7 +5,6 @@ import {
 } from "@portable-devshell/shared";
 
 import { ConfigRegistry, createCoreConfigRegistry } from "./domain/Registry.js";
-import { ControlConfigMutationLock } from "./engine/Lock.js";
 import { ControlConfigStore } from "./store/index.js";
 
 export interface ControlConfigOptions {
@@ -14,7 +13,6 @@ export interface ControlConfigOptions {
 }
 
 export class ControlConfig {
-    readonly mutations = new ControlConfigMutationLock();
     readonly registry: ConfigRegistry;
     readonly store: ControlConfigStore;
     #document?: ControlConfigDocument;

@@ -189,9 +189,15 @@ export class ControlFactory {
             }),
         );
         try {
-            const instanceEnvStore = new WorkspaceEnvStore(options.homeDirectory, (name) =>
-                getConfig().instances.some(({ name: instance, provider }) => instance === name && provider === "local"),
+            const instanceEnvStore = new WorkspaceEnvStore(
+                options.homeDirectory,
+                (name) => getConfig().instances.some(({ name: instance, provider }) => instance === name && provider === "local"),
+                objectCore.registry,
             );
+            const configMutationRunner = {
+                runExclusive: <T>(operation: () => Promise<T>) =>
+                    objectCore.registry.withResourceLock("config.toml", operation),
+            };
             const internalEndpoint = new Endpoint({
                 connectChannel: (signal) => connectControlChannel({ socketPath: options.socketPath }, signal),
                 initializeConnection: async (connect) => {
@@ -248,7 +254,7 @@ export class ControlFactory {
                 homeDirectory: options.homeDirectory,
                 markRestartControlRequired: () => options.config.markRestartRequired(),
                 onConfigChange: (paths) => { objectCore.registry.notify("config", { paths: [...paths] }, "/config"); },
-                mutationRunner: options.config.mutations,
+                mutationRunner: configMutationRunner,
                 registry: options.config.registry,
                 runtimeApply: {
                     apply: async (previous, next, changes) => server === undefined ? false : await server.applyRuntimeConfig(previous, next, changes),
@@ -278,6 +284,33 @@ export class ControlFactory {
                 mcp: mcp.instancePort,
             });
             const configEditor = new ConfigEditorCoordinator({ engine: configEngine, instances: instanceEditor });
+            const mountedConfigInstances = new Set<string>();
+            const syncConfigInstanceNodes = () => {
+                const next = new Set<string>();
+                for (const inst of getConfig().instances) {
+                    const path = `/config/instances/${inst.name}`;
+                    next.add(path);
+                    objectCore.registry.upsertControlObject(path, "config.instance", inst.enabled ? "active" : "disabled", "state");
+                }
+                for (const failure of options.config.instanceLoadFailures) {
+                    const path = `/config/instances/${failure.instance}`;
+                    next.add(path);
+                    objectCore.registry.upsertControlObject(path, "config.instance", "error", "state");
+                }
+                for (const path of mountedConfigInstances) {
+                    if (!next.has(path)) objectCore.registry.removeControlObject(path);
+                }
+                mountedConfigInstances.clear();
+                for (const path of next) mountedConfigInstances.add(path);
+            };
+            syncConfigInstanceNodes();
+            const reloadConfig = async () => await configMutationRunner.runExclusive(async () => {
+                await options.config.load(options.homeDirectory);
+                syncConfigInstanceNodes();
+                syncObjectCoreInstancesNow();
+                objectCore.registry.notify("config", { paths: ["control", "mcp", "web", "network", "instances"] }, "/config");
+                return configEngine.getConfigView();
+            });
             const validateWorkerContext = async (ctxId: string, instance: string, workspace: string): Promise<void> => {
                 const record = await contexts.api.registry.validateForInstance(ctxId, instance);
                 if (!record.environments.some((env) => env.instance === instance && env.workspace === workspace)) {
@@ -327,7 +360,7 @@ export class ControlFactory {
                         declaration,
                         extensionId,
                         generation,
-                        mutationRunner: options.config.mutations,
+                        mutationRunner: configMutationRunner,
                         objectRegistry: objectCore.registry,
                         readCoreConfig: getConfig,
                         registry: options.config.registry,
@@ -543,6 +576,7 @@ export class ControlFactory {
                         syncObjectCoreContextsNow();
                     } else if (event.kind === "config") {
                         contextsDirty = true;
+                        syncConfigInstanceNodes();
                         syncObjectCoreContextsNow();
                         syncObjectCoreCapabilitiesNow();
                         toolRegistry.refreshCatalog?.();
@@ -596,7 +630,14 @@ export class ControlFactory {
                 artifact: state.artifact,
                 code,
                 config: getConfig,
-                configEditor,
+                configEditor: {
+                    getConfigView: () => configEditor.getConfigView(),
+                    reload: reloadConfig,
+                    updateConfig: (params) => configEditor.updateConfig(params),
+                    updateMcpConfig: (params) => configEditor.updateMcpConfig(params),
+                    updateWebConfig: (params) => configEditor.updateWebConfig(params),
+                    validateConfigDraft: (params) => configEditor.validateConfigDraft(params),
+                },
                 configRegistry: options.config.registry,
                 contexts: state.contexts,
                 debug: state.debug,

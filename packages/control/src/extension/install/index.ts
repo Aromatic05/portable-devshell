@@ -31,7 +31,7 @@ import {
     type ExtensionInstallLimits,
 } from "./Policy.js";
 import type { ExtensionPathLayout } from "../state/Layout.js";
-import { ExtensionRegistryStore } from "../state/Store.js";
+import type { ExtensionRegistrySnapshot } from "../state/Model.js";
 import { assertPlainDirectory as checkPlainDirectory, isMissing } from "../../util/Fs.js";
 
 export const BUILTIN_EXTENSION_IDS = new Set([
@@ -54,6 +54,7 @@ export interface ExtensionInstallHost {
     enable(id: string): Promise<void>;
     forget(id: string): Promise<void>;
     list(): Promise<ExtensionRuntimeRecord[]>;
+    readPersistedRegistry(): Promise<ExtensionRegistrySnapshot>;
     selectGeneration(id: string, generation: string): Promise<void>;
     waitForDrain(id: string): Promise<void>;
 }
@@ -256,8 +257,7 @@ export class ExtensionInstallService {
                     // Keep referenced code even though publication reported failure.
                     let entry;
                     try {
-                        const registry = new ExtensionRegistryStore(this.#paths.registryFile);
-                        entry = (await registry.read()).extensions[manifest.id];
+                        entry = (await this.#host.readPersistedRegistry()).extensions[manifest.id];
                     } catch (readError) {
                         throw new AggregateError(
                             [error, readError],

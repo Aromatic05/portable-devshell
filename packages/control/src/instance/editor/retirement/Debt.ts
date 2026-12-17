@@ -1,7 +1,6 @@
 import type { InstanceRegistry } from "../../Registry.js";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFileSync, rmSync } from "node:fs";
 import {
     createRemoteError,
     normalizeConfigInstanceDraft,
@@ -13,10 +12,10 @@ import {
 import type { Instance } from "@portable-devshell/core";
 import type { ConfigEngine } from "../../../config/engine/index.js";
 import type { InstanceEditorCoordinatorOptions } from "../Options.js";
-import type { ObjectRegistry } from "../../../object/Api.js";
+import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
 import { closeDescriptorResourcesBestEffort } from "./State.js";
 import type { InstanceRetirementHooks } from "./Hooks.js";
-import { atomicWriteJson, isMissing, syncDirectory } from "../../../util/Fs.js";
+import { isMissing } from "../../../util/Fs.js";
 import { isRecord } from "../../../util/Input.js";
 
 export interface InstanceCleanupDebtRecord {
@@ -40,183 +39,34 @@ export interface InstanceCleanupStatus {
     cleanupWarnings?: string[];
 }
 
-class InstanceCleanupDebtStore {
-    readonly #filePath?: string;
-    readonly #records = new Map<string, InstanceCleanupDebtRecord>();
-    #loaded = false;
-    #tail = Promise.resolve();
+const CLEANUP_DEBT_PATH = "/control/instances/cleanup-debt";
 
-    constructor(filePath?: string) {
-        this.#filePath = filePath;
+function migrateLegacyCleanupDebt(filePath: string | undefined) {
+    if (!filePath) return undefined;
+    let source: string;
+    try { source = readFileSync(filePath, "utf8"); }
+    catch (error) { if (isMissing(error)) return undefined; throw error; }
+    const parsed = JSON.parse(source) as unknown;
+    if (!Array.isArray(parsed)) throw new Error(`Invalid lifecycle cleanup state: ${filePath}.`);
+    const records: Record<string, InstanceCleanupDebtRecord> = {};
+    for (const value of parsed) {
+        const record = parseCleanupDebtRecord(value);
+        const generationId = record.generationId ?? `legacy:${record.instance.name}`;
+        records[generationId] = serializeDebtRecord({ ...record, generationId });
     }
+    return { value: records, finalize: () => rmSync(filePath, { force: true }) };
+}
 
-    async get(
-        instance: string,
-    ): Promise<InstanceCleanupDebtRecord | undefined> {
-        return await this.#exclusive(async () => this.#pendingRecord(instance)?.[1]);
-    }
+function findPendingDebt(records: Record<string, InstanceCleanupDebtRecord>, instance: string): [string, InstanceCleanupDebtRecord] | undefined {
+    return Object.entries(records).find(([, record]) => record.instance.name === instance && record.orphaned !== true);
+}
 
-    async list(): Promise<InstanceCleanupDebtRecord[]> {
-        return await this.#exclusive(async () => [...this.#records.values()]);
-    }
+function hydrateDebtRecord(record: InstanceCleanupDebtRecord): InstanceCleanupDebtRecord {
+    return { ...record, instance: normalizeConfigInstanceDraft(parseConfigInstanceDraft(record.instance, ["instance"])) };
+}
 
-    async put(record: InstanceCleanupDebtRecord): Promise<void> {
-        await this.#exclusive(async () => {
-            const previous = this.#pendingRecord(record.instance.name);
-            const generationId = record.generationId ?? randomUUID();
-            if (previous !== undefined) this.#records.delete(previous[0]);
-            this.#records.set(generationId, {
-                ...record,
-                generationId,
-                createdAt: record.createdAt ?? new Date().toISOString(),
-            });
-            try {
-                await this.#persist();
-            } catch (error) {
-                this.#records.delete(generationId);
-                if (previous !== undefined) this.#records.set(previous[0], previous[1]);
-                throw error;
-            }
-        });
-    }
-
-    async recordFailure(instance: string, error: unknown): Promise<void> {
-        await this.#exclusive(async () => {
-            const previous = this.#pendingRecord(instance);
-            if (previous === undefined) return;
-            const [id, record] = previous;
-            this.#records.set(id, {
-                ...record,
-                lastFailure: describeDebtFailure(error).slice(0, 500),
-            });
-            try {
-                await this.#persist();
-            } catch (failure) {
-                this.#records.set(id, record);
-                throw failure;
-            }
-        });
-    }
-
-    async clear(instance: string): Promise<void> {
-        await this.#exclusive(async () => {
-            const previous = this.#pendingRecord(instance);
-            if (previous === undefined) return;
-            const [id, record] = previous;
-            if (record.remoteAbandoned) this.#records.set(id, { ...record, orphaned: true });
-            else this.#records.delete(id);
-            try {
-                await this.#persist();
-            } catch (error) {
-                this.#records.set(id, record);
-                throw error;
-            }
-        });
-    }
-
-    async markRemoteAbandoned(instance: string): Promise<void> {
-        await this.#exclusive(async () => {
-            const previous = this.#pendingRecord(instance);
-            if (previous === undefined) return;
-            const [id, record] = previous;
-            this.#records.set(id, { ...record, remoteAbandoned: true });
-            try {
-                await this.#persist();
-            } catch (error) {
-                this.#records.set(id, record);
-                throw error;
-            }
-        });
-    }
-
-    async abandonContextAlerts(instance: string, workspace: string): Promise<void> {
-        await this.#exclusive(async () => {
-            const previous = this.#pendingRecord(instance);
-            if (previous === undefined) throw new Error(`Missing cleanup debt for ${instance}.`);
-            const [id, record] = previous;
-            this.#records.set(id, {
-                ...record,
-                remoteAbandoned: true,
-                abandonedContextAlerts: [...new Set([...(record.abandonedContextAlerts ?? []), workspace])],
-                lastFailure: "Offline self-managed Worker alert scopes require manual cleanup; never replay against a replacement generation.",
-            });
-            let replaced = false;
-            try {
-                await this.#persist(() => { replaced = true; });
-            } catch (error) {
-                // A directory-sync failure after rename must not forget the
-                // handoff and allow a later connection to replay it remotely.
-                if (!replaced) this.#records.set(id, record);
-                throw error;
-            }
-        });
-    }
-
-    #pendingRecord(instance: string): [string, InstanceCleanupDebtRecord] | undefined {
-        return [...this.#records.entries()].find(([, record]) =>
-            record.instance.name === instance && record.orphaned !== true);
-    }
-
-    async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
-        const previous = this.#tail;
-        let release!: () => void;
-        this.#tail = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        await previous;
-        try {
-            await this.#load();
-            return await operation();
-        } finally {
-            release();
-        }
-    }
-
-    async #load(): Promise<void> {
-        if (this.#loaded) return;
-        this.#loaded = true;
-        if (this.#filePath === undefined) return;
-        let source: string;
-        try {
-            source = await readFile(this.#filePath, "utf8");
-        } catch (error) {
-            if (isMissing(error)) return;
-            this.#loaded = false;
-            throw error;
-        }
-        try {
-            const parsed = JSON.parse(source) as unknown;
-            if (!Array.isArray(parsed)) {
-                throw new Error(
-                    `Invalid lifecycle cleanup state: ${this.#filePath}.`,
-                );
-            }
-            this.#records.clear();
-            for (const value of parsed) {
-                const record = parseCleanupDebtRecord(value);
-                const generationId = record.generationId ?? `legacy:${record.instance.name}`;
-                this.#records.set(generationId, { ...record, generationId });
-            }
-        } catch (error) {
-            this.#records.clear();
-            this.#loaded = false;
-            throw error;
-        }
-    }
-
-    async #persist(onReplaced?: () => void): Promise<void> {
-        if (this.#filePath === undefined) return;
-        const persisted = [...this.#records.values()].map((record) => ({
-            ...record,
-            instance: toConfigInstanceDraft(record.instance),
-        }));
-        await atomicWriteJson(this.#filePath, persisted, {
-            ensureDir: true,
-            syncDir: false,
-        });
-        onReplaced?.();
-        await syncDirectory(dirname(this.#filePath));
-    }
+function serializeDebtRecord(record: InstanceCleanupDebtRecord): InstanceCleanupDebtRecord {
+    return { ...record, instance: toConfigInstanceDraft(record.instance) as unknown as ControlConfig["instances"][number] };
 }
 
 function parseCleanupDebtRecord(value: unknown): InstanceCleanupDebtRecord {
@@ -273,7 +123,8 @@ function parseCleanupDebtRecord(value: unknown): InstanceCleanupDebtRecord {
 }
 
 export class InstanceCleanupDebt {
-    readonly #cleanupDebts: InstanceCleanupDebtStore;
+    readonly #cleanupDebtFile?: string;
+    #debtNode?: StateNode<Record<string, InstanceCleanupDebtRecord>>;
     // A committed retirement owns its name until every cleanup side effect
     // finishes. Reconciliation joins that operation instead of replaying it.
     readonly #activeCleanups = new Map<string, Promise<void>>();
@@ -303,9 +154,7 @@ export class InstanceCleanupDebt {
         ) => Promise<void>,
         syncMcpEndpoint: (instance: string) => Promise<void>,
     ) {
-        this.#cleanupDebts = new InstanceCleanupDebtStore(
-            options.cleanupDebtFile,
-        );
+        this.#cleanupDebtFile = options.cleanupDebtFile;
         this.#engine = options.engine;
         this.#mcp = options.mcp;
         this.#objectRegistry = options.objectRegistry;
@@ -320,6 +169,52 @@ export class InstanceCleanupDebt {
         this.#reconcileContextInstanceCleanup = options.reconcileContextInstanceCleanup;
     }
 
+    #debtState(): StateNode<Record<string, InstanceCleanupDebtRecord>> {
+        return (this.#debtNode ??=
+            this.#objectRegistry.getState<Record<string, InstanceCleanupDebtRecord>>(CLEANUP_DEBT_PATH)
+            ?? this.#objectRegistry.state<Record<string, InstanceCleanupDebtRecord>>(
+                CLEANUP_DEBT_PATH,
+                "control.instances.cleanupDebt",
+                {},
+                { kind: "sqlite", migrate: () => migrateLegacyCleanupDebt(this.#cleanupDebtFile) },
+            ));
+    }
+
+    #hasStoredDebt(): boolean {
+        return this.#debtNode !== undefined
+            || this.#cleanupDebtFile !== undefined
+            || this.#objectRegistry.getState(CLEANUP_DEBT_PATH) !== undefined
+            || this.#objectRegistry.listStoredByPrefix(CLEANUP_DEBT_PATH).length > 0;
+    }
+
+    #getDebt(instance: string): InstanceCleanupDebtRecord | undefined {
+        if (!this.#hasStoredDebt()) return undefined;
+        const entry = findPendingDebt(this.#debtState().get(), instance);
+        return entry ? hydrateDebtRecord(entry[1]) : undefined;
+    }
+
+    #listDebts(): InstanceCleanupDebtRecord[] {
+        if (!this.#hasStoredDebt()) return [];
+        return Object.values(this.#debtState().get()).map(hydrateDebtRecord);
+    }
+
+    async #abandonContextAlerts(instance: string, workspace: string): Promise<void> {
+        await this.#debtState().update((records) => {
+            const found = findPendingDebt(records, instance);
+            if (!found) throw new Error(`Missing cleanup debt for ${instance}.`);
+            const [id, record] = found;
+            return {
+                ...records,
+                [id]: {
+                    ...record,
+                    remoteAbandoned: true,
+                    abandonedContextAlerts: [...new Set([...(record.abandonedContextAlerts ?? []), workspace])],
+                    lastFailure: "Offline self-managed Worker alert scopes require manual cleanup; never replay against a replacement generation.",
+                },
+            };
+        });
+    }
+
     retainDescriptor(instance: string, descriptor: Instance): void {
         this.#cleanupOnlyDescriptors.set(instance, descriptor);
     }
@@ -329,12 +224,23 @@ export class InstanceCleanupDebt {
     }
 
     async recordDebt(record: InstanceCleanupDebtRecord): Promise<void> {
-        await this.#cleanupDebts.put(record);
+        await this.#debtState().update((records) => {
+            const next = { ...records };
+            const previous = findPendingDebt(next, record.instance.name);
+            if (previous) delete next[previous[0]];
+            const generationId = record.generationId ?? randomUUID();
+            next[generationId] = serializeDebtRecord({
+                ...record,
+                generationId,
+                createdAt: record.createdAt ?? new Date().toISOString(),
+            });
+            return next;
+        });
     }
 
     /** Read-only, sanitized projection; never expose full provider credentials. */
     async listCleanupDebts(): Promise<Array<Record<string, string>>> {
-        return (await this.#cleanupDebts.list()).map((record) => ({
+        return this.#listDebts().map((record) => ({
             generationId: record.generationId ?? "legacy",
             instance: record.instance.name,
             provider: record.instance.provider,
@@ -351,38 +257,47 @@ export class InstanceCleanupDebt {
     }
 
     async rememberCleanupFailure(instance: string, error: unknown): Promise<void> {
-        await this.#cleanupDebts.recordFailure(instance, error);
+        await this.#debtState().update((records) => {
+            const found = findPendingDebt(records, instance);
+            if (!found) return records;
+            return { ...records, [found[0]]: { ...found[1], lastFailure: describeDebtFailure(error).slice(0, 500) } };
+        });
     }
 
     async clearDebt(instance: string): Promise<void> {
-        await this.#cleanupDebts.clear(instance);
+        await this.#debtState().update((records) => {
+            const found = findPendingDebt(records, instance);
+            if (!found) return records;
+            const next = { ...records };
+            if (found[1].remoteAbandoned) next[found[0]] = { ...found[1], orphaned: true };
+            else delete next[found[0]];
+            return next;
+        });
     }
 
     async markRemoteAbandoned(instance: string): Promise<void> {
-        await this.#cleanupDebts.markRemoteAbandoned(instance);
+        await this.#debtState().update((records) => {
+            const found = findPendingDebt(records, instance);
+            if (!found) return records;
+            return { ...records, [found[0]]: { ...found[1], remoteAbandoned: true } };
+        });
     }
 
     async reconcileSelfManagedContextCleanup(instance: string, descriptor: Instance): Promise<void> {
         await this.#reconcileContextInstanceCleanup?.(instance, {
             releaseReference: (reference) => descriptor.supervision.ownership.releaseReference(reference),
             releaseAlerts: async (workspace) => {
-                const record = await this.#cleanupDebts.get(instance);
+                const record = this.#getDebt(instance);
                 if (record === undefined) throw new Error(`Missing cleanup debt for ${instance}.`);
-                // A failed Context-ledger write can retry this handoff. Never
-                // release an already orphaned scope on a later connection.
                 if (record.abandonedContextAlerts?.includes(workspace)) {
-                    // Reconfirm durability even if the earlier rename's sync
-                    // acknowledgement failed before Context could settle.
-                    await this.#cleanupDebts.abandonContextAlerts(instance, workspace);
+                    await this.#abandonContextAlerts(instance, workspace);
                     return;
                 }
                 if (descriptor.supervision.snapshot().ready) {
                     await descriptor.environment.releaseAlerts(workspace);
                     return;
                 }
-                // Offline does not prove the daemon stopped. Preserve exact
-                // old scopes before handing them off from the Context ledger.
-                await this.#cleanupDebts.abandonContextAlerts(instance, workspace);
+                await this.#abandonContextAlerts(instance, workspace);
             },
         });
     }
@@ -418,18 +333,18 @@ export class InstanceCleanupDebt {
             if (!reconcile) throw this.#cleanupConflict(instance);
             await active;
         }
-        if ((await this.#cleanupDebts.get(instance)) === undefined) return;
+        if (this.#getDebt(instance) === undefined) return;
         if (reconcile && this.#instanceRegistry.get(instance) === undefined) {
             await this.reconcileCleanupDebt(instance);
         }
-        if ((await this.#cleanupDebts.get(instance)) === undefined) return;
+        if (this.#getDebt(instance) === undefined) return;
         throw this.#cleanupConflict(instance);
     }
 
     async reconcileCleanupDebt(instance?: string): Promise<void> {
         if (instance !== undefined && this.#isPreviousLifecycleRecoveryPending?.(instance))
             throw this.#cleanupConflict(instance);
-        for (const record of await this.#cleanupDebts.list()) {
+        for (const record of this.#listDebts()) {
             if (record.orphaned) continue;
             if (instance !== undefined && record.instance.name !== instance)
                 continue;
@@ -444,7 +359,7 @@ export class InstanceCleanupDebt {
             try {
                 // Another reconciler may have settled or replaced the debt
                 // while the original list was being read.
-                const current = await this.#cleanupDebts.get(record.instance.name);
+                const current = this.#getDebt(record.instance.name);
                 if (current === undefined || current.orphaned ||
                     current.generationId !== record.generationId) continue;
                 try {
@@ -453,10 +368,10 @@ export class InstanceCleanupDebt {
                             ? await this.#reconcileRebuildCleanup(current)
                             : await this.#reconcileCleanupRecord(current);
                     if (failures.length === 0) {
-                        await this.#cleanupDebts.clear(current.instance.name);
+                        await this.clearDebt(current.instance.name);
                         continue;
                     }
-                    await this.#cleanupDebts.recordFailure(current.instance.name, failures[0])
+                    await this.rememberCleanupFailure(current.instance.name, failures[0])
                         .catch((error) => console.warn("Could not persist cleanup failure:", error));
                     warnCommittedCleanupFailures(
                         current.instance.name,
@@ -464,7 +379,7 @@ export class InstanceCleanupDebt {
                         failures,
                     );
                 } catch (error) {
-                    await this.#cleanupDebts.recordFailure(current.instance.name, error)
+                    await this.rememberCleanupFailure(current.instance.name, error)
                         .catch((persistError) => console.warn("Could not persist cleanup failure:", persistError));
                     warnCommittedCleanupFailures(
                         current.instance.name,
@@ -520,8 +435,7 @@ export class InstanceCleanupDebt {
         const failures: unknown[] = [];
         let debtPersisted = false;
         if (debt !== undefined) {
-            await this.#cleanupDebts
-                .put(debt)
+            await this.recordDebt(debt)
                 .then(() => {
                     debtPersisted = true;
                 })
@@ -536,12 +450,11 @@ export class InstanceCleanupDebt {
                     this.#instanceRegistry.get(debt.instance.name) ===
                         preparedDescriptor));
         if (debt !== undefined && debtPersisted && cleanupSettled) {
-            await this.#cleanupDebts
-                .clear(debt.instance.name)
+            await this.clearDebt(debt.instance.name)
                 .catch((error) => failures.push(error));
         }
         if (debtPersisted && debt !== undefined && failures.length > 0)
-            await this.#cleanupDebts.recordFailure(debt.instance.name, failures[0])
+            await this.rememberCleanupFailure(debt.instance.name, failures[0])
                 .catch((error) => failures.push(error));
         warnCommittedCleanupFailures(
             next?.name ?? existing?.name ?? "unknown",
@@ -696,7 +609,7 @@ export class InstanceCleanupDebt {
                 else {
                     // Persist the orphan identity before releasing the name.
                     // No later reconciliation may retire a different generation.
-                    await this.#cleanupDebts.markRemoteAbandoned(record.instance.name);
+                    await this.markRemoteAbandoned(record.instance.name);
                     console.warn(
                         `Remote resource orphan recorded for ${record.instance.name}:`,
                         error,

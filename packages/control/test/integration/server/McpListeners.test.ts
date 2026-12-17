@@ -851,7 +851,6 @@ function createEditors(
                 owners.instances.notifyChange("config");
             }
         },
-        mutationRunner: owners.config.mutations,
         registry: owners.config.registry,
         runtimeApply: { apply: applyRuntimeConfig },
         setConfig: (config: ControlConfig) => owners.config.set(config),

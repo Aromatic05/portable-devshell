@@ -17,7 +17,7 @@ import { ExtensionInstallService } from "../../../src/extension/install/index.ts
 import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { createControlExtensionPointRegistry } from "../../../src/extension/registration/Points.ts";
 import { ExtensionPathLayout } from "../../../src/extension/state/Layout.ts";
-import { ExtensionRegistryStore } from "../../../src/extension/state/Store.ts";
+import { createExtensionRegistryPort } from "../../../src/extension/state/Model.ts";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import { createTestInstance } from "../../support/ControlFixtures.ts";
 import { workerSessionTransport } from "../../support/WorkerSessionTransport.ts";
@@ -88,9 +88,10 @@ async function harness(t: test.TestContext, runtime?: InstanceRuntimeTransport, 
     const alpha = worker("alpha", onCall), beta = worker("beta", onCall);
     const instances = new InstanceRegistry([alpha.instance, beta.instance]);
     const paths = new ExtensionPathLayout({ dataHome: join(root, "data"), homeDirectory: join(root, "home"), runtimeRoot: join(root, "runtime") });
+    const objectRegistry = new ObjectRegistry();
     const host = new ExtensionHost({
-        objectRegistry: new ObjectRegistry(),
-        registry: new ExtensionRegistryStore(paths.registryFile),
+        objectRegistry,
+        registry: createExtensionRegistryPort(objectRegistry, paths.registryFile),
         loader: new ExtensionLoader({
             instances, paths, points: createControlExtensionPointRegistry(),
             readToolCalls: async () => [],

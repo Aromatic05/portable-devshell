@@ -4,7 +4,6 @@ import test from "node:test";
 import type { ControlConfig } from "@portable-devshell/shared";
 import { ConfigEditorCoordinator } from "../../../../src/config/editor/index.ts";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
-import { ControlConfigMutationLock } from "../../../../src/config/engine/Lock.ts";
 import { InstanceCreateCoordinator } from "../../../../src/instance/editor/create/index.ts";
 import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { createDefaultControlConfig } from "@portable-devshell/shared";
@@ -13,7 +12,8 @@ import { buildTestInstanceRegistry, testRuntimeHooks } from "../../../support/In
 test("instance creation and endpoint updates share one configuration mutation boundary", async () => {
     let config = createDefaultControlConfig();
     const registry = buildTestInstanceRegistry(config);
-    const mutations = new ControlConfigMutationLock();
+    const objectRegistry = new ObjectRegistry();
+    const mutations = { runExclusive: <T>(op: () => Promise<T>) => objectRegistry.withResourceLock("config.toml", op) };
     let writeCount = 0;
     let releaseFirstWrite!: () => void;
     const firstWriteReleased = new Promise<void>((resolve) => {
@@ -48,7 +48,7 @@ test("instance creation and endpoint updates share one configuration mutation bo
     const creator = new InstanceCreateCoordinator({
         ...testRuntimeHooks(),
         engine,
-        objectRegistry: new ObjectRegistry(),
+        objectRegistry,
         instanceRegistry: registry,
     });
 
@@ -82,10 +82,11 @@ test("instance creation and endpoint updates share one configuration mutation bo
 
 test("stale cleanup reconciliation during instance creation does not hold the configuration lock", async () => {
     let config = createDefaultControlConfig();
+    const objectRegistry2 = new ObjectRegistry();
     const engine = new ConfigEngine({
         configStore: { async write(next) { config = next; } },
         getConfig: () => config,
-        mutationRunner: new ControlConfigMutationLock(),
+        mutationRunner: { runExclusive: <T>(op: () => Promise<T>) => objectRegistry2.withResourceLock("config.toml", op) },
         setConfig: (next) => { config = next; },
     });
     let started!: () => void;

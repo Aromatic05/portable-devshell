@@ -23,7 +23,8 @@ import { ExtensionHost } from "../../../../../src/extension/host/index.ts";
 import { createControlExtensionPointRegistry } from "../../../../../src/extension/registration/Points.ts";
 import { ExtensionSandboxHost } from "../../../../../src/extension/sandbox/bridge/index.ts";
 import { ExtensionPathLayout } from "../../../../../src/extension/state/Layout.ts";
-import { ExtensionRegistryStore } from "../../../../../src/extension/state/Store.ts";
+import { createExtensionRegistryPort } from "../../../../../src/extension/state/Model.ts";
+import { ObjectRegistry } from "../../../../../src/object/Public.ts";
 import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 import { capCtx, capDecl } from "../host/SandboxHarness.ts";
@@ -132,9 +133,10 @@ test("explicit no-sandbox runs native ESM on the main thread and retires before 
         sandboxEnabled: false,
         sandboxFactory: () => { throw new Error("sandbox must not be constructed"); },
     });
-    const registry = new ExtensionRegistryStore(h.paths.registryFile);
+    const objectRegistry = new ObjectRegistry();
+    const registry = createExtensionRegistryPort(objectRegistry, h.paths.registryFile);
     await registry.write({ extensions: { [id]: { enabled: true, selectedGeneration: generation } }, schemaVersion: 1 });
-    const host = new ExtensionHost({ loader, registry });
+    const host = new ExtensionHost({ loader, objectRegistry, registry });
     await host.start();
     const call = (registration: { binding: unknown }) => (registration.binding as CodeObjectBinding).invoke("run", {}, capCtx());
     try {

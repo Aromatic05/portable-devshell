@@ -25,7 +25,7 @@ import type {
     ExtensionControlPort,
 } from "../extension/Api.js";
 import type { ConfigDomainSchemaProvider, ConfigEditorPort } from "../config/Api.js";
-import { createConfigControlObject } from "../config/Public.js";
+import { createConfigControlObject, createConfigSectionControlObjects, resolveControlConfigSchema } from "../config/Public.js";
 import { createDebugControlObject } from "../debug/Public.js";
 import type { DebugApi } from "../debug/Api.js";
 import { createSecretControlObject } from "../secret/Public.js";
@@ -292,6 +292,51 @@ export class ControlRouteRegistry {
                 },
                 options.configRegistry,
             ),
+            ...createConfigSectionControlObjects(options.config, options.configRegistry),
+            options.config === undefined ? undefined : defineControlObject({
+                objectId: "/config/instances",
+                nodeKind: "collection",
+                methods: {
+                    list: ownerRead(() => {
+                        const view = options.config!.getConfigView();
+                        const instances = isRecord(view) && Array.isArray(view.instances) ? view.instances : [];
+                        const failures = (options.instanceLoadFailures?.() ?? []).map((f) => ({
+                            error: f.message, name: f.instance, status: "error",
+                        }));
+                        return { failures, instances } as unknown as JsonValue;
+                    }),
+                },
+                extraDefinitions: [{
+                    definition: {
+                        id: "config.instance",
+                        kind: "control",
+                        methods: [
+                            { name: "get", visibility: "owner" },
+                            { name: "update", visibility: "owner" },
+                            { name: "schema", visibility: "owner" },
+                        ],
+                        scope: "control",
+                    },
+                    handler: async (handle, method, input) => {
+                        const name = handle.path.slice("/config/instances/".length);
+                        if (method === "schema") return resolveControlConfigSchema({ domain: "instance" }, options.configRegistry);
+                        if (method === "get") {
+                            const failure = options.instanceLoadFailures?.().find((f) => f.instance === name);
+                            if (failure) return { error: failure.message, name, status: "error" } as unknown as JsonValue;
+                            const view = options.config!.getConfigView();
+                            const list = isRecord(view) && Array.isArray(view.instances) ? view.instances : [];
+                            const found = list.find((item) => isRecord(item) && item.name === name);
+                            if (!found) throw createRemoteError({ code: controlErrorCodes.instanceNotFound, message: `Configured instance not found: ${name}`, retryable: false });
+                            return found as JsonValue;
+                        }
+                        if (method === "update") {
+                            const patch = isRecord(input) ? input : {};
+                            return await options.config!.updateConfig({ instance: { name, patch } });
+                        }
+                        throw createRemoteError({ code: controlErrorCodes.invalidTarget, message: `Unsupported config.instance method: ${method}`, retryable: false });
+                    },
+                }],
+            }),
             createInstanceConfigControlObject({
                 configuredInstances: options.configuredInstances,
                 create: options.instanceCreate,

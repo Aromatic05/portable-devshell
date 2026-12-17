@@ -421,10 +421,12 @@ test("failed cleanup debt persistence does not leave a phantom in-memory debt", 
         let generationRetirements = 0;
         h.instances.registerInstanceGenerationRetirement(async () => { generationRetirements += 1; });
         await h.instances.reconcileCleanupDebt();
-        await rm(cleanupDebtFile);
-        await mkdir(cleanupDebtFile);
+        const debtState = h.instances.objectRegistry.getState("/control/instances/cleanup-debt")!;
+        const origUpdate = debtState.update.bind(debtState);
+        debtState.update = async () => { throw new Error("debt write unavailable"); };
 
         const warnings = await captureWarnings(() => h.instances.disableInstance({ instanceName: "demo-local" }));
+        debtState.update = origUpdate;
         assert.equal(warnings.length, 1);
         assert.equal(generationRetirements, 1);
 
@@ -911,8 +913,8 @@ test("failed Context cleanup keeps both debts and cleanup capability through ret
             assert.deepEqual(await contexts.api.registry.listEnvironmentCleanup(), [
                 { ctxId: context.ctxId, cleanup: { instance: instanceName, kind: "alerts", workspace: "/historical" } },
             ]);
-            const persistedDebt = JSON.parse(await readFile(cleanupDebtFile, "utf8")) as Array<{ instance: { name: string }; operation: string }>;
-            assert.equal(persistedDebt[0]?.instance.name, instanceName);
+            const persistedDebt = await h.instances.listCleanupDebts();
+            assert.equal(persistedDebt[0]?.instance, instanceName);
             assert.equal(persistedDebt[0]?.operation, "delete");
             assert.equal(events.includes("worker.close"), false);
             assert.equal(events.includes("worker.retire"), false);
@@ -940,7 +942,7 @@ test("failed Context cleanup keeps both debts and cleanup capability through ret
                 assert.ok(events.includes("replay.start"));
             }
             assert.deepEqual(await contexts.api.registry.listEnvironmentCleanup(), []);
-            assert.equal(JSON.parse(await readFile(cleanupDebtFile, "utf8")).length, 0);
+            assert.equal((await h.instances.listCleanupDebts()).length, 0);
             assert.equal(events.at(-1), "worker.close");
             assert.ok(events.indexOf("alerts.release:/historical") < events.indexOf("worker.close"));
         }

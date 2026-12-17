@@ -192,10 +192,7 @@ for (const descriptorState of ["present", "missing"] as const) {
         await coordinator.reconcileCleanupDebt();
 
         assert.deepEqual(await contexts.api.registry.listEnvironmentCleanup(), []);
-        assert.deepEqual(
-            JSON.parse(await readFile(cleanupDebtFile, "utf8")),
-            [],
-        );
+        assert.deepEqual(await coordinator.listCleanupDebts(), []);
         assert.equal(releaseAttempts, 2);
         assert.equal(factoryCalls, descriptorState === "missing" ? 1 : 0);
         assert.ok(

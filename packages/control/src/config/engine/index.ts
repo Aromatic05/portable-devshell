@@ -8,12 +8,9 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 
+import { KeyedMutex } from "../../util/KeyedLock.js";
 import { ControlConfigValidator } from "./Validator.js";
 import { coupledRuntimeChanges } from "./RuntimeChanges.js";
-import {
-    ControlConfigMutationLock,
-    type ControlConfigMutationRunner,
-} from "./Lock.js";
 import { buildApplyResult, type ConfigApplyChange } from "./Result.js";
 import {
     ConfigRegistry,
@@ -29,6 +26,7 @@ import {
 import type {
     ConfigEngineOptions,
     ConfigRuntimeChangeSet,
+    ControlConfigMutationRunner,
     ControlConfigWriter,
 } from "./Api.js";
 
@@ -60,8 +58,10 @@ export class ConfigEngine {
         this.#homeDirectory = options.homeDirectory;
         this.#markRestartControlRequired =
             options.markRestartControlRequired ?? (() => undefined);
-        this.#mutationRunner =
-            options.mutationRunner ?? new ControlConfigMutationLock();
+        const fallbackLock = options.mutationRunner ? undefined : new KeyedMutex();
+        this.#mutationRunner = options.mutationRunner ?? {
+            runExclusive: (operation) => fallbackLock!.run("config.toml", operation),
+        };
         this.#registry = options.registry ?? createCoreConfigRegistry();
         this.#runtimeApply = options.runtimeApply;
         this.#runtimePreflight =

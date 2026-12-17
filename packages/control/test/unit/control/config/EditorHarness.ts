@@ -1,5 +1,5 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { ConfigEditorCoordinator } from "../../../../src/config/editor/index.ts";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import type { ConfigEngineOptions } from "../../../../src/config/engine/Api.ts";
@@ -56,7 +56,8 @@ export async function captureWarnings(operation: () => Promise<unknown>): Promis
 export class TestInstanceEditorCoordinator extends ProductionInstanceEditorCoordinator {
     readonly objectRegistry: ObjectRegistry;
     constructor(options: Pick<InstanceEditorCoordinatorOptions, "engine" | "instanceRegistry"> & Partial<InstanceEditorCoordinatorOptions>) {
-        const objectRegistry = options.objectRegistry ?? new ObjectRegistry();
+        const objectRegistry = options.objectRegistry
+            ?? (options.cleanupDebtFile ? new ObjectRegistry(join(dirname(options.cleanupDebtFile), "control.sqlite3")) : new ObjectRegistry());
         super({ ...testRuntimeHooks(), objectRegistry, ...options });
         this.objectRegistry = objectRegistry;
     }

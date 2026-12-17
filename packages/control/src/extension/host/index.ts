@@ -1,10 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionManifest } from "@portable-devshell/extension";
-import type {
-    ExtensionPublicRuntimeRecord,
-    ExtensionRuntimeRecord,
+import {
+    deriveCapabilityUuid,
+    type ExtensionPublicRuntimeRecord,
+    type ExtensionRuntimeRecord,
+    type JsonValue,
 } from "@portable-devshell/shared";
-import type { ObjectRegistry } from "../../object/Api.js";
+import type { ObjectRegistry, StreamNode } from "../../object/Api.js";
 import type { ConfigRegistry } from "../../config/Api.js";
 
 import {
@@ -43,9 +45,9 @@ import {
 import {
     cloneExtensionRegistry,
     type ExtensionRegistryEntry,
+    type ExtensionRegistryPort,
     type ExtensionRegistrySnapshot,
 } from "../state/Model.js";
-import type { ExtensionRegistryPort } from "../state/Store.js";
 import {
     projectExtensionRuntimeRecord,
     type ExtensionFailureRecord,
@@ -73,7 +75,8 @@ export interface ExtensionHostOptions {
 export class ExtensionHost {
     readonly #recoveryAttempts = new Map<string, { attempts: number; at: number }>();
     readonly #objectRegistry?: ObjectRegistry;
-    #publicVisibility = new Map<string, string>();
+    readonly #dirtyIds = new Set<string>();
+    readonly #eventStreams = new Map<string, StreamNode>();
     readonly #activating = new Set<string>();
     readonly #active = new Map<string, ExtensionGeneration>();
     readonly #catalog: ExtensionCatalog;
@@ -108,6 +111,7 @@ export class ExtensionHost {
             if (this.#started) return;
             const snapshot = await this.#registry.read();
             this.#registrySnapshot = snapshot;
+            for (const id of Object.keys(snapshot.extensions)) this.#dirtyIds.add(id);
             const entries = Object.entries(snapshot.extensions).sort(
                 ([left], [right]) => left.localeCompare(right),
             );
@@ -481,6 +485,7 @@ export class ExtensionHost {
             }
             await this.#registry.write(next);
             this.#registrySnapshot = next;
+            this.#dirtyIds.add(id);
             if (enabled) {
                 this.#config.replace(id, generation, candidate.manifest);
                 this.#replaceCatalog(id, generation, candidate.manifest);
@@ -603,6 +608,7 @@ export class ExtensionHost {
                 this.#registrySnapshot = next;
             }
             for (const targetId of targets) {
+                this.#dirtyIds.add(targetId);
                 this.#config.remove(targetId);
                 this.#removeCatalog(targetId);
                 const active = this.#active.get(targetId);
@@ -638,6 +644,7 @@ export class ExtensionHost {
             delete next.extensions[id];
             await this.#registry.write(next);
             this.#registrySnapshot = next;
+            this.#dirtyIds.add(id);
             this.#config.remove(id);
             this.#removeCatalog(id);
             this.#failures.delete(id);
@@ -701,12 +708,18 @@ export class ExtensionHost {
         manifest: ExtensionManifest,
     ): void {
         this.#catalog.replace(id, generation, manifest);
+        this.#dirtyIds.add(id);
         if (this.#started) this.#notifyChange();
     }
 
     #removeCatalog(id: string): void {
         this.#catalog.remove(id);
+        this.#dirtyIds.add(id);
         if (this.#started) this.#notifyChange();
+    }
+
+    async readPersistedRegistry(): Promise<ExtensionRegistrySnapshot> {
+        return await this.#registry.read();
     }
 
     async list(): Promise<ExtensionRuntimeRecord[]> {
@@ -730,7 +743,6 @@ export class ExtensionHost {
             throw new Error("Extension object registry is not configured.");
         return await this.#exclusive(async () => {
             await this.list();
-            this.#publishVisibility();
             const state = {
                 extensions: Object.entries(this.#requireRegistry().extensions)
                     .sort(([left], [right]) => left.localeCompare(right))
@@ -744,31 +756,63 @@ export class ExtensionHost {
         });
     }
 
-    #publishVisibility(): void {
-        if (this.#objectRegistry === undefined || this.#registrySnapshot === undefined) return;
-        const next = new Map<string, string>();
-        for (const [id, entry] of Object.entries(this.#registrySnapshot.extensions)) {
-            const { retired: _retired, ...record } = this.#record(id, entry, true);
-            next.set(id, JSON.stringify({
-                record,
-                declarations: this.#started && !this.#stopping
-                    ? this.#catalog.getExtension(id)?.manifest.extensions
-                    : undefined,
-            }));
+    #ensureEventStream(id: string): StreamNode | undefined {
+        const registry = this.#objectRegistry;
+        if (!registry) return undefined;
+        let stream = this.#eventStreams.get(id);
+        if (!stream) {
+            const eventsPath = `/extensions/${id}/events`;
+            const existing = registry.getControlObject(eventsPath);
+            stream = existing
+                ? registry.getStream(existing.uuid)
+                : registry.stream(
+                      eventsPath,
+                      "stream",
+                      deriveCapabilityUuid("00000000-0000-5000-8000-000000000001", eventsPath),
+                      { maxAgeMs: 30 * 86_400_000, maxBytes: 16 * 1024 * 1024, maxEntries: 1000 },
+                  );
+            if (stream) this.#eventStreams.set(id, stream);
         }
-        const changed = [...new Set([...next.keys(), ...this.#publicVisibility.keys()])]
-            .filter((id) => next.get(id) !== this.#publicVisibility.get(id));
-        this.#publicVisibility = next;
-        if (changed.length > 0) {
-            this.#objectRegistry.notify("extension", { extensionIds: changed.sort() }, "/extensions");
+        return stream;
+    }
+
+    #syncExtensionObjects(): void {
+        const registry = this.#objectRegistry;
+        if (registry === undefined || this.#dirtyIds.size === 0) return;
+        const changed = [...this.#dirtyIds].sort();
+        this.#dirtyIds.clear();
+        const extensions = this.#registrySnapshot?.extensions ?? {};
+        for (const id of changed) {
+            const entry = extensions[id];
+            const nodePath = `/extensions/${id}`;
+            if (entry === undefined) {
+                registry.removeControlObject(nodePath);
+                registry.removeControlObject(`${nodePath}/events`);
+                this.#eventStreams.delete(id);
+                continue;
+            }
+            const status = this.#runtimeFailures.has(id) || this.#active.get(id)?.state === "faulted"
+                ? "error"
+                : entry.enabled ? "active" : "disabled";
+            registry.upsertControlObject(nodePath, "extension.node", status, "state");
+            this.#ensureEventStream(id);
         }
+        registry.notify("extension", { extensionIds: changed }, "/extensions");
+    }
+
+    #appendExtensionEvent(id: string, type: string, level: "info" | "warn" | "error", payload: Record<string, JsonValue>): void {
+        this.#ensureEventStream(id)?.append(type, level, payload);
     }
 
     async stop(): Promise<void> {
         await this.#exclusive(async () => {
             if (this.#stopping) return;
             this.#stopping = true;
+            for (const id of Object.keys(this.#registrySnapshot?.extensions ?? {})) {
+                this.#dirtyIds.add(id);
+            }
             for (const [id, generation] of this.#active) {
+                this.#dirtyIds.add(id);
                 this.#retirement.track(id, generation);
             }
             this.#active.clear();
@@ -1129,10 +1173,12 @@ export class ExtensionHost {
         }
         const previous = this.#active.get(id);
         this.#active.set(id, candidate);
+        this.#dirtyIds.add(id);
         candidate.onIdle((stillIdle) => {
             void this.#exclusive(async () => {
                 if (this.#stopping || this.#active.get(id) !== candidate || !stillIdle()) return;
                 this.#active.delete(id);
+                this.#dirtyIds.add(id);
                 // Keep the catalog and config published. Await disposal before
                 // a subsequent invocation can reactivate this same generation.
                 await this.#retirement.retire(id, candidate);
@@ -1152,7 +1198,7 @@ export class ExtensionHost {
                 candidate.generation,
                 candidate.faultError ?? new Error("Extension sandbox faulted."),
             );
-            this.#publishVisibility();
+            this.#syncExtensionObjects();
             // Recreate only the sandbox generation. Never replay the ToolCall.
             void this.#exclusive(async () => {
                 if (this.#stopping || !this.#started ||
@@ -1195,6 +1241,7 @@ export class ExtensionHost {
             this.#publish(id, replacement);
             this.#failures.delete(id);
             this.#runtimeFailures.delete(id);
+            this.#appendExtensionEvent(id, "extension.recovered", "info", { generation: previous.generation });
         } catch (error) {
             let failure = error;
             if (replacement !== undefined && this.#active.get(id) !== replacement) {
@@ -1232,7 +1279,14 @@ export class ExtensionHost {
             message: error instanceof Error ? error.message : String(error),
         };
         this.#failures.set(id, failure);
-        if (!retirement) this.#runtimeFailures.set(id, failure);
+        if (!retirement) {
+            this.#runtimeFailures.set(id, failure);
+            this.#dirtyIds.add(id);
+        }
+        this.#appendExtensionEvent(id, retirement ? "extension.retirementFailed" : "extension.failed", "error", {
+            ...(generation === undefined ? {} : { generation }),
+            message: failure.message,
+        });
     }
 
     async #wantsEagerActivation(
@@ -1275,7 +1329,7 @@ export class ExtensionHost {
             return await operation();
         } finally {
             try {
-                this.#publishVisibility();
+                this.#syncExtensionObjects();
             } finally {
                 release();
             }

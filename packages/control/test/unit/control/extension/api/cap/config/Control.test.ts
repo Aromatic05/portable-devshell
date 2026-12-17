@@ -6,7 +6,6 @@ import type { ExtensionConfigDeclaration } from "@portable-devshell/extension";
 import { createDefaultControlConfig } from "@portable-devshell/shared";
 
 import { ObjectRegistry } from "../../../../../../../src/object/Public.ts";
-import { ControlConfigMutationLock } from "../../../../../../../src/config/engine/Lock.ts";
 import { createCoreConfigRegistry } from "../../../../../../../src/config/domain/Registry.ts";
 import {
     ExtensionConfigControl,
@@ -35,6 +34,7 @@ const ownedDeclaration: ExtensionConfigDeclaration = {
     },
 };
 
+const lockRunner = (reg = new ObjectRegistry()) => ({ runExclusive: <T>(op: () => Promise<T>) => reg.withResourceLock("config.toml", op) });
 const noopCoreUpdate = async (): Promise<void> => undefined;
 
 test("Extension Config owns one schema-backed domain, emits committed paths, and fences stale generation writes", async () => {
@@ -50,7 +50,7 @@ test("Extension Config owns one schema-backed domain, emits committed paths, and
     assert.ok(firstDefinition);
     registry.register(firstDefinition);
     const objectRegistry = new ObjectRegistry();
-    const mutationRunner = new ControlConfigMutationLock();
+    const mutationRunner = lockRunner(objectRegistry);
     const coreConfig = createDefaultControlConfig();
     const first = new ExtensionConfigControl({
         objectRegistry,
@@ -143,7 +143,7 @@ test("Extension Config reads only explicitly requested Core exports and filters 
         },
         extensionId: "observer",
         generation: "gen-a",
-        mutationRunner: new ControlConfigMutationLock(),
+        mutationRunner: lockRunner(),
         readCoreConfig: () => coreConfig,
         registry,
         stateDirectory,
@@ -177,7 +177,7 @@ test("Extension Config reads only explicitly requested Core exports and filters 
             declaration: { coreAccess: { "web.auth": "read" } },
             extensionId: "unexported",
             generation: "gen-a",
-            mutationRunner: new ControlConfigMutationLock(),
+            mutationRunner: lockRunner(),
             readCoreConfig: () => coreConfig,
             registry,
             stateDirectory,
@@ -197,7 +197,7 @@ test("Extension Config reads only explicitly requested Core exports and filters 
             declaration: { coreAccess: { "mcp.listenPort": "read-write" } },
             extensionId: "excessive",
             generation: "gen-a",
-            mutationRunner: new ControlConfigMutationLock(),
+            mutationRunner: lockRunner(),
             readCoreConfig: () => coreConfig,
             registry,
             stateDirectory,
@@ -234,7 +234,7 @@ test("Extension Config writes only explicitly requested read-write Core exports"
         },
         extensionId: "publisher",
         generation: "gen-a",
-        mutationRunner: new ControlConfigMutationLock(),
+        mutationRunner: lockRunner(),
         readCoreConfig: () => coreConfig,
         registry,
         stateDirectory,

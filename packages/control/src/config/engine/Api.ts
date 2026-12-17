@@ -1,7 +1,10 @@
 import type { ControlConfig } from "@portable-devshell/shared";
 import type { ConfigRegistry } from "../domain/Registry.js";
-import type { ControlConfigMutationRunner } from "./Lock.js";
 import type { ControlConfigValidator } from "./Validator.js";
+
+export interface ControlConfigMutationRunner {
+    runExclusive<T>(operation: () => Promise<T>): Promise<T>;
+}
 
 export interface ConfigRuntimeChangeSet {
     instanceAuth: boolean;

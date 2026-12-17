@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -46,11 +46,12 @@ test("WorkspaceEnvStore stores TOML under ~/.devshell/control/environments/<sha2
             },
         ]);
 
-        const rawToml = await readFile(expectedPath, "utf8");
-        assert.match(rawToml, /version = 1/u);
-        assert.match(rawToml, /instance = "demo-local"/u);
-        assert.match(rawToml, /\[\[environments\]\]/u);
-        assert.match(rawToml, /description = "macOS verification host"/u);
+        const reloaded = new WorkspaceEnvStore(home, () => false);
+        try {
+            assert.deepEqual(await reloaded.list(), [created]);
+        } finally {
+            reloaded.dispose();
+        }
 
         // Direct hash lookup from anchor
         const direct = await store.resolve(

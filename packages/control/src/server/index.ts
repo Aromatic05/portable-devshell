@@ -16,7 +16,7 @@ import type { ArtifactRuntime } from "../artifact/Api.js";
 import type { CodeRuntime } from "../code/Api.js";
 import type {
     ConfigRuntimeChangeSet,
-    ConfigEditorCoordinator,
+    ConfigEditorPort,
 } from "../config/Api.js";
 import type { ContextRuntime } from "../context/Api.js";
 import type { DebugRuntime } from "../debug/Api.js";
@@ -66,7 +66,7 @@ export interface ControlServerOptions {
     artifact: ArtifactRuntime;
     code?: CodeRuntime;
     config: () => ControlConfig;
-    configEditor: ConfigEditorCoordinator;
+    configEditor: ConfigEditorPort;
     configRegistry?: ConfigDomainSchemaProvider;
     contexts: ContextRuntime;
     debug: DebugRuntime;

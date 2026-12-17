@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { inspect } from "node:util";
 import test from "node:test";
-import { ControlPathHome } from "@portable-devshell/shared";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 import { deletionFixture, gate } from "./Round5DeletionFixture.ts";
 
@@ -68,7 +67,6 @@ test("Round5 user retry settles retained debt with already gone Worker and allow
     await second.editor.reconcileCleanupDebt(first.draft.name);
     assert.equal(retireCalls, 1);
     assert.deepEqual(await second.editor.listCleanupDebts(), []);
-    assert.deepEqual(JSON.parse(await readFile(new ControlPathHome(directory).lifecycleCleanupFile, "utf8")), []);
     await second.creator.createInstance(first.draft);
     assert.ok(second.registry.get(first.draft.name));
     assert.equal((await second.store.readOrCreate(directory)).instances[0]!.name, first.draft.name);

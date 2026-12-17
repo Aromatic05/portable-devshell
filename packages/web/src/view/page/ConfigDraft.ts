@@ -1,5 +1,6 @@
 import type {
     ConfigInstancePatch,
+    ConfigView,
     ConfigMcpPatch,
     JsonValue,
 } from "@portable-devshell/shared";
@@ -201,7 +202,20 @@ function normalizeStringList(values: readonly JsonValue[]): string[] | undefined
     );
 }
 
-function asRecord(value: unknown): Record<string, JsonValue> | undefined {
+export function configInstances(
+    view: ConfigView | undefined,
+): Array<Record<string, JsonValue> & { name: string }> {
+    const values = view?.instances;
+    if (!Array.isArray(values)) return [];
+    return values.flatMap((value) => {
+        const record = asRecord(value);
+        return record !== undefined && typeof record.name === "string"
+            ? [{ ...record, name: record.name }]
+            : [];
+    });
+}
+
+export function asRecord(value: unknown): Record<string, JsonValue> | undefined {
     return typeof value === "object" && value !== null && !Array.isArray(value)
         ? (value as Record<string, JsonValue>)
         : undefined;

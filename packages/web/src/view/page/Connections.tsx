@@ -1,3 +1,4 @@
+import { ObjectField } from "../component/ObjectField.js";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { generateOAuth2ApprovalToken } from "@portable-devshell/shared";
 import type {
@@ -26,6 +27,7 @@ import { useNow } from "../Clock.js";
 import { formatDuration } from "../Presentation.js";
 import {
     normalizeMcpModelOutput,
+    asRecord, configInstances,
     stripViewOnlyInstanceFields,
     updateMcpModelOutput,
 } from "./ConfigDraft.js";
@@ -72,6 +74,24 @@ export function Connections({
     const drafts = editor.drafts;
     function setDrafts(value: ConnectionDrafts | ((current: ConnectionDrafts) => ConnectionDrafts)): void {
         setEditor((current) => ({ ...current, drafts: typeof value === "function" ? value(current.drafts) : value }));
+    }
+    function patchDraft(section: keyof ConnectionDrafts, patch: object) {
+        setDrafts((current) => ({ ...current, [section]: { ...current[section], ...patch } }));
+    }
+    function listenerFields(section: "mcp" | "web") {
+        const listener = drafts[section];
+        return <>
+            <ObjectField spec={{ label: "Enabled", type: "boolean", initial: true }} value={listener.enabled}
+                disabled={disabled} change={(enabled) => patchDraft(section, { enabled })} />
+            <ObjectField spec={{ label: "Listen host", initial: "127.0.0.1", required: true }} value={listener.listenHost}
+                disabled={disabled} change={(listenHost) => patchDraft(section, { listenHost })} />
+            <Field label="Listen port">
+                <input inputMode="numeric" value={String(listener.listenPort ?? 0)}
+                    onChange={(event) => patchDraft(section, { listenPort: parsePort(event.target.value) })} />
+            </Field>
+            <ObjectField spec={{ label: "Public base URL", required: true }} value={listener.publicBaseUrl}
+                disabled={disabled} change={(publicBaseUrl) => patchDraft(section, { publicBaseUrl })} />
+        </>;
     }
     const [saving, setSaving] = useState(false);
     const working = useRef(false);
@@ -380,48 +400,14 @@ export function Connections({
                     <article className="card">
                         <h3>[Instance] MCP</h3>
                         <div className="form-grid">
-                            <Check
-                                checked={drafts.instanceMcp?.enabled !== false}
-                                label="Enabled"
-                                onChange={(enabled) =>
-                                    setDrafts((current) => ({
-                                        ...current,
-                                        instanceMcp: {
-                                            ...current.instanceMcp,
-                                            enabled,
-                                        },
-                                    }))
-                                }
-                            />
-                            <Field label="Path">
-                                <input
-                                    onChange={(event) =>
-                                        setDrafts((current) => ({
-                                            ...current,
-                                            instanceMcp: {
-                                                ...current.instanceMcp,
-                                                path: event.target.value,
-                                            },
-                                        }))
-                                    }
-                                    value={String(
-                                        drafts.instanceMcp?.path ??
-                                            `/${selectedName}/mcp`,
-                                    )}
-                                />
-                            </Field>
+                            <ObjectField spec={{ label: "Enabled", type: "boolean", initial: true }} value={drafts.instanceMcp?.enabled}
+                                disabled={disabled} change={(enabled) => patchDraft("instanceMcp", { enabled })} />
+                            <ObjectField spec={{ label: "Path", initial: `/${selectedName}/mcp`, required: true }} value={drafts.instanceMcp?.path}
+                                disabled={disabled} change={(path) => patchDraft("instanceMcp", { path })} />
                             <AuthFields
                                 auth={drafts.instanceMcp?.auth ?? "none"}
                                 oauth2={drafts.instanceMcp?.oauth2}
-                                onChange={(patch) =>
-                                    setDrafts((current) => ({
-                                        ...current,
-                                        instanceMcp: {
-                                            ...current.instanceMcp,
-                                            ...patch,
-                                        },
-                                    }))
-                                }
+                                onChange={(patch) => patchDraft("instanceMcp", patch)}
                                 token={drafts.instanceMcp?.token}
                             />
                         </div>
@@ -445,63 +431,7 @@ export function Connections({
                     </button>
                     <div className="card-collapsible-body">
                     <div className="form-grid">
-                        <Check
-                            checked={drafts.mcp.enabled !== false}
-                            label="Enabled"
-                            onChange={(enabled) =>
-                                setDrafts((current) => ({
-                                    ...current,
-                                    mcp: { ...current.mcp, enabled },
-                                }))
-                            }
-                        />
-                        <Field label="Listen host">
-                            <input
-                                onChange={(event) =>
-                                    setDrafts((current) => ({
-                                        ...current,
-                                        mcp: {
-                                            ...current.mcp,
-                                            listenHost: event.target.value,
-                                        },
-                                    }))
-                                }
-                                value={String(
-                                    drafts.mcp.listenHost ?? "127.0.0.1",
-                                )}
-                            />
-                        </Field>
-                        <Field label="Listen port">
-                            <input
-                                inputMode="numeric"
-                                onChange={(event) =>
-                                    setDrafts((current) => ({
-                                        ...current,
-                                        mcp: {
-                                            ...current.mcp,
-                                            listenPort: parsePort(
-                                                event.target.value,
-                                            ),
-                                        },
-                                    }))
-                                }
-                                value={String(drafts.mcp.listenPort ?? 0)}
-                            />
-                        </Field>
-                        <Field label="Public base URL">
-                            <input
-                                onChange={(event) =>
-                                    setDrafts((current) => ({
-                                        ...current,
-                                        mcp: {
-                                            ...current.mcp,
-                                            publicBaseUrl: event.target.value,
-                                        },
-                                    }))
-                                }
-                                value={String(drafts.mcp.publicBaseUrl ?? "")}
-                            />
-                        </Field>
+                        {listenerFields("mcp")}
                         <Field label="Additional base URLs (comma-separated)">
                             <input
                                 onChange={(event) => {
@@ -530,70 +460,19 @@ export function Connections({
                                 value={additionalBaseUrlsText}
                             />
                         </Field>
-                        <Field label="Model output default tokens">
-                            <input
-                                min={1}
-                                onChange={(event) => {
-                                    const parsed = parseOptionalInteger(
-                                        event.target.value,
-                                    );
-                                    setDrafts((current) => {
-                                        const next = updateMcpModelOutput(
-                                            current.mcp.modelOutput ?? undefined,
-                                            { defaultTokens: parsed },
-                                        );
-                                        const { modelOutput: _prev, ...rest } =
-                                            current.mcp;
-                                        return {
-                                            ...current,
-                                            mcp:
-                                                next === undefined
-                                                    ? rest
-                                                    : {
-                                                          ...rest,
-                                                          modelOutput: next,
-                                                      },
-                                        };
-                                    });
-                                }}
-                                step={1}
-                                type="number"
-                                value={
-                                    drafts.mcp.modelOutput?.defaultTokens ?? ""
-                                }
-                            />
-                        </Field>
-                        <Field label="Model output max tokens">
-                            <input
-                                min={1}
-                                onChange={(event) => {
-                                    const parsed = parseOptionalInteger(
-                                        event.target.value,
-                                    );
-                                    setDrafts((current) => {
-                                        const next = updateMcpModelOutput(
-                                            current.mcp.modelOutput ?? undefined,
-                                            { maxTokens: parsed },
-                                        );
-                                        const { modelOutput: _prev, ...rest } =
-                                            current.mcp;
-                                        return {
-                                            ...current,
-                                            mcp:
-                                                next === undefined
-                                                    ? rest
-                                                    : {
-                                                          ...rest,
-                                                          modelOutput: next,
-                                                      },
-                                        };
-                                    });
-                                }}
-                                step={1}
-                                type="number"
-                                value={drafts.mcp.modelOutput?.maxTokens ?? ""}
-                            />
-                        </Field>
+                        {(["defaultTokens", "maxTokens"] as const).map((key) => (
+                            <Field key={key} label={`Model output ${key === "defaultTokens" ? "default" : "max"} tokens`}>
+                                <input min={1} type="number" step={1} value={drafts.mcp.modelOutput?.[key] ?? ""}
+                                    onChange={({ target }) => {
+                                        const parsed = parseOptionalInteger(target.value);
+                                        setDrafts((current) => {
+                                            const { modelOutput, ...mcp } = current.mcp;
+                                            const next = updateMcpModelOutput(modelOutput ?? undefined, { [key]: parsed });
+                                            return { ...current, mcp: next === undefined ? mcp : { ...mcp, modelOutput: next } };
+                                        });
+                                    }} />
+                            </Field>
+                        ))}
                     </div>
                     </div>
                 </article>
@@ -615,74 +494,13 @@ export function Connections({
                     </button>
                     <div className="card-collapsible-body">
                     <div className="form-grid">
-                        <Check
-                            checked={drafts.web.enabled !== false}
-                            label="Enabled"
-                            onChange={(enabled) =>
-                                setDrafts((current) => ({
-                                    ...current,
-                                    web: { ...current.web, enabled },
-                                }))
-                            }
-                        />
+                        {listenerFields("web")}
                         <AuthFields
                             auth={drafts.web.auth ?? "none"}
                             oauth2={drafts.web.oauth2}
-                            onChange={(patch) =>
-                                setDrafts((current) => ({
-                                    ...current,
-                                    web: { ...current.web, ...patch },
-                                }))
-                            }
+                            onChange={(patch) => patchDraft("web", patch)}
                             token={drafts.web.token}
                         />
-                        <Field label="Listen host">
-                            <input
-                                onChange={(event) =>
-                                    setDrafts((current) => ({
-                                        ...current,
-                                        web: {
-                                            ...current.web,
-                                            listenHost: event.target.value,
-                                        },
-                                    }))
-                                }
-                                value={String(
-                                    drafts.web.listenHost ?? "127.0.0.1",
-                                )}
-                            />
-                        </Field>
-                        <Field label="Listen port">
-                            <input
-                                inputMode="numeric"
-                                onChange={(event) =>
-                                    setDrafts((current) => ({
-                                        ...current,
-                                        web: {
-                                            ...current.web,
-                                            listenPort: parsePort(
-                                                event.target.value,
-                                            ),
-                                        },
-                                    }))
-                                }
-                                value={String(drafts.web.listenPort ?? 0)}
-                            />
-                        </Field>
-                        <Field label="Public base URL">
-                            <input
-                                onChange={(event) =>
-                                    setDrafts((current) => ({
-                                        ...current,
-                                        web: {
-                                            ...current.web,
-                                            publicBaseUrl: event.target.value,
-                                        },
-                                    }))
-                                }
-                                value={String(drafts.web.publicBaseUrl ?? "")}
-                            />
-                        </Field>
                     </div>
                     </div>
                 </article>
@@ -1095,27 +913,6 @@ function Field({
     );
 }
 
-function Check({
-    checked,
-    label,
-    onChange,
-}: {
-    checked: boolean;
-    label: string;
-    onChange(value: boolean): void;
-}) {
-    return (
-        <label className="check-field">
-            <input
-                checked={checked}
-                onChange={(event) => onChange(event.target.checked)}
-                type="checkbox"
-            />
-            <span>{label}</span>
-        </label>
-    );
-}
-
 function connectionDrafts(
     configView: ConfigView | undefined,
     instance: string | undefined,
@@ -1235,17 +1032,11 @@ function fullValidationDraft(
     selected: string | undefined,
     drafts: ConnectionDrafts,
 ): ConfigDraft {
-    const instances = Array.isArray(configView?.instances)
-        ? configView.instances.flatMap((entry) => {
-              const record = asRecord(entry);
-              if (record === undefined || typeof record.name !== "string")
-                  return [];
-              const clone = stripViewOnlyInstanceFields(record);
-              if (record.name === selected)
-                  clone.mcp = drafts.instanceMcp as unknown as JsonValue;
-              return [clone as never];
-          })
-        : [];
+    const instances = configInstances(configView).map((record) => {
+        const clone = stripViewOnlyInstanceFields(record);
+        if (record.name === selected) clone.mcp = drafts.instanceMcp as unknown as JsonValue;
+        return clone as never;
+    });
     const { modelOutput, ...mcpRest } = drafts.mcp;
     return {
         control: asRecord(configView?.control) as ConfigDraft["control"],
@@ -1258,25 +1049,6 @@ function fullValidationDraft(
         } as ConfigDraft["mcp"],
         web: drafts.web as ConfigDraft["web"],
     };
-}
-
-function configInstances(
-    view: ConfigView | undefined,
-): Array<Record<string, JsonValue> & { name: string }> {
-    const values = view?.instances;
-    if (!Array.isArray(values)) return [];
-    return values.flatMap((value) => {
-        const record = asRecord(value);
-        return record !== undefined && typeof record.name === "string"
-            ? [{ ...record, name: record.name }]
-            : [];
-    });
-}
-
-function asRecord(value: unknown): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? (value as Record<string, JsonValue>)
-        : undefined;
 }
 
 function authMode(value: unknown): "none" | "oauth2" | "token" {

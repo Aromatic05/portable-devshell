@@ -6,7 +6,7 @@ export type {
     ConfigPathPermission,
     ConfigRegistry,
 } from "./domain/Registry.js";
-export type { ControlConfigMutationRunner } from "./engine/Lock.js";
-export type { ConfigRuntimeChangeSet } from "./engine/Api.js";
+export type { ConfigDomainStatePort } from "./domain/Controller.js";
+export type { ConfigRuntimeChangeSet, ControlConfigMutationRunner } from "./engine/Api.js";
 export type { ConfigChangeStream, ConfigDomainSchemaProvider, ConfigEditorPort } from "./Route.js";
 export type { ConfigEditorCoordinator };

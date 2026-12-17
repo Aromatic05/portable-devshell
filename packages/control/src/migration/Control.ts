@@ -15,7 +15,8 @@ import { FRAME_PROTOCOL_RANGE } from "@portable-devshell/shared/transport/frame"
 import { ControlConfigStore } from "../config/store/index.js";
 import { ExtensionHostModuleResolver } from "../extension/discovery/ModuleResolver.js";
 import { ExtensionPathLayout } from "../extension/state/Layout.js";
-import { ExtensionRegistryStore } from "../extension/state/Store.js";
+import { createExtensionRegistryPort } from "../extension/state/Model.js";
+import { ObjectRegistry } from "../object/Public.js";
 import { inspectAuditMigration, migrateAuditState } from "./Audit.js";
 import { inspectContextMigration, migrateContextState } from "./Context.js";
 
@@ -178,9 +179,14 @@ export async function preflightControlUpdate(
         environment: options.environment,
         homeDirectory: options.homeDirectory,
     });
-    const registry = await new ExtensionRegistryStore(
-        paths.registryFile,
-    ).read();
+    const controlHome = new ControlPathHome(options.homeDirectory, options.environment).controlHomeDir;
+    const tempRegistry = new ObjectRegistry(join(controlHome, "control.sqlite3"));
+    let registry;
+    try {
+        registry = await createExtensionRegistryPort(tempRegistry, paths.registryFile).read();
+    } finally {
+        tempRegistry.dispose();
+    }
     const resolver = new ExtensionHostModuleResolver(import.meta.url);
     let checkedGenerations = 0;
     try {

@@ -25,6 +25,7 @@ export interface ConfigChangeStream {
 
 export interface ConfigEditorPort {
     getConfigView(): JsonValue;
+    reload?(): Promise<JsonValue>;
     updateConfig(params?: JsonValue): Promise<JsonValue>;
     updateMcpConfig(params?: JsonValue): Promise<JsonValue>;
     updateWebConfig(params?: JsonValue): Promise<JsonValue>;
@@ -66,6 +67,7 @@ export function createConfigControlObject(
         objectId: "config",
         methods: {
             get: ownerRead(() => config().getConfigView()),
+            ...(service?.reload ? { reload: ownerWrite(async () => await config().reload!()) } : {}),
             schema: ownerRead((input) => resolveControlConfigSchema(input, schemaRegistry)),
             snapshot: ownerRead(() => ({ revision: changes.revision, view: config().getConfigView() }) as unknown as JsonValue),
             update: ownerWrite(async (input) => await config().updateConfig(input)),
@@ -77,4 +79,30 @@ export function createConfigControlObject(
             changes.subscribe(stream, readRevisionFromPayload(request.payload, "config.subscribe"));
         },
     });
+}
+
+export function createConfigSectionControlObjects(
+    service: ConfigEditorPort | undefined,
+    schemaRegistry?: ConfigDomainSchemaProvider,
+): readonly ControlObjectSpec[] {
+    if (!service) return [];
+    const section = (name: "control" | "mcp" | "web" | "network") => defineControlObject({
+        objectId: `/config/${name}`,
+        nodeKind: "state",
+        methods: {
+            get: ownerRead(() => {
+                const view = service.getConfigView();
+                return (isRecord(view) ? (view[name] ?? null) : null) as JsonValue;
+            }),
+            schema: ownerRead(() => resolveControlConfigSchema({ domain: name }, schemaRegistry)),
+            ...(name === "mcp"
+                ? { update: ownerWrite(async (input) => await service.updateMcpConfig(input)) }
+                : name === "web"
+                  ? { update: ownerWrite(async (input) => await service.updateWebConfig(input)) }
+                  : name === "control"
+                    ? { update: ownerWrite(async (input) => await service.updateConfig({ control: input ?? {} })) }
+                    : {}),
+        },
+    });
+    return [section("control"), section("mcp"), section("web"), section("network")];
 }

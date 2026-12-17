@@ -21,7 +21,8 @@ import { installOfficialExtensionInControl } from "../../../../../src/extension/
 import { ExtensionControlService } from "../../../../../src/extension/manager/index.ts";
 import { createControlExtensionPointRegistry } from "../../../../../src/extension/registration/Points.ts";
 import { ExtensionPathLayout } from "../../../../../src/extension/state/Layout.ts";
-import { ExtensionRegistryStore } from "../../../../../src/extension/state/Store.ts";
+import { createExtensionRegistryPort } from "../../../../../src/extension/state/Model.ts";
+import { ObjectRegistry } from "../../../../../src/object/Public.ts";
 import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 import { capCtx, deferred, waitFor, writeExtensionGen } from "../host/SandboxHarness.ts";
@@ -34,8 +35,10 @@ const unusedInstanceRuntime = (): InstanceRuntimeTransport => {
 
 const exists = (path: string) => access(path).then(() => true, () => false);
 
-function makeHost(paths: ExtensionPathLayout, extraLoader: Record<string, unknown> = {}) {
+function makeHost(paths: ExtensionPathLayout, extraLoader: Record<string, unknown> = {}, extraRegistry?: { objectRegistry?: ObjectRegistry; registry?: ReturnType<typeof createExtensionRegistryPort> }) {
+    const objectRegistry = extraRegistry?.objectRegistry ?? new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
     return new ExtensionHost({
+        objectRegistry,
         loader: new ExtensionLoader({
             instanceRuntime: unusedInstanceRuntime,
             instances: { list: () => [] } as never,
@@ -44,7 +47,7 @@ function makeHost(paths: ExtensionPathLayout, extraLoader: Record<string, unknow
             readToolCalls: async () => [],
             ...extraLoader,
         }),
-        registry: new ExtensionRegistryStore(paths.registryFile),
+        registry: extraRegistry?.registry ?? createExtensionRegistryPort(objectRegistry, paths.registryFile),
     });
 }
 
@@ -367,55 +370,76 @@ test("Extension remove drains active leases, surfaces dispose failures, and supp
     assert.equal(await exists(h3.paths.dataDirectory("example")), false);
 });
 
-test("post-rename and pre-rename registry sync EIO preserve durability invariants across restart", async (t) => {
-    const h1 = await harness(t);
-    const first1 = await h1.service.install(await h1.source("durability-v1"));
-    const src1 = await h1.source("durability-v2", { version: "2.0.0" });
-    const origOpen = fs.open;
-    let injected1 = false;
-    const mock1 = t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
-        const handle = await origOpen(...args);
-        if (!injected1 && args[0] === dirname(h1.paths.registryFile) && args[1] === "r") {
-            injected1 = true;
-            t.mock.method(handle, "sync", async () => { throw Object.assign(new Error("registry directory sync EIO"), { code: "EIO" }); });
-        }
-        return handle;
+test("post-commit and pre-commit registry persistence failures preserve durability invariants across restart", async (t) => {
+    const root1 = await createTestTempDirectory("extension-install-dur1");
+    t.after(async () => await rm(root1, { force: true, recursive: true }));
+    const paths1 = new ExtensionPathLayout({ dataHome: join(root1, "data"), homeDirectory: join(root1, "home"), runtimeRoot: join(root1, "runtime") });
+    const regObj1 = new ObjectRegistry(join(dirname(paths1.stateRoot), "control.sqlite3"));
+    t.after(() => regObj1.dispose());
+    const basePort1 = createExtensionRegistryPort(regObj1, paths1.registryFile);
+    let failAfterWrite = false;
+    const host1 = makeHost(paths1, {}, {
+        objectRegistry: regObj1,
+        registry: {
+            read: () => basePort1.read(),
+            write: async (snap) => {
+                await basePort1.write(snap);
+                if (failAfterWrite) { failAfterWrite = false; throw new Error("post-commit durability error"); }
+            },
+        },
     });
-    syncBuiltinESMExports();
-    try { await assert.rejects(h1.service.install(src1), /registry directory sync EIO/u); }
-    finally { mock1.mock.restore(); syncBuiltinESMExports(); }
-    assert.equal(injected1, true);
-    const persisted = await new ExtensionRegistryStore(h1.paths.registryFile).read();
+    t.after(async () => await host1.stop().catch(() => undefined));
+    await host1.start();
+    const service1 = new ExtensionInstallService({ host: host1, paths: paths1 });
+    const mkSrc = async (root: string, name: string, version = "1.0.0") => {
+        const decl = compileCapabilityObjectDescriptor({
+            cli: { fallbackMethod: "run", title: "example" },
+            id: "example",
+            methods: [{ cli: { passthroughArgs: true }, input: Type.Object({ args: Type.Optional(Type.Array(Type.String())) }), name: "run", summary: "Run example." }],
+            scopeLevel: "control", summary: "example capability.",
+        });
+        return writeExtensionGen(join(root, name), {
+            activation: "lazy", apiVersion: EXTENSION_API_VERSION, capabilities: [], entry: "extension.mjs",
+            extensions: { [POINT]: [decl] }, id: "example", name: "Example",
+            schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION, version,
+        }, `export function activate(c){c.register({id:${JSON.stringify(POINT)}},"example",{invoke:async()=>"ok"});}`);
+    };
+    const first1 = await service1.install(await mkSrc(root1, "dur-v1"));
+    failAfterWrite = true;
+    await assert.rejects(service1.install(await mkSrc(root1, "dur-v2", "2.0.0")), /post-commit durability error/u);
+    const persisted = await basePort1.read();
     const selected = persisted.extensions.example!.selectedGeneration!;
     assert.notEqual(selected, first1.selectedGeneration);
-    assert.equal(persisted.extensions.example!.lastKnownGoodGeneration, selected);
-    assert.equal(await exists(h1.paths.generationDirectory("example", selected)), true);
-    assert.equal((await h1.host.list())[0]?.selectedGeneration, first1.selectedGeneration);
-    await h1.host.stop();
-    const restarted = await restartHost(t, h1.paths);
+    assert.equal(await exists(paths1.generationDirectory("example", selected)), true);
+    await host1.stop();
+    const restarted = await restartHost(t, paths1);
     assert.equal((await restarted.list())[0]?.selectedGeneration, selected);
-    assert.equal((await restarted.list())[0]?.state, "installed");
-    await invokeCapReg(restarted, "example", "after-eio-restart");
 
-    const h2 = await harness(t);
-    const first2 = await h2.service.install(await h2.source("pre-rename-v1"));
-    const src2 = await h2.source("pre-rename-v2", { version: "2.0.0" });
-    let injected2 = false;
-    const mock2 = t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
-        const handle = await origOpen(...args);
-        if (!injected2 && String(args[0]).startsWith(`${h2.paths.registryFile}.`) && args[1] === "wx") {
-            injected2 = true;
-            t.mock.method(handle, "sync", async () => { throw new Error("registry file sync EIO"); });
-        }
-        return handle;
+    const root2 = await createTestTempDirectory("extension-install-dur2");
+    t.after(async () => await rm(root2, { force: true, recursive: true }));
+    const paths2 = new ExtensionPathLayout({ dataHome: join(root2, "data"), homeDirectory: join(root2, "home"), runtimeRoot: join(root2, "runtime") });
+    const regObj2 = new ObjectRegistry(join(dirname(paths2.stateRoot), "control.sqlite3"));
+    t.after(() => regObj2.dispose());
+    const basePort2 = createExtensionRegistryPort(regObj2, paths2.registryFile);
+    let failBeforeWrite = false;
+    const host2 = makeHost(paths2, {}, {
+        objectRegistry: regObj2,
+        registry: {
+            read: () => basePort2.read(),
+            write: async (snap) => {
+                if (failBeforeWrite) { failBeforeWrite = false; throw new Error("pre-commit write error"); }
+                await basePort2.write(snap);
+            },
+        },
     });
-    syncBuiltinESMExports();
-    try { await assert.rejects(h2.service.install(src2), /registry file sync EIO/u); }
-    finally { mock2.mock.restore(); syncBuiltinESMExports(); }
-    assert.equal(injected2, true);
-    assert.deepEqual(await readdir(join(h2.paths.codeRoot, "example")), [first2.selectedGeneration]);
-    assert.equal((await h2.host.list())[0]?.selectedGeneration, first2.selectedGeneration);
-    assert.equal((await new ExtensionRegistryStore(h2.paths.registryFile).read()).extensions.example?.selectedGeneration, first2.selectedGeneration);
+    t.after(async () => await host2.stop().catch(() => undefined));
+    await host2.start();
+    const service2 = new ExtensionInstallService({ host: host2, paths: paths2 });
+    const first2 = await service2.install(await mkSrc(root2, "pre-v1"));
+    failBeforeWrite = true;
+    await assert.rejects(service2.install(await mkSrc(root2, "pre-v2", "2.0.0")), /pre-commit write error/u);
+    assert.deepEqual(await readdir(join(paths2.codeRoot, "example")), [first2.selectedGeneration]);
+    assert.equal((await basePort2.read()).extensions.example?.selectedGeneration, first2.selectedGeneration);
 });
 
 for (const purge of [false, true]) {

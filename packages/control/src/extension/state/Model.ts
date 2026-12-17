@@ -1,4 +1,47 @@
+import { readFileSync, rmSync } from "node:fs";
+import type { ObjectRegistry } from "../../object/Api.js";
+import { isMissing } from "../../util/Fs.js";
 import { assertOnlyKeys, isRecord } from "../../util/Input.js";
+
+export interface ExtensionRegistryPort {
+    read(): Promise<ExtensionRegistrySnapshot>;
+    write(snapshot: ExtensionRegistrySnapshot): Promise<void>;
+}
+
+const EXTENSION_REGISTRY_PATH = "/extensions/registry";
+
+export function createExtensionRegistryPort(
+    objectRegistry: ObjectRegistry,
+    legacyFilePath?: string,
+): ExtensionRegistryPort {
+    const ensureState = () =>
+        objectRegistry.getState<ExtensionRegistrySnapshot>(EXTENSION_REGISTRY_PATH)
+        ?? objectRegistry.state<ExtensionRegistrySnapshot>(
+            EXTENSION_REGISTRY_PATH,
+            "extensions.registry",
+            emptyExtensionRegistry(),
+            {
+                kind: "sqlite",
+                migrate: () => {
+                    if (!legacyFilePath) return undefined;
+                    let source: string;
+                    try { source = readFileSync(legacyFilePath, "utf8"); }
+                    catch (error) { if (isMissing(error)) return undefined; throw error; }
+                    return {
+                        value: parseExtensionRegistry(JSON.parse(source) as unknown),
+                        finalize: () => rmSync(legacyFilePath, { force: true }),
+                    };
+                },
+            },
+        );
+    return {
+        read: async () => cloneExtensionRegistry(parseExtensionRegistry(ensureState().get())),
+        write: async (snapshot) => {
+            const validated = parseExtensionRegistry(cloneExtensionRegistry(snapshot));
+            await ensureState().update(() => validated);
+        },
+    };
+}
 
 export const EXTENSION_REGISTRY_SCHEMA_VERSION = 1;
 

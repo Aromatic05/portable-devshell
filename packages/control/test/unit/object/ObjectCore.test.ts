@@ -346,23 +346,23 @@ test("syncObjectCoreControlCapabilities mounts/removes control-scoped extension 
         ]);
 
         const ownerPaths = new Set(core.dispatcher.visibleObjects(owner).map((e) => e.handle.path));
-        assert.equal(ownerPaths.has("/control/access"), true);
-        assert.equal(ownerPaths.has("/control/storage"), true);
-        assert.equal(ownerPaths.has("/control/artifact"), false);
+        assert.equal(ownerPaths.has("/extensions/access/capabilities/access"), true);
+        assert.equal(ownerPaths.has("/extensions/storage/capabilities/storage"), true);
+        assert.equal(ownerPaths.has("/extensions/artifact/capabilities/artifact"), false);
         // Built-in /control/instances keeps its original definition.
         assert.equal(core.registry.getControlObject("instances")?.definitionId, "control.instances");
         // Control-scoped extension capabilities remain hidden in Context space by default.
-        assert.equal(core.dispatcher.visibleObjects(model).some((e) => e.handle.path === "/control/access" || e.handle.path === "/control/storage"), false);
+        assert.equal(core.dispatcher.visibleObjects(model).some((e) => e.handle.path === "/extensions/access/capabilities/access" || e.handle.path === "/extensions/storage/capabilities/storage"), false);
 
         core.dispatcher.registerHandler("storage", (_h, method) => ({ ok: true, method }));
-        assert.deepEqual(await core.dispatcher.invoke(owner, "/control/storage", "list", {}), { ok: true, method: "list" });
+        assert.deepEqual(await core.dispatcher.invoke(owner, "/extensions/storage/capabilities/storage", "list", {}), { ok: true, method: "list" });
 
         // Removing storage unmounts it and unregisters its definition while keeping access and built-in instances.
         syncObjectCoreControlCapabilities(core, [
             { capabilityId: "access", definition: accessDef, extensionId: "access" },
         ]);
-        assert.equal(core.registry.getControlObject("storage"), undefined);
+        assert.equal(core.registry.getControlObject("/extensions/storage/capabilities/storage"), undefined);
         assert.equal(core.registry.getDefinition("storage"), undefined);
-        assert.ok(core.registry.getControlObject("access"));
+        assert.ok(core.registry.getControlObject("/extensions/access/capabilities/access"));
         assert.equal(core.registry.getControlObject("instances")?.definitionId, "control.instances");
     }));

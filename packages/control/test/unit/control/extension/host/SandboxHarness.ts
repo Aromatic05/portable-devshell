@@ -10,8 +10,7 @@ import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-d
 import { createCapabilityObjectSandboxBinding } from "../../../../../src/extension/api/point/capability/index.ts";
 import { ExtensionSandboxHost, type ExtensionSandboxHostOptions } from "../../../../../src/extension/sandbox/bridge/index.ts";
 import type { ExtensionSandboxRegistrationDescriptor } from "../../../../../src/extension/sandbox/bridge/Protocol.ts";
-import { cloneExtensionRegistry, type ExtensionRegistrySnapshot } from "../../../../../src/extension/state/Model.ts";
-import type { ExtensionRegistryPort } from "../../../../../src/extension/state/Store.ts";
+import { cloneExtensionRegistry, type ExtensionRegistryPort, type ExtensionRegistrySnapshot } from "../../../../../src/extension/state/Model.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 
 export const noopLogger: ExtensionLogger = { debug() {}, error() {}, info() {}, warn() {} };

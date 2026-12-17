@@ -94,14 +94,17 @@ export function syncObjectCoreControlCapabilities(core: ObjectCoreRuntime, capab
     const next = new Map<string, string>();
     const caps = capabilities.filter((c) => c.definition.scope === "control");
     for (const cap of caps) {
+        const objectId = cap.extensionId
+            ? `/extensions/${cap.extensionId}/capabilities/${cap.capabilityId}`
+            : cap.capabilityId;
         // Never overwrite built-in control objects registered outside extension sync.
-        const existingObj = core.registry.getControlObject(cap.capabilityId);
-        if (existingObj !== undefined && !prev.has(cap.capabilityId)) continue;
-        next.set(cap.capabilityId, cap.definition.id);
+        const existingObj = core.registry.getControlObject(objectId);
+        if (existingObj !== undefined && !prev.has(objectId)) continue;
+        next.set(objectId, cap.definition.id);
         const curDef = core.registry.getDefinition(cap.definition.id);
         if (!curDef || JSON.stringify(curDef) !== JSON.stringify(cap.definition)) core.registry.registerDefinition(cap.definition);
         if (!existingObj || existingObj.status !== "active" || existingObj.definitionId !== cap.definition.id) {
-            core.registry.upsertControlObject(cap.capabilityId, cap.definition.id, "active");
+            core.registry.upsertControlObject(objectId, cap.definition.id, "active");
         }
     }
     for (const id of prev.keys()) {
