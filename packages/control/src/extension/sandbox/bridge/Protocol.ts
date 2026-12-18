@@ -46,9 +46,8 @@ import type {
     ExtensionSecretValue,
 } from "@portable-devshell/extension/secret";
 import type {
-    ExtensionServiceCallContext,
-    ExtensionServiceDescriptor,
-} from "@portable-devshell/extension/service";
+    ExtensionObjectCallContext,
+} from "@portable-devshell/extension/object";
 import type {
     ToolCallHistoryQuery,
     ToolCallHistoryRecord,
@@ -167,24 +166,21 @@ export interface SandboxSecretKeyInput {
     key: string;
 }
 
-export type SandboxServiceCallContext = Omit<
-    ExtensionServiceCallContext,
+export type SandboxObjectCallContext = Omit<
+    ExtensionObjectCallContext,
     "localOwner" | "signal"
 >;
 
-export interface SandboxServiceCallInput {
-    context?: SandboxServiceCallContext;
+export interface SandboxObjectInvokeInput {
+    context?: SandboxObjectCallContext;
     input?: ExtensionJsonValue;
-    operation: string;
-    serviceId: string;
+    method: string;
+    path: string;
 }
 
-export interface SandboxServiceHasInput {
-    serviceId: string;
-}
-
-export interface SandboxServiceListInput {
-    extensionId?: string;
+export interface SandboxObjectHasInput {
+    method?: string;
+    path: string;
 }
 
 export interface SandboxArtifactTransferIdInput {
@@ -514,17 +510,13 @@ export interface SandboxCapabilityMap {
         input: undefined;
         output: readonly ExtensionSecretMetadata[];
     };
-    "services.call": {
-        input: SandboxServiceCallInput;
-        output: ExtensionJsonValue | undefined;
-    };
-    "services.has": {
-        input: SandboxServiceHasInput;
+    "objects.has": {
+        input: SandboxObjectHasInput;
         output: boolean;
     };
-    "services.list": {
-        input: SandboxServiceListInput | undefined;
-        output: readonly ExtensionServiceDescriptor[];
+    "objects.invoke": {
+        input: SandboxObjectInvokeInput;
+        output: ExtensionJsonValue | undefined;
     };
     "toolCallHistory.listInstances": {
         input: undefined;

@@ -99,7 +99,7 @@ test("Control domain point definitions own declaration schema validation", () =>
 test("execution provider declarations and descriptors validate and cross the sandbox codec as JSON", async () => {
     const points = createControlExtensionPointRegistry();
     const codecs = createControlExtensionSandboxPointRegistry();
-    for (const pointId of ["execution.environment", "execution.sandbox"]) {
+    for (const pointId of ["execution.environment"]) {
         assert.deepEqual(points.parseDeclaration(pointId, { id: "direnv" }, "direnv"), { id: "direnv" });
         assert.throws(() => points.parseDeclaration(pointId, { id: "direnv", priority: 1 }, "direnv"), /unknown field/u);
         const context = { codeDirectory: "/tmp/direnv", extensionId: "direnv", id: "direnv" };
@@ -113,5 +113,4 @@ test("execution provider declarations and descriptors validate and cross the san
     }
     assert.deepEqual(points.parseDeclaration("execution.environment", { automatic: true, id: "direnv" }, "direnv"), { automatic: true, id: "direnv" });
     assert.throws(() => points.parseDeclaration("execution.environment", { automatic: "yes", id: "direnv" }, "direnv"), /automatic must be a boolean/u);
-    assert.throws(() => points.parseDeclaration("execution.sandbox", { automatic: true, id: "sandbox" }, "example"), /unknown field/u);
 });

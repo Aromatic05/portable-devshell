@@ -19,7 +19,7 @@
         "@portable-devshell/shared": "workspace:*"
     },
     "scripts": {
-        "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b && node ../../scripts/write-extension-manifest.mjs src/devshell-extension.json dist/devshell-extension.json dist/CommentCapability.js:memoryCapabilityDescriptor dist/CommentCapability.js:progressCapabilityDescriptor",
+        "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b && node ../../scripts/write-extension-manifest.mjs src/devshell-extension.json dist/devshell-extension.json dist/CommentCapability.js:memoryCapabilityDescriptor dist/CommentCapability.js:progressCapabilityDescriptor dist/CommentCapability.js:messageCapabilityDescriptor",
         "typecheck": "tsc --noEmit -p ../../tsconfig.typecheck.json",
         "test": "node ../../test/RunPackageTests.mjs --loader ./test/RegisterWorkspacePackages.mjs --concurrency 1 \"test/unit/*.test.ts\" \"test/integration/*.test.ts\""
     }

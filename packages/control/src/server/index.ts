@@ -19,7 +19,6 @@ import type {
 } from "../config/Api.js";
 import {
     CliExtensionCommandService,
-    ControlExtensionRouteService,
     TuiExtensionPageService,
 } from "../extension/Public.js";
 import type {
@@ -79,7 +78,6 @@ export class ControlServer {
     readonly #artifact: ArtifactRuntime;
     readonly #config: ControlServerConfig;
     readonly #readConfig: () => ControlConfig;
-    readonly #extensionRoutes: ControlExtensionRouteService;
     readonly #peer: PeerCoordinator;
     readonly #workerEndpoints = new Map<string, Endpoint>();
     readonly #clientPeerHosts = new Map<string, string>();
@@ -190,7 +188,6 @@ export class ControlServer {
             );
         }
 
-        this.#extensionRoutes = new ControlExtensionRouteService(state.extensions);
         const tuiPages = new TuiExtensionPageService(state.extensions);
         const webApplications = new WebApplicationCatalog(state.extensions);
         const webPages = new WebExtensionPageService(state.extensions);
@@ -251,7 +248,6 @@ export class ControlServer {
                     webSupported: true,
                 })),
             },
-            extensionRoutes: this.#extensionRoutes,
             instanceCreate: options.instanceCreate,
             instanceEditor: options.instanceEditor,
             ...(state.instanceEnvStore === undefined
@@ -364,10 +360,6 @@ export class ControlServer {
         changes: ConfigRuntimeChangeSet,
     ): Promise<boolean> {
         return await this.#config.apply(previous, next, changes);
-    }
-
-    async retireInstanceGeneration(instance: string): Promise<void> {
-        await this.#extensionRoutes.retireInstance(instance);
     }
 
     async prepare(): Promise<void> {

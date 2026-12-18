@@ -145,7 +145,7 @@ describe("Web Extension manifest and CLI parsers", () => {
         assert.equal(manifest.id, "web");
         assert.equal(manifest.activation, "lazy");
         assert.deepEqual(manifest.optionalExtensionDependencies, { browser: "^0.1.0" });
-        for (const cap of ["secrets", "services", "artifacts", "worker.process"] as const) assert.ok(manifest.capabilities.includes(cap));
+        for (const cap of ["secrets", "objects", "artifacts", "worker.process"] as const) assert.ok(manifest.capabilities.includes(cap));
         assert.deepEqual(manifest.secrets?.slots.map((s) => s.key), ["BRAVE_API_KEY", "GITHUB_TOKEN", "EXA_API_KEY", "SEARXNG_URL"]);
         assert.deepEqual(Object.keys(manifest.extensions).sort(), ["capability.objects", "skill.entries"]);
         assert.deepEqual(manifest.extensions["capability.objects"], [{ id: "web" }]);
@@ -177,7 +177,7 @@ describe("Web Extension Control orchestration", () => {
         const helperRequests: Array<{ args: unknown; op: string }> = [];
         const committed: Array<{ kind?: string; stagingPath?: string }> = [];
         let browserAvailable = true;
-        const browserCalls: Array<{ input: unknown; operation: string; serviceId: string }> = [];
+        const browserCalls: Array<{ input: unknown; method: string; path: string }> = [];
 
         const { context, getBinding, registrationPoints } = createMockContext(dir, {
             artifacts: {
@@ -195,13 +195,12 @@ describe("Web Extension Control orchestration", () => {
                 has: async (key) => key === "BRAVE_API_KEY",
                 list: async () => [],
             },
-            services: {
-                call: async (input) => {
-                    browserCalls.push({ input: input.input, operation: input.operation, serviceId: input.serviceId });
+            objects: {
+                has: async () => browserAvailable,
+                invoke: async (input) => {
+                    browserCalls.push({ input: input.input, method: input.method, path: input.path });
                     return { finalUrl: "https://spa.example/", html: "<html><body><h1>Hydrated SPA</h1><p>Full content</p></body></html>", status: 200, text: "Hydrated SPA Full content", title: "Hydrated SPA" };
                 },
-                has: async () => browserAvailable,
-                list: async () => [],
             },
             workerProcesses: {
                 start: async () => new FakeHelperProcess((msg, reply) => {
@@ -225,7 +224,8 @@ describe("Web Extension Control orchestration", () => {
 
         const fetchEnvelope = (await binding.invoke("fetch", { url: "https://spa.example/" }, modelCodeCtx)) as Record<string, unknown>;
         assert.equal(browserCalls.length, 1);
-        assert.equal(browserCalls[0]?.serviceId, "browser.render-extract@1");
+        assert.equal(browserCalls[0]?.path, "/instances/local/browser");
+        assert.equal(browserCalls[0]?.method, "renderExtract");
         assert.deepEqual(
             { artifactId: fetchEnvelope.artifactId, indexPath: fetchEnvelope.indexPath, path: fetchEnvelope.path, renderedByBrowser: fetchEnvelope.renderedByBrowser },
             { artifactId: "art-1", indexPath: "/var/devshell/artifacts/bundles/art-1/index.md", path: "/var/devshell/artifacts/bundles/art-1", renderedByBrowser: true },

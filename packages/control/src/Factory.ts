@@ -680,9 +680,6 @@ export class ControlFactory {
                 web,
             });
             server = composedServer;
-            instanceEditor.registerInstanceGenerationRetirement(async (instance) => {
-                await composedServer.retireInstanceGeneration(instance.name);
-            });
             options.instances.attachRuntime({
                 editor: instanceEditor,
                 objectRegistry: objectCore.registry,

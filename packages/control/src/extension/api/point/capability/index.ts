@@ -10,6 +10,7 @@ import type {
     CodeObjectAudience,
     CodeObjectBinding,
     CodeObjectInvocationContext,
+    CodeObjectStreamMessage,
 } from "@portable-devshell/extension/code";
 
 import type {
@@ -37,7 +38,8 @@ export const capabilityObjectsSandboxCodec: ExtensionSandboxPointCodec = Object.
     describeBinding(binding: unknown, context: ExtensionPointValidationContext): ExtensionJsonValue {
         validateCapabilityObjectBinding(binding, context);
         const supportsHandles = typeof binding.openHandle === "function" && typeof binding.invokeHandle === "function";
-        return Object.freeze({ kind: "codeObject", supportsHandles });
+        const supportsSubscribe = typeof binding.subscribe === "function";
+        return Object.freeze({ kind: "codeObject", supportsHandles, ...(supportsSubscribe ? { supportsSubscribe: true } : {}) });
     },
     id: capabilityObjects.id,
     async invokeBinding(
@@ -63,6 +65,19 @@ export const capabilityObjectsSandboxCodec: ExtensionSandboxPointCodec = Object.
             if (typeof binding.invokeHandle !== "function") throw new TypeError(`Capability object ${context.id} does not support invokeHandle.`);
             return await binding.invokeHandle(Input.string(value.handleId, "handleId"), Input.string(value.method, "method"), value.input ?? {}, invocation);
         }
+        if (op === "subscribe") {
+            if (typeof binding.subscribe !== "function") throw new TypeError(`Capability object ${context.id} does not support subscribe.`);
+            await binding.subscribe(
+                {
+                    close: async (payload) => { await context.requestInterface("stream.close", payload); },
+                    send: async (message) => { await context.requestInterface("stream.send", message as unknown as ExtensionJsonValue); },
+                    write: async (bytes) => { await context.requestInterface("stream.write", Buffer.from(bytes).toString("base64")); },
+                },
+                value.input ?? {},
+                invocation,
+            );
+            return null;
+        }
         throw new TypeError(`Unknown capability.objects sandbox operation: ${op}`);
     },
 });
@@ -87,6 +102,45 @@ export function createCapabilityObjectSandboxBinding(
     const base: CodeObjectBinding = {
         invoke: async (method, input, invocation) =>
             (await bridge.invokeBinding(pointId, context.id, { context: serializeContext(invocation), input, method, op: "invoke" }, invokeOpts(invocation, method))) as ExtensionJsonValue | undefined,
+        ...(desc.supportsSubscribe === true
+            ? {
+                  subscribe: async (stream, input, invocation) => {
+                      await bridge.invokeBinding(
+                          pointId,
+                          context.id,
+                          { context: serializeContext(invocation), input, op: "subscribe" },
+                          {
+                              interfacePort: {
+                                  async request(operation, payload) {
+                                      if (operation === "stream.send") {
+                                          const msg = Input.record(payload, "Stream message");
+                                          const out: CodeObjectStreamMessage = {
+                                              name: Input.string(msg.name, "name"),
+                                              ...(msg.payload === undefined ? {} : { payload: msg.payload as ExtensionJsonValue }),
+                                              ...(typeof msg.seq === "number" ? { seq: msg.seq } : {}),
+                                          };
+                                          await stream.send(out);
+                                          return undefined;
+                                      }
+                                      if (operation === "stream.write") {
+                                          if (typeof payload !== "string") throw new TypeError("Stream bytes must be base64 string.");
+                                          await stream.write(Buffer.from(payload, "base64"));
+                                          return undefined;
+                                      }
+                                      if (operation === "stream.close") {
+                                          await stream.close(payload);
+                                          return undefined;
+                                      }
+                                      throw new TypeError(`Unsupported stream interface operation: ${operation}.`);
+                                  },
+                              },
+                              scope: invocationScope(invocation),
+                              signal: invocation.signal,
+                          },
+                      );
+                  },
+              }
+            : {}),
         ...(desc.supportsHandles
             ? {
                   closeHandle: async (handleId) => {
@@ -123,7 +177,7 @@ export function validateCapabilityObjectBinding(
     if (typeof record.invoke !== "function") {
         throw new TypeError(`Extension ${context.extensionId} ${capabilityObjects.id}/${context.id} binding must implement invoke().`);
     }
-    for (const optional of ["openHandle", "invokeHandle", "closeHandle"] as const) {
+    for (const optional of ["openHandle", "invokeHandle", "closeHandle", "subscribe"] as const) {
         if (record[optional] !== undefined && typeof record[optional] !== "function") {
             throw new TypeError(`Extension ${context.extensionId} ${capabilityObjects.id}/${context.id} binding.${optional} must be a function.`);
         }
@@ -159,6 +213,7 @@ function serializeContext(inv: CodeObjectInvocationContext): Record<string, Exte
         ...(inv.instanceId === undefined ? {} : { instanceId: inv.instanceId }),
         localOwner: inv.localOwner,
         parentCallId: inv.parentCallId,
+        ...(inv.peer === undefined ? {} : { peer: inv.peer }),
         ...(inv.remoteAccess === undefined ? {} : { remoteAccess: inv.remoteAccess }),
         requestId: inv.requestId,
         ...(inv.workingDirectory === undefined ? {} : { workingDirectory: inv.workingDirectory }),
@@ -215,6 +270,7 @@ function readInvocationContext(
         ...(record.hasIo === true ? { io: createSandboxIo(sandboxContext) } : {}),
         localOwner: record.localOwner,
         parentCallId: Input.string(record.parentCallId, "parentCallId"),
+        ...(record.peer === "cli" || record.peer === "mcp" || record.peer === "tui" || record.peer === "web" ? { peer: record.peer } : {}),
         ...(typeof record.remoteAccess === "boolean" ? { remoteAccess: record.remoteAccess } : {}),
         requestId: Input.string(record.requestId, "requestId"),
         ...(resolveInstanceTarget === undefined ? {} : { resolveInstanceTarget }),

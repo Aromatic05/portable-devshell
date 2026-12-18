@@ -124,7 +124,7 @@ export function createLazyCapabilityBinding(options: LazyCapabilityBindingOption
 
 /** Registers lazy ObjectDispatcher handlers for all declared `capability.objects` extensions and keeps them synced. */
 export function syncCapabilityObjectHandlers(options: {
-    readonly dispatcher: Pick<ObjectDispatcher, "registerHandler">;
+    readonly dispatcher: Pick<ObjectDispatcher, "registerHandler" | "registerStreamHandler">;
     readonly extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">;
     readonly hostInterfaceGrants?: CapabilityHostInterfaceGrants | undefined;
     readonly isExtensionEnabled?: InstanceExtensionEnableCheck | undefined;
@@ -137,24 +137,30 @@ export function syncCapabilityObjectHandlers(options: {
         if (!isCanonicalCapabilityRegistration(registration)) continue;
         current.set(registration.declaration.id, { descriptor: registration.declaration, extensionId: registration.extensionId });
     }
+    const buildInvocationContext = (
+        handle: Parameters<ObjectMethodHandler>[0],
+        method: string,
+        context: Parameters<ObjectMethodHandler>[3],
+        signal: AbortSignal = context.signal,
+    ): CodeObjectInvocationContext => {
+        const isOwner = isOwnerPrincipal(context.principal);
+        const ctxId = context.principal.effectiveSpace.kind === "context" ? context.principal.effectiveSpace.ctxId : handle.ctxId;
+        return Object.freeze({
+            audience: isOwner ? "native" : "model",
+            ...(ctxId === undefined ? {} : { ctxId }),
+            ...(handle.instanceName === undefined ? {} : { instance: handle.instanceName }),
+            ...(handle.instanceId === undefined ? {} : { instanceId: handle.instanceId }),
+            localOwner: isOwner,
+            parentCallId: `object:${handle.path}:${method}`,
+            ...(context.portContext?.peer === undefined ? {} : { peer: context.portContext.peer as CodeObjectInvocationContext["peer"] }),
+            requestId: `object:${handle.path}:${method}`,
+            signal,
+        });
+    };
     for (const [objectId, entry] of current) {
         const handler: ObjectMethodHandler = async (handle, method, input, context) => {
-            const isOwner = isOwnerPrincipal(context.principal);
-            const audience = isOwner ? "native" : "model";
-            const instance = handle.instanceName;
-            const ctxId = context.principal.effectiveSpace.kind === "context" ? context.principal.effectiveSpace.ctxId : handle.ctxId;
-            const invocationContext: CodeObjectInvocationContext = Object.freeze({
-                audience,
-                ...(ctxId === undefined ? {} : { ctxId }),
-                ...(instance === undefined ? {} : { instance }),
-                ...(handle.instanceId === undefined ? {} : { instanceId: handle.instanceId }),
-                localOwner: isOwner,
-                parentCallId: `object:${handle.path}:${method}`,
-                requestId: `object:${handle.path}:${method}`,
-                signal: context.signal,
-            });
             const result = await acquireAndInvokeCapability({
-                context: invocationContext,
+                context: buildInvocationContext(handle, method, context),
                 decl: entry.descriptor,
                 extensionId: entry.extensionId,
                 extensions: options.extensions,
@@ -170,6 +176,49 @@ export function syncCapabilityObjectHandlers(options: {
             return result as unknown as import("@portable-devshell/shared").JsonValue;
         };
         cleanups.set(objectId, options.dispatcher.registerHandler(objectId, handler));
+        const hasSubscribeMethod = entry.descriptor.methods.some((m) => m.name === "subscribe");
+        if ((entry.descriptor as { readonly supportsSubscribe?: boolean }).supportsSubscribe !== true && !hasSubscribeMethod) continue;
+        cleanups.set(`${objectId}:stream`, options.dispatcher.registerStreamHandler(objectId, async (handle, stream, input, context) => {
+            const isOwner = isOwnerPrincipal(context.principal);
+            assertCapabilityAccess({
+                audience: isOwner ? "native" : "model",
+                decl: entry.descriptor,
+                extensionId: entry.extensionId,
+                instance: handle.instanceName,
+                isExtensionEnabled: options.isExtensionEnabled,
+                localOwner: isOwner,
+                ...(hasSubscribeMethod ? { methodName: "subscribe" } : {}),
+                subjectId: objectId,
+                surfaceLabel: "Namespace",
+            });
+            const acquired = await options.extensions.acquireRegistration(capabilityObjects.id, objectId);
+            try {
+                const binding = acquired.registration.binding as CodeObjectBinding;
+                if (typeof binding.subscribe !== "function") throw new Error(`Capability object "${objectId}" does not support subscriptions.`);
+                const controller = new AbortController();
+                const abort = () => controller.abort();
+                const offCancel = stream.onCancel(abort);
+                const offClose = stream.onClose(abort);
+                context.signal.addEventListener("abort", abort, { once: true });
+                try {
+                    await binding.subscribe(
+                        {
+                            close: async (payload) => { await stream.close(payload as import("@portable-devshell/shared").JsonValue | undefined); },
+                            send: async (message) => { await stream.send(message as unknown as import("@portable-devshell/shared").ControlStreamMessage); },
+                            write: async (bytes) => { await stream.write(bytes); },
+                        },
+                        (input ?? {}) as ExtensionJsonValue,
+                        withResolvedInstanceId(buildInvocationContext(handle, "subscribe", context, controller.signal), options.resolveInstanceId),
+                    );
+                } finally {
+                    offCancel();
+                    offClose();
+                    context.signal.removeEventListener("abort", abort);
+                }
+            } finally {
+                acquired.lease.release();
+            }
+        }));
     }
     return () => {
         for (const dispose of cleanups.values()) dispose();

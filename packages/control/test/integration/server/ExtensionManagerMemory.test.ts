@@ -5,7 +5,7 @@ import test from "node:test";
 import { EXTENSION_API_VERSION, EXTENSION_MANIFEST_SCHEMA_VERSION } from "@portable-devshell/extension";
 import { ChannelBase, Endpoint, createExtensionRuntimeTransport, createServerTransport } from "@portable-devshell/shared";
 import { createExtensionRuntime } from "../../../src/extension/index.ts";
-import { ControlExtensionRouteService, TuiExtensionPageService } from "../../../src/extension/Public.ts";
+import { TuiExtensionPageService } from "../../../src/extension/Public.ts";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import { ControlRouteRegistry } from "../../../src/server/Route.ts";
 import { ControlTransportServer } from "../../../src/server/transport/endpoint/Server.ts";
@@ -49,11 +49,9 @@ test("production Extension runtime publishes atomic RPC state while old generati
         };
     });
     const pages = new TuiExtensionPageService(runtime);
-    const extensions = new ControlExtensionRouteService(runtime);
     const routes = new ControlRouteRegistry({
         instances: new InstanceRegistry([]),
         extension: runtime.control,
-        extensionRoutes: extensions,
         extensionState: {
             objectRegistry: runtime.objectRegistry,
             snapshot: () => runtime.snapshot(() => ({

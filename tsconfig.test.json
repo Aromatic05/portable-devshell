@@ -32,8 +32,8 @@
             "@portable-devshell/extension/mcp": [
                 "./packages/extension/src/domain/mcp.ts"
             ],
-            "@portable-devshell/extension/control": [
-                "./packages/extension/src/domain/control.ts"
+            "@portable-devshell/extension/object": [
+                "./packages/extension/src/domain/object.ts"
             ],
             "@portable-devshell/extension/web": [
                 "./packages/extension/src/domain/web.ts"
@@ -46,9 +46,6 @@
             ],
             "@portable-devshell/extension/secret": [
                 "./packages/extension/src/domain/secret.ts"
-            ],
-            "@portable-devshell/extension/service": [
-                "./packages/extension/src/domain/service.ts"
             ],
             "@portable-devshell/shared": ["./packages/shared/src/index.ts"],
             "@portable-devshell/shared/testing": [

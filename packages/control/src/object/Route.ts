@@ -393,6 +393,13 @@ export function createObjectRouteModule(options: ObjectRouteModuleOptions): Cont
                     const source = options.objectCore.registry.getStream(handle.uuid);
                     if (source) { watchEvents(stream, options.objectCore, source, principal, handle, payload, context.signal); return; }
                     if (!isOwnerPrincipal(principal)) invalidObjectRequest("Management subscriptions require owner authority.");
+                    if (options.objectCore.dispatcher.hasStreamHandler(handle.definitionId)) {
+                        await options.objectCore.dispatcher.subscribe(
+                            principal, handle, stream, payload.input ?? EMPTY_INPUT,
+                            { portContext: context, signal: context.signal },
+                        );
+                        return;
+                    }
                 } catch (error) { mapObjectError(error); }
                 const subscriber = options.subscriptions?.[path];
                 if (!subscriber) invalidObjectRequest(`Object "${path}" does not support subscriptions.`);

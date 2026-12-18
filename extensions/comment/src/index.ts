@@ -8,12 +8,7 @@ import {
     type ExtensionJsonValue,
 } from "@portable-devshell/extension";
 import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
-import {
-    routes as controlRoutes,
-    streams as controlStreams,
-    type ControlRouteBinding,
-    type ControlRouteScope,
-} from "@portable-devshell/extension/control";
+import type { CodeObjectInvocationContext } from "@portable-devshell/extension/code";
 import type { ExtensionContextEnvironmentRetiredEvent } from "@portable-devshell/extension/context";
 import type {
     ExtensionInstanceEventPublishCapability,
@@ -66,6 +61,8 @@ export {
     createProgressCapabilityBinding,
     memoryCapability,
     memoryCapabilityDescriptor,
+    messageCapability,
+    messageCapabilityDescriptor,
     progressCapability,
     progressCapabilityDescriptor,
 } from "./CommentCapability.js";
@@ -708,122 +705,58 @@ function registerCommentRoutes(
     source: BuiltinCommentInstanceSource,
     comment: CommentExtension,
 ): void {
-    context.register(
-        controlStreams,
-        "message-subscribe",
-        createMessageSubscriptionBinding(context.capabilities.instanceObserve!),
-    );
-    for (const route of [
-        {
-            id: "context-message-list",
-            module: "message",
-            operation: "listContextMessages",
-            scope: "instance",
-        },
-        {
-            id: "context-message-queue",
-            module: "message",
-            operation: "queueContextMessage",
-            scope: "instance",
-        },
-        {
-            id: "message-list",
-            module: "message",
-            operation: "listMessageEntries",
-            scope: "instance",
-        },
-        {
-            id: "message-preferences",
-            module: "message",
-            operation: "preferences",
-            scope: "control",
-        },
-        {
-            id: "message-update-preferences",
-            module: "message",
-            operation: "updatePreferences",
-            scope: "control",
-        },
-    ] as const) {
-        context.register(
-            controlRoutes,
-            route.id,
-            createCommentRouteBinding(
-                source,
-                comment,
-                context.capabilities.instanceObserve!,
-                route,
-            ),
-        );
-    }
-}
-
-function createCommentRouteBinding(
-    source: BuiltinCommentInstanceSource,
-    comment: CommentExtension,
-    observe: Pick<ExtensionInstanceObserveCapability, "snapshot">,
-    route: {
-        readonly module: string;
-        readonly operation: string;
-        readonly scope: ControlRouteScope;
-    },
-): ControlRouteBinding {
-    return async (request, invocation) => {
-        await source.refresh();
-        const modules =
-            route.scope === "control"
-                ? comment.routes.control()
-                : comment.routes.instance(invocation.destination);
-        const module = modules.find(
-            (candidate) => candidate.name === route.module,
-        );
-        const operation = module?.operations.find(
-            (candidate) => candidate.name === route.operation,
-        );
-        if (operation === undefined) {
-            throw new ExtensionError({
-                code: "control.methodNotFound",
-                details: {
-                    destination: invocation.destination,
-                    module: route.module,
-                    operation: route.operation,
+    const observe = context.capabilities.instanceObserve!;
+    const subscribe = createMessageSubscriptionBinding(observe);
+    const controlOps = new Set(["preferences", "updatePreferences"]);
+    context.register(capabilityObjects, "message", {
+        async invoke(method: string, input: ExtensionJsonValue, invocation: CodeObjectInvocationContext) {
+            await source.refresh();
+            const isControl = controlOps.has(method);
+            const body = input && typeof input === "object" && !Array.isArray(input)
+                ? (input as Record<string, ExtensionJsonValue>)
+                : {};
+            const destination = isControl
+                ? "@control"
+                : (typeof body.instance === "string" && body.instance.length > 0 ? body.instance : invocation.instance);
+            if (!destination) {
+                throw new ExtensionError({ code: "control.invalidTarget", message: `Comment ${method} requires an instance.`, retryable: false });
+            }
+            const modules = isControl ? comment.routes.control() : comment.routes.instance(destination);
+            const mod = modules.find((candidate) => candidate.name === "message");
+            const operation = mod?.operations.find((candidate) => candidate.name === method);
+            if (operation === undefined) {
+                throw new ExtensionError({
+                    code: "control.methodNotFound",
+                    details: { destination, module: "message", operation: method },
+                    message: `Comment route message.${method} is unavailable for ${destination}.`,
+                    retryable: false,
+                });
+            }
+            const listOperation = method === "listContextMessages" || method === "listMessageEntries";
+            const lastSeq = listOperation ? (await observe.snapshot(destination)).lastSeq : undefined;
+            const { instance: _ignored, ...payloadRest } = body;
+            const result = (await operation.handle(
+                {
+                    id: invocation.requestId,
+                    name: method,
+                    payload: (isControl ? body : payloadRest) as unknown as JsonValue,
                 },
-                message: `Comment route ${route.module}.${route.operation} is unavailable for ${invocation.destination}.`,
-                retryable: false,
-            });
-        }
-        // Capture the Instance event cursor before the database read. Events
-        // committed during the read will be replayed by subscribers from
-        // lastSeq + 1, so ViewModels cannot miss delivered Comments.
-        const listOperation =
-            route.operation === "listContextMessages" ||
-            route.operation === "listMessageEntries";
-        const lastSeq = listOperation
-            ? (await observe.snapshot(invocation.destination)).lastSeq
-            : undefined;
-        const result = (await operation.handle(
-            {
-                id: invocation.requestId,
-                name: route.operation,
-                ...(request.payload === undefined
-                    ? {}
-                    : { payload: request.payload as unknown as JsonValue }),
-                ...(request.seq === undefined ? {} : { seq: request.seq }),
-            },
-            undefined as never,
-        )) as unknown as ExtensionJsonValue | undefined;
-        if (lastSeq === undefined) return result;
-        if (!Array.isArray(result)) {
-            throw new ExtensionError({
-                code: "control.invalidTarget",
-                message: `Comment ${route.operation} returned a non-list result.`,
-                retryable: false,
-            });
-        }
-        return route.operation === "listContextMessages"
-            ? { lastSeq, messages: result }
-            : { entries: result, lastSeq };
-    };
+                undefined as never,
+            )) as unknown as ExtensionJsonValue | undefined;
+            if (lastSeq === undefined) return result;
+            if (!Array.isArray(result)) {
+                throw new ExtensionError({
+                    code: "control.invalidTarget",
+                    message: `Comment ${method} returned a non-list result.`,
+                    retryable: false,
+                });
+            }
+            return method === "listContextMessages"
+                ? { lastSeq, messages: result }
+                : { entries: result, lastSeq };
+        },
+        subscribe,
+    });
 }
 
 class BuiltinCommentInstanceSource implements CommentInstanceSource {

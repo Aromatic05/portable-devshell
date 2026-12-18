@@ -1,5 +1,5 @@
 import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { browserCapabilityDescriptor } from "../dist/BrowserCapability.js";
+import { browserCapabilityDescriptor, browserViewerCapabilityDescriptor } from "../dist/BrowserCapability.js";
 import {
     playwrightCliVersion,
     playwrightCoreVersion,
@@ -13,7 +13,7 @@ const distManifest = {
     ...source,
     extensions: {
         ...source.extensions,
-        "capability.objects": [browserCapabilityDescriptor],
+        "capability.objects": [browserCapabilityDescriptor, browserViewerCapabilityDescriptor],
     },
 };
 await writeFile(

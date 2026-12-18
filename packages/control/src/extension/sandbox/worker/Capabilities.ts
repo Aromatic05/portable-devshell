@@ -31,9 +31,9 @@ import type {
 } from "@portable-devshell/extension/instance";
 import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type {
-    ExtensionServiceCallInput,
-    ExtensionServiceCapability,
-} from "@portable-devshell/extension/service";
+    ExtensionObjectCapability,
+    ExtensionObjectInvokeInput,
+} from "@portable-devshell/extension/object";
 import type {
     ToolCallHistoryCapability,
     ToolCallHistoryQuery,
@@ -101,7 +101,7 @@ export function createSandboxWorkerCapabilityClients(options: {
             instanceObserve: () => createInstanceObserveCapability(request),
             processes: () => options.processRuntime.createCapability(request),
             secrets: () => createSecretCapability(request),
-            services: () => createServiceCapability(request),
+            objects: () => createObjectCapability(request),
             toolCallHistory: () => createToolCallHistoryCapability(request),
             workerDelegate: () =>
                 createWorkerCapability(
@@ -242,58 +242,41 @@ function createSecretCapability(
     });
 }
 
-function createServiceCapability(
+function createObjectCapability(
     requestCapability: SandboxCapabilityRequester,
-): ExtensionServiceCapability {
+): ExtensionObjectCapability {
     return Object.freeze({
-        call: async (input: ExtensionServiceCallInput) => {
-            // Privilege elevation fields (localOwner) are NEVER forwarded from the
-            // sandbox isolate; allowedExtensions is sent only as a voluntary
-            // attenuation hint that the Host intersects with invocationToken scope.
+        has: async (path: string, method?: string) =>
+            await requestCapability("objects.has", {
+                ...(method === undefined ? {} : { method }),
+                path,
+            }),
+        invoke: async (input: ExtensionObjectInvokeInput) => {
             const context =
                 input.context === undefined
                     ? undefined
                     : {
                           ...(input.context.allowedExtensions === undefined
                               ? {}
-                              : {
-                                    allowedExtensions: [
-                                        ...input.context.allowedExtensions,
-                                    ],
-                                }),
-                          ...(input.context.ctxId === undefined
-                              ? {}
-                              : { ctxId: input.context.ctxId }),
-                          ...(input.context.instance === undefined
-                              ? {}
-                              : { instance: input.context.instance }),
-                          ...(input.context.requestId === undefined
-                              ? {}
-                              : { requestId: input.context.requestId }),
-                          ...(input.context.workspace === undefined
-                              ? {}
-                              : { workspace: input.context.workspace }),
+                              : { allowedExtensions: [...input.context.allowedExtensions] }),
+                          ...(input.context.ctxId === undefined ? {} : { ctxId: input.context.ctxId }),
+                          ...(input.context.instance === undefined ? {} : { instance: input.context.instance }),
+                          ...(input.context.requestId === undefined ? {} : { requestId: input.context.requestId }),
+                          ...(input.context.workspace === undefined ? {} : { workspace: input.context.workspace }),
                       };
             return await requestCapability(
-                "services.call",
+                "objects.invoke",
                 {
                     ...(context === undefined ? {} : { context }),
                     ...(input.input === undefined ? {} : { input: input.input }),
-                    operation: input.operation,
-                    serviceId: input.serviceId,
+                    method: input.method,
+                    path: input.path,
                 },
                 input.context?.signal === undefined
                     ? undefined
                     : { signal: input.context.signal },
             );
         },
-        has: async (serviceId: string) =>
-            await requestCapability("services.has", { serviceId }),
-        list: async (extensionId?: string) =>
-            await requestCapability(
-                "services.list",
-                extensionId === undefined ? undefined : { extensionId },
-            ),
     });
 }
 

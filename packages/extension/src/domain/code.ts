@@ -66,6 +66,7 @@ export interface CodeObjectInvocationContext {
     readonly io?: CliCommandIo;
     readonly localOwner: boolean;
     readonly parentCallId: string;
+    readonly peer?: "cli" | "mcp" | "tui" | "web";
     readonly remoteAccess?: boolean;
     readonly requestId: string;
     readonly resolveInstanceTarget?: (
@@ -79,6 +80,18 @@ export interface CodeObjectInvocationContext {
     readonly signal: AbortSignal;
     readonly workingDirectory?: string;
     readonly workspace?: string;
+}
+
+export interface CodeObjectStreamMessage {
+    readonly name: string;
+    readonly payload?: ExtensionJsonValue;
+    readonly seq?: number;
+}
+
+export interface CodeObjectStream {
+    close(payload?: ExtensionJsonValue): Promise<void>;
+    send(message: CodeObjectStreamMessage): Promise<void>;
+    write(bytes: Uint8Array): Promise<void>;
 }
 
 export interface CodeObjectBinding {
@@ -98,4 +111,9 @@ export interface CodeObjectBinding {
         target: ExtensionJsonValue,
         context: CodeObjectInvocationContext,
     ): Promise<string> | string;
+    subscribe?(
+        stream: CodeObjectStream,
+        input: ExtensionJsonValue,
+        context: CodeObjectInvocationContext,
+    ): Promise<void> | void;
 }

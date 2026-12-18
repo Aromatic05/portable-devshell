@@ -6,8 +6,6 @@ import { objects as capabilityObjects } from "../../src/domain/capability.ts";
 import * as cliApi from "../../src/domain/cli.ts";
 import * as codeApi from "../../src/domain/code.ts";
 import * as mcpApi from "../../src/domain/mcp.ts";
-import * as serviceApi from "../../src/domain/service.ts";
-import { provides as serviceProvides } from "../../src/domain/service.ts";
 import * as toolcallApi from "../../src/domain/toolcall.ts";
 import { review, rewrite } from "../../src/domain/toolcall.ts";
 import * as tuiApi from "../../src/domain/tui.ts";
@@ -22,7 +20,6 @@ test("domain Extension Point descriptors use stable string identity", () => {
     assert.equal(tuiPages.id, "tui.pages");
     assert.equal(review.id, "toolcall.review");
     assert.equal(rewrite.id, "toolcall.rewrite");
-    assert.equal(serviceProvides.id, "services.provides");
     assert.notEqual(
         capabilityObjects,
         defineExtensionPoint("capability.objects"),
@@ -38,7 +35,6 @@ test("domain leaf runtime exports contain only author-facing point descriptors",
     assert.deepEqual(Object.keys(cliApi).sort(), ["resolveCliInstance"]);
     assert.deepEqual(Object.keys(codeApi), []);
     assert.deepEqual(Object.keys(mcpApi), []);
-    assert.deepEqual(Object.keys(serviceApi), ["provides"]);
     assert.deepEqual(Object.keys(toolcallApi), ["review", "rewrite"]);
     assert.deepEqual(Object.keys(tuiApi), ["pages"]);
     assert.deepEqual(Object.keys(webApi), ["applications", "pages"]);

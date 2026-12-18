@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ControlStreamMessage } from "@portable-devshell/extension/control";
+import type { CodeObjectStreamMessage } from "@portable-devshell/extension/code";
 import type { ExtensionInstanceEventWatch } from "@portable-devshell/extension/instance";
 import { createMessageSubscriptionBinding } from "../../src/message/Route.ts";
 
 test("message subscription preserves seed, report projection, gap cursor, and cancellation", async () => {
-    const messages: ControlStreamMessage[] = [];
+    const messages: CodeObjectStreamMessage[] = [];
     const controller = new AbortController();
     const event = (seq: number, type: string, data = {}) => ({ at: "now", instanceName: "dev", seq, type, data });
     const binding = createMessageSubscriptionBinding({
@@ -27,8 +27,8 @@ test("message subscription preserves seed, report projection, gap cursor, and ca
         },
     });
     await binding({ send: async (message) => { messages.push(message); }, write: async () => { throw new Error("Unexpected binary stream write."); }, close: async () => {} },
-        { payload: { fromSeq: 1 } },
-        { destination: "dev", peer: "cli", requestId: "request", signal: controller.signal });
+        { fromSeq: 1, instance: "dev" },
+        { audience: "native", instance: "dev", localOwner: true, parentCallId: "parent", peer: "cli", requestId: "request", signal: controller.signal });
     assert.deepEqual(messages, [
         { name: "seed", payload: { events: [event(2, "context.message.queued"), event(3, "message.changed", { toolName: "progress_report" })], lastSeq: 3 } },
         { name: "event", payload: event(5, "context.message.delivered"), seq: 5 },
@@ -43,8 +43,8 @@ test("invalid message cursor fails before observing the instance", async () => {
         async watchEvents(_instance: string, _watch: ExtensionInstanceEventWatch) { observed = true; },
     });
     await assert.rejects(async () => await binding({ send: async () => {}, write: async () => { throw new Error("Unexpected binary stream write."); }, close: async () => {} },
-        { payload: { fromSeq: -1 } },
-        { destination: "dev", peer: "cli", requestId: "request", signal: new AbortController().signal }),
+        { fromSeq: -1, instance: "dev" },
+        { audience: "native", instance: "dev", localOwner: true, parentCallId: "parent", peer: "cli", requestId: "request", signal: new AbortController().signal }),
     { code: "control.invalidTarget" });
     assert.equal(observed, false);
 });

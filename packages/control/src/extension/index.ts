@@ -8,7 +8,7 @@ import type {
 } from "./Api.js";
 import type { ConfigRegistry } from "../config/Api.js";
 import type { ExtensionCatalogSnapshot } from "@portable-devshell/shared";
-import { ExtensionServiceCapabilityControl } from "./api/cap/service/index.js";
+import { ExtensionObjectCapabilityControl } from "./api/cap/object/index.js";
 import {
     ExtensionLoader,
     type ExtensionLoaderOptions,
@@ -51,8 +51,8 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
         const paths = new ExtensionPathLayout(pathOptions);
         const registry = objectRegistry ?? new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
         const loader = new ExtensionLoader({
-            servicesFactory: ({ allowed, extensionId, manifest }) =>
-                new ExtensionServiceCapabilityControl({
+            objectsFactory: ({ allowed, extensionId, manifest }) =>
+                new ExtensionObjectCapabilityControl({
                     allowed,
                     callerExtensionId: extensionId,
                     host: () => hostBox.current,

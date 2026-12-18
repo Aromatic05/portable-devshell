@@ -5,7 +5,7 @@ import test from "node:test";
 
 import type { ExtensionManifest } from "@portable-devshell/extension";
 import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
-import { routes as controlRoutes } from "@portable-devshell/extension/control";
+import { entries as skillEntries } from "@portable-devshell/extension/skill";
 import { applications } from "@portable-devshell/extension/web";
 
 import { createControlExtensionPointRegistry } from "../../../../../src/extension/registration/Points.ts";
@@ -69,11 +69,11 @@ test("Extension registration preserves point-specific declaration ids", () => {
         ...base,
         extensions: {
             ...base.extensions,
-            "control.routes": [{ id: "status-read", module: "example", operation: "read", scope: "control" }],
+            "skill.entries": [{ id: "status-read" }],
         },
     }, "/unused", createControlExtensionPointRegistry());
 
-    builder.register(controlRoutes, "status-read", async () => ({ ok: true }));
+    builder.register(skillEntries, "status-read", { directory: "skills/status-read" });
 });
 
 test("Extension registration rejects a manifest declaration that activate did not bind", async (t) => {

@@ -10,7 +10,7 @@ import type { ExtensionArtifactCapability } from "@portable-devshell/extension/a
 import type { ExtensionAssetCapability } from "@portable-devshell/extension/asset";
 import type { ExtensionCoreConfigCapability } from "@portable-devshell/extension/config";
 import type { ExtensionContextObserveCapability } from "@portable-devshell/extension/context";
-import type { ControlStreamBinding, ControlStreamMessage } from "@portable-devshell/extension/control";
+import type { CodeObjectBinding, CodeObjectStreamMessage } from "@portable-devshell/extension/code";
 import type { ExtensionInstanceEventPublishCapability, ExtensionInstanceManageCapability, ExtensionInstanceObserveCapability, ExtensionInstanceSnapshot } from "@portable-devshell/extension/instance";
 import type { ExtensionManagedProcess, ExtensionProcessCapability, ExtensionProcessExit } from "@portable-devshell/extension/process";
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
@@ -18,7 +18,6 @@ import type { ExtensionWorkerCapability, ExtensionWorkerProcessCapability, Exten
 import { toRemoteErrorBody } from "@portable-devshell/shared";
 
 import { ExtensionDatabaseCapabilityControl } from "../../../../../src/extension/api/cap/database/index.ts";
-import { controlStreamsExtensionPointDefinition } from "../../../../../src/extension/api/point/control/Stream.ts";
 import { createToolCallRewriteSandboxBinding } from "../../../../../src/extension/api/point/toolcall/Sandbox.ts";
 import { createTuiPageSandboxBinding } from "../../../../../src/extension/api/point/tui/Sandbox.ts";
 import { createWebApplicationSandboxBinding, createWebPageSandboxBinding } from "../../../../../src/extension/api/point/web/Sandbox.ts";
@@ -217,13 +216,16 @@ test("Extension sandbox message stream preserves observation seed and cancels it
     let watched = false, cancelled = false;
     const sandbox = await setup(t, "extension-sandbox-message-stream", `
 export function activate(context) {
-    context.register({ id: "control.streams" }, "messages", async (stream, request, invocation) => {
-        await context.capabilities.instanceObserve.watchEvents(invocation.destination, {
-            fromSeq: request.payload.fromSeq,
-            onSeed: async (seed) => await stream.send({ name: "seed", payload: seed }),
-            onEvent: async (event) => await stream.send({ name: "event", payload: event, seq: event.seq }),
-            signal: invocation.signal,
-        });
+    context.register({ id: "capability.objects" }, "messages", {
+        async invoke() { return null; },
+        async subscribe(stream, input, invocation) {
+            await context.capabilities.instanceObserve.watchEvents(invocation.instance, {
+                fromSeq: input.fromSeq,
+                onSeed: async (seed) => await stream.send({ name: "seed", payload: seed }),
+                onEvent: async (event) => await stream.send({ name: "event", payload: event, seq: event.seq }),
+                signal: invocation.signal,
+            });
+        },
     });
 }`, {
         capabilities: ["instance.observe"],
@@ -241,14 +243,13 @@ export function activate(context) {
             },
         },
     });
-    const reg = await sandboxReg(sandbox, "control.streams", "messages");
-    const binding = controlStreamsExtensionPointDefinition.createSandboxBinding!(reg.descriptor, sandboxPointCtx("messages"), sandbox) as ControlStreamBinding;
-    const messages: ControlStreamMessage[] = [];
-    const inv = binding({
+    const binding: CodeObjectBinding = await capBinding(sandbox, "messages");
+    const messages: CodeObjectStreamMessage[] = [];
+    const inv = binding.subscribe!({
         send: async (m) => { messages.push(m); if (m.name === "event") markDelivered(); },
         write: async () => { throw new Error("Unexpected binary stream write."); },
         close: async () => {},
-    }, { payload: { fromSeq: 1 } }, { destination: "dev", peer: "cli", requestId: "messages", signal: controller.signal });
+    }, { fromSeq: 1 }, capCtx({ instance: "dev", peer: "cli", requestId: "messages", signal: controller.signal }));
     const stopped = assert.rejects(async () => await inv, /stream stopped/u);
     await delivered;
     controller.abort(new Error("stream stopped"));

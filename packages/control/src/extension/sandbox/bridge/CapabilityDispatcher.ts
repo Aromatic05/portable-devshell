@@ -18,7 +18,7 @@ import type {
     ExtensionInstanceManageCapability, ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
 import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
-import type { ExtensionServiceCallContext, ExtensionServiceCapability } from "@portable-devshell/extension/service";
+import type { ExtensionObjectCallContext, ExtensionObjectCapability } from "@portable-devshell/extension/object";
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
 import type { ExtensionWorkerProcessStartInput } from "@portable-devshell/extension/worker";
 
@@ -34,7 +34,7 @@ import type {
     SandboxAssetProjectInput, SandboxCapabilityOp, SandboxCapabilityOutput, SandboxConfigUpdateInput,
     SandboxDatabaseExecuteInput, SandboxInstanceEventPublishInput, SandboxInstanceReadLogsInput,
     SandboxInstanceWatchInput, SandboxProcessSendInput, SandboxProcessStartInput,
-    SandboxProcessTerminateInput, SandboxServiceCallInput, SandboxToolCallHistoryReadInput,
+    SandboxProcessTerminateInput, SandboxObjectHasInput, SandboxObjectInvokeInput, SandboxToolCallHistoryReadInput,
     SandboxWorkerCallInput, SandboxWorkerOpenInput,
 } from "./Protocol.js";
 import type { ExtensionSandboxWorkerProcessBridge } from "./WorkerProcesses.js";
@@ -67,7 +67,7 @@ export interface SandboxCapabilityDispatcherOptions {
     resolveInvocationToken?: (token: string) => ResolvedSandboxInvocationToken | undefined;
     secrets?: ExtensionSecretCapability;
     send: (message: ExtensionHostToSandboxMessage) => void;
-    services?: ExtensionServiceCapability;
+    objects?: ExtensionObjectCapability;
     sessions: ExtensionSandboxWorkerSessions;
     toolCallHistory: ToolCallHistoryCapability;
     workerProcesses: ExtensionSandboxWorkerProcessBridge;
@@ -228,7 +228,7 @@ export class SandboxCapabilityDispatcher {
         const scopedArtifacts = options.artifacts as ScopedArtifactCapability;
         const db = () => requireCap(options.database, "Database capability");
         const secrets = () => requireCap(options.secrets, "secrets capability");
-        const services = () => requireCap(options.services, "services capability");
+        const objects = () => requireCap(options.objects, "objects capability");
 
         const byField = <R>(field: string, fn: (value: string) => R | Promise<R>) =>
             async (_ctx: CapabilityDispatchContext, input: unknown) => await fn(readStringField(input, field));
@@ -423,17 +423,15 @@ export class SandboxCapabilityDispatcher {
             "secrets.has": byField("key", (k) => secrets().has(k)),
             "secrets.list": () => secrets().list(),
 
-            "services.call": async (ctx, input) => {
-                assertNotAborted(ctx, "services.call");
-                const v = parseSpec<SandboxServiceCallInput>(input, "services.call", SERVICE_CALL_SPEC);
-                const context: ExtensionServiceCallContext = enforceScope
-                    ? buildAuthoritativeServiceCallContext(ctx.scope, v.context, ctx.signal, options.resolveInstancePolicy, options.isInstanceMasked)
+            "objects.has": bySpec<SandboxObjectHasInput, boolean>("objects.has", { method: "ne?", path: "ne" }, (v) => objects().has(v.path, v.method)),
+            "objects.invoke": async (ctx, input) => {
+                assertNotAborted(ctx, "objects.invoke");
+                const v = parseSpec<SandboxObjectInvokeInput>(input, "objects.invoke", OBJECT_INVOKE_SPEC);
+                const context: ExtensionObjectCallContext = enforceScope
+                    ? buildAuthoritativeObjectCallContext(ctx.scope, v.context, ctx.signal, options.resolveInstancePolicy, options.isInstanceMasked)
                     : { ...(v.context ?? {}), localOwner: false, signal: ctx.signal };
-                return await services().call({ ...Input.compact({ input: v.input }), context, operation: v.operation, serviceId: v.serviceId });
+                return await objects().invoke({ ...Input.compact({ input: v.input }), context, method: v.method, path: v.path });
             },
-            "services.has": byField("serviceId", (id) => services().has(id)),
-            "services.list": (_ctx, input) =>
-                services().list(input === undefined ? undefined : parseSpec<{ extensionId?: string }>(input, "services.list", { extensionId: "ne?" }).extensionId),
 
             "toolCallHistory.listInstances": () => options.toolCallHistory.listInstances(),
             "toolCallHistory.read": bySpec<SandboxToolCallHistoryReadInput, Awaited<ReturnType<ToolCallHistoryCapability["read"]>>>(
@@ -661,18 +659,18 @@ const WORKER_PROC_START_SPEC: RecordSpec = {
     cwd: nested("cwd", RESOURCE_PATH_SPEC, true), executable: nested("executable", RESOURCE_PATH_SPEC), instance: "ne",
 };
 // Never trust sandbox-reported `localOwner`; `allowedExtensions` is accepted strictly as voluntary attenuation.
-const SERVICE_CALL_SPEC: RecordSpec = {
-    context: nested("services.call.context", { allowedExtensions: "strArr?", ctxId: "str?", instance: "str?", requestId: "str?", workspace: "str?" }, true),
-    input: "any?", operation: "ne", serviceId: "ne",
+const OBJECT_INVOKE_SPEC: RecordSpec = {
+    context: nested("objects.invoke.context", { allowedExtensions: "strArr?", ctxId: "str?", instance: "str?", requestId: "str?", workspace: "str?" }, true),
+    input: "any?", method: "ne", path: "ne",
 };
 
-function buildAuthoritativeServiceCallContext(
+function buildAuthoritativeObjectCallContext(
     scope: ExtensionPointSandboxInvocationScope | undefined,
-    hint: SandboxServiceCallInput["context"],
+    hint: SandboxObjectInvokeInput["context"],
     signal: AbortSignal,
     resolveInstancePolicy?: (entryInstance: string) => SandboxInstanceControlPolicy | undefined,
     isInstanceMasked?: (ctxId: string, instance: string) => boolean,
-): ExtensionServiceCallContext {
+): ExtensionObjectCallContext {
     if (scope === undefined) {
         // Background / non-invocation callback: never carries Owner, Context, or targeting authority.
         return {

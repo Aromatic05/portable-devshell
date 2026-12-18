@@ -28,28 +28,15 @@
     "capability.objects": [
       {
         "id": "computer"
+      },
+      {
+        "id": "computer-viewer"
       }
     ],
     "web.applications": [
       {
         "id": "computer",
         "title": "Computer"
-      }
-    ],
-    "control.routes": [
-      {
-        "id": "computer-request",
-        "module": "computer",
-        "operation": "request",
-        "scope": "control"
-      }
-    ],
-    "control.streams": [
-      {
-        "id": "computer-frames",
-        "module": "computer",
-        "operation": "frames",
-        "scope": "control"
       }
     ],
     "skill.entries": [

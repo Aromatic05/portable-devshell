@@ -1,11 +1,11 @@
-import { isRemoteInstanceAllowed, type ControlPortContext, type JsonValue, type TreeObjectHeader, Input } from "@portable-devshell/shared";
+import { isRemoteInstanceAllowed, type ControlPortContext, type JsonValue, type MessageStream, type TreeObjectHeader, Input } from "@portable-devshell/shared";
 import type { ProjectedCapabilityMount, ProjectedControlMount, ProjectedInstanceMount, ProjectedSpaceView, SpaceProjection } from "./Projection.js";
 import type { ObjectRegistry } from "./Registry.js";
 import {
     ObjectError, containsExtensionActor, freezeCompact, intersectBundlePermissions, intersectCapabilityPermissions, own, spaceKeyOf,
     type Actor, type AuthDecision, type AuthDecisionLayer, type BundlePermission, type CapabilityPermission, type ContextObjectRecord,
     type DelegationCeiling, type InstanceObjectRecord, type ObjectAuthAuditEvent, type ObjectErrorCode,
-    type ObjectHandle, type ObjectMethodDescriptor, type ObjectMethodHandler, type Principal, type VisibleMethodEntry, type VisibleObjectEntry,
+    type ObjectHandle, type ObjectMethodDescriptor, type ObjectMethodHandler, type ObjectStreamHandler, type Principal, type VisibleMethodEntry, type VisibleObjectEntry,
 } from "./Types.js";
 
 export interface ObjectInvokeOptions { readonly portContext?: ControlPortContext; readonly signal?: AbortSignal; readonly workspace?: string; }
@@ -40,6 +40,7 @@ export class ObjectDispatcher {
     readonly #projection: SpaceProjection;
     readonly #onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
     readonly #handlers = new Map<string, ObjectMethodHandler>();
+    readonly #streamHandlers = new Map<string, ObjectStreamHandler>();
 
     constructor(options: ObjectDispatcherOptions) {
         this.#registry = options.registry; this.#projection = options.projection; this.#onAuthAudit = options.onAuthAudit;
@@ -48,6 +49,13 @@ export class ObjectDispatcher {
     registerHandler(definitionId: string, handler: ObjectMethodHandler): () => void {
         this.#handlers.set(definitionId, handler);
         return () => { if (this.#handlers.get(definitionId) === handler) this.#handlers.delete(definitionId); };
+    }
+    registerStreamHandler(definitionId: string, handler: ObjectStreamHandler): () => void {
+        this.#streamHandlers.set(definitionId, handler);
+        return () => { if (this.#streamHandlers.get(definitionId) === handler) this.#streamHandlers.delete(definitionId); };
+    }
+    hasStreamHandler(definitionId: string): boolean {
+        return this.#streamHandlers.has(definitionId);
     }
     resolve(principal: Principal, rawPath: string): ObjectHandle {
         const result = this.#resolveTarget(principal, rawPath);
@@ -70,14 +78,7 @@ export class ObjectDispatcher {
     }
 
     async invoke(principal: Principal, target: string | ObjectHandle, method: string, input: JsonValue, options: ObjectInvokeOptions = {}): Promise<JsonValue | undefined> {
-        const reject = (d: AuthDecision, p: string, uuid?: string): ObjectError => { this.#audit(principal, d, p, method, uuid); return this.#toObjectError(principal, d, p); };
-        const fallbackPath = typeof target === "string" ? target : (target.resolvedPath ?? target.path);
-        const resolved = this.#resolveTarget(principal, target);
-        if (!resolved.ok) throw reject({ ...resolved.decision, method }, fallbackPath);
-        const handle = resolved.handle;
-        const displayPath = handle.resolvedPath ?? handle.path;
-        const decision = this.#evaluateMethod(principal, handle, method);
-        if (!decision.allowed) throw reject(decision, displayPath, handle.uuid);
+        const { decision, displayPath, handle, reject } = this.#authorizeCall(principal, target, method);
         const handler = this.#handlers.get(handle.definitionId);
         if (handler === undefined) throw reject(notFound("path", `No handler registered for object definition "${handle.definitionId}".`, { method, path: displayPath, targetUuid: handle.uuid }), displayPath, handle.uuid);
         this.#audit(principal, decision, displayPath, method, handle.uuid);
@@ -91,6 +92,31 @@ export class ObjectDispatcher {
             principal,
             signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
         });
+    }
+
+    async subscribe(principal: Principal, target: string | ObjectHandle, stream: MessageStream, input: JsonValue, options: ObjectInvokeOptions = {}): Promise<void> {
+        const { decision, displayPath, handle, reject } = this.#authorizeCall(principal, target, "subscribe", { name: "subscribe", visibility: "owner" });
+        const handler = this.#streamHandlers.get(handle.definitionId);
+        if (handler === undefined) throw reject(notFound("path", `No stream handler registered for object definition "${handle.definitionId}".`, { method: "subscribe", path: displayPath, targetUuid: handle.uuid }), displayPath, handle.uuid);
+        this.#audit(principal, decision, displayPath, "subscribe", handle.uuid);
+        await handler(handle, stream, input, {
+            decision,
+            ...(options.portContext === undefined ? {} : { portContext: options.portContext }),
+            principal,
+            signal: options.signal ?? options.portContext?.signal ?? new AbortController().signal,
+        });
+    }
+
+    #authorizeCall(principal: Principal, target: string | ObjectHandle, method: string, fallbackMethod?: ObjectMethodDescriptor) {
+        const reject = (d: AuthDecision, p: string, uuid?: string): ObjectError => { this.#audit(principal, d, p, method, uuid); return this.#toObjectError(principal, d, p); };
+        const fallbackPath = typeof target === "string" ? target : (target.resolvedPath ?? target.path);
+        const resolved = this.#resolveTarget(principal, target);
+        if (!resolved.ok) throw reject({ ...resolved.decision, method }, fallbackPath);
+        const handle = resolved.handle;
+        const displayPath = handle.resolvedPath ?? handle.path;
+        const decision = this.#evaluateMethod(principal, handle, method, undefined, fallbackMethod);
+        if (!decision.allowed) throw reject(decision, displayPath, handle.uuid);
+        return { decision, displayPath, handle, reject };
     }
 
     #buildVisibleEntry(principal: Principal, handle: ObjectHandle): VisibleObjectEntry | undefined {
@@ -276,14 +302,14 @@ export class ObjectDispatcher {
         return ok(mkInstanceHandle(view, mount, path, { bundlePermission, capabilityPermission, capMount, resolvedAlias }));
     }
 
-    #evaluateMethod(principal: Principal, handle: ObjectHandle, methodName: string, trace?: string[]): AuthDecision {
+    #evaluateMethod(principal: Principal, handle: ObjectHandle, methodName: string, trace?: string[], fallbackMethod?: ObjectMethodDescriptor): AuthDecision {
         const displayPath = handle.resolvedPath ?? handle.path;
         const extra: DecisionExtra = { method: methodName, path: displayPath, targetUuid: handle.uuid };
         const pf = this.#validatePrincipal(principal, displayPath, handle.uuid, methodName);
         if (pf !== undefined) return pf;
         const definition = this.#registry.getDefinition(handle.definitionId);
         if (definition === undefined) return notFound("path", `Object definition "${handle.definitionId}" is not registered.`, extra);
-        const method = definition.methods.find((entry) => entry.name === methodName);
+        const method = definition.methods.find((entry) => entry.name === methodName) ?? fallbackMethod;
         if (method === undefined) return notFound("path", `Method "${methodName}" does not exist on ${displayPath}.`, extra);
 
         const baseAccess = evaluateCapabilityMethodAccess({

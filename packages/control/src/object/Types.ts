@@ -1,4 +1,4 @@
-import { resolveOwnerControlChannel, type ControlPeerSubject, type ControlPortContext, type DevObjectStatus, type JsonValue, type TreeNodeKind, Input } from "@portable-devshell/shared";
+import { resolveOwnerControlChannel, type ControlPeerSubject, type ControlPortContext, type DevObjectStatus, type JsonValue, type MessageStream, type TreeNodeKind, Input } from "@portable-devshell/shared";
 
 export const CONTROL_ROOT_UUID = "00000000-0000-4000-8000-000000000001";
 export const DEVSHELL_CONTEXT_NAMESPACE = "6ba7b814-9dad-11d1-80b4-00c04fd430c8";
@@ -64,6 +64,7 @@ export class ObjectError extends Error {
 
 export interface ObjectInvocationContext { readonly decision: AuthDecision; readonly portContext?: ControlPortContext; readonly principal: Principal; readonly signal: AbortSignal; }
 export type ObjectMethodHandler = (handle: ObjectHandle, method: string, input: JsonValue, context: ObjectInvocationContext) => Promise<JsonValue | undefined> | JsonValue | undefined;
+export type ObjectStreamHandler = (handle: ObjectHandle, stream: MessageStream, input: JsonValue, context: ObjectInvocationContext) => Promise<void> | void;
 export interface VisibleMethodEntry { readonly allowed: boolean; readonly descriptor: ObjectMethodDescriptor; readonly deniedReason?: string; }
 export interface VisibleObjectEntry { readonly definition: ObjectDefinition; readonly disabledMaintenanceFacet?: boolean; readonly handle: ObjectHandle; readonly methods: readonly VisibleMethodEntry[]; }
 

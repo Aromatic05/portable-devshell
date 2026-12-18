@@ -9,7 +9,6 @@ import { asInstanceName, createRemoteError, createToolCallRuntime, type ControlP
 
 import { ExtensionInstanceObserveCapabilityControl } from "../../../src/extension/api/cap/instance/index.ts";
 import { ExtensionWorkerCapabilityControl } from "../../../src/extension/api/cap/worker/index.ts";
-import { ControlExtensionRouteService } from "../../../src/extension/api/point/control/Dispatch.ts";
 import { McpExtensionService } from "../../../src/extension/api/point/mcp/index.ts";
 import { ExtensionLoader } from "../../../src/extension/discovery/Loader.ts";
 import { ExtensionHost } from "../../../src/extension/host/index.ts";
@@ -209,57 +208,6 @@ test("unload retains failed Worker resources across drains and permits a usable 
     assert.deepEqual(await h.host.list(), []);
     assert.deepEqual([...h.alpha.released].sort(), [...h.alpha.opened].sort());
     assert.deepEqual([...h.beta.released].sort(), [...h.beta.opened].sort());
-});
-
-test("retiring an installed sandbox stream releases its subscription while a send is blocked", { timeout: 10_000 }, async (t) => {
-    const sending = deferred(), blocked = deferred(), subscriptionClosed = deferred();
-    t.after(() => blocked.resolve());
-    let closes = 0;
-    const runtime: InstanceRuntimeTransport = {
-        acquireReference: async () => ({}), releaseReference: async () => {}, appendEvent: async () => {},
-        readEvents: async () => ({ kind: "events", events: [], lastSeq: 0 }),
-        subscribeEvents: async () => {
-            let served = false;
-            return {
-                close() { closes += 1; subscriptionClosed.resolve(); },
-                async next() {
-                    if (served) { await subscriptionClosed.promise; return { kind: "closed" as const }; }
-                    served = true;
-                    return { kind: "event" as const, event: { at: "2026-10-20T00:00:00Z", instanceName: asInstanceName("alpha"), seq: 1, type: "instance.started" } };
-                },
-            };
-        },
-    };
-    const h = await harness(t, runtime);
-    const installed = await h.installer.install(await source(h.root, "1.0.0", ["instance.observe"], {
-        "control.streams": [{ id: "probe-events", module: "probe", operation: "subscribe", scope: "instance" }],
-    }, `export function activate(context) {
-        context.register({ id: 'control.streams' }, 'probe-events', async (stream, _req, invocation) => {
-            await context.capabilities.instanceObserve.watchEvents(invocation.destination, {
-                fromSeq: 1, signal: invocation.signal, onEvent: async (event) => await stream.send({ name: 'event', payload: event })
-            });
-        });
-    }`));
-    const routes = new ControlExtensionRouteService(h.host);
-    t.after(() => routes.retireInstance("alpha"));
-    let streamCloses = 0;
-    await routes.modules("instance")[0]!.streams![0]!.handle({
-        send: async () => { sending.resolve(); await blocked.promise; },
-        close: async () => { streamCloses += 1; },
-        cancel: async () => { assert.fail("retirement must close the stream"); },
-    } as unknown as MessageStream, { id: "blocked", name: "subscribe" }, {
-        host: "alpha", peer: "cli", requestId: "blocked", signal: new AbortController().signal,
-    } as ControlPortContext);
-    await sending.promise;
-    await h.host.disable("probe");
-    await subscriptionClosed.promise;
-    await h.host.waitForDrain("probe");
-    await routes.retireInstance("alpha");
-    assert.equal(closes, 2, "abort and watch cleanup both close the underlying subscription");
-    assert.equal(streamCloses, 1);
-    assert.deepEqual(h.host.listDeclarations("control.streams"), []);
-    assert.deepEqual(await readdir(h.paths.runtimeDirectory("probe", installed.selectedGeneration!)), []);
-    blocked.resolve();
 });
 
 test("same-hash sandbox reload pins a failing lifecycle callback and retires only its old worker sessions", { timeout: 10_000 }, async (t) => {

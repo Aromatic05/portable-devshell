@@ -2,13 +2,8 @@ import {
     capabilityObjectsExtensionPointDefinition,
     capabilityObjectsSandboxCodec,
 } from "../api/point/capability/index.js";
-import { controlRoutesExtensionPointDefinition } from "../api/point/control/Declaration.js";
-import { controlRoutesSandboxCodec } from "../api/point/control/Sandbox.js";
-import { controlStreamsExtensionPointDefinition, controlStreamsSandboxCodec } from "../api/point/control/Stream.js";
-import { executionEnvironmentExtensionPointDefinition, executionSandboxExtensionPointDefinition } from "../api/point/execution/Declaration.js";
-import { executionEnvironmentSandboxCodec, executionSandboxSandboxCodec } from "../api/point/execution/Sandbox.js";
-import { servicesProvidesExtensionPointDefinition } from "../api/point/service/Declaration.js";
-import { servicesProvidesSandboxCodec } from "../api/point/service/Sandbox.js";
+import { executionEnvironmentExtensionPointDefinition } from "../api/point/execution/Declaration.js";
+import { executionEnvironmentSandboxCodec } from "../api/point/execution/Sandbox.js";
 import { skillEntriesExtensionPointDefinition } from "../api/point/skill/Declaration.js";
 import { skillEntriesSandboxCodec } from "../api/point/skill/Sandbox.js";
 import {
@@ -35,11 +30,7 @@ import { ExtensionPointRegistry } from "./PointRegistry.js";
 export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
     const points = new ExtensionPointRegistry([
         capabilityObjectsExtensionPointDefinition,
-        controlRoutesExtensionPointDefinition,
-        controlStreamsExtensionPointDefinition,
         executionEnvironmentExtensionPointDefinition,
-        executionSandboxExtensionPointDefinition,
-        servicesProvidesExtensionPointDefinition,
         skillEntriesExtensionPointDefinition,
         tuiPagesExtensionPointDefinition,
         toolCallReviewExtensionPointDefinition,
@@ -57,11 +48,7 @@ export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
 export function createControlExtensionSandboxPointRegistry(): ExtensionSandboxPointCodecRegistry {
     return new ExtensionSandboxPointCodecRegistry([
         capabilityObjectsSandboxCodec,
-        controlRoutesSandboxCodec,
-        controlStreamsSandboxCodec,
         executionEnvironmentSandboxCodec,
-        executionSandboxSandboxCodec,
-        servicesProvidesSandboxCodec,
         skillEntriesSandboxCodec,
         tuiPagesSandboxCodec,
         toolCallReviewSandboxCodec,

@@ -87,10 +87,9 @@ function createHarness(options?: {
         ...(options?.resolveInstancePolicy ? { resolveInstancePolicy: options.resolveInstancePolicy } : {}),
         ...(options?.resolveInvocationToken ? { resolveInvocationToken: options.resolveInvocationToken } : {}),
         send: () => undefined,
-        services: {
-            call: rec("services.call", { echoed: true }),
-            has: rec("services.has", true),
-            list: rec("services.list", []),
+        objects: {
+            has: rec("objects.has", true),
+            invoke: rec("objects.invoke", { echoed: true }),
         },
         sessions: {
             callTool: rec("sessions.callTool", { ok: true }),
@@ -154,9 +153,9 @@ test("SandboxCapabilityDispatcher rejects unknown operations and malformed bound
         ["database.execute", { id: "db-1", mode: "all", parameters: "bad", sql: "SELECT 1" }],
         ["database.end", { commit: "true", id: "db-1", transaction: "tx-1" }],
         ["toolCallHistory.read", { instance: "local", query: [] }],
-        ["services.has", { serviceId: "" }],
-        ["services.call", { operation: "run", serviceId: "" }],
-        ["services.call", { operation: "", serviceId: "provider.echo@1" }],
+        ["objects.has", { path: "" }],
+        ["objects.invoke", { method: "run", path: "" }],
+        ["objects.invoke", { method: "", path: "/extensions/provider/capabilities/echo" }],
     ];
 
     for (const [op, input] of invalidCases) {
@@ -182,19 +181,19 @@ test("SandboxCapabilityDispatcher validates and forwards well-formed capability 
         await dispatcher.dispatch("r6", "processes.start", { args: ["--version"], command: "node", environment: { MODE: "test" }, messages: false }, signal),
         { processId: "proc-1" },
     );
-    assert.equal(await dispatcher.dispatch("r7", "services.has", { serviceId: "provider.echo@1" }, signal), true);
+    assert.equal(await dispatcher.dispatch("r7", "objects.has", { path: "/extensions/provider/capabilities/echo" }, signal), true);
     assert.deepEqual(
-        await dispatcher.dispatch("r8", "services.call", { context: { instance: "local" }, input: { text: "hi" }, operation: "echo", serviceId: "provider.echo@1" }, signal),
+        await dispatcher.dispatch("r8", "objects.invoke", { context: { instance: "local" }, input: { text: "hi" }, method: "echo", path: "/extensions/provider/capabilities/echo" }, signal),
         { echoed: true },
     );
 
     assert.deepEqual(calls.map((e) => e.op), [
         "config.get", "configCore.update", "sessions.callTool", "workerProcesses.write",
-        "contextObserve.list", "processes.start", "services.has", "services.call",
+        "contextObserve.list", "processes.start", "objects.has", "objects.invoke",
     ]);
 });
 
-test("SandboxCapabilityDispatcher enforces scoped invocationToken on services.call and instanceManage", async () => {
+test("SandboxCapabilityDispatcher enforces scoped invocationToken on objects.invoke and instanceManage", async () => {
     const tokens = new Map<string, ExtensionPointSandboxInvocationScope>([
         ["tok-owner", { localOwner: true, requestId: "req-owner" }],
         ["tok-model", { allowedExtensions: ["consumer", "provider"], ctxId: "ctx-real", entryInstance: "entry-a", instance: "entry-a", localOwner: false, requestId: "req-model", workspace: "/real-ws" }],
@@ -211,11 +210,11 @@ test("SandboxCapabilityDispatcher enforces scoped invocationToken on services.ca
     });
     const signal = new AbortController().signal;
     const callSvc = (id: string, ctx: Record<string, unknown>, tok?: string) =>
-        dispatcher.dispatch(id, "services.call", { context: ctx, input: { text: "hi" }, operation: "echo", serviceId: "provider.echo@1" }, signal, tok);
+        dispatcher.dispatch(id, "objects.invoke", { context: ctx, input: { text: "hi" }, method: "echo", path: "/extensions/provider/capabilities/echo" }, signal, tok);
     const lastSvcCtx = () => (calls.at(-1)?.args[0] as { context: Record<string, unknown> }).context;
 
     // 1. Unknown/expired token rejected immediately.
-    await assert.rejects(dispatcher.dispatch("r-bad-tok", "services.has", { serviceId: "provider.echo@1" }, signal, "tok-expired"), /Invalid or expired extension invocation token/u);
+    await assert.rejects(dispatcher.dispatch("r-bad-tok", "objects.has", { path: "/extensions/provider/capabilities/echo" }, signal, "tok-expired"), /Invalid or expired extension invocation token/u);
 
     // 2. Non-owner token rejects out-of-ACL/masked hint.instance and strips forged authority.
     await assert.rejects(callSvc("r-model-svc-out", { allowedExtensions: ["consumer", "secret"], ctxId: "ctx-forged", instance: "worker-b", localOwner: true, workspace: "/forged" }, "tok-model"), /not accessible from entry-a/u);
@@ -253,9 +252,9 @@ test("SandboxCapabilityDispatcher enforces scoped invocationToken on services.ca
     await assert.rejects(dispatcher.dispatch("r-model-create-wide-remote", "instanceManage.create", { draft: { name: "child", security: { remote: ["*"] } } }, signal, "tok-model"), /cannot exceed entry-a's remote ACL/u);
     await assert.rejects(dispatcher.dispatch("r-model-create-wide-control", "instanceManage.create", { draft: { name: "child", security: { control: { instances: "*" }, remote: ["worker-a"] } } }, signal, "tok-model"), /security\.control\.instances cannot exceed entry-a/u);
 
-    // 7. Aborted token immediately blocks privileged callbacks (instanceManage & services.call).
+    // 7. Aborted token immediately blocks privileged callbacks (instanceManage & objects.invoke).
     await assert.rejects(dispatcher.dispatch("r-aborted-manage", "instanceManage.delete", { name: "worker-b" }, signal, "tok-aborted"), /cancelled/u);
-    await assert.rejects(dispatcher.dispatch("r-aborted-svc", "services.call", { input: {}, operation: "echo", serviceId: "provider.echo@1" }, signal, "tok-aborted"), /cancelled/u);
+    await assert.rejects(dispatcher.dispatch("r-aborted-svc", "objects.invoke", { input: {}, method: "echo", path: "/extensions/provider/capabilities/echo" }, signal, "tok-aborted"), /cancelled/u);
 
     // 8. Owner token can manage any instance unconditionally.
     policy = { controlInstances: [], remoteAcl: [] };

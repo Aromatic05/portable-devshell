@@ -449,8 +449,8 @@ export class WebRuntime {
             "bing-rss",
         ];
         const browserServiceAvailable =
-            (await this.context.capabilities.services
-                ?.has("browser.render-extract@1")
+            (await this.context.capabilities.objects
+                ?.has(`/instances/${instance}/browser`, "renderExtract")
                 .catch(() => false)) ?? false;
         return {
             browserFallback: {
@@ -487,8 +487,8 @@ export class WebRuntime {
             "SEARXNG_URL",
         ]);
         const browserServiceAvailable =
-            (await this.context.capabilities.services
-                ?.has("browser.render-extract@1")
+            (await this.context.capabilities.objects
+                ?.has(`/instances/${instance}/browser`, "renderExtract")
                 .catch(() => false)) ?? false;
 
         let helperOk = false;
@@ -602,19 +602,20 @@ export class WebRuntime {
         | { finalUrl: string; html: string; ok: true; status?: number; title: string }
         | { ok: false; reason: string }
     > {
-        const services = this.context.capabilities.services;
-        if (services === undefined) {
-            return { ok: false, reason: "services capability is unavailable" };
+        const objects = this.context.capabilities.objects;
+        if (objects === undefined) {
+            return { ok: false, reason: "objects capability is unavailable" };
         }
         try {
-            const available = await services.has("browser.render-extract@1");
+            const browserPath = `/instances/${call.instance}/browser`;
+            const available = await objects.has(browserPath, "renderExtract");
             if (!available) {
                 return {
                     ok: false,
                     reason: "optional browser extension is not installed or enabled",
                 };
             }
-            const rendered = (await services.call({
+            const rendered = (await objects.invoke({
                 context: {
                     ...(call.allowedExtensions === undefined
                         ? {}
@@ -628,8 +629,8 @@ export class WebRuntime {
                     ...(timeoutMs === undefined ? {} : { timeoutMs }),
                     url,
                 },
-                operation: "renderExtract",
-                serviceId: "browser.render-extract@1",
+                method: "renderExtract",
+                path: browserPath,
             })) as {
                 finalUrl?: string;
                 html?: string;
@@ -637,7 +638,7 @@ export class WebRuntime {
                 title?: string;
             } | null;
             if (!rendered || typeof rendered.html !== "string" || typeof rendered.finalUrl !== "string") {
-                return { ok: false, reason: "browser.render-extract@1 returned an empty response" };
+                return { ok: false, reason: "browser.renderExtract returned an empty response" };
             }
             return {
                 finalUrl: rendered.finalUrl,

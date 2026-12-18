@@ -30,12 +30,11 @@ test("Execution resolves ordered environment drivers and the single selected san
             { order: 100, name: "variables", content: { set: { BASE: "1" } } },
             { order: 200, name: "direnv", content: { required: true } },
         ],
-        sandbox: { name: "custom-sandbox", content: { args: ["--ro-bind", "/", "/"] } },
+        sandbox: { name: "bubblewrap", content: { args: ["--ro-bind", "/", "/"] } },
     });
 
     assert.deepEqual(acquired, [
         "execution.environment/direnv",
-        "execution.sandbox/custom-sandbox",
     ]);
     assert.deepEqual(released, acquired);
     assert.equal(compiled.environment?.[0]?.name, "variables");
@@ -45,7 +44,13 @@ test("Execution resolves ordered environment drivers and the single selected san
         executable: "direnv",
         args: ["export", "json"],
     });
-    assert.equal((compiled.sandbox as { driver?: { name?: string } }).driver?.name, "custom-sandbox");
+    assert.equal(compiled.sandbox?.name, "bubblewrap");
+    await assert.rejects(
+        resolveExecutionDrivers(extensions as never, {
+            sandbox: { name: "custom-sandbox", content: {} },
+        }),
+        /Unsupported execution sandbox/u,
+    );
 });
 
 test("Execution refuses a missing selected environment generation without affecting other hooks", async () => {
@@ -98,7 +103,7 @@ test("Execution releases a selected provider lease when its descriptor is invali
             registration: { binding: { name: "spoofed", version: 1 } },
             lease: { release() { released += 1; } },
         }),
-    } as never, { sandbox: { name: "chosen", content: {} } }), /invalid driver/u);
+    } as never, { environment: [{ order: 1, name: "chosen", content: {} }] }), /invalid driver/u);
     assert.equal(released, 1);
 });
 

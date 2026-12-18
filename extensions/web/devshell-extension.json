@@ -12,8 +12,8 @@
     "worker.process",
     "artifacts",
     "instance.observe",
-    "secrets",
-    "services"
+    "objects",
+    "secrets"
   ],
   "optionalExtensionDependencies": {
     "browser": "^0.1.0"

@@ -9,7 +9,6 @@ import type {
 } from "@portable-devshell/extension";
 import { objects as capabilityObjects, projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import type { CodeObjectBinding } from "@portable-devshell/extension/code";
-import { routes, streams } from "@portable-devshell/extension/control";
 import type { ExtensionDatabaseConnection, ExtensionSqlRow, ExtensionSqlValue } from "@portable-devshell/extension/database";
 import type { ExtensionWorkerProcess } from "@portable-devshell/extension/worker";
 import { FrameEncoding, WireDecoder, WireKind, decodeFrame, decodeMessage, encodeFrame, encodeMessage } from "../src/Wire.js";
@@ -19,8 +18,6 @@ import { ComputerSession } from "../src/Session.js";
 import { activate, computerCapability, contextEnvironmentRetired, deactivate, instanceGenerationRetired } from "../src/index.js";
 
 type HelperReq = { id?: number; op?: string; args?: ExtensionJsonValue };
-type RouteHandler = (req: { payload: Record<string, unknown> }, inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } }) => Promise<unknown>;
-type StreamHandler = (s: { write(b: Uint8Array): Promise<void> }, req: { payload: Record<string, unknown> }, inv: { peer: string; signal: AbortSignal; subject?: { id: string; kind: string } }) => Promise<void>;
 
 function createSqliteConnection(): ExtensionDatabaseConnection {
     const db = new DatabaseSync(":memory:");
@@ -400,13 +397,14 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
         const rejected = results.find((r) => r.status === "rejected");
         assert.ok(rejected?.status === "rejected" && (rejected.reason as { code?: string }).code === "computer.stale_observation");
 
-        const routeHandler = getBinding<RouteHandler>(routes, "computer-request");
+        const viewer = getBinding<CodeObjectBinding>(capabilityObjects, "computer-viewer");
+        const webCtx = { ...codeCtx(signal), peer: "web" as const };
         await nativeCli(["--instance", "niri-box", "mode", "agent"], { localOwner: true, requestId: "req-agent-mode", signal });
         const typeBeforeAgent = helper.received.filter((r) => r.op === "type").length;
-        await assert.rejects(routeHandler({ payload: { instance: "niri-box", op: "type", text: "viewer paste" } }, { peer: "web", signal }), { code: "computer.agent_focus" });
+        await assert.rejects(Promise.resolve(viewer.invoke("request", { instance: "niri-box", op: "type", text: "viewer paste" }, webCtx)), { code: "computer.agent_focus" });
         assert.equal(helper.received.filter((r) => r.op === "type").length, typeBeforeAgent);
         await assert.rejects(
-            routeHandler({ payload: { args: { button: "left", type: "down", x: 10, y: 10 }, instance: "niri-box", op: "input" } }, { peer: "web", signal }),
+            Promise.resolve(viewer.invoke("request", { args: { button: "left", type: "down", x: 10, y: 10 }, instance: "niri-box", op: "input" }, webCtx)),
             { code: "computer.agent_focus" },
         );
     });
@@ -429,17 +427,18 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
             startWorker: async () => helper,
         });
 
-        const routeHandler = getBinding<RouteHandler>(routes, "computer-request");
+        const viewer = getBinding<CodeObjectBinding>(capabilityObjects, "computer-viewer");
         const signal = new AbortController().signal;
-        assert.deepEqual(((await routeHandler({ payload: { op: "webrtcConfig" } }, { peer: "web", signal })) as { stunServers: string[] }).stunServers, ["stun:stun.example.internal:3478"]);
+        const webCtx = { ...codeCtx(signal), peer: "web" as const };
+        assert.deepEqual(((await viewer.invoke("request", { op: "webrtcConfig" }, webCtx)) as { stunServers: string[] }).stunServers, ["stun:stun.example.internal:3478"]);
 
-        await routeHandler({ payload: { advertiseIps: ["169.254.169.254"], instance: "niri-box", op: "webrtcOffer", sdp: "v=0\r\n", stunServers: ["stun:evil.invalid:9999"], viewerId: "viewer-abc" } }, { peer: "web", signal });
+        await viewer.invoke("request", { advertiseIps: ["169.254.169.254"], instance: "niri-box", op: "webrtcOffer", sdp: "v=0\r\n", stunServers: ["stun:evil.invalid:9999"], viewerId: "viewer-abc" }, webCtx);
         assert.deepEqual(capturedOfferArgs?.stunServers, ["stun:stun.example.internal:3478"]);
         assert.equal(capturedOfferArgs?.advertiseIps, undefined);
-        assert.equal(((await routeHandler({ payload: { instance: "niri-box", op: "status" } }, { peer: "web", signal })) as { viewers: number }).viewers, 1);
+        assert.equal(((await viewer.invoke("request", { instance: "niri-box", op: "status" }, webCtx)) as { viewers: number }).viewers, 1);
 
-        await routeHandler({ payload: { instance: "niri-box", op: "webrtcClose", viewerId: "viewer-abc" } }, { peer: "web", signal });
-        assert.equal(((await routeHandler({ payload: { instance: "niri-box", op: "status" } }, { peer: "web", signal })) as { viewers: number }).viewers, 0);
+        await viewer.invoke("request", { instance: "niri-box", op: "webrtcClose", viewerId: "viewer-abc" }, webCtx);
+        assert.equal(((await viewer.invoke("request", { instance: "niri-box", op: "status" }, webCtx)) as { viewers: number }).viewers, 0);
 
         const nativeCli = projectCapabilityObjectToCli(computerCapability.descriptor, getBinding<CodeObjectBinding>(capabilityObjects, "computer"), "native");
         assert.equal((await nativeCli(["doctor", "--instance", "niri-box"], { localOwner: true, requestId: "req-doc-1", signal })).kind, "json");
@@ -500,16 +499,17 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
                 return h;
             },
         });
-        const route = getBinding<RouteHandler>(routes, "computer-request");
-        const stream = getBinding<StreamHandler>(streams, "computer-frames");
+        const viewer = getBinding<CodeObjectBinding>(capabilityObjects, "computer-viewer");
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "computer");
         const signal = new AbortController().signal;
+        const webCtx = (ctxId?: string) => ({ ...codeCtx(signal, ctxId === undefined ? {} : { ctxId }), peer: "web" as const });
+        const noopStream = { async close() {}, async send() {}, async write() {} };
 
-        await route({ payload: { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-owner" } }, { peer: "web", signal });
-        const ownerStream = stream({ async write() {} }, { payload: { instance: "box-a" } }, { peer: "web", signal });
+        await viewer.invoke("request", { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-owner" }, webCtx());
+        const ownerStream = viewer.subscribe!(noopStream, { instance: "box-a" }, webCtx());
 
-        await route({ payload: { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-ctx1" } }, { peer: "web", signal, subject: { id: "ctx-1", kind: "context" } });
-        const ctx1Stream = stream({ async write() {} }, { payload: { instance: "box-a" } }, { peer: "web", signal, subject: { id: "ctx-1", kind: "context" } });
+        await viewer.invoke("request", { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-ctx1" }, webCtx("ctx-1"));
+        const ctx1Stream = viewer.subscribe!(noopStream, { instance: "box-a" }, webCtx("ctx-1"));
         const ctx1Handle = await binding.openHandle!("ctx1", codeCtx(signal, { ctxId: "ctx-1", instance: "box-a", parentCallId: "c1", requestId: "r1" }));
         const ctx2Handle = await binding.openHandle!("ctx2", codeCtx(signal, { ctxId: "ctx-2", instance: "box-a", parentCallId: "c2", requestId: "r2" }));
         await binding.invoke("doctor", {}, codeCtx(signal, { ctxId: "ctx-1", instance: "box-b", parentCallId: "cb", requestId: "rb" }));
@@ -525,7 +525,7 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
         assert.equal(helpers.get("box-a")?.closed, false);
         assert.equal(helpers.get("box-b")?.closed, false);
         assert.deepEqual(helpers.get("box-a")?.received.filter((r) => r.op === "webrtcClose").map((r) => r.args), [{ viewerId: "v-ctx1" }]);
-        assert.equal(((await route({ payload: { instance: "box-a", op: "status" } }, { peer: "web", signal })) as { viewers: number }).viewers, 2);
+        assert.equal(((await viewer.invoke("request", { instance: "box-a", op: "status" }, webCtx())) as { viewers: number }).viewers, 2);
 
         gates.ctx2!.release();
         assert.deepEqual(await ctx2Observe, { nodes: [], revision: 1, window: "ctx2" });
@@ -537,6 +537,6 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
         await instanceGenerationRetired({ instance: "box-a" });
         await ownerStream;
         assert.equal(helpers.get("box-a")?.closed, true);
-        assert.equal(((await route({ payload: { instance: "box-a", op: "status" } }, { peer: "web", signal })) as { viewers: number }).viewers, 0);
+        assert.equal(((await viewer.invoke("request", { instance: "box-a", op: "status" }, webCtx())) as { viewers: number }).viewers, 0);
     });
 });

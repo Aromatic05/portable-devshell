@@ -53,48 +53,71 @@ export interface MessagePreferenceTransport {
     ): Promise<MessagePreferencesSnapshot>;
 }
 
+const MESSAGE_OBJECT_PATH = "/extensions/comment/capabilities/message";
+
 export function createMessagePreferenceTransport(
     endpoint: Endpoint,
 ): MessagePreferenceTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "message");
+    const port = createPortClient(endpoint, CONTROL_HOST, "object");
     return {
         getMessagePreferences: () =>
-            port.request<MessagePreferencesSnapshot>("preferences"),
+            port.request<MessagePreferencesSnapshot>("invoke", {
+                path: MESSAGE_OBJECT_PATH,
+                method: "preferences",
+            }),
         updateMessagePreferences: (patch, signal) =>
             port.request<MessagePreferencesSnapshot>(
-                "updatePreferences",
-                patch,
+                "invoke",
+                {
+                    path: MESSAGE_OBJECT_PATH,
+                    method: "updatePreferences",
+                    input: patch,
+                },
                 signal,
             ),
     };
 }
 
 export function createMessageTransport(endpoint: Endpoint): MessageTransport {
-    const port = (instance: string): PortClient =>
-        createPortClient(endpoint, instance, "message");
+    const port: PortClient = createPortClient(endpoint, CONTROL_HOST, "object");
     return {
         listContextMessages: (instance, input, signal) =>
-            port(instance).request<ContextMessageListResult>(
-                "listContextMessages",
-                input ?? {},
+            port.request<ContextMessageListResult>(
+                "invoke",
+                {
+                    path: MESSAGE_OBJECT_PATH,
+                    method: "listContextMessages",
+                    input: { ...(input ?? {}), instance },
+                },
                 signal,
             ),
         listMessageEntries: (instance, input, signal) =>
-            port(instance).request<MessageListResult>(
-                "listMessageEntries",
-                input ?? {},
+            port.request<MessageListResult>(
+                "invoke",
+                {
+                    path: MESSAGE_OBJECT_PATH,
+                    method: "listMessageEntries",
+                    input: { ...(input ?? {}), instance },
+                },
                 signal,
             ),
         queueContextMessage: (instance, input, signal) =>
-            port(instance).request<ContextMessageRecord>(
-                "queueContextMessage",
-                input,
+            port.request<ContextMessageRecord>(
+                "invoke",
+                {
+                    path: MESSAGE_OBJECT_PATH,
+                    method: "queueContextMessage",
+                    input: { ...input, instance },
+                },
                 signal,
             ),
         subscribe: async (instance, fromSeq) =>
             new InstanceEventStream<MessageEvent>(
                 asInstanceName(instance),
-                await port(instance).open("subscribe", { fromSeq }),
+                await port.open("subscribe", {
+                    path: MESSAGE_OBJECT_PATH,
+                    input: { fromSeq, instance },
+                }),
             ),
     };
 }

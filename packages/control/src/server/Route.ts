@@ -165,11 +165,6 @@ export function createServerControlObject(
     });
 }
 
-export interface ControlRouteExtensionPort {
-    modules(scope: "control" | "instance"): readonly ControlPortDefinition[];
-    onChange(listener: () => void): () => void;
-}
-
 export interface ControlRouteRegistryOptions {
     artifact?: ArtifactRouteApi;
     code?: CodePort;
@@ -193,7 +188,6 @@ export interface ControlRouteRegistryOptions {
     secret?: SecretServiceApi;
     extension?: ExtensionControlPort;
     extensionState?: Parameters<typeof createExtensionControlObject>[1];
-    extensionRoutes?: ControlRouteExtensionPort;
     instanceCreate?: InstanceCreatePort;
     instanceEditor?: InstanceEditorPort;
     instanceEnvStore?: WorkspaceEnvStore;
@@ -226,7 +220,6 @@ export class ControlRouteRegistry {
     readonly #ownedObjectCore?: ObjectCoreRuntime;
     readonly #objectCore: ObjectCoreRuntime;
     readonly #objectPort: ControlPortDefinition;
-    readonly #unsubscribeExtensions: () => void;
     readonly #unsubscribeInstances: () => void;
     readonly #listeners = new Set<() => void>();
     #disposeObjectHandlers?: () => void;
@@ -403,9 +396,6 @@ export class ControlRouteRegistry {
             subscriptions: registered.subscriptions,
         });
         this.#hosts = this.#build();
-        this.#unsubscribeExtensions =
-            options.extensionRoutes?.onChange(() => this.#rebuild()) ??
-            (() => undefined);
         this.#unsubscribeInstances = objectCore.registry.onChange((event) => {
             if (event.kind === "instance") this.#rebuild();
         });
@@ -424,7 +414,6 @@ export class ControlRouteRegistry {
         this.#disposeObjectHandlers?.();
         this.#disposeObjectHandlers = undefined;
         this.#ownedObjectCore?.dispose();
-        this.#unsubscribeExtensions();
         this.#unsubscribeInstances();
     }
 
@@ -460,7 +449,6 @@ export class ControlRouteRegistry {
                                   ...(opt.modelCommands === undefined ? {} : { modelCommands: opt.modelCommands }),
                               }),
                           ]),
-                    ...(opt.extensionRoutes?.modules("control") ?? []),
                 ]),
             },
         ];
@@ -468,7 +456,7 @@ export class ControlRouteRegistry {
         for (const descriptor of descriptors) {
             definitions.push(
                 descriptor.host(
-                    this.#options.extensionRoutes?.modules("instance") ?? [],
+                    [],
                     this.#options.toolCallProvenance,
                     this.#options.controlIngressHost,
                 ),

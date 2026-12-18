@@ -1,8 +1,7 @@
 import { ExtensionError } from "@portable-devshell/extension";
 import type { JsonValue, MessageEvent } from "@portable-devshell/shared";
-import {
-    type ControlStreamBinding,
-} from "@portable-devshell/extension/control";
+import type { CodeObjectInvocationContext, CodeObjectStream } from "@portable-devshell/extension/code";
+import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
     ExtensionInstanceEvent,
     ExtensionInstanceObserveCapability,
@@ -10,10 +9,15 @@ import type {
 
 export function createMessageSubscriptionBinding(
     observe: Pick<ExtensionInstanceObserveCapability, "watchEvents">,
-): ControlStreamBinding {
-    return async (stream, request, context) => {
-        let nextSeq = readMessageSubscriptionFromSeq(request.payload);
-        await observe.watchEvents(context.destination, {
+): (stream: CodeObjectStream, input: ExtensionJsonValue, context: CodeObjectInvocationContext) => Promise<void> {
+    return async (stream, input, context) => {
+        const rec = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, ExtensionJsonValue>) : {};
+        const destination = typeof rec.instance === "string" && rec.instance.length > 0 ? rec.instance : context.instance;
+        if (!destination) {
+            throw new ExtensionError({ code: "control.invalidTarget", message: "Message subscription requires an instance.", retryable: false });
+        }
+        let nextSeq = readMessageSubscriptionFromSeq(input);
+        await observe.watchEvents(destination, {
             fromSeq: nextSeq,
             onSeed: async (seed) => {
                 nextSeq = seed.lastSeq + 1;
@@ -38,7 +42,7 @@ export function createMessageSubscriptionBinding(
                 await stream.send({
                     name: "gap",
                     payload: {
-                        instance: context.destination,
+                        instance: destination,
                         latestSeq: gap.lastSeq,
                         oldestAvailableSeq: gap.nextSeq,
                         requestedFromSeq: nextSeq,
