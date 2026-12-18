@@ -31,9 +31,7 @@ export function ConfirmationDialog({
 
     useEffect(() => {
         const previous =
-            document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : undefined;
+            document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
         (destructive ? cancelRef.current : confirmRef.current)?.focus();
         return () => previous?.focus();
     }, [destructive]);
@@ -66,9 +64,7 @@ export function ConfirmationDialog({
                 role="dialog"
                 tabIndex={-1}
             >
-                <h2 id="confirmation-title">
-                    Confirm {actionLabel.toLowerCase()}
-                </h2>
+                <h2 id="confirmation-title">Confirm {actionLabel.toLowerCase()}</h2>
                 <p>{description}</p>
                 {children}
                 {error === undefined ? null : (
@@ -125,18 +121,26 @@ function actionProgressLabel(actionLabel: string): string {
 export function trapDialogTab(event: React.KeyboardEvent<HTMLElement>): void {
     if (event.key !== "Tab") return;
     const dialog = event.currentTarget;
-    const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]',
-    )).filter((control) => !control.hidden);
+    const controls = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]',
+        ),
+    ).filter((control) => !control.hidden);
     const first = controls[0];
     const last = controls.at(-1);
     if (first === undefined || last === undefined) {
         event.preventDefault();
         dialog.focus();
-    } else if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+    } else if (
+        event.shiftKey &&
+        (document.activeElement === first || document.activeElement === dialog)
+    ) {
         event.preventDefault();
         last.focus();
-    } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === dialog)) {
+    } else if (
+        !event.shiftKey &&
+        (document.activeElement === last || document.activeElement === dialog)
+    ) {
         event.preventDefault();
         first.focus();
     }

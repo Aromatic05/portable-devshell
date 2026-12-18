@@ -78,30 +78,18 @@ export class ExtensionCatalog {
     remove(extensionId: string): void {
         this.#extensions.delete(extensionId);
         for (const [key, registration] of this.#registrations) {
-            if (registration.extensionId === extensionId)
-                this.#registrations.delete(key);
+            if (registration.extensionId === extensionId) this.#registrations.delete(key);
         }
     }
 
-    assertCanReplace(
-        extensionId: string,
-        generation: string,
-        manifest: ExtensionManifest,
-    ): void {
+    assertCanReplace(extensionId: string, generation: string, manifest: ExtensionManifest): void {
         this.#prepare(extensionId, generation, manifest);
     }
 
-    replace(
-        extensionId: string,
-        generation: string,
-        manifest: ExtensionManifest,
-    ): void {
+    replace(extensionId: string, generation: string, manifest: ExtensionManifest): void {
         const registrations = this.#prepare(extensionId, generation, manifest);
         this.remove(extensionId);
-        this.#extensions.set(
-            extensionId,
-            Object.freeze({ generation, manifest }),
-        );
+        this.#extensions.set(extensionId, Object.freeze({ generation, manifest }));
         for (const registration of registrations) {
             this.#registrations.set(
                 Input.registrationKey(registration.pointId, registration.id),
@@ -120,10 +108,7 @@ export class ExtensionCatalog {
                 `Extension generation ${generation} declares id ${manifest.id}, expected ${extensionId}.`,
             );
         }
-        const registrations = readExtensionDeclarations(
-            manifest,
-            this.#points,
-        ).map((entry) =>
+        const registrations = readExtensionDeclarations(manifest, this.#points).map((entry) =>
             Object.freeze({
                 declaration: entry.declaration,
                 extensionId,
@@ -136,8 +121,7 @@ export class ExtensionCatalog {
             const existing = this.#registrations.get(
                 Input.registrationKey(registration.pointId, registration.id),
             );
-            if (existing === undefined || existing.extensionId === extensionId)
-                continue;
+            if (existing === undefined || existing.extensionId === extensionId) continue;
             throw new TypeError(
                 `Extension registration conflict for ${registration.pointId}/${registration.id}: ` +
                     `${extensionId} and ${existing.extensionId}.`,

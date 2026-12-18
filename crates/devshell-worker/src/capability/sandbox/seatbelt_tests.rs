@@ -17,7 +17,9 @@ fn compiles_workspace_write_and_network_restricted_seatbelt_profiles() {
     assert!(sbpl.contains("(allow pseudo-tty)"));
     assert!(sbpl.contains("(allow file-read* (subpath \"/tmp/my \\\"ws\\\"\"))"));
     assert!(sbpl.contains("(allow file-write* (subpath \"/tmp/my \\\"ws\\\"\"))"));
-    assert!(sbpl.contains("(allow network-outbound (local unix-socket (literal \"/tmp/devshell/model-cli.sock\")))"));
+    assert!(sbpl.contains(
+        "(allow network-outbound (local unix-socket (literal \"/tmp/devshell/model-cli.sock\")))"
+    ));
     assert!(!sbpl.contains("(allow network*)"));
     assert!(sbpl.contains("(allow network-outbound (remote tcp \"*:443\"))"));
 }
@@ -27,8 +29,7 @@ fn compiles_workspace_write_and_network_restricted_seatbelt_profiles() {
 fn enforces_seatbelt_workspace_write_on_macos() {
     use std::process::Command;
 
-    let base =
-        std::env::temp_dir().join(format!("devshell-seatbelt-test-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("devshell-seatbelt-test-{}", std::process::id()));
     let ws = base.join("ws");
     let outside = base.join("outside");
     let _ = std::fs::remove_dir_all(&base);

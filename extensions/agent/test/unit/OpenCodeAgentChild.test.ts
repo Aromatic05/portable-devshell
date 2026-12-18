@@ -1,15 +1,6 @@
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
-import {
-    cp,
-    chmod,
-    mkdir,
-    mkdtemp,
-    readFile,
-    readdir,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { cp, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -37,21 +28,13 @@ test("OpenCode provider child completes ACP lifecycle using the client-installed
     }).ensureInstalled(runtimePaths);
     assert.notEqual(
         installation.command,
-        process.platform === "win32"
-            ? "C:\\Windows\\opencode.exe"
-            : "/usr/bin/opencode",
+        process.platform === "win32" ? "C:\\Windows\\opencode.exe" : "/usr/bin/opencode",
     );
 
     const childPath = fileURLToPath(
-        new URL(
-            "../../src/provider/opencode/OpenCodeAgentChild.ts",
-            import.meta.url,
-        ),
+        new URL("../../src/provider/opencode/OpenCodeAgentChild.ts", import.meta.url),
     );
-    const workspaceLoader = new URL(
-        "../RegisterWorkspacePackages.mjs",
-        import.meta.url,
-    ).href;
+    const workspaceLoader = new URL("../RegisterWorkspacePackages.mjs", import.meta.url).href;
     const child = fork(childPath, ["10000"], {
         cwd: process.cwd(),
         env: {
@@ -79,60 +62,37 @@ test("OpenCode provider child completes ACP lifecycle using the client-installed
             child,
             (message) => message.type === "ready" && message.id === "init-real",
         );
-        assert.deepEqual(
-            ready,
-            { id: "init-real", ok: true, type: "ready" },
-            stderr,
-        );
+        assert.deepEqual(ready, { id: "init-real", ok: true, type: "ready" }, stderr);
 
         child.send({ command: "wait", id: "wait-real", type: "command" });
         const idle = await nextMessage(
             child,
-            (message) =>
-                message.type === "result" && message.id === "wait-real",
+            (message) => message.type === "result" && message.id === "wait-real",
         );
-        assert.deepEqual(
-            idle,
-            { id: "wait-real", ok: true, type: "result" },
-            stderr,
-        );
+        assert.deepEqual(idle, { id: "wait-real", ok: true, type: "result" }, stderr);
 
         child.send({ command: "stop", id: "stop-real", type: "command" });
         const stopped = await nextMessage(
             child,
-            (message) =>
-                message.type === "result" && message.id === "stop-real",
+            (message) => message.type === "result" && message.id === "stop-real",
         );
-        assert.deepEqual(
-            stopped,
-            { id: "stop-real", ok: true, type: "result" },
-            stderr,
-        );
+        assert.deepEqual(stopped, { id: "stop-real", ok: true, type: "result" }, stderr);
         child.disconnect();
         await waitForExit(child);
     } finally {
-        if (child.exitCode === null && child.signalCode === null)
-            child.kill("SIGKILL");
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
         await rm(root, { force: true, recursive: true });
     }
 });
 
 test("OpenCode provider child accepts a new prompt after the previous ACP turn becomes idle", async () => {
-    const root = await mkdtemp(
-        join(tmpdir(), "devshell-opencode-child-turns-"),
-    );
+    const root = await mkdtemp(join(tmpdir(), "devshell-opencode-child-turns-"));
     const localCwd = join(root, "cwd");
     const command = await writeFakeAcpAgent(root, localCwd);
     const childPath = fileURLToPath(
-        new URL(
-            "../../src/provider/opencode/OpenCodeAgentChild.ts",
-            import.meta.url,
-        ),
+        new URL("../../src/provider/opencode/OpenCodeAgentChild.ts", import.meta.url),
     );
-    const workspaceLoader = new URL(
-        "../RegisterWorkspacePackages.mjs",
-        import.meta.url,
-    ).href;
+    const workspaceLoader = new URL("../RegisterWorkspacePackages.mjs", import.meta.url).href;
     const child = fork(childPath, ["10000"], {
         cwd: process.cwd(),
         env: {
@@ -158,14 +118,9 @@ test("OpenCode provider child accepts a new prompt after the previous ACP turn b
         });
         const ready = await nextMessage(
             child,
-            (message) =>
-                message.type === "ready" && message.id === "init-turns",
+            (message) => message.type === "ready" && message.id === "init-turns",
         );
-        assert.deepEqual(
-            ready,
-            { id: "init-turns", ok: true, type: "ready" },
-            stderr,
-        );
+        assert.deepEqual(ready, { id: "init-turns", ok: true, type: "ready" }, stderr);
 
         for (const turn of ["first", "second"]) {
             child.send({
@@ -176,15 +131,9 @@ test("OpenCode provider child accepts a new prompt after the previous ACP turn b
             });
             const prompted = await nextMessage(
                 child,
-                (message) =>
-                    message.type === "result" &&
-                    message.id === `prompt-${turn}`,
+                (message) => message.type === "result" && message.id === `prompt-${turn}`,
             );
-            assert.deepEqual(
-                prompted,
-                { id: `prompt-${turn}`, ok: true, type: "result" },
-                stderr,
-            );
+            assert.deepEqual(prompted, { id: `prompt-${turn}`, ok: true, type: "result" }, stderr);
 
             child.send({
                 command: "wait",
@@ -193,61 +142,40 @@ test("OpenCode provider child accepts a new prompt after the previous ACP turn b
             });
             const idle = await nextMessage(
                 child,
-                (message) =>
-                    message.type === "result" && message.id === `wait-${turn}`,
+                (message) => message.type === "result" && message.id === `wait-${turn}`,
             );
-            assert.deepEqual(
-                idle,
-                { id: `wait-${turn}`, ok: true, type: "result" },
-                stderr,
-            );
+            assert.deepEqual(idle, { id: `wait-${turn}`, ok: true, type: "result" }, stderr);
         }
 
-        assert.deepEqual(
-            (await readFile(join(root, "prompts.log"), "utf8"))
-                .trim()
-                .split("\n"),
-            ["first", "second"],
-        );
+        assert.deepEqual((await readFile(join(root, "prompts.log"), "utf8")).trim().split("\n"), [
+            "first",
+            "second",
+        ]);
         child.send({ command: "stop", id: "stop-turns", type: "command" });
         await nextMessage(
             child,
-            (message) =>
-                message.type === "result" && message.id === "stop-turns",
+            (message) => message.type === "result" && message.id === "stop-turns",
         );
         child.disconnect();
         await waitForExit(child);
     } finally {
-        if (child.exitCode === null && child.signalCode === null)
-            child.kill("SIGKILL");
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
         await rm(root, { force: true, recursive: true });
     }
 });
 
 test("OpenCode provider child MCP bridge forwards native image blocks from tool.result", async () => {
-    const root = await mkdtemp(
-        join(tmpdir(), "devshell-opencode-child-image-"),
-    );
+    const root = await mkdtemp(join(tmpdir(), "devshell-opencode-child-image-"));
     const localCwd = join(root, "cwd");
-    const sampleBase64 = Buffer.from([
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-    ]).toString("base64");
+    const sampleBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString(
+        "base64",
+    );
     const mcpResultPath = join(root, "mcp-result.json");
-    const command = await writeFakeImageCallingAcpAgent(
-        root,
-        localCwd,
-        mcpResultPath,
-    );
+    const command = await writeFakeImageCallingAcpAgent(root, localCwd, mcpResultPath);
     const childPath = fileURLToPath(
-        new URL(
-            "../../src/provider/opencode/OpenCodeAgentChild.ts",
-            import.meta.url,
-        ),
+        new URL("../../src/provider/opencode/OpenCodeAgentChild.ts", import.meta.url),
     );
-    const workspaceLoader = new URL(
-        "../RegisterWorkspacePackages.mjs",
-        import.meta.url,
-    ).href;
+    const workspaceLoader = new URL("../RegisterWorkspacePackages.mjs", import.meta.url).href;
     const child = fork(childPath, ["10000"], {
         cwd: process.cwd(),
         env: {
@@ -292,24 +220,15 @@ test("OpenCode provider child MCP bridge forwards native image blocks from tool.
         });
         const ready = await nextMessage(
             child,
-            (message) =>
-                message.type === "ready" && message.id === "init-img",
+            (message) => message.type === "ready" && message.id === "init-img",
         );
-        assert.deepEqual(
-            ready,
-            { id: "init-img", ok: true, type: "ready" },
-            stderr,
-        );
+        assert.deepEqual(ready, { id: "init-img", ok: true, type: "ready" }, stderr);
 
         const promptResultPromise = nextMessage(
             child,
-            (message) =>
-                message.type === "result" && message.id === "prompt-img",
+            (message) => message.type === "result" && message.id === "prompt-img",
         );
-        const toolCallPromise = nextMessage(
-            child,
-            (message) => message.type === "tool.call",
-        );
+        const toolCallPromise = nextMessage(child, (message) => message.type === "tool.call");
         child.send({
             command: "prompt",
             id: "prompt-img",
@@ -331,13 +250,10 @@ test("OpenCode provider child MCP bridge forwards native image blocks from tool.
         child.send({ command: "wait", id: "wait-img", type: "command" });
         await nextMessage(
             child,
-            (message) =>
-                message.type === "result" && message.id === "wait-img",
+            (message) => message.type === "result" && message.id === "wait-img",
         );
 
-        const mcpResponse = JSON.parse(
-            await readFile(mcpResultPath, "utf8"),
-        ) as {
+        const mcpResponse = JSON.parse(await readFile(mcpResultPath, "utf8")) as {
             result?: {
                 content?: Array<Record<string, unknown>>;
             };
@@ -357,14 +273,12 @@ test("OpenCode provider child MCP bridge forwards native image blocks from tool.
         child.send({ command: "stop", id: "stop-img", type: "command" });
         await nextMessage(
             child,
-            (message) =>
-                message.type === "result" && message.id === "stop-img",
+            (message) => message.type === "result" && message.id === "stop-img",
         );
         child.disconnect();
         await waitForExit(child);
     } finally {
-        if (child.exitCode === null && child.signalCode === null)
-            child.kill("SIGKILL");
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
         await rm(root, { force: true, recursive: true });
     }
 });
@@ -462,10 +376,7 @@ acp.agent({ name: "fake-opencode-img" })
     return command;
 }
 
-async function writeFakeAcpAgent(
-    root: string,
-    localCwd: string,
-): Promise<string> {
+async function writeFakeAcpAgent(root: string, localCwd: string): Promise<string> {
     const command = join(root, "fake-opencode-acp.mjs");
     const sdk = import.meta.resolve("@agentclientprotocol/sdk");
     const logPath = join(root, "prompts.log");
@@ -538,11 +449,7 @@ function nextMessage(
     return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
             cleanup();
-            reject(
-                new Error(
-                    "Timed out waiting for OpenCode provider child message.",
-                ),
-            );
+            reject(new Error("Timed out waiting for OpenCode provider child message."));
         }, 30_000);
         const cleanup = () => {
             clearTimeout(timeout);
@@ -569,9 +476,7 @@ function nextMessage(
 }
 
 async function seedClientOpenCodeRuntime(prefix: string): Promise<void> {
-    const requireFromAgent = createRequire(
-        new URL("../../package.json", import.meta.url),
-    );
+    const requireFromAgent = createRequire(new URL("../../package.json", import.meta.url));
     await mkdir(join(prefix, "node_modules"), { recursive: true });
     await writeFile(
         join(prefix, "package.json"),
@@ -579,14 +484,10 @@ async function seedClientOpenCodeRuntime(prefix: string): Promise<void> {
         "utf8",
     );
     const packageManifest = requireFromAgent.resolve("opencode-ai/package.json");
-    await cp(
-        dirname(packageManifest),
-        join(prefix, "node_modules", "opencode-ai"),
-        {
-            dereference: true,
-            recursive: true,
-        },
-    );
+    await cp(dirname(packageManifest), join(prefix, "node_modules", "opencode-ai"), {
+        dereference: true,
+        recursive: true,
+    });
     const dependencyNodeModules = dirname(dirname(packageManifest));
     for (const name of await readdir(dependencyNodeModules)) {
         if (!name.startsWith("opencode-")) continue;
@@ -598,16 +499,11 @@ async function seedClientOpenCodeRuntime(prefix: string): Promise<void> {
 }
 
 function waitForExit(child: ChildProcess): Promise<void> {
-    if (child.exitCode !== null || child.signalCode !== null)
-        return Promise.resolve();
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
     return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
             child.kill("SIGKILL");
-            reject(
-                new Error(
-                    "OpenCode provider child did not exit after IPC disconnect.",
-                ),
-            );
+            reject(new Error("OpenCode provider child did not exit after IPC disconnect."));
         }, 5_000);
         child.once("exit", () => {
             clearTimeout(timeout);

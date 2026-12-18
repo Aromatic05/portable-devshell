@@ -206,10 +206,7 @@ export class PeerLinkManager {
         };
     }
 
-    async ensurePeer(
-        targetHost: Host,
-        options: EnsurePeerOptions = {},
-    ): Promise<PeerLinkStatus> {
+    async ensurePeer(targetHost: Host, options: EnsurePeerOptions = {}): Promise<PeerLinkStatus> {
         if (options.signal?.aborted) {
             throw Errors.toError(
                 options.signal.reason ?? new Error("Direct peer upgrade aborted."),
@@ -241,11 +238,7 @@ export class PeerLinkManager {
             }
         }
         if (!options.force && this.inCooldown(targetHost)) {
-            return this.#setTerminal(
-                targetHost,
-                "fallback",
-                "Direct peer upgrade is in cooldown.",
-            );
+            return this.#setTerminal(targetHost, "fallback", "Direct peer upgrade is in cooldown.");
         }
         return await this.#runOutgoingUpgrade(targetHost, options);
     }
@@ -309,12 +302,7 @@ export class PeerLinkManager {
                 !this.#revokedGrants.has(grant.grantId) &&
                 this.#ownedNegotiating(scope.peerHost, abort) !== undefined
             ) {
-                this.#setTerminal(
-                    scope.peerHost,
-                    "fallback",
-                    err.message,
-                    grant.grantId,
-                );
+                this.#setTerminal(scope.peerHost, "fallback", err.message, grant.grantId);
             }
             throw err;
         }
@@ -410,8 +398,7 @@ export class PeerLinkManager {
     revokeByGrantId(grantId: string, reason?: string): boolean {
         this.#markGrantRevoked(grantId);
         for (const [host, slot] of [...this.#slots]) {
-            const slotGrantId =
-                slot.state === "active" ? slot.grant.grantId : slot.grantId;
+            const slotGrantId = slot.state === "active" ? slot.grant.grantId : slot.grantId;
             if (slotGrantId === grantId) {
                 return this.revokePeer(host, grantId, reason);
             }
@@ -477,10 +464,7 @@ export class PeerLinkManager {
                     );
                 }
                 this.#updateNegotiating(targetHost, abort, "connecting", exchanged.grant.grantId);
-                const channel = await dialSession.completeAnswer(
-                    exchanged.answerSdp,
-                    abort.signal,
-                );
+                const channel = await dialSession.completeAnswer(exchanged.answerSdp, abort.signal);
                 this.#updateNegotiating(targetHost, abort, "verifying", exchanged.grant.grantId);
                 return await this.attachVerifiedChannel(
                     exchanged.grant,
@@ -577,9 +561,7 @@ export class PeerLinkManager {
         }
         const scope = peerScopeFromGrant(grant, this.#endpoint.host);
         const timer = setTimeout(() => {
-            abort.abort(
-                new Error(`Incoming peer connection from ${scope.peerHost} timed out.`),
-            );
+            abort.abort(new Error(`Incoming peer connection from ${scope.peerHost} timed out.`));
         }, this.#connectTimeoutMs);
         timer.unref?.();
         try {
@@ -663,11 +645,7 @@ export class PeerLinkManager {
         const ttlMs = Math.max(0, grant.expiresAt - this.#now());
         if (Number.isFinite(ttlMs) && ttlMs < 0x7fffffff) {
             entry.expiryTimer = setTimeout(() => {
-                this.revokePeer(
-                    peerHost,
-                    grant.grantId,
-                    `Peer grant ${grant.grantId} expired.`,
-                );
+                this.revokePeer(peerHost, grant.grantId, `Peer grant ${grant.grantId} expired.`);
             }, ttlMs);
             entry.expiryTimer.unref?.();
         }
@@ -682,10 +660,7 @@ export class PeerLinkManager {
         return this.#setSlot(peerHost, entry);
     }
 
-    async #probePeer(
-        peerHost: Host,
-        entry: Extract<PeerSlot, { state: "active" }>,
-    ): Promise<void> {
+    async #probePeer(peerHost: Host, entry: Extract<PeerSlot, { state: "active" }>): Promise<void> {
         if (this.#closed || this.#slots.get(peerHost) !== entry) return;
         const controller = new AbortController();
         const timer = setTimeout(() => {
@@ -714,11 +689,7 @@ export class PeerLinkManager {
                 this.#slots.set(peerHost, nextSlot);
                 this.#cleanupSlot(entry);
                 this.#recordFailure(peerHost);
-                const revokedRoute = this.#endpoint.revokePeer(
-                    peerHost,
-                    entry.grant.grantId,
-                    msg,
-                );
+                const revokedRoute = this.#endpoint.revokePeer(peerHost, entry.grant.grantId, msg);
                 if (!revokedRoute) entry.detach();
                 this.#emitStatus(peerHost, nextSlot);
             }
@@ -831,9 +802,7 @@ export class PeerLinkManager {
             state,
             mode: "relay",
             ...(slot.grantId === undefined ? {} : { grantId: slot.grantId }),
-            ...("reason" in slot && slot.reason !== undefined
-                ? { reason: slot.reason }
-                : {}),
+            ...("reason" in slot && slot.reason !== undefined ? { reason: slot.reason } : {}),
         };
     }
 

@@ -125,9 +125,7 @@ export interface WorkerTerminalPort {
         takeover?: boolean;
         terminalId: string;
     }): Promise<{ sdp: string }>;
-    directInvalidate?(input: {
-        terminalId: string;
-    }): Promise<{ closed: number }>;
+    directInvalidate?(input: { terminalId: string }): Promise<{ closed: number }>;
     control?(input: {
         terminalId: string;
         generation: number;
@@ -152,9 +150,7 @@ export interface WorkerTerminalPort {
     ): Promise<WorkerTerminalIdentity & { accepted: boolean }>;
     kill(input: WorkerTerminalIdentity): Promise<WorkerTerminalDescriptor>;
     list(): Promise<WorkerTerminalDescriptor[]>;
-    onNotification(
-        listener: (notification: WorkerTerminalNotification) => void,
-    ): () => void;
+    onNotification(listener: (notification: WorkerTerminalNotification) => void): () => void;
     onConnected(listener: () => void): () => void;
     onDisconnected(listener: (error: Error) => void): () => void;
 }
@@ -188,9 +184,7 @@ export interface TerminalProcess {
     onError?(listener: (error: Error) => void): () => void;
     onControlLost?(listener: () => void): () => void;
     onExit(listener: (exit: TerminalProcessExit) => void): () => void;
-    onMetadataChange?(
-        listener: (update: TerminalProcessMetadataUpdate) => void,
-    ): () => void;
+    onMetadataChange?(listener: (update: TerminalProcessMetadataUpdate) => void): () => void;
     resize(cols: number, rows: number): void | Promise<void>;
     write(data: string): void | Promise<void>;
 }
@@ -228,8 +222,7 @@ export interface TerminalBackendSession {
     process: TerminalProcess;
 }
 
-export type TerminalBackendOpenResult =
-    TerminalProcess | TerminalBackendSession;
+export type TerminalBackendOpenResult = TerminalProcess | TerminalBackendSession;
 
 export interface TerminalBackend {
     open(input: TerminalBackendOpenInput): Promise<TerminalBackendOpenResult>;
@@ -292,16 +285,10 @@ export interface TerminalAttachment {
 
 export interface TerminalSessionApi {
     open(request: TerminalOpenRequest): Promise<TerminalSessionDescriptor>;
-    recover(
-        instance: string,
-        backend: TerminalBackend,
-    ): Promise<TerminalSessionDescriptor[]>;
+    recover(instance: string, backend: TerminalBackend): Promise<TerminalSessionDescriptor[]>;
     attach(request: TerminalAttachRequest): TerminalAttachment;
     get(terminalId: string): TerminalSessionDescriptor;
-    inspect(
-        terminalId: string,
-        generation: number,
-    ): Promise<TerminalInspectResult>;
+    inspect(terminalId: string, generation: number): Promise<TerminalInspectResult>;
     assertVersion(
         terminalId: string,
         generation: number,

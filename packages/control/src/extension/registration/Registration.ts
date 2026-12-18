@@ -25,10 +25,7 @@ export class ExtensionRegistrationSet {
 
     constructor(entries: readonly ExtensionRuntimeRegistration[]) {
         this.#entries = new Map(
-            entries.map((entry) => [
-                Input.registrationKey(entry.pointId, entry.id),
-                entry,
-            ]),
+            entries.map((entry) => [Input.registrationKey(entry.pointId, entry.id), entry]),
         );
     }
 
@@ -46,10 +43,7 @@ export class ExtensionRegistrationSet {
 
 /** Captures one generation's bindings and validates them against static manifest declarations. */
 export class ExtensionRegistrationBuilder {
-    readonly #bindings = new Map<
-        string,
-        { binding: unknown; id: string; pointId: string }
-    >();
+    readonly #bindings = new Map<string, { binding: unknown; id: string; pointId: string }>();
     readonly #codeDirectory: string;
     readonly #manifest: ExtensionManifest;
     readonly #points: ExtensionPointRegistry;
@@ -81,11 +75,7 @@ export class ExtensionRegistrationBuilder {
                 `Extension ${this.#manifest.id} registered undeclared ${pointId}/${id}.`,
             );
         }
-        this.#points.validateBinding(
-            pointId,
-            binding,
-            this.#validationContext(id),
-        );
+        this.#points.validateBinding(pointId, binding, this.#validationContext(id));
         const key = Input.registrationKey(pointId, id);
         if (this.#bindings.has(key)) {
             throw new TypeError(
@@ -97,13 +87,8 @@ export class ExtensionRegistrationBuilder {
 
     async finalize(): Promise<ExtensionRegistrationSet> {
         const registrations: ExtensionRuntimeRegistration[] = [];
-        for (const entry of readExtensionDeclarations(
-            this.#manifest,
-            this.#points,
-        )) {
-            const binding = this.#bindings.get(
-                Input.registrationKey(entry.pointId, entry.id),
-            );
+        for (const entry of readExtensionDeclarations(this.#manifest, this.#points)) {
+            const binding = this.#bindings.get(Input.registrationKey(entry.pointId, entry.id));
             if (binding === undefined) {
                 throw new TypeError(
                     `Extension ${this.#manifest.id} declares ${entry.pointId}/${entry.id} but did not bind it.`,
@@ -150,11 +135,7 @@ export function readExtensionDeclarations(
         for (const declaration of entries) {
             declarations.push(
                 Object.freeze({
-                    declaration: points.parseDeclaration(
-                        pointId,
-                        declaration,
-                        manifest.id,
-                    ),
+                    declaration: points.parseDeclaration(pointId, declaration, manifest.id),
                     id: declaration.id,
                     pointId,
                 }),
@@ -166,7 +147,5 @@ export function readExtensionDeclarations(
 
 function readPointId(value: unknown): string {
     if (Input.isRecord(value) && typeof value.id === "string") return value.id;
-    throw new TypeError(
-        "Extension registration requires an Extension Point descriptor.",
-    );
+    throw new TypeError("Extension registration requires an Extension Point descriptor.");
 }

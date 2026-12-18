@@ -32,13 +32,17 @@ export async function openToolSessionTransport(
     instance: string,
     input: ToolSessionOpenInput,
 ): Promise<OwnedToolSession & { activate(): Promise<void>; close(): Promise<void> }> {
-    const stream = await createPortClient(endpoint, asInstanceName(instance), "tool")
-        .open("ownedSession", input);
+    const stream = await createPortClient(endpoint, asInstanceName(instance), "tool").open(
+        "ownedSession",
+        input,
+    );
     const first = await stream.readMessage();
     if (first.type !== "data") throw new Error("Worker session closed before opening.");
     const opened = first.message as unknown as OwnedToolSession;
     let released = false;
-    stream.onClose(() => { released = true; });
+    stream.onClose(() => {
+        released = true;
+    });
     let tail = Promise.resolve();
     const request = (name: "activate" | "close") => {
         const result = tail.then(async () => {

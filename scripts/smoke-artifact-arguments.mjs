@@ -1,9 +1,6 @@
 import { posix, win32 } from "node:path";
 
-export function hostReleaseTarget(
-    platform = process.platform,
-    arch = process.arch,
-) {
+export function hostReleaseTarget(platform = process.platform, arch = process.arch) {
     const os =
         platform === "darwin"
             ? "darwin"
@@ -38,7 +35,5 @@ export function resolveApplicationSmokeArchive(
             "release-assets",
             `portable-devshell-app-${hostReleaseTarget(platform, arch)}.tar.gz`,
         );
-    return path.isAbsolute(candidate)
-        ? candidate
-        : path.resolve(cwd, candidate);
+    return path.isAbsolute(candidate) ? candidate : path.resolve(cwd, candidate);
 }

@@ -51,21 +51,14 @@ export function TuiOverviewView(props: TuiOverviewViewProps) {
             : Math.min(3, Math.max(1, props.viewportRows - fixedRows - 3));
     const activityCapacity = Math.max(
         0,
-        props.viewportRows -
-            fixedRows -
-            (alertCapacity === 0 ? 0 : alertCapacity + 1) -
-            1,
+        props.viewportRows - fixedRows - (alertCapacity === 0 ? 0 : alertCapacity + 1) - 1,
     );
 
     return (
         <Box flexDirection="column">
             <OverviewHeader model={model} width={props.width} />
             {model.meters.map((meter) => (
-                <MeterLine
-                    key={meter.label}
-                    meter={meter}
-                    width={props.width}
-                />
+                <MeterLine key={meter.label} meter={meter} width={props.width} />
             ))}
             <SectionTitle
                 suffix={
@@ -115,10 +108,7 @@ export function TuiOverviewView(props: TuiOverviewViewProps) {
                 <Text dimColor>No recent tool activity.</Text>
             ) : (
                 model.activity.slice(0, activityCapacity).map((activity) => (
-                    <Text
-                        color={toneColor(activity.tone)}
-                        key={activity.callId}
-                    >
+                    <Text color={toneColor(activity.tone)} key={activity.callId}>
                         {activityLine(activity, props.width)}
                     </Text>
                 ))
@@ -127,18 +117,10 @@ export function TuiOverviewView(props: TuiOverviewViewProps) {
     );
 }
 
-function OverviewHeader(props: {
-    model: TuiOverviewPresentation;
-    width: number;
-}) {
+function OverviewHeader(props: { model: TuiOverviewPresentation; width: number }) {
     const generated =
-        props.model.generatedAt === undefined
-            ? "—"
-            : formatClock(props.model.generatedAt);
-    const pid =
-        props.model.controller.pid === undefined
-            ? "—"
-            : String(props.model.controller.pid);
+        props.model.generatedAt === undefined ? "—" : formatClock(props.model.generatedAt);
+    const pid = props.model.controller.pid === undefined ? "—" : String(props.model.controller.pid);
     return (
         <>
             <Text bold>
@@ -159,10 +141,7 @@ function MeterLine(props: { meter: TuiOverviewMeterModel; width: number }) {
     const barWidth = Format.clamp(Math.floor(props.width * 0.28), 10, 28);
     const label = pad(props.meter.label, 7);
     const value = padLeft(props.meter.value, 6);
-    const detailWidth = Math.max(
-        0,
-        props.width - label.length - barWidth - value.length - 4,
-    );
+    const detailWidth = Math.max(0, props.width - label.length - barWidth - value.length - 4);
     return (
         <Text color={toneColor(props.meter.tone)}>
             {`${label} [${meterBar(props.meter.percent, barWidth)}] ${value} ${fit(props.meter.detail, detailWidth)}`}
@@ -174,16 +153,12 @@ function SectionTitle(props: { suffix: string; title: string; width: number }) {
     const prefix = `${props.title} ${props.suffix} `;
     return (
         <Text bold color="cyan">
-            {prefix +
-                "─".repeat(Math.max(0, props.width - stringWidth(prefix)))}
+            {prefix + "─".repeat(Math.max(0, props.width - stringWidth(prefix)))}
         </Text>
     );
 }
 
-function InstanceLine(props: {
-    row: TuiOverviewInstanceRowModel;
-    width: number;
-}) {
+function InstanceLine(props: { row: TuiOverviewInstanceRowModel; width: number }) {
     return (
         <Text
             backgroundColor={props.row.focused ? "blue" : undefined}
@@ -234,10 +209,7 @@ function instanceLine(row: TuiOverviewInstanceRowModel, width: number): string {
             [row.daemon, 10],
             [row.mcpEnabled ? "on" : "off", 4],
             [String(row.approvals), 5],
-            [
-                row.lastError ?? "",
-                remainingWidth(width, [22, 9, 10, 12, 10, 4, 5]),
-            ],
+            [row.lastError ?? "", remainingWidth(width, [22, 9, 10, 12, 10, 4, 5])],
         ]);
     }
     if (width >= 78) {
@@ -257,10 +229,7 @@ function instanceLine(row: TuiOverviewInstanceRowModel, width: number): string {
     ]);
 }
 
-function activityLine(
-    activity: TuiOverviewActivityRowModel,
-    width: number,
-): string {
+function activityLine(activity: TuiOverviewActivityRowModel, width: number): string {
     const time = formatClock(activity.startedAt);
     if (width >= 90) {
         return joinColumns([
@@ -291,9 +260,7 @@ function meterBar(percent: number | undefined, width: number): string {
     return "█".repeat(filled) + "░".repeat(width - filled);
 }
 
-function joinColumns(
-    columns: ReadonlyArray<readonly [string, number]>,
-): string {
+function joinColumns(columns: ReadonlyArray<readonly [string, number]>): string {
     return columns
         .filter(([, width]) => width > 0)
         .map(([value, width]) => pad(fit(value, width), width))
@@ -302,10 +269,7 @@ function joinColumns(
 }
 
 function remainingWidth(total: number, fixed: readonly number[]): number {
-    return Math.max(
-        0,
-        total - fixed.reduce((sum, value) => sum + value, 0) - fixed.length,
-    );
+    return Math.max(0, total - fixed.reduce((sum, value) => sum + value, 0) - fixed.length);
 }
 
 function fit(value: string, width: number): string {

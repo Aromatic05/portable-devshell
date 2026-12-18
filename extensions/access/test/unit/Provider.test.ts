@@ -13,18 +13,9 @@ import type {
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 import { AccessBinaryManager } from "../../src/builtin/binary/AccessBinaryManager.ts";
 import { CloudflaredProvider } from "../../src/builtin/provider/CloudflaredProvider.ts";
-import {
-    FrpProvider,
-    renderFrpConfig,
-} from "../../src/builtin/provider/FrpProvider.ts";
-import {
-    buildSshArgs,
-    SshReverseProvider,
-} from "../../src/builtin/provider/SshReverseProvider.ts";
-import type {
-    FrpAccessEndpoint,
-    SshAccessEndpoint,
-} from "../../src/builtin/Config.ts";
+import { FrpProvider, renderFrpConfig } from "../../src/builtin/provider/FrpProvider.ts";
+import { buildSshArgs, SshReverseProvider } from "../../src/builtin/provider/SshReverseProvider.ts";
+import type { FrpAccessEndpoint, SshAccessEndpoint } from "../../src/builtin/Config.ts";
 
 class FakeProcess implements ExtensionManagedProcess {
     readonly closed: Promise<ExtensionProcessExit>;
@@ -101,9 +92,7 @@ test("cloudflared provider runs a named tunnel token and discovers its published
             target: { kind: "web", origin: new URL("http://127.0.0.1:9000/") },
         });
         await waitForProcess(harness);
-        harness.processes[0]!.emitStderr(
-            "INF Registered tunnel connection connIndex=0\n",
-        );
+        harness.processes[0]!.emitStderr("INF Registered tunnel connection connIndex=0\n");
         const session = await opening;
         assert.deepEqual(harness.starts[0], {
             args: ["tunnel", "--no-autoupdate", "run"],
@@ -125,9 +114,7 @@ test("cloudflared provider runs a named tunnel token and discovers its published
 });
 
 test("cloudflared provider keeps an explicit public URL instead of auto-detected hostnames", async () => {
-    const directory = await createTestTempDirectory(
-        "access-cloudflared-explicit",
-    );
+    const directory = await createTestTempDirectory("access-cloudflared-explicit");
     try {
         const harness = processContext(directory);
         const provider = new CloudflaredProvider(
@@ -147,9 +134,7 @@ test("cloudflared provider keeps an explicit public URL instead of auto-detected
             target: { kind: "mcp", origin: new URL("http://127.0.0.1:9000/") },
         });
         await waitForProcess(harness);
-        harness.processes[0]!.emitStderr(
-            "INF Registered tunnel connection connIndex=0\n",
-        );
+        harness.processes[0]!.emitStderr("INF Registered tunnel connection connIndex=0\n");
         const session = await opening;
         harness.processes[0]!.emitStderr(
             'INF Updated to new configuration config="{\\"ingress\\":[{\\"hostname\\":\\"auto.example.test\\",\\"service\\":\\"http://localhost:9000\\"}]}" version=3\n',
@@ -161,9 +146,7 @@ test("cloudflared provider keeps an explicit public URL instead of auto-detected
     }
 });
 
-async function waitForProcess(
-    harness: ReturnType<typeof processContext>,
-): Promise<void> {
+async function waitForProcess(harness: ReturnType<typeof processContext>): Promise<void> {
     for (let attempt = 0; attempt < 20; attempt += 1) {
         if (harness.processes.length > 0) return;
         await new Promise((resolve) => setImmediate(resolve));
@@ -188,10 +171,7 @@ test("FRP and SSH providers render the expected reverse forwarding targets", asy
         renderFrpConfig(frp, new URL("http://127.0.0.1:8080/")),
         /serverAddr = "frp\.example\.test"/u,
     );
-    assert.match(
-        renderFrpConfig(frp, new URL("http://127.0.0.1:8080/")),
-        /remotePort = 9443/u,
-    );
+    assert.match(renderFrpConfig(frp, new URL("http://127.0.0.1:8080/")), /remotePort = 9443/u);
 
     const ssh: SshAccessEndpoint = {
         binary: "/usr/bin/ssh",
@@ -227,10 +207,7 @@ test("FRP and SSH providers render the expected reverse forwarding targets", asy
     const directory = await createTestTempDirectory("access-frp");
     try {
         const harness = processContext(directory);
-        const provider = new FrpProvider(
-            harness.context,
-            new AccessBinaryManager(directory),
-        );
+        const provider = new FrpProvider(harness.context, new AccessBinaryManager(directory));
         const session = await provider.open({
             endpoint: frp,
             target: { kind: "mcp", origin: new URL("http://127.0.0.1:8080/") },

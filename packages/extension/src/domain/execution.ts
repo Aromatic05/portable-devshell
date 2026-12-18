@@ -1,6 +1,9 @@
 import { defineExtensionPoint, type ExtensionPointDeclaration } from "../ExtensionCore.js";
 
-export interface ExecutionDriverDescriptor extends Record<string, import("../ExtensionCore.js").ExtensionJsonValue> {
+export interface ExecutionDriverDescriptor extends Record<
+    string,
+    import("../ExtensionCore.js").ExtensionJsonValue
+> {
     readonly name: string;
     readonly version: number;
 }
@@ -12,6 +15,12 @@ export interface ExecutionProviderDeclaration extends ExtensionPointDeclaration 
 }
 
 /** Static Worker driver descriptions are transported as JSON; Control never executes their scripts. */
-export const environment = defineExtensionPoint<ExecutionProviderDeclaration, ExecutionDriverDescriptor>("execution.environment");
+export const environment = defineExtensionPoint<
+    ExecutionProviderDeclaration,
+    ExecutionDriverDescriptor
+>("execution.environment");
 /** Exactly one sandbox provider may be selected for an execution. */
-export const sandbox = defineExtensionPoint<ExecutionProviderDeclaration, ExecutionDriverDescriptor>("execution.sandbox");
+export const sandbox = defineExtensionPoint<
+    ExecutionProviderDeclaration,
+    ExecutionDriverDescriptor
+>("execution.sandbox");

@@ -5,25 +5,12 @@ import {
     Format,
 } from "@portable-devshell/shared";
 
-
 import type { BoxModel } from "../../../../layout/Box.js";
 import { type TuiAppState } from "../../../../state/store/Model.js";
 import type { TuiDomainReader } from "../../../../app/control/Reader.js";
-import {
-    auditInputSummary,
-    auditOutputSummary,
-    resolveAuditOutput,
-} from "./projection/Detail.js";
-import {
-    compactSummary,
-    formatField,
-    makeBox,
-    toolCallStatus,
-} from "../../Support.js";
-import {
-    findAuditContext,
-    type TuiAuditContextKey,
-} from "../../../../state/route/Audit.js";
+import { auditInputSummary, auditOutputSummary, resolveAuditOutput } from "./projection/Detail.js";
+import { compactSummary, formatField, makeBox, toolCallStatus } from "../../Support.js";
+import { findAuditContext, type TuiAuditContextKey } from "../../../../state/route/Audit.js";
 
 export function buildAuditContextBoxes(
     state: TuiAppState,
@@ -34,9 +21,10 @@ export function buildAuditContextBoxes(
     const context = findAuditContext(reader, instance, key);
     if (context === undefined) return [];
     const history = reader.toolCalls.context;
-    const scopedHistory = key.kind === "context" &&
-        history?.instance === instance && history.ctxId === key.ctxId
-        ? history : undefined;
+    const scopedHistory =
+        key.kind === "context" && history?.instance === instance && history.ctxId === key.ctxId
+            ? history
+            : undefined;
 
     return [
         ...context.calls.map((call) => ({
@@ -52,26 +40,36 @@ export function buildAuditContextBoxes(
         .map((entry) => entry.box)
         .concat(
             scopedHistory?.loading && scopedHistory.calls.length === 0
-                ? [makeBox(state, "audit", instance, {
-                    id: "audit-context-loading",
-                    title: "Loading Context Tool Calls…",
-                    summaryLines: ["Reading scoped history"],
-                    detailLines: [],
-                })] : [],
-            scopedHistory?.failure === undefined ? [] : [makeBox(state, "audit", instance, {
-                id: "audit-context-error",
-                title: "Context Tool Calls unavailable",
-                summaryLines: ["r retry"],
-                detailLines: [scopedHistory.failure.message],
-                status: "failed",
-            })],
+                ? [
+                      makeBox(state, "audit", instance, {
+                          id: "audit-context-loading",
+                          title: "Loading Context Tool Calls…",
+                          summaryLines: ["Reading scoped history"],
+                          detailLines: [],
+                      }),
+                  ]
+                : [],
+            scopedHistory?.failure === undefined
+                ? []
+                : [
+                      makeBox(state, "audit", instance, {
+                          id: "audit-context-error",
+                          title: "Context Tool Calls unavailable",
+                          summaryLines: ["r retry"],
+                          detailLines: [scopedHistory.failure.message],
+                          status: "failed",
+                      }),
+                  ],
             scopedHistory?.historyBefore === undefined || scopedHistory.historyExhausted
-                ? [] : [makeBox(state, "audit", instance, {
-                    id: "audit-context-older",
-                    title: "Older Tool Calls",
-                    summaryLines: [`${scopedHistory.calls.length} loaded`, "l load older"],
-                    detailLines: [],
-                })],
+                ? []
+                : [
+                      makeBox(state, "audit", instance, {
+                          id: "audit-context-older",
+                          title: "Older Tool Calls",
+                          summaryLines: [`${scopedHistory.calls.length} loaded`, "l load older"],
+                          detailLines: [],
+                      }),
+                  ],
         );
 }
 
@@ -82,11 +80,7 @@ function callBox(
     key: TuiAuditContextKey,
     call: ToolCallRecord,
 ): BoxModel {
-    const output = resolveAuditOutput(
-        call.output,
-        reader.runtime(instance).logs,
-        call.callId,
-    );
+    const output = resolveAuditOutput(call.output, reader.runtime(instance).logs, call.callId);
     return makeBox(state, "audit", instance, {
         detailLines: [
             formatField(
@@ -107,18 +101,13 @@ function callBox(
             formatField("Operation", call.requestId ?? "-"),
             {
                 id: "input",
-                text: formatField(
-                    "Input",
-                    auditInputSummary(call.input, call.inputSummary),
-                ),
+                text: formatField("Input", auditInputSummary(call.input, call.inputSummary)),
             },
             {
                 id: "output",
                 text: formatField("Output", auditOutputSummary(output)),
             },
-            ...(call.error === undefined
-                ? []
-                : [formatField("Error", call.error)]),
+            ...(call.error === undefined ? [] : [formatField("Error", call.error)]),
         ],
         id: `audit-call:${call.callId}`,
         searchText: `${call.toolName} ${call.status} ${call.callId} workspace ${call.workspace ?? ""}`,
@@ -134,11 +123,7 @@ function callBox(
     });
 }
 
-function approvalBox(
-    state: TuiAppState,
-    instance: string,
-    approval: ApprovalRequest,
-): BoxModel {
+function approvalBox(state: TuiAppState, instance: string, approval: ApprovalRequest): BoxModel {
     return makeBox(state, "audit", instance, {
         detailLines: [
             formatField("Approval", approval.approvalId),
@@ -169,9 +154,6 @@ function approvalBox(
 
 function duration(call: ToolCallRecord): string {
     if (call.completedAt === undefined) return "running";
-    const milliseconds =
-        Date.parse(call.completedAt) - Date.parse(call.startedAt);
-    return Number.isFinite(milliseconds) && milliseconds >= 0
-        ? `${milliseconds}ms`
-        : "-";
+    const milliseconds = Date.parse(call.completedAt) - Date.parse(call.startedAt);
+    return Number.isFinite(milliseconds) && milliseconds >= 0 ? `${milliseconds}ms` : "-";
 }

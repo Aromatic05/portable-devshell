@@ -28,12 +28,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function asRecord<T extends Record<string, unknown> = Record<string, JsonValue>>(value: unknown): T | undefined {
+function asRecord<T extends Record<string, unknown> = Record<string, JsonValue>>(
+    value: unknown,
+): T | undefined {
     return isRecord(value) ? (value as T) : undefined;
 }
 
-function record(value: JsonValue | undefined, label: string, fail?: InputFail): Record<string, JsonValue>;
-function record<T extends Record<string, unknown> = Record<string, unknown>>(value: unknown, label: string, fail?: InputFail): T;
+function record(
+    value: JsonValue | undefined,
+    label: string,
+    fail?: InputFail,
+): Record<string, JsonValue>;
+function record<T extends Record<string, unknown> = Record<string, unknown>>(
+    value: unknown,
+    label: string,
+    fail?: InputFail,
+): T;
 function record<T extends Record<string, unknown> = Record<string, unknown>>(
     value: unknown,
     label: string,
@@ -43,9 +53,9 @@ function record<T extends Record<string, unknown> = Record<string, unknown>>(
     return value as T;
 }
 
-type CompactRecord<T extends Record<string, unknown>> =
-    { [K in keyof T as undefined extends T[K] ? never : K]: T[K] } &
-    { [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined> };
+type CompactRecord<T extends Record<string, unknown>> = {
+    [K in keyof T as undefined extends T[K] ? never : K]: T[K];
+} & { [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined> };
 
 function compact<T extends Record<string, unknown>>(value: T): CompactRecord<T>;
 function compact<T extends object>(value: T): { [K in keyof T]: Exclude<T[K], undefined> };
@@ -69,7 +79,9 @@ export const Input = Object.freeze({
         const nonEmpty = options?.nonEmpty ?? true;
         const trim = options?.trim ?? false;
         if (typeof value !== "string") {
-            throw fail(nonEmpty ? `${label} must be a non-empty string.` : `${label} must be a string.`);
+            throw fail(
+                nonEmpty ? `${label} must be a non-empty string.` : `${label} must be a string.`,
+            );
         }
         const result = trim ? value.trim() : value;
         if (nonEmpty && result.length === 0) {
@@ -129,7 +141,8 @@ export const Input = Object.freeze({
         if (value === null || typeof value === "string" || typeof value === "boolean") return true;
         if (typeof value === "number") return Number.isFinite(value);
         if (Array.isArray(value)) return value.every((item) => Input.isJsonValue(item));
-        if (Input.isRecord(value)) return Object.values(value).every((item) => Input.isJsonValue(item));
+        if (Input.isRecord(value))
+            return Object.values(value).every((item) => Input.isJsonValue(item));
         return false;
     },
     toJsonValue(value: unknown): JsonValue {
@@ -142,7 +155,9 @@ export const Input = Object.freeze({
             !Number.isSafeInteger(payload.fromRevision) ||
             payload.fromRevision < 0
         ) {
-            throw Errors.invalidTarget(`${operation} requires a non-negative integer fromRevision.`);
+            throw Errors.invalidTarget(
+                `${operation} requires a non-negative integer fromRevision.`,
+            );
         }
         return payload.fromRevision;
     },
@@ -156,12 +171,17 @@ export const Input = Object.freeze({
             fail,
             integer: (value: unknown, label: string, options?: ReadIntegerOptions) =>
                 Input.integer(value, label, options, fail),
-            onlyKeys: (record: Record<string, unknown>, allowed: readonly string[], label: string) =>
-                Input.onlyKeys(record, allowed, label, fail),
+            onlyKeys: (
+                record: Record<string, unknown>,
+                allowed: readonly string[],
+                label: string,
+            ) => Input.onlyKeys(record, allowed, label, fail),
             optionalString: (value: unknown, label: string, options?: ReadStringOptions) =>
                 Input.optionalString(value, label, options, fail),
-            record: <T extends Record<string, unknown> = Record<string, JsonValue>>(value: unknown, label: string) =>
-                Input.record<T>(value, label, fail),
+            record: <T extends Record<string, unknown> = Record<string, JsonValue>>(
+                value: unknown,
+                label: string,
+            ) => Input.record<T>(value, label, fail),
             string: (value: unknown, label: string, options?: ReadStringOptions) =>
                 Input.string(value, label, options, fail),
         });

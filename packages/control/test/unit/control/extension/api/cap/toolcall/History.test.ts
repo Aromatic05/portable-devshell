@@ -51,10 +51,11 @@ test("ToolCall history capability is read-only, typed, bounded, and provenance-d
     });
 
     // History is read-only: there is no append/mutate surface for audit records.
-    assert.deepEqual(
-        Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(),
-        ["constructor", "listInstances", "read"],
-    );
+    assert.deepEqual(Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(), [
+        "constructor",
+        "listInstances",
+        "read",
+    ]);
 
     assert.deepEqual(await capability.listInstances(), ["demo-local"]);
     assert.deepEqual(

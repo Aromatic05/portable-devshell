@@ -1,9 +1,6 @@
 import { toRemoteError } from "@portable-devshell/shared";
 
-import {
-    createTuiDomainSession,
-    type TuiDomainSession,
-} from "./Client.js";
+import { createTuiDomainSession, type TuiDomainSession } from "./Client.js";
 import { TuiAppStore } from "../../state/store/App.js";
 import { TuiDomainReader } from "./Reader.js";
 
@@ -28,14 +25,9 @@ export class TuiControlSession {
         this.#store =
             options.store ??
             new TuiAppStore({
-                domains: new TuiDomainReader(
-                    this.domains,
-                    () => () => undefined,
-                ),
+                domains: new TuiDomainReader(this.domains, () => () => undefined),
             });
-        this.#offServer = this.domains.server.subscribe(() =>
-            this.#syncConnection(),
-        );
+        this.#offServer = this.domains.server.subscribe(() => this.#syncConnection());
         this.#syncConnection();
     }
 

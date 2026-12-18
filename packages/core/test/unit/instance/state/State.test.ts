@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { asInstanceName } from "@portable-devshell/shared";
-import { InstanceStateMachine, WorkerInstanceState } from "../../../../src/instance/runtime/supervision/State.ts";
+import {
+    InstanceStateMachine,
+    WorkerInstanceState,
+} from "../../../../src/instance/runtime/supervision/State.ts";
 
 test("InstanceStateMachine derives ready running stale failed and stopped snapshots", () => {
-    const stateMachine = new InstanceStateMachine(
-        asInstanceName("task-5-state"),
-    );
+    const stateMachine = new InstanceStateMachine(asInstanceName("task-5-state"));
 
     assert.equal(stateMachine.snapshot().ready, false);
     assert.equal(stateMachine.snapshot().status, "stopped");
@@ -51,16 +52,10 @@ test("InstanceStateMachine derives ready running stale failed and stopped snapsh
     assert.equal(failed.ready, false);
     assert.equal(failed.status, "failed");
     assert.equal(failed.lastErrorCode, "core.workerRpcDisconnected");
-    assert.equal(
-        failed.lastErrorMessage,
-        "Worker RPC connection closed unexpectedly.",
-    );
+    assert.equal(failed.lastErrorMessage, "Worker RPC connection closed unexpectedly.");
 
     const retained = stateMachine.apply({ lastSeq: 5 });
-    assert.equal(
-        retained.lastErrorMessage,
-        "Worker RPC connection closed unexpectedly.",
-    );
+    assert.equal(retained.lastErrorMessage, "Worker RPC connection closed unexpectedly.");
 
     const stopped = stateMachine.apply({
         connectionState: "disconnected",
@@ -97,16 +92,23 @@ test("WorkerInstanceState defers Audit cursor access until a real snapshot", () 
 
 test("Worker ready is visible only after asynchronous tool-catalog refresh", async () => {
     let finishRefresh!: () => void;
-    const refreshing = new Promise<void>((resolve) => { finishRefresh = resolve; });
+    const refreshing = new Promise<void>((resolve) => {
+        finishRefresh = resolve;
+    });
     const events: string[] = [];
     const state = new WorkerInstanceState({
         config: { effectiveSecurityMode: "workspace" } as never,
         events: {
             cursor: () => 0,
             readFrom: () => ({ kind: "events", events: [], lastSeq: 0 }),
-            append: async (event: { type: string }) => { events.push(event.type); return { seq: events.length }; },
+            append: async (event: { type: string }) => {
+                events.push(event.type);
+                return { seq: events.length };
+            },
         } as never,
-        onReadyChanged: async (ready) => { if (ready) await refreshing; },
+        onReadyChanged: async (ready) => {
+            if (ready) await refreshing;
+        },
         stateMachine: new InstanceStateMachine(asInstanceName("reverse-ready-test")),
     });
     const transition = state.apply({ connectionState: "connected", daemonState: "running" });

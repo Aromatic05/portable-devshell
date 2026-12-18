@@ -3,10 +3,20 @@ import { chmod, lstat, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
-    ConfigInputError, ControlPathHome, configInputError, createDefaultControlConfig,
-    createRemoteError, controlErrorCodes, formatConfigPath, normalizeConfigGlobalDraft,
-    normalizeConfigInstanceDraft, resolveEffectiveInstanceId, type ControlConfig,
-    type ControlGlobalConfig, type ControlInstanceConfig, type ControlInstanceLoadFailure,
+    ConfigInputError,
+    ControlPathHome,
+    configInputError,
+    createDefaultControlConfig,
+    createRemoteError,
+    controlErrorCodes,
+    formatConfigPath,
+    normalizeConfigGlobalDraft,
+    normalizeConfigInstanceDraft,
+    resolveEffectiveInstanceId,
+    type ControlConfig,
+    type ControlGlobalConfig,
+    type ControlInstanceConfig,
+    type ControlInstanceLoadFailure,
     Errors,
     Fs,
 } from "@portable-devshell/shared";
@@ -32,7 +42,10 @@ export interface ControlConfigMigrationResult {
 /** The new generation is visible, but crash durability is not confirmed. */
 export class ControlConfigCommittedDurabilityError extends AggregateError {
     constructor(error: unknown) {
-        super([error], "Control configuration is committed and visible, but its crash durability could not be confirmed; the recovery backup was retained.");
+        super(
+            [error],
+            "Control configuration is committed and visible, but its crash durability could not be confirmed; the recovery backup was retained.",
+        );
         this.name = "ControlConfigCommittedDurabilityError";
     }
 }
@@ -40,7 +53,10 @@ export class ControlConfigCommittedDurabilityError extends AggregateError {
 /** Configuration has committed; only removal of the superseded backup failed. */
 export class ControlConfigCommittedCleanupError extends AggregateError {
     constructor(error: unknown) {
-        super([error], "Control configuration was committed, but the obsolete transaction backup could not be removed.");
+        super(
+            [error],
+            "Control configuration was committed, but the obsolete transaction backup could not be removed.",
+        );
         this.name = "ControlConfigCommittedCleanupError";
     }
 }
@@ -72,7 +88,8 @@ export class ControlConfigStore {
     #lastInstanceLoadFailures: readonly ControlInstanceLoadFailure[] = [];
 
     constructor(options: ControlConfigStoreOptions = {}) {
-        this.#globalDocument = options.globalDocument ?? new ControlGlobalTomlDocument(options.registry);
+        this.#globalDocument =
+            options.globalDocument ?? new ControlGlobalTomlDocument(options.registry);
         this.#instanceDocument = options.instanceDocument ?? new ControlInstanceTomlDocument();
         this.#tomlCodec = options.tomlCodec ?? new ControlConfigTomlCodec();
         this.#validator = options.validator ?? new ControlConfigValidator();
@@ -93,7 +110,9 @@ export class ControlConfigStore {
             defaults.instances = instances;
             if (instances.some((i) => i.provider === "reverse")) {
                 defaults.mcp.enabled = true;
-                console.warn("Restoring reverse Instances with default MCP listener settings; review the public endpoint.");
+                console.warn(
+                    "Restoring reverse Instances with default MCP listener settings; review the public endpoint.",
+                );
             }
             const created = this.#validator.validate(defaults);
             await this.#write(created, paths, database, false);
@@ -101,12 +120,16 @@ export class ControlConfigStore {
         });
     }
 
-    migrate = (homeDirectory?: string): Promise<ControlConfigMigrationResult> => this.#inspectLocked(homeDirectory);
-    inspectMigration = (homeDirectory?: string): Promise<ControlConfigMigrationResult> => this.#inspectLocked(homeDirectory);
+    migrate = (homeDirectory?: string): Promise<ControlConfigMigrationResult> =>
+        this.#inspectLocked(homeDirectory);
+    inspectMigration = (homeDirectory?: string): Promise<ControlConfigMigrationResult> =>
+        this.#inspectLocked(homeDirectory);
 
     async #inspectLocked(homeDirectory?: string): Promise<ControlConfigMigrationResult> {
         const paths = new ControlPathHome(homeDirectory);
-        await withConfigLock(paths.controlHomeDir, async (database) => { await this.#read(paths, database, false); });
+        await withConfigLock(paths.controlHomeDir, async (database) => {
+            await this.#read(paths, database, false);
+        });
         return { changed: false };
     }
 
@@ -120,47 +143,73 @@ export class ControlConfigStore {
         const paths = new ControlPathHome(homeDirectory);
         const globalConfig = await this.#readGlobal(paths, true);
         if (globalConfig === undefined) {
-            return { configFile: paths.configFile, exists: false, instanceErrors: [], instancesDir: paths.instancesDir };
+            return {
+                configFile: paths.configFile,
+                exists: false,
+                instanceErrors: [],
+                instancesDir: paths.instancesDir,
+            };
         }
         const instanceErrors: Array<{ file: string; message: string }> = [];
         const instances = await this.#readInstances(paths, globalConfig, undefined, false, {
-            onError: (file, error) => instanceErrors.push({ file, message: formatSafeInstanceLoadFailure(error) }),
+            onError: (file, error) =>
+                instanceErrors.push({ file, message: formatSafeInstanceLoadFailure(error) }),
             readOnly: true,
         });
         return {
             config: this.#validator.validate({ ...globalConfig, instances }),
-            configFile: paths.configFile, exists: true, instanceErrors, instancesDir: paths.instancesDir,
+            configFile: paths.configFile,
+            exists: true,
+            instanceErrors,
+            instancesDir: paths.instancesDir,
         };
     }
 
-    async #readGlobal(paths: ControlPathHome, readOnly: boolean): Promise<ControlGlobalConfig | undefined> {
+    async #readGlobal(
+        paths: ControlPathHome,
+        readOnly: boolean,
+    ): Promise<ControlGlobalConfig | undefined> {
         try {
             const source = await readFile(paths.configFile, "utf8");
             if (!readOnly) await secureFile(paths.configFile);
-            return normalizeConfigGlobalDraft(this.#globalDocument.decode(this.#tomlCodec.decode(source)));
+            return normalizeConfigGlobalDraft(
+                this.#globalDocument.decode(this.#tomlCodec.decode(source)),
+            );
         } catch (error) {
             if (Errors.isEnoent(error)) return undefined;
             throw attachConfigFile(error, paths.configFile);
         }
     }
 
-    async #read(paths: ControlPathHome, database: DatabaseSync, trackInstances = true): Promise<ControlConfig | undefined> {
+    async #read(
+        paths: ControlPathHome,
+        database: DatabaseSync,
+        trackInstances = true,
+    ): Promise<ControlConfig | undefined> {
         await recoverConfigTransaction(paths);
         const globalConfig = await this.#readGlobal(paths, false);
         if (globalConfig === undefined) return undefined;
-        const instances = await this.#readInstances(paths, globalConfig, trackInstances ? database : undefined);
+        const instances = await this.#readInstances(
+            paths,
+            globalConfig,
+            trackInstances ? database : undefined,
+        );
         return this.#validator.validate({ ...globalConfig, instances });
     }
 
     async write(config: ControlConfig, homeDirectory?: string): Promise<void> {
         const paths = new ControlPathHome(homeDirectory);
-        let committedError: ControlConfigCommittedDurabilityError | ControlConfigCommittedCleanupError | undefined;
+        let committedError:
+            ControlConfigCommittedDurabilityError | ControlConfigCommittedCleanupError | undefined;
         try {
             await withConfigLock(paths.controlHomeDir, async (database) => {
                 try {
                     await this.#write(config, paths, database, true);
                 } catch (error) {
-                    if (!(error instanceof ControlConfigCommittedDurabilityError || error instanceof ControlConfigCommittedCleanupError))
+                    if (!(
+                        error instanceof ControlConfigCommittedDurabilityError ||
+                        error instanceof ControlConfigCommittedCleanupError
+                    ))
                         throw error;
                     // TOMLs are visible; persist retention metadata even when durability or backup GC failed.
                     committedError = error;
@@ -182,7 +231,8 @@ export class ControlConfigStore {
     async #reconcile(paths: ControlPathHome): Promise<ControlConfig> {
         return await withConfigLock(paths.controlHomeDir, async (database) => {
             const recovered = await this.#read(paths, database);
-            if (recovered === undefined) throw new Error("Control configuration disappeared during commit reconciliation.");
+            if (recovered === undefined)
+                throw new Error("Control configuration disappeared during commit reconciliation.");
             await Fs.syncDirectory(paths.controlHomeDir);
             return recovered;
         });
@@ -212,11 +262,21 @@ export class ControlConfigStore {
         const conflictingFiles = loadTableFiles(database, "conflicting_instances");
 
         if (pruneStale) {
-            await this.#guardWriteConflicts(paths, database, validated.instances, instanceSources, protectedFiles, conflictingFiles);
+            await this.#guardWriteConflicts(
+                paths,
+                database,
+                validated.instances,
+                instanceSources,
+                protectedFiles,
+                conflictingFiles,
+            );
         }
 
         const transaction = await prepareConfigTransaction(
-            paths, instanceSources.map((e) => e.fileName), protectedFiles, database,
+            paths,
+            instanceSources.map((e) => e.fileName),
+            protectedFiles,
+            database,
         );
         try {
             await atomicWriteFile(paths.configFile, globalSource);
@@ -227,7 +287,10 @@ export class ControlConfigStore {
                     clearInstanceFlags(database, entry.fileName);
                 }
                 await this.#removeStaleInstances(
-                    paths, new Set(instanceSources.map((e) => e.filePath)), validated, protectedFiles,
+                    paths,
+                    new Set(instanceSources.map((e) => e.filePath)),
+                    validated,
+                    protectedFiles,
                 );
             }
         } catch (error) {
@@ -258,7 +321,10 @@ export class ControlConfigStore {
         conflictingFiles: Set<string>,
     ): Promise<void> {
         const incomingEffectiveIdByFile = new Map(
-            incomingInstances.map((i) => [basename(paths.instanceConfigFile(i.name)), resolveEffectiveInstanceId(i)]),
+            incomingInstances.map((i) => [
+                basename(paths.instanceConfigFile(i.name)),
+                resolveEffectiveInstanceId(i),
+            ]),
         );
         const writtenFileNames = new Set(instanceSources.map((e) => e.fileName));
         const incomingNames = new Set(incomingInstances.map((i) => i.name));
@@ -278,9 +344,11 @@ export class ControlConfigStore {
                 (scan.nameCounts.get(candidate.instance.name) ?? 0) > 1 ||
                 (scan.idCounts.get(candidate.effectiveId) ?? 0) > 1;
             const incomingIdForFile = incomingEffectiveIdByFile.get(candidate.fileName);
-            const collidesWithIncoming = incomingIdForFile !== undefined
-                ? candidate.effectiveId !== incomingIdForFile
-                : incomingNames.has(candidate.instance.name) || incomingIds.has(candidate.effectiveId);
+            const collidesWithIncoming =
+                incomingIdForFile !== undefined
+                    ? candidate.effectiveId !== incomingIdForFile
+                    : incomingNames.has(candidate.instance.name) ||
+                      incomingIds.has(candidate.effectiveId);
             if (!duplicateOnDisk && !collidesWithIncoming) continue;
             conflictCandidates.push(candidate);
             protectedFiles.add(candidate.fileName);
@@ -290,11 +358,18 @@ export class ControlConfigStore {
         }
 
         const conflictError = (file: string, message: string) =>
-            createRemoteError({ code: controlErrorCodes.configValidationFailed, details: { file, phase: "write" }, message, retryable: false });
+            createRemoteError({
+                code: controlErrorCodes.configValidationFailed,
+                details: { file, phase: "write" },
+                message,
+                retryable: false,
+            });
 
         for (const entry of instanceSources) {
             if (!conflictingFiles.has(entry.fileName)) continue;
-            try { await lstat(entry.filePath); } catch (error) {
+            try {
+                await lstat(entry.filePath);
+            } catch (error) {
                 if (Errors.isEnoent(error)) continue;
                 throw error;
             }
@@ -306,7 +381,10 @@ export class ControlConfigStore {
 
         for (const conflict of conflictCandidates) {
             if (writtenFileNames.has(conflict.fileName)) continue;
-            if (incomingNames.has(conflict.instance.name) || incomingIds.has(conflict.effectiveId)) {
+            if (
+                incomingNames.has(conflict.instance.name) ||
+                incomingIds.has(conflict.effectiveId)
+            ) {
                 throw conflictError(
                     conflict.fileName,
                     `Cannot persist instance configuration while conflicting file ${conflict.fileName} exists on disk; resolve or remove it first.`,
@@ -323,9 +401,13 @@ export class ControlConfigStore {
         options?: { onError?: (filePath: string, error: unknown) => void; readOnly?: boolean },
     ): Promise<ControlInstanceConfig[]> {
         const readOnly = options?.readOnly === true;
-        const recordLoadFailures = database !== undefined && options?.onError === undefined && !readOnly;
+        const recordLoadFailures =
+            database !== undefined && options?.onError === undefined && !readOnly;
         const scan = await this.#scanInstanceFiles(paths, {
-            globalConfig, restoringGlobal, secureFiles: !readOnly, wrapDirError: true,
+            globalConfig,
+            restoringGlobal,
+            secureFiles: !readOnly,
+            wrapDirError: true,
         });
         if (scan.dirMissing) {
             if (recordLoadFailures) this.#lastInstanceLoadFailures = [];
@@ -333,37 +415,56 @@ export class ControlConfigStore {
         }
 
         const loadFailures: ControlInstanceLoadFailure[] = [];
-        const recordFailure = (fileName: string, filePath: string, error: unknown, conflict = false): void => {
+        const recordFailure = (
+            fileName: string,
+            filePath: string,
+            error: unknown,
+            conflict = false,
+        ): void => {
             if (options?.onError !== undefined) {
                 options.onError(filePath, error);
                 return;
             }
             if (database !== undefined) {
                 markInstanceFlag(database, "protected_instances", fileName, "IGNORE");
-                if (conflict) markInstanceFlag(database, "conflicting_instances", fileName, "IGNORE");
+                if (conflict)
+                    markInstanceFlag(database, "conflicting_instances", fileName, "IGNORE");
             }
             const safeMessage = formatSafeInstanceLoadFailure(error);
             loadFailures.push({ instance: fileName.replace(/\.toml$/u, ""), message: safeMessage });
             console.warn(`Instance configuration skipped (${filePath}): ${safeMessage}`);
         };
 
-        for (const failure of scan.failures) recordFailure(failure.fileName, failure.filePath, failure.error);
+        for (const failure of scan.failures)
+            recordFailure(failure.fileName, failure.filePath, failure.error);
 
         // Reject every file participating in a duplicate name or effective UUID conflict.
         const instances: ControlInstanceConfig[] = [];
         for (const candidate of scan.candidates) {
             if ((scan.nameCounts.get(candidate.instance.name) ?? 0) > 1) {
                 recordFailure(
-                    candidate.fileName, candidate.filePath,
-                    configInputError("semantic", ["name"], "config.instance.duplicateName", "Duplicate Instance name."),
+                    candidate.fileName,
+                    candidate.filePath,
+                    configInputError(
+                        "semantic",
+                        ["name"],
+                        "config.instance.duplicateName",
+                        "Duplicate Instance name.",
+                    ),
                     true,
                 );
                 continue;
             }
             if ((scan.idCounts.get(candidate.effectiveId) ?? 0) > 1) {
                 recordFailure(
-                    candidate.fileName, candidate.filePath,
-                    configInputError("semantic", ["id"], "config.instance.duplicateId", "Duplicate Instance id."),
+                    candidate.fileName,
+                    candidate.filePath,
+                    configInputError(
+                        "semantic",
+                        ["id"],
+                        "config.instance.duplicateId",
+                        "Duplicate Instance id.",
+                    ),
                     true,
                 );
                 continue;
@@ -402,11 +503,18 @@ export class ControlConfigStore {
         let entries: Array<{ isFile(): boolean; name: string }>;
         try {
             entries = await readdir(paths.instancesDir, { encoding: "utf8", withFileTypes: true });
-            if (options.secureFiles && process.platform !== "win32") await chmod(paths.instancesDir, 0o700);
+            if (options.secureFiles && process.platform !== "win32")
+                await chmod(paths.instancesDir, 0o700);
         } catch (error) {
-            if (Errors.isEnoent(error)) return { candidates, dirMissing: true, failures, idCounts, nameCounts };
+            if (Errors.isEnoent(error))
+                return { candidates, dirMissing: true, failures, idCounts, nameCounts };
             if (options.wrapDirError)
-                throw configLoadError(paths.instancesDir, "read", `Failed to load instance configs from ${paths.instancesDir}.`, error);
+                throw configLoadError(
+                    paths.instancesDir,
+                    "read",
+                    `Failed to load instance configs from ${paths.instancesDir}.`,
+                    error,
+                );
             throw error;
         }
 
@@ -420,9 +528,13 @@ export class ControlConfigStore {
                 if (options.secureFiles) await secureFile(filePath);
                 const instance = this.#decodeInstance(source);
                 if (options.globalConfig !== undefined) {
-                    const effectiveGlobal = options.restoringGlobal && instance.provider === "reverse"
-                        ? { ...options.globalConfig, mcp: { ...options.globalConfig.mcp, enabled: true } }
-                        : options.globalConfig;
+                    const effectiveGlobal =
+                        options.restoringGlobal && instance.provider === "reverse"
+                            ? {
+                                  ...options.globalConfig,
+                                  mcp: { ...options.globalConfig.mcp, enabled: true },
+                              }
+                            : options.globalConfig;
                     this.#validator.validate({ ...effectiveGlobal, instances: [instance] });
                 }
                 const effectiveId = resolveEffectiveInstanceId(instance);
@@ -443,7 +555,10 @@ export class ControlConfigStore {
         globalConfig: ControlGlobalConfig,
         protectedFiles: ReadonlySet<string>,
     ): Promise<void> {
-        for (const entry of await readdir(paths.instancesDir, { encoding: "utf8", withFileTypes: true })) {
+        for (const entry of await readdir(paths.instancesDir, {
+            encoding: "utf8",
+            withFileTypes: true,
+        })) {
             if (!entry.isFile() || !entry.name.endsWith(".toml")) continue;
             const filePath = join(paths.instancesDir, entry.name);
             if (activeFiles.has(filePath)) continue;
@@ -453,7 +568,9 @@ export class ControlConfigStore {
                 // Only prune a known, valid Instance document at its canonical path.
                 if (basename(paths.instanceConfigFile(instance.name)) !== entry.name) continue;
             } catch (error) {
-                console.warn(`Preserving unreadable Instance configuration (${filePath}): ${formatSafeInstanceLoadFailure(error)}`);
+                console.warn(
+                    `Preserving unreadable Instance configuration (${filePath}): ${formatSafeInstanceLoadFailure(error)}`,
+                );
                 continue;
             }
             if (protectedFiles.has(entry.name)) continue;
@@ -463,7 +580,9 @@ export class ControlConfigStore {
     }
 
     #decodeInstance(source: string): ControlInstanceConfig {
-        return normalizeConfigInstanceDraft(this.#instanceDocument.decode(this.#tomlCodec.decode(source)));
+        return normalizeConfigInstanceDraft(
+            this.#instanceDocument.decode(this.#tomlCodec.decode(source)),
+        );
     }
 }
 
@@ -479,8 +598,16 @@ interface PreparedConfigTransaction {
     markerFile: string;
 }
 
-const loadTableFiles = (database: DatabaseSync, table: "protected_instances" | "conflicting_instances"): Set<string> =>
-    new Set(database.prepare(`SELECT file FROM ${table}`).all().map((row) => String(row.file)));
+const loadTableFiles = (
+    database: DatabaseSync,
+    table: "protected_instances" | "conflicting_instances",
+): Set<string> =>
+    new Set(
+        database
+            .prepare(`SELECT file FROM ${table}`)
+            .all()
+            .map((row) => String(row.file)),
+    );
 
 const markInstanceFlag = (
     database: DatabaseSync,
@@ -510,7 +637,8 @@ async function prepareConfigTransaction(
     await secureDirectory(backupInstancesDirectory);
 
     const globalSource = await Fs.readOptional(paths.configFile);
-    if (globalSource !== undefined) await atomicWriteFile(join(backupDirectory, "config.toml"), globalSource);
+    if (globalSource !== undefined)
+        await atomicWriteFile(join(backupDirectory, "config.toml"), globalSource);
     const existingInstances: string[] = [];
     for (const fileName of await listInstanceConfigFiles(paths.instancesDir)) {
         let source: string;
@@ -530,7 +658,9 @@ async function prepareConfigTransaction(
     }
 
     const manifest: ConfigTransactionManifest = {
-        existingGlobal: globalSource !== undefined, existingInstances, nextInstances: [...nextInstances],
+        existingGlobal: globalSource !== undefined,
+        existingInstances,
+        nextInstances: [...nextInstances],
     };
     await atomicWriteFile(join(directory, "manifest.json"), JSON.stringify(manifest));
     await atomicWriteFile(markerFile, id);
@@ -543,13 +673,24 @@ async function recoverConfigTransaction(paths: ControlPathHome): Promise<void> {
     if (marker === undefined) return;
     const id = marker.trim();
     if (!/^[0-9a-f-]{36}$/u.test(id))
-        throw configLoadError(markerFile, "recover", "Control configuration transaction marker is invalid.");
+        throw configLoadError(
+            markerFile,
+            "recover",
+            "Control configuration transaction marker is invalid.",
+        );
     const directory = join(paths.controlHomeDir, `.config-transaction-${id}`);
     let manifest: ConfigTransactionManifest;
     try {
-        manifest = parseConfigTransactionManifest(JSON.parse(await readFile(join(directory, "manifest.json"), "utf8")) as unknown);
+        manifest = parseConfigTransactionManifest(
+            JSON.parse(await readFile(join(directory, "manifest.json"), "utf8")) as unknown,
+        );
     } catch (error) {
-        throw configLoadError(markerFile, "recover", "Failed to recover the previous control configuration generation.", error);
+        throw configLoadError(
+            markerFile,
+            "recover",
+            "Failed to recover the previous control configuration generation.",
+            error,
+        );
     }
     await rollbackConfigTransaction(paths, { directory, manifest, markerFile });
 }
@@ -560,16 +701,25 @@ async function rollbackConfigTransaction(
 ): Promise<void> {
     const backupDirectory = join(transaction.directory, "backup");
     if (transaction.manifest.existingGlobal) {
-        await atomicWriteFile(paths.configFile, await readFile(join(backupDirectory, "config.toml"), "utf8"));
+        await atomicWriteFile(
+            paths.configFile,
+            await readFile(join(backupDirectory, "config.toml"), "utf8"),
+        );
     } else {
         await removeFileIfPresent(paths.configFile);
         await Fs.syncDirectory(paths.controlHomeDir);
     }
     const existingSet = new Set(transaction.manifest.existingInstances);
-    for (const fileName of new Set([...transaction.manifest.existingInstances, ...transaction.manifest.nextInstances])) {
+    for (const fileName of new Set([
+        ...transaction.manifest.existingInstances,
+        ...transaction.manifest.nextInstances,
+    ])) {
         const target = join(paths.instancesDir, fileName);
         if (existingSet.has(fileName)) {
-            await atomicWriteFile(target, await readFile(join(backupDirectory, "instances", fileName), "utf8"));
+            await atomicWriteFile(
+                target,
+                await readFile(join(backupDirectory, "instances", fileName), "utf8"),
+            );
         } else {
             await removeFileIfPresent(target);
         }
@@ -597,7 +747,9 @@ async function commitConfigTransaction(
         await rm(transaction.markerFile, { force: true });
     } catch (error) {
         let marker: string | undefined;
-        try { marker = await Fs.readOptional(transaction.markerFile); } catch (probeError) {
+        try {
+            marker = await Fs.readOptional(transaction.markerFile);
+        } catch (probeError) {
             throw new ControlConfigCommitUncertainError([error, probeError], reconcile);
         }
         if (marker === undefined) throw new ControlConfigCommittedDurabilityError(error);
@@ -617,14 +769,18 @@ async function commitConfigTransaction(
 }
 
 async function cleanupCommittedConfigBackups(paths: ControlPathHome): Promise<void> {
-    if ((await Fs.readOptional(join(paths.controlHomeDir, ".config-transaction"))) !== undefined) return;
+    if ((await Fs.readOptional(join(paths.controlHomeDir, ".config-transaction"))) !== undefined)
+        return;
     let entries: Array<{ isDirectory(): boolean; name: string }>;
-    try { entries = await readdir(paths.controlHomeDir, { withFileTypes: true }); } catch (error) {
+    try {
+        entries = await readdir(paths.controlHomeDir, { withFileTypes: true });
+    } catch (error) {
         if (Errors.isEnoent(error)) return;
         throw error;
     }
     for (const entry of entries) {
-        if (!entry.isDirectory() || !/^\.config-transaction-[0-9a-f-]{36}$/u.test(entry.name)) continue;
+        if (!entry.isDirectory() || !/^\.config-transaction-[0-9a-f-]{36}$/u.test(entry.name))
+            continue;
         const directory = join(paths.controlHomeDir, entry.name);
         if ((await Fs.readOptional(join(directory, "committed"))) === undefined) continue;
         await Fs.syncDirectory(paths.controlHomeDir);
@@ -640,7 +796,8 @@ function parseConfigTransactionManifest(value: unknown): ConfigTransactionManife
         typeof record.existingGlobal !== "boolean" ||
         !isSafeInstanceFileList(record.existingInstances) ||
         !isSafeInstanceFileList(record.nextInstances)
-    ) throw new Error("Configuration transaction manifest is invalid.");
+    )
+        throw new Error("Configuration transaction manifest is invalid.");
     return {
         existingGlobal: record.existingGlobal,
         existingInstances: record.existingInstances,
@@ -677,7 +834,12 @@ async function atomicWriteFile(filePath: string, source: string): Promise<void> 
     try {
         await Fs.atomicWrite(filePath, source);
     } catch (error) {
-        throw configLoadError(filePath, "write", `Failed to write control config to ${filePath}.`, error);
+        throw configLoadError(
+            filePath,
+            "write",
+            `Failed to write control config to ${filePath}.`,
+            error,
+        );
     }
 }
 
@@ -690,7 +852,12 @@ async function secureFile(path: string): Promise<void> {
     if (process.platform !== "win32") await chmod(path, 0o600);
 }
 
-function configLoadError(configFile: string, phase: string, message: string, cause?: unknown): Error {
+function configLoadError(
+    configFile: string,
+    phase: string,
+    message: string,
+    cause?: unknown,
+): Error {
     return createRemoteError({
         code: controlErrorCodes.configLoadFailed,
         ...(cause === undefined ? {} : { cause }),
@@ -703,29 +870,54 @@ function configLoadError(configFile: string, phase: string, message: string, cau
 function attachConfigFile(error: unknown, configFile: string): Error {
     if (error instanceof ConfigInputError) {
         return createRemoteError({
-            code: error.issue.phase === "semantic" ? controlErrorCodes.configValidationFailed : controlErrorCodes.configParseFailed,
+            code:
+                error.issue.phase === "semantic"
+                    ? controlErrorCodes.configValidationFailed
+                    : controlErrorCodes.configParseFailed,
             cause: error,
-            details: { configFile, fieldPath: formatConfigPath(error.issue.path), issueCode: error.issue.code, phase: error.issue.phase },
-            message: error.message, retryable: false,
+            details: {
+                configFile,
+                fieldPath: formatConfigPath(error.issue.path),
+                issueCode: error.issue.code,
+                phase: error.issue.phase,
+            },
+            message: error.message,
+            retryable: false,
         });
     }
     if (isStructuredConfigError(error)) {
         return createRemoteError({
-            code: error.code, cause: error,
+            code: error.code,
+            cause: error,
             details: { configFile, ...(error.details ?? {}) },
-            message: error.message, retryable: false,
+            message: error.message,
+            retryable: false,
         });
     }
-    return configLoadError(configFile, "read", `Failed to load control config from ${configFile}.`, error);
+    return configLoadError(
+        configFile,
+        "read",
+        `Failed to load control config from ${configFile}.`,
+        error,
+    );
 }
 
-const FREEFORM_MAP_SEGMENTS = new Set(["annotations", "env", "extensions", "headers", "labels", "metadata"]);
+const FREEFORM_MAP_SEGMENTS = new Set([
+    "annotations",
+    "env",
+    "extensions",
+    "headers",
+    "labels",
+    "metadata",
+]);
 const SAFE_INSTANCE_CONFIG_SEGMENTS = new Set(
-    ("additional alerts allowHostExec approvalPolicy auth clientId command commandPrefix container cpus createdAt " +
+    (
+        "additional alerts allowHostExec approvalPolicy auth clientId command commandPrefix container cpus createdAt " +
         "cwd decision default description dockerBinary enabled env eventBufferSize execution expiresAt extensions " +
         "host id image instances limits logs match maxBytes maxEntries mcp memoryMb mode name network path " +
         "podmanBinary port profile provider readOnly remote retentionDays reverseInviteReservation rules runtime " +
-        "sandbox security shell source ssh tags timeoutMs tokenHash toolName tools url version workspace writable").split(" "),
+        "sandbox security shell source ssh tags timeoutMs tokenHash toolName tools url version workspace writable"
+    ).split(" "),
 );
 
 function formatSafeConfigPath(path: readonly (number | string)[]): string {
@@ -747,47 +939,82 @@ function formatSafeConfigPath(path: readonly (number | string)[]): string {
 }
 
 const sanitizeFieldPathString = (raw: string): string =>
-    formatSafeConfigPath(raw.split(".").filter((p) => p.length > 0).map((p) => (/^\d+$/u.test(p) ? Number(p) : p)));
+    formatSafeConfigPath(
+        raw
+            .split(".")
+            .filter((p) => p.length > 0)
+            .map((p) => (/^\d+$/u.test(p) ? Number(p) : p)),
+    );
 
-function walkErrorCauses<T>(error: unknown, match: (current: unknown) => T | undefined): T | undefined {
+function walkErrorCauses<T>(
+    error: unknown,
+    match: (current: unknown) => T | undefined,
+): T | undefined {
     let current: unknown = error;
     for (let depth = 0; depth < 4 && current !== undefined; depth += 1) {
         const found = match(current);
         if (found !== undefined) return found;
-        current = typeof current === "object" && current !== null && "cause" in current
-            ? (current as { cause?: unknown }).cause : undefined;
+        current =
+            typeof current === "object" && current !== null && "cause" in current
+                ? (current as { cause?: unknown }).cause
+                : undefined;
     }
     return undefined;
 }
 
-const isPositiveInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1;
+const isPositiveInt = (v: unknown): v is number =>
+    typeof v === "number" && Number.isInteger(v) && v >= 1;
 
 function formatSafeInstanceLoadFailure(error: unknown): string {
-    const configInput = walkErrorCauses(error, (c) => (c instanceof ConfigInputError ? c : undefined));
+    const configInput = walkErrorCauses(error, (c) =>
+        c instanceof ConfigInputError ? c : undefined,
+    );
     if (configInput !== undefined) {
         const fieldPath = formatSafeConfigPath(configInput.issue.path);
-        const label = configInput.issue.phase === "semantic" ? "config validation failed" : "config parse failed";
-        return fieldPath.length > 0 ? `${label} (${configInput.issue.code}) at ${fieldPath}` : `${label} (${configInput.issue.code})`;
+        const label =
+            configInput.issue.phase === "semantic"
+                ? "config validation failed"
+                : "config parse failed";
+        return fieldPath.length > 0
+            ? `${label} (${configInput.issue.code}) at ${fieldPath}`
+            : `${label} (${configInput.issue.code})`;
     }
     const location = walkErrorCauses(error, (c) => {
         if (typeof c !== "object" || c === null) return undefined;
-        const r = c as { column?: unknown; details?: { column?: unknown; line?: unknown }; line?: unknown };
+        const r = c as {
+            column?: unknown;
+            details?: { column?: unknown; line?: unknown };
+            line?: unknown;
+        };
         const line = r.details?.line ?? r.line;
         const column = r.details?.column ?? r.column;
         return isPositiveInt(line) && isPositiveInt(column) ? { column, line } : undefined;
     });
     if (isStructuredConfigError(error)) {
         if (error.code === controlErrorCodes.configParseFailed)
-            return location ? `TOML syntax error at line ${location.line}, column ${location.column}` : "TOML syntax error";
-        const issueCode = typeof error.details?.issueCode === "string" ? error.details.issueCode : undefined;
-        const rawFieldPath = typeof error.details?.fieldPath === "string" && error.details.fieldPath.length > 0
-            ? error.details.fieldPath : undefined;
-        const fieldPath = rawFieldPath === undefined ? undefined : sanitizeFieldPathString(rawFieldPath);
-        if (issueCode !== undefined && fieldPath) return `${error.code} (${issueCode}) at ${fieldPath}`;
+            return location
+                ? `TOML syntax error at line ${location.line}, column ${location.column}`
+                : "TOML syntax error";
+        const issueCode =
+            typeof error.details?.issueCode === "string" ? error.details.issueCode : undefined;
+        const rawFieldPath =
+            typeof error.details?.fieldPath === "string" && error.details.fieldPath.length > 0
+                ? error.details.fieldPath
+                : undefined;
+        const fieldPath =
+            rawFieldPath === undefined ? undefined : sanitizeFieldPathString(rawFieldPath);
+        if (issueCode !== undefined && fieldPath)
+            return `${error.code} (${issueCode}) at ${fieldPath}`;
         return issueCode !== undefined ? `${error.code} (${issueCode})` : `${error.code}`;
     }
-    if (location !== undefined) return `TOML syntax error at line ${location.line}, column ${location.column}`;
-    if (typeof error === "object" && error !== null && "code" in error && typeof (error as { code?: unknown }).code === "string")
+    if (location !== undefined)
+        return `TOML syntax error at line ${location.line}, column ${location.column}`;
+    if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        typeof (error as { code?: unknown }).code === "string"
+    )
         return `I/O error (${(error as { code: string }).code}) while reading instance configuration`;
     return "Failed to load instance configuration";
 }
@@ -795,5 +1022,9 @@ function formatSafeInstanceLoadFailure(error: unknown): string {
 const isStructuredConfigError = (
     error: unknown,
 ): error is { code: string; details?: Record<string, unknown>; message: string } =>
-    typeof error === "object" && error !== null && "code" in error &&
-    typeof error.code === "string" && "message" in error && typeof error.message === "string";
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    "message" in error &&
+    typeof error.message === "string";

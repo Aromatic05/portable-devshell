@@ -7,8 +7,13 @@ import type { Channel } from "./channel/Channel.js";
 import type { PeerScope } from "./PeerGrant.js";
 import type { SignedPeerCredential } from "./SecurePeer.js";
 import {
-    Connection, Port, Route, PEER_PROMOTION_METHOD, PEER_PROMOTION_PORT,
-    type ExternalForwarder, type ExternalForwardResult,
+    Connection,
+    Port,
+    Route,
+    PEER_PROMOTION_METHOD,
+    PEER_PROMOTION_PORT,
+    type ExternalForwarder,
+    type ExternalForwardResult,
 } from "./route/Route.js";
 
 const ENVELOPE_SERVICE = "envelope";
@@ -94,11 +99,7 @@ export class Endpoint {
         return binding;
     }
 
-    async connect(
-        host: Host,
-        port: PortName,
-        signal?: AbortSignal,
-    ): Promise<Connection> {
+    async connect(host: Host, port: PortName, signal?: AbortSignal): Promise<Connection> {
         const lifecycle = this.#lifecycle;
         signal?.throwIfAborted();
         if (host !== this.host && !this.#route.hasPeer(host)) {
@@ -147,9 +148,7 @@ export class Endpoint {
                     frame.close();
                     throw new Error(`Expected ${ENVELOPE_SERVICE} service.`);
                 }
-                codec = new EnvelopeCodec(
-                    new FrameStreamChannel(await request.accept()),
-                );
+                codec = new EnvelopeCodec(new FrameStreamChannel(await request.accept()));
             }
         } catch (error) {
             frame.close();
@@ -187,17 +186,12 @@ export class Endpoint {
         return this.#route.revokePeer(host, grantId, reason);
     }
 
-    registerExternalRoute(
-        host: Host,
-        forward: (envelope: Envelope) => Promise<void>,
-    ): () => void {
+    registerExternalRoute(host: Host, forward: (envelope: Envelope) => Promise<void>): () => void {
         return this.#route.registerExternalRoute(host, forward);
     }
 
     setExternalForwarder(
-        forwarder?:
-            | ExternalForwarder
-            | ((envelope: Envelope) => Promise<ExternalForwardResult>),
+        forwarder?: ExternalForwarder | ((envelope: Envelope) => Promise<ExternalForwardResult>),
     ): void {
         this.#route.setExternalForwarder(forwarder);
     }
@@ -220,17 +214,19 @@ export class Endpoint {
             frame.close();
             throw new Error(`Expected ${ENVELOPE_SERVICE} service.`);
         }
-        const codec = new EnvelopeCodec(
-            new FrameStreamChannel(await request.accept()),
-        );
-        return this.#link(frame, codec, this.#route.attach(
+        const codec = new EnvelopeCodec(new FrameStreamChannel(await request.accept()));
+        return this.#link(
+            frame,
             codec,
-            channel,
-            lifecycle,
-            this.#preserveAcceptedPeers,
-            this.#authorizePeerPromotion,
-            this.#authorizePeerHost,
-        ));
+            this.#route.attach(
+                codec,
+                channel,
+                lifecycle,
+                this.#preserveAcceptedPeers,
+                this.#authorizePeerPromotion,
+                this.#authorizePeerHost,
+            ),
+        );
     }
 
     onTransportClose(listener: (error?: Error) => void): () => void {
@@ -247,20 +243,23 @@ export class Endpoint {
         if (this.#gateway !== undefined) this.#close(this.#gateway);
     }
 
-    async reconnect(options: {
-        preserveExisting?: boolean;
-        signal?: AbortSignal;
-        verify?: (connect: (host: Host, port: PortName) => Connection) => Promise<void>;
-    } = {}): Promise<void> {
+    async reconnect(
+        options: {
+            preserveExisting?: boolean;
+            signal?: AbortSignal;
+            verify?: (connect: (host: Host, port: PortName) => Connection) => Promise<void>;
+        } = {},
+    ): Promise<void> {
         options.signal?.throwIfAborted();
         const previous = options.preserveExisting ? this.#gateway : undefined;
         if (previous === undefined) {
             this.disconnect();
             await this.#connect(options.signal);
             try {
-                await untilAborted(options.verify?.(
-                    (host, port) => this.bind(port).connect(host, port),
-                ), options.signal);
+                await untilAborted(
+                    options.verify?.((host, port) => this.bind(port).connect(host, port)),
+                    options.signal,
+                );
             } catch (error) {
                 this.disconnect();
                 throw error;
@@ -277,10 +276,13 @@ export class Endpoint {
             // has passed its application handshake. Only verifier RPCs use it.
             candidate = await this.#openLink(true, options.signal);
             const link = candidate;
-            await untilAborted(options.verify?.((host, port) => {
-                verifiedHost = host;
-                return this.bind(port).connectVia(host, port, link.codec, link.channel!);
-            }), options.signal);
+            await untilAborted(
+                options.verify?.((host, port) => {
+                    verifiedHost = host;
+                    return this.bind(port).connectVia(host, port, link.codec, link.channel!);
+                }),
+                options.signal,
+            );
             options.signal?.throwIfAborted();
             if (!this.#links.has(link))
                 throw new Error("Endpoint candidate closed during verification.");
@@ -291,7 +293,10 @@ export class Endpoint {
             if (verifiedHost !== undefined) {
                 const rpc = new Rpc(
                     this.bind(PEER_PROMOTION_PORT).connectVia(
-                        verifiedHost, PEER_PROMOTION_PORT, link.codec, link.channel!,
+                        verifiedHost,
+                        PEER_PROMOTION_PORT,
+                        link.codec,
+                        link.channel!,
                     ),
                 );
                 try {
@@ -334,18 +339,26 @@ export class Endpoint {
         signal?.throwIfAborted();
         if (this.#connecting === undefined) {
             if (this.#gateway !== undefined) return;
-            const connecting = this.#openLink(false).then(() => undefined).finally(() => {
-                if (this.#connecting === connecting) this.#connecting = undefined;
-            });
+            const connecting = this.#openLink(false)
+                .then(() => undefined)
+                .finally(() => {
+                    if (this.#connecting === connecting) this.#connecting = undefined;
+                });
             this.#connecting = connecting;
         }
-        await untilAborted(this.#connecting, signal === undefined ? this.#lifecycle.signal
-            : AbortSignal.any([signal, this.#lifecycle.signal]));
+        await untilAborted(
+            this.#connecting,
+            signal === undefined
+                ? this.#lifecycle.signal
+                : AbortSignal.any([signal, this.#lifecycle.signal]),
+        );
     }
 
     async #openLink(staged: boolean, callerSignal?: AbortSignal): Promise<Link> {
-        const signal = callerSignal === undefined ? this.#lifecycle.signal
-            : AbortSignal.any([callerSignal, this.#lifecycle.signal]);
+        const signal =
+            callerSignal === undefined
+                ? this.#lifecycle.signal
+                : AbortSignal.any([callerSignal, this.#lifecycle.signal]);
         const connectChannel = this.#connectChannel;
         if (connectChannel === undefined) throw new Error("Endpoint cannot connect.");
         // Retry only transport establishment, never RPC or tool execution.
@@ -354,17 +367,18 @@ export class Endpoint {
             channel.close(signal.reason instanceof Error ? signal.reason : undefined);
             signal.throwIfAborted();
         }
-        const abort = () => channel.close(
-            signal.reason instanceof Error ? signal.reason : new Error("Transport connection aborted."),
-        );
+        const abort = () =>
+            channel.close(
+                signal.reason instanceof Error
+                    ? signal.reason
+                    : new Error("Transport connection aborted."),
+            );
         signal.addEventListener("abort", abort, { once: true });
         if (signal.aborted) abort();
         const frame = new FrameProtocol(channel, { role: "opener" });
         let codec: EnvelopeCodec;
         try {
-            codec = new EnvelopeCodec(
-                new FrameStreamChannel(await frame.open(ENVELOPE_SERVICE)),
-            );
+            codec = new EnvelopeCodec(new FrameStreamChannel(await frame.open(ENVELOPE_SERVICE)));
             signal.throwIfAborted();
         } catch (error) {
             signal.removeEventListener("abort", abort);
@@ -400,8 +414,7 @@ export class Endpoint {
         } finally {
             signal.removeEventListener("abort", abort);
         }
-        if (!staged)
-            for (const listener of this.#openListeners) listener();
+        if (!staged) for (const listener of this.#openListeners) listener();
         return link;
     }
 
@@ -430,8 +443,12 @@ async function connectChannelWithRetry(
         try {
             return await connect(signal);
         } catch (error) {
-            if (signal?.aborted || attempt >= CONNECT_RETRY_DELAY_MS.length ||
-                !isTransientConnectionError(error)) throw error;
+            if (
+                signal?.aborted ||
+                attempt >= CONNECT_RETRY_DELAY_MS.length ||
+                !isTransientConnectionError(error)
+            )
+                throw error;
             await waitBeforeReconnect(CONNECT_RETRY_DELAY_MS[attempt]!, signal);
         }
     }
@@ -441,11 +458,25 @@ function isTransientConnectionError(error: unknown): boolean {
     if (typeof error !== "object" || error === null) return false;
     const candidate = error as { code?: unknown; message?: unknown; retryable?: unknown };
     if (candidate.retryable === true) return true;
-    if (typeof candidate.code === "string" &&
-        ["ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH", "control.notRunning"].includes(candidate.code))
+    if (
+        typeof candidate.code === "string" &&
+        [
+            "ECONNREFUSED",
+            "ECONNRESET",
+            "EPIPE",
+            "ETIMEDOUT",
+            "ENETUNREACH",
+            "EHOSTUNREACH",
+            "control.notRunning",
+        ].includes(candidate.code)
+    )
         return true;
-    return typeof candidate.message === "string" &&
-        /^(WebSocket connection failed or was rejected\.|WebSocket closed during connect: 1006\b)/u.test(candidate.message);
+    return (
+        typeof candidate.message === "string" &&
+        /^(WebSocket connection failed or was rejected\.|WebSocket closed during connect: 1006\b)/u.test(
+            candidate.message,
+        )
+    );
 }
 
 async function waitBeforeReconnect(delayMs: number, signal?: AbortSignal): Promise<void> {

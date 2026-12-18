@@ -24,11 +24,7 @@ function cloneJson(value: JsonValue): JsonValue {
         }
         const target = frame.target as Record<string, JsonValue>;
         for (const [key, child] of Object.entries(frame.source))
-            defineJsonProperty(
-                target,
-                key,
-                cloneJsonChild(child, clones, stack),
-            );
+            defineJsonProperty(target, key, cloneJsonChild(child, clones, stack));
     }
     return root;
 }

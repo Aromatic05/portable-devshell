@@ -11,84 +11,131 @@ import { openRegistryState } from "../object/Public.js";
 export const ARTIFACT_RECORD_VERSION = 1;
 
 export interface StoredArtifactShare {
-    authorityInstance: string; authorityInstanceId?: string; authorityLegacyUnbound?: boolean;
-    createdByContextId?: string; legacyUnbound?: boolean; ownerInstanceId?: string;
-    payloadClosed: boolean; payloadId: string; result: ArtifactShareResult;
-    sourceInstance: string; terminalAtMs?: number; token: string; version: number;
+    authorityInstance: string;
+    authorityInstanceId?: string;
+    authorityLegacyUnbound?: boolean;
+    createdByContextId?: string;
+    legacyUnbound?: boolean;
+    ownerInstanceId?: string;
+    payloadClosed: boolean;
+    payloadId: string;
+    result: ArtifactShareResult;
+    sourceInstance: string;
+    terminalAtMs?: number;
+    token: string;
+    version: number;
 }
 
 export interface StoredArtifactTransfer {
-    authorityInstanceId?: string; authorityLegacyUnbound?: boolean; cancelRequested: boolean;
-    createdByContextId?: string; defaultInstance: string; legacyUnbound?: boolean;
-    ownerInstanceId?: string; payloadId?: string; receiveId?: string;
-    record: ArtifactTransferRecord; request: ArtifactTransferStartInput;
-    requiresAuthorizationLease?: boolean; sourceLegacyUnbound?: boolean;
-    targetInstanceId?: string; targetLegacyUnbound?: boolean; version: number;
+    authorityInstanceId?: string;
+    authorityLegacyUnbound?: boolean;
+    cancelRequested: boolean;
+    createdByContextId?: string;
+    defaultInstance: string;
+    legacyUnbound?: boolean;
+    ownerInstanceId?: string;
+    payloadId?: string;
+    receiveId?: string;
+    record: ArtifactTransferRecord;
+    request: ArtifactTransferStartInput;
+    requiresAuthorizationLease?: boolean;
+    sourceLegacyUnbound?: boolean;
+    targetInstanceId?: string;
+    targetLegacyUnbound?: boolean;
+    version: number;
 }
 
 export type InstanceSlotRef = readonly [name: string, id: string | undefined, unbound?: boolean];
 
 export function matchesArtifactInstance(
-    recordedName: string, recordedId: string | undefined, legacyUnbound: boolean,
-    targetName: string, targetId: string | undefined,
+    recordedName: string,
+    recordedId: string | undefined,
+    legacyUnbound: boolean,
+    targetName: string,
+    targetId: string | undefined,
 ): boolean {
     const normalizedTargetId = targetId?.trim().toLowerCase();
-    if (normalizedTargetId !== undefined && recordedId !== undefined) return recordedId.trim().toLowerCase() === normalizedTargetId;
+    if (normalizedTargetId !== undefined && recordedId !== undefined)
+        return recordedId.trim().toLowerCase() === normalizedTargetId;
     if (recordedId !== undefined) return recordedName !== "host" && recordedName === targetName;
     return !legacyUnbound && recordedName !== "host" && recordedName === targetName;
 }
 
-export const matchesAnyInstanceSlot = (slots: readonly InstanceSlotRef[], targetName: string, targetId: string | undefined): boolean =>
-    slots.some(([name, id, unbound]) => matchesArtifactInstance(name, id, unbound === true, targetName, targetId));
+export const matchesAnyInstanceSlot = (
+    slots: readonly InstanceSlotRef[],
+    targetName: string,
+    targetId: string | undefined,
+): boolean =>
+    slots.some(([name, id, unbound]) =>
+        matchesArtifactInstance(name, id, unbound === true, targetName, targetId),
+    );
 
 export function migrateInstanceSlot(
-    recordedName: string, currentId: string | undefined, alreadyUnbound: boolean,
-    resolveInstanceId: ((instanceName: string) => string | undefined) | undefined, embeddedId?: string,
+    recordedName: string,
+    currentId: string | undefined,
+    alreadyUnbound: boolean,
+    resolveInstanceId: ((instanceName: string) => string | undefined) | undefined,
+    embeddedId?: string,
 ): { changed: boolean; id?: string; unbound?: boolean } {
     if (currentId !== undefined) return { changed: false, id: currentId };
     if (embeddedId !== undefined) return { changed: true, id: embeddedId };
-    if (recordedName === "host" || alreadyUnbound || resolveInstanceId === undefined) return { changed: false };
+    if (recordedName === "host" || alreadyUnbound || resolveInstanceId === undefined)
+        return { changed: false };
     const resolved = resolveInstanceId(recordedName);
-    return resolved !== undefined ? { changed: true, id: resolved } : { changed: true, unbound: true };
+    return resolved !== undefined
+        ? { changed: true, id: resolved }
+        : { changed: true, unbound: true };
 }
 
 export function applyInstanceSlotMigration(
-    name: string, currentId: string | undefined, alreadyUnbound: boolean,
+    name: string,
+    currentId: string | undefined,
+    alreadyUnbound: boolean,
     resolveId: ((instanceName: string) => string | undefined) | undefined,
     assign: (result: { id?: string; unbound?: boolean }) => void,
-    embeddedId?: string, known?: readonly (readonly [string, string | undefined])[],
+    embeddedId?: string,
+    known?: readonly (readonly [string, string | undefined])[],
 ): boolean {
-    const resolver = resolveId && known
-        ? (n: string) => known.find(([kn, ki]) => kn === n && ki !== undefined)?.[1] ?? resolveId(n)
-        : resolveId;
+    const resolver =
+        resolveId && known
+            ? (n: string) =>
+                  known.find(([kn, ki]) => kn === n && ki !== undefined)?.[1] ?? resolveId(n)
+            : resolveId;
     const res = migrateInstanceSlot(name, currentId, alreadyUnbound, resolver, embeddedId);
     if (res.id !== undefined || res.unbound) assign(res);
     return res.changed;
 }
 
 export function resolveInstanceSlotId(
-    name: string, explicitId: string | undefined,
+    name: string,
+    explicitId: string | undefined,
     resolveId: ((instanceName: string) => string | undefined) | undefined,
     known?: readonly (readonly [string, string | undefined])[],
 ): string | undefined {
     if (explicitId !== undefined) return explicitId;
     if (name === "host") return undefined;
-    if (known) for (const [kName, kId] of known) if (kName === name && kId !== undefined) return kId;
+    if (known)
+        for (const [kName, kId] of known) if (kName === name && kId !== undefined) return kId;
     return resolveId?.(name);
 }
 
 export function resolveLiveInstanceName(
-    recordedName: string, recordedId: string | undefined, legacyUnbound: boolean | undefined,
+    recordedName: string,
+    recordedId: string | undefined,
+    legacyUnbound: boolean | undefined,
     resolveInstanceName: ((instanceId: string) => string | undefined) | undefined,
 ): string | undefined {
     if (recordedName === "host") return "host";
     if (legacyUnbound === true && recordedId === undefined) return undefined;
-    if (recordedId !== undefined && resolveInstanceName !== undefined) return resolveInstanceName(recordedId);
+    if (recordedId !== undefined && resolveInstanceName !== undefined)
+        return resolveInstanceName(recordedId);
     return recordedName;
 }
 
 export function isInstanceSlotLive(
-    recordedName: string, recordedId: string | undefined, unbound: boolean,
+    recordedName: string,
+    recordedId: string | undefined,
+    unbound: boolean,
     resolveInstanceName: ((instanceId: string) => string | undefined) | undefined,
     resolveInstanceId: ((instanceName: string) => string | undefined) | undefined,
 ): boolean {
@@ -98,13 +145,17 @@ export function isInstanceSlotLive(
     if (resolveInstanceName !== undefined) return resolveInstanceName(recordedId) !== undefined;
     if (resolveInstanceId !== undefined) {
         const liveId = resolveInstanceId(recordedName);
-        return liveId !== undefined && liveId.trim().toLowerCase() === recordedId.trim().toLowerCase();
+        return (
+            liveId !== undefined && liveId.trim().toLowerCase() === recordedId.trim().toLowerCase()
+        );
     }
     return true;
 }
 
 export async function mutateAndPersistRecord<T extends object>(
-    record: T, mutate: () => void, persist: (record: T) => Promise<void>,
+    record: T,
+    mutate: () => void,
+    persist: (record: T) => Promise<void>,
 ): Promise<void> {
     const previous = structuredClone(record);
     mutate();
@@ -120,19 +171,30 @@ export async function mutateAndPersistRecord<T extends object>(
 }
 
 export async function compactTerminalRecords<T>(
-    items: T[], limit: number, compare: (left: T, right: T) => number,
-    deletePersisted: (item: T) => Promise<void>, onDeleted: (item: T) => void,
+    items: T[],
+    limit: number,
+    compare: (left: T, right: T) => number,
+    deletePersisted: (item: T) => Promise<void>,
+    onDeleted: (item: T) => void,
 ): Promise<void> {
     if (items.length <= limit) return;
     items.sort(compare);
     for (const item of items.slice(0, items.length - limit)) {
-        try { await deletePersisted(item); } catch { return; }
+        try {
+            await deletePersisted(item);
+        } catch {
+            return;
+        }
         onDeleted(item);
     }
 }
 
-export const artifactRemoteError = (code: string, message: string, details?: Record<string, JsonValue>, retryable = false) =>
-    createRemoteError({ code, message, retryable, ...(details !== undefined ? { details } : {}) });
+export const artifactRemoteError = (
+    code: string,
+    message: string,
+    details?: Record<string, JsonValue>,
+    retryable = false,
+) => createRemoteError({ code, message, retryable, ...(details !== undefined ? { details } : {}) });
 
 interface StoredArtifactState {
     shares: Record<string, StoredArtifactShare>;
@@ -145,21 +207,29 @@ export class ArtifactRecordStore {
     readonly #state: StateNode<StoredArtifactState>;
 
     constructor(objectRegistry: ObjectRegistry) {
-        this.#state = openRegistryState(
-            objectRegistry,
-            ARTIFACT_STATE_PATH,
-            "artifacts.state",
-            { shares: {}, transfers: {} },
-        );
+        this.#state = openRegistryState(objectRegistry, ARTIFACT_STATE_PATH, "artifacts.state", {
+            shares: {},
+            transfers: {},
+        });
     }
 
-    async loadShares(): Promise<StoredArtifactShare[]> { return Object.values(this.#state.get().shares); }
-    async loadTransfers(): Promise<StoredArtifactTransfer[]> { return Object.values(this.#state.get().transfers); }
+    async loadShares(): Promise<StoredArtifactShare[]> {
+        return Object.values(this.#state.get().shares);
+    }
+    async loadTransfers(): Promise<StoredArtifactTransfer[]> {
+        return Object.values(this.#state.get().transfers);
+    }
     async persistShare(share: StoredArtifactShare): Promise<void> {
-        await this.#state.update((state) => ({ ...state, shares: { ...state.shares, [share.result.shareId]: share } }));
+        await this.#state.update((state) => ({
+            ...state,
+            shares: { ...state.shares, [share.result.shareId]: share },
+        }));
     }
     async persistTransfer(transfer: StoredArtifactTransfer): Promise<void> {
-        await this.#state.update((state) => ({ ...state, transfers: { ...state.transfers, [transfer.record.transferId]: transfer } }));
+        await this.#state.update((state) => ({
+            ...state,
+            transfers: { ...state.transfers, [transfer.record.transferId]: transfer },
+        }));
     }
     async deleteShare(shareId: string): Promise<void> {
         await this.#state.update((state) => {

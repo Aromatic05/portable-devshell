@@ -100,8 +100,12 @@ export interface McpAppReentryView {
 }
 
 export type McpAppActionOperation =
-    | "approval-approve" | "approval-deny"
-    | "goal-pause" | "goal-resume" | "goal-retry" | "goal-stop";
+    | "approval-approve"
+    | "approval-deny"
+    | "goal-pause"
+    | "goal-resume"
+    | "goal-retry"
+    | "goal-stop";
 
 export interface McpAppResolvedAction {
     itemId: string;

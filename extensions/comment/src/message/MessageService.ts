@@ -1,8 +1,5 @@
 import { ExtensionError } from "@portable-devshell/extension";
-import type {
-    MessageEntry,
-    MessageListInput,
-} from "@portable-devshell/shared";
+import type { MessageEntry, MessageListInput } from "@portable-devshell/shared";
 
 import { MessageStore } from "./store/MessageStore.js";
 
@@ -19,9 +16,7 @@ export class MessageService {
     }
 
     async list(input: MessageListInput = {}): Promise<MessageEntry[]> {
-        return await this.#runExclusive(
-            async () => await this.#store.list(input),
-        );
+        return await this.#runExclusive(async () => await this.#store.list(input));
     }
 
     async recordReport(input: {
@@ -57,12 +52,8 @@ export class MessageService {
         await this.#store.close();
     }
 
-    async #runExclusive<T>(
-        operation: () => Promise<T>,
-        allowRetired = false,
-    ): Promise<T> {
-        if (this.#retired && !allowRetired)
-            throw retiredMessageService(this.#instanceName);
+    async #runExclusive<T>(operation: () => Promise<T>, allowRetired = false): Promise<T> {
+        if (this.#retired && !allowRetired) throw retiredMessageService(this.#instanceName);
         const previous = this.#operation;
         let release!: () => void;
         this.#operation = new Promise<void>((resolve) => {

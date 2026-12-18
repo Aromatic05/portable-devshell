@@ -4,11 +4,7 @@ import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import {
-    createAcceptanceFixture,
-    runCli,
-    workerEnvironmentName,
-} from "./AcceptanceSupport.mjs";
+import { createAcceptanceFixture, runCli, workerEnvironmentName } from "./AcceptanceSupport.mjs";
 import { withTestspaceControlConnection } from "../scripts/testspace/TestspaceReverse.mjs";
 
 const fixture = await createAcceptanceFixture();
@@ -18,10 +14,7 @@ const devices = await Promise.all(
         const home = join(fixture.root, `invite-${label}-home`);
         const runtime = join(fixture.root, `invite-${label}-runtime`);
         const devshellHome = join(home, ".devshell");
-        await Promise.all([
-            mkdir(home, { recursive: true }),
-            mkdir(runtime, { recursive: true }),
-        ]);
+        await Promise.all([mkdir(home, { recursive: true }), mkdir(runtime, { recursive: true })]);
         const env = {
             ...fixture.env,
             HOME: home,
@@ -55,19 +48,15 @@ const proxy = createServer(async (request, response) => {
         }
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
-        const upstream = await fetch(
-            new URL(request.url, `http://127.0.0.1:${fixture.port}`),
-            {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: Buffer.concat(chunks),
-            },
-        );
+        const upstream = await fetch(new URL(request.url, `http://127.0.0.1:${fixture.port}`), {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: Buffer.concat(chunks),
+        });
         const body = Buffer.from(await upstream.arrayBuffer());
         if (
             upstream.ok &&
-            ((phase === "enroll" && dropEnroll) ||
-                (phase === "enroll-commit" && dropCommit))
+            ((phase === "enroll" && dropEnroll) || (phase === "enroll-commit" && dropCommit))
         ) {
             discarded[phase]++;
             response.destroy();
@@ -90,25 +79,17 @@ await new Promise((resolve, reject) => {
 const address = proxy.address();
 assert.ok(address && typeof address !== "string");
 const controller = `http://127.0.0.1:${address.port}`;
-const withControl = async (operation) =>
-    withTestspaceControlConnection(fixture.runtime, operation);
+const withControl = async (operation) => withTestspaceControlConnection(fixture.runtime, operation);
 const invites = async () =>
-    withControl((shared, endpoint) =>
-        shared.createConnectionTransport(endpoint).listInvites(),
-    );
+    withControl((shared, endpoint) => shared.createConnectionTransport(endpoint).listInvites());
 const currentInvite = async (id) =>
     (await invites()).invites.find((invite) => invite.inviteId === id);
 const snapshot = async (device) =>
     withControl(
         async (shared, endpoint) =>
-            (
-                await shared
-                    .createProcessTransport(endpoint, device.name)
-                    .snapshot()
-            ).snapshot,
+            (await shared.createProcessTransport(endpoint, device.name).snapshot()).snapshot,
     );
-const config = (device) =>
-    readFile(join(device.devshellHome, device.name, "config.toml"), "utf8");
+const config = (device) => readFile(join(device.devshellHome, device.name, "config.toml"), "utf8");
 const worker = async (device, args) =>
     workerExec(fixture.worker, args, {
         env: device.env,
@@ -148,10 +129,7 @@ try {
     );
     const id = created.invite.inviteId;
     await assert.rejects(() => enroll(first, created.inviteCode));
-    assert.ok(
-        discarded.enroll > 0,
-        "the actual enrollment response was discarded",
-    );
+    assert.ok(discarded.enroll > 0, "the actual enrollment response was discarded");
     assert.equal((await currentInvite(id)).usedCount, 0);
     // Restart the real Control after allocation, before the Worker received
     // its credentials. The durable allocation must remain attributable.
@@ -160,10 +138,7 @@ try {
     dropEnroll = false;
     dropCommit = true;
     await assert.rejects(() => enroll(first, created.inviteCode));
-    assert.ok(
-        discarded["enroll-commit"] > 0,
-        "the real commit response was discarded",
-    );
+    assert.ok(discarded["enroll-commit"] > 0, "the real commit response was discarded");
     await ready(first);
     assert.equal((await currentInvite(id)).usedCount, 1);
     const originalConfig = await config(first);
@@ -198,12 +173,8 @@ try {
     await ready(second);
     const completed = await currentInvite(id);
     assert.equal(completed.usedCount, 2);
-    assert.deepEqual(
-        new Set(completed.enrolledInstances),
-        new Set([first.name, second.name]),
-    );
-    const tokenLine = (contents) =>
-        contents.match(/^deviceToken\s*=.*$/mu)?.[0];
+    assert.deepEqual(new Set(completed.enrolledInstances), new Set([first.name, second.name]));
+    const tokenLine = (contents) => contents.match(/^deviceToken\s*=.*$/mu)?.[0];
     assert.ok(tokenLine(originalConfig));
     assert.ok(tokenLine(await config(second)));
     assert.ok(
@@ -248,9 +219,7 @@ try {
     dropEnroll = true;
     await assert.rejects(() => enroll(cancelled, revoked.inviteCode));
     await withControl((shared, endpoint) =>
-        shared
-            .createConnectionTransport(endpoint)
-            .revokeInvite(revoked.invite.inviteId),
+        shared.createConnectionTransport(endpoint).revokeInvite(revoked.invite.inviteId),
     );
     dropEnroll = false;
     await assert.rejects(
@@ -275,9 +244,7 @@ try {
             provider: "reverse",
             enabled: true,
         });
-        return await shared
-            .createConnectionTransport(endpoint)
-            .createCode(legacy.name);
+        return await shared.createConnectionTransport(endpoint).createCode(legacy.name);
     });
     const existing = JSON.parse(
         (
@@ -295,9 +262,7 @@ try {
     );
     assert.equal(existing.enrolled, true);
     await ready(legacy);
-    console.log(
-        "PASS original designated-Instance Device Code enrollment remains usable",
-    );
+    console.log("PASS original designated-Instance Device Code enrollment remains usable");
 
     const managedCode = await withControl(async (shared, endpoint) => {
         await shared.createInstanceTransport(endpoint).createInstance({
@@ -305,9 +270,7 @@ try {
             provider: "reverse",
             enabled: true,
         });
-        return await shared
-            .createConnectionTransport(endpoint)
-            .createCode(managed.name);
+        return await shared.createConnectionTransport(endpoint).createCode(managed.name);
     });
     const enrolledOnly = JSON.parse(
         (
@@ -333,15 +296,13 @@ try {
     assert.equal(beforeStart.running, false);
     await worker(managed, ["start", "--instance", managed.name]);
     await ready(managed);
-    console.log("PASS externally managed enrollment persists credentials without starting a daemon");
+    console.log(
+        "PASS externally managed enrollment persists credentials without starting a daemon",
+    );
 } finally {
     for (const device of devices) {
-        await worker(device, ["stop", "--instance", device.name]).catch(
-            () => undefined,
-        );
-        await worker(device, ["retire", "--instance", device.name]).catch(
-            () => undefined,
-        );
+        await worker(device, ["stop", "--instance", device.name]).catch(() => undefined);
+        await worker(device, ["retire", "--instance", device.name]).catch(() => undefined);
     }
     await new Promise((resolve) => proxy.close(resolve));
     await fixture.cleanup();

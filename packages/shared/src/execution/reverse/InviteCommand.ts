@@ -12,8 +12,13 @@ export function reverseInviteCommands(
         throw new TypeError("Invalid Reverse Invite code.");
     }
     const url = new URL(controllerUrl);
-    if ((url.protocol !== "https:" && url.protocol !== "http:") ||
-        url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
+    if (
+        (url.protocol !== "https:" && url.protocol !== "http:") ||
+        url.username !== "" ||
+        url.password !== "" ||
+        url.search !== "" ||
+        url.hash !== ""
+    ) {
         throw new TypeError("Invalid Reverse enrollment URL.");
     }
     const base = url.href.replace(/\/+$/u, "");

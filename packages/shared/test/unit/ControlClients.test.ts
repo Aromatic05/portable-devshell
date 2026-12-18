@@ -54,22 +54,16 @@ test("tool transport routes all operations through the target instance tool port
     });
     const nonexistent = createToolTransport(endpoint, "nonexistent");
     const existing = createToolTransport(endpoint, "existing");
-    assert.deepEqual(
-        await nonexistent.call("file_read", { path: "a" }, "/workspace"),
-        { ok: true },
-    );
+    assert.deepEqual(await nonexistent.call("file_read", { path: "a" }, "/workspace"), {
+        ok: true,
+    });
     const progress: unknown[] = [];
     assert.deepEqual(
-        await nonexistent.callStreaming(
-            "file_read",
-            { path: "b" },
-            "/workspace",
-            {
-                operationId: "operation-1",
-                recording: "caller",
-                onProgress: (value: JsonValue) => progress.push(value),
-            },
-        ),
+        await nonexistent.callStreaming("file_read", { path: "b" }, "/workspace", {
+            operationId: "operation-1",
+            recording: "caller",
+            onProgress: (value: JsonValue) => progress.push(value),
+        }),
         { ok: true },
     );
     assert.deepEqual(progress, [{ step: 1 }]);

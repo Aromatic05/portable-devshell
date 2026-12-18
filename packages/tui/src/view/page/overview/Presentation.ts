@@ -20,11 +20,7 @@ import type {
     TuiOverviewPresentation,
     TuiOverviewTone,
 } from "./Model.js";
-import {
-    formatOverviewBytes,
-    formatOverviewDuration,
-    formatOverviewPercent,
-} from "./Model.js";
+import { formatOverviewBytes, formatOverviewDuration, formatOverviewPercent } from "./Model.js";
 
 export interface TuiOverviewInstanceViewport {
     readonly offset: number;
@@ -66,15 +62,9 @@ export function selectTuiOverviewPresentation(
 
     const instances = overview.instances
         .map((instance) =>
-            toInstanceRow(
-                instance,
-                state.ui.mainFocusId === `overview-instance:${instance.name}`,
-            ),
+            toInstanceRow(instance, state.ui.mainFocusId === `overview-instance:${instance.name}`),
         )
-        .filter(
-            (row) =>
-                query.length === 0 || instanceSearchText(row).includes(query),
-        )
+        .filter((row) => query.length === 0 || instanceSearchText(row).includes(query))
         .sort((left, right) => {
             const rank = toneRank(left.tone) - toneRank(right.tone);
             return rank === 0 ? left.name.localeCompare(right.name) : rank;
@@ -82,21 +72,13 @@ export function selectTuiOverviewPresentation(
 
     return {
         activity: [...overview.activity]
-            .sort((left, right) =>
-                right.startedAt.localeCompare(left.startedAt),
-            )
+            .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
             .map(toActivityRow),
         alerts: [...overview.alerts]
             .sort((left, right) => {
                 const severity =
-                    left.severity === right.severity
-                        ? 0
-                        : left.severity === "critical"
-                          ? -1
-                          : 1;
-                return severity === 0
-                    ? left.id.localeCompare(right.id)
-                    : severity;
+                    left.severity === right.severity ? 0 : left.severity === "critical" ? -1 : 1;
+                return severity === 0 ? left.id.localeCompare(right.id) : severity;
             })
             .map((alert) => ({
                 detail: alert.detail,
@@ -120,13 +102,8 @@ export function selectTuiOverviewPresentation(
     };
 }
 
-export function selectTuiOverviewFocusIds(
-    state: TuiAppState,
-    reader: TuiDomainReader,
-): string[] {
-    return selectTuiOverviewPresentation(state, reader).instances.map(
-        (instance) => instance.id,
-    );
+export function selectTuiOverviewFocusIds(state: TuiAppState, reader: TuiDomainReader): string[] {
+    return selectTuiOverviewPresentation(state, reader).instances.map((instance) => instance.id);
 }
 
 export function selectTuiOverviewInstanceViewport(
@@ -138,10 +115,7 @@ export function selectTuiOverviewInstanceViewport(
     const visibleRowCount = overviewInstanceViewportRows(viewportRows);
     const maxOffset = Math.max(0, model.instances.length - visibleRowCount);
     const offset = Math.min(
-        Math.max(
-            state.ui.scrollOffsets[currentTuiRouteScrollKey(state)] ?? 0,
-            0,
-        ),
+        Math.max(state.ui.scrollOffsets[currentTuiRouteScrollKey(state)] ?? 0, 0),
         maxOffset,
     );
     return {
@@ -191,9 +165,7 @@ function instanceTone(instance: OperationalOverviewInstance): TuiOverviewTone {
     return "warning";
 }
 
-function toActivityRow(
-    activity: OperationalOverviewActivity,
-): TuiOverviewActivityRowModel {
+function toActivityRow(activity: OperationalOverviewActivity): TuiOverviewActivityRowModel {
     return {
         callId: activity.callId,
         duration: activityDuration(activity),
@@ -209,21 +181,14 @@ function activityDuration(activity: OperationalOverviewActivity): string {
     if (activity.completedAt === undefined) return "running";
     const started = Date.parse(activity.startedAt);
     const completed = Date.parse(activity.completedAt);
-    if (
-        !Number.isFinite(started) ||
-        !Number.isFinite(completed) ||
-        completed < started
-    )
-        return "—";
+    if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return "—";
     const milliseconds = completed - started;
     return milliseconds < 1_000
         ? `${milliseconds}ms`
         : `${(milliseconds / 1_000).toFixed(milliseconds < 10_000 ? 1 : 0)}s`;
 }
 
-function activityTone(
-    status: OperationalOverviewActivity["status"],
-): TuiOverviewTone {
+function activityTone(status: OperationalOverviewActivity["status"]): TuiOverviewTone {
     const outcome = toolCallOutcome(status);
     if (outcome === "failure") return "danger";
     if (outcome === "pending") return "accent";
@@ -234,10 +199,7 @@ function systemMeters(overview: OperationalOverview): TuiOverviewMeterModel[] {
     const system = overview.controller.system;
     if (system === undefined) return [];
 
-    const memoryUsed = Math.max(
-        0,
-        system.memoryTotalBytes - system.memoryAvailableBytes,
-    );
+    const memoryUsed = Math.max(0, system.memoryTotalBytes - system.memoryAvailableBytes);
     const meters: TuiOverviewMeterModel[] = [
         {
             detail: `${system.cpuCount} CPUs${system.load1m === undefined ? "" : ` · load ${system.load1m.toFixed(2)}`}`,
@@ -255,14 +217,8 @@ function systemMeters(overview: OperationalOverview): TuiOverviewMeterModel[] {
         },
     ];
 
-    if (
-        system.diskTotalBytes !== undefined &&
-        system.diskAvailableBytes !== undefined
-    ) {
-        const diskUsed = Math.max(
-            0,
-            system.diskTotalBytes - system.diskAvailableBytes,
-        );
+    if (system.diskTotalBytes !== undefined && system.diskAvailableBytes !== undefined) {
+        const diskUsed = Math.max(0, system.diskTotalBytes - system.diskAvailableBytes);
         meters.push({
             detail: `${formatOverviewBytes(diskUsed)} / ${formatOverviewBytes(system.diskTotalBytes)}${system.diskPath === undefined ? "" : ` · ${system.diskPath}`}`,
             label: "Disk",
@@ -291,14 +247,7 @@ function controllerSummary(overview: OperationalOverview): string {
 }
 
 function instanceSearchText(row: TuiOverviewInstanceRowModel): string {
-    return [
-        row.name,
-        row.provider,
-        row.runtime,
-        row.connection,
-        row.daemon,
-        row.lastError ?? "",
-    ]
+    return [row.name, row.provider, row.runtime, row.connection, row.daemon, row.lastError ?? ""]
         .join(" ")
         .toLowerCase();
 }

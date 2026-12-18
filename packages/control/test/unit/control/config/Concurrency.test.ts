@@ -13,7 +13,10 @@ test("instance creation and endpoint updates share one configuration mutation bo
     let config = createDefaultControlConfig();
     const registry = buildTestInstanceRegistry(config);
     const objectRegistry = new ObjectRegistry();
-    const mutations = { runExclusive: <T>(op: () => Promise<T>) => objectRegistry.withResourceLock("config.toml", op) };
+    const mutations = {
+        runExclusive: <T>(op: () => Promise<T>) =>
+            objectRegistry.withResourceLock("config.toml", op),
+    };
     let writeCount = 0;
     let releaseFirstWrite!: () => void;
     const firstWriteReleased = new Promise<void>((resolve) => {
@@ -84,15 +87,28 @@ test("stale cleanup reconciliation during instance creation does not hold the co
     let config = createDefaultControlConfig();
     const objectRegistry2 = new ObjectRegistry();
     const engine = new ConfigEngine({
-        configStore: { async write(next) { config = next; } },
+        configStore: {
+            async write(next) {
+                config = next;
+            },
+        },
         getConfig: () => config,
-        mutationRunner: { runExclusive: <T>(op: () => Promise<T>) => objectRegistry2.withResourceLock("config.toml", op) },
-        setConfig: (next) => { config = next; },
+        mutationRunner: {
+            runExclusive: <T>(op: () => Promise<T>) =>
+                objectRegistry2.withResourceLock("config.toml", op),
+        },
+        setConfig: (next) => {
+            config = next;
+        },
     });
     let started!: () => void;
-    const observed = new Promise<void>((resolve) => { started = resolve; });
+    const observed = new Promise<void>((resolve) => {
+        started = resolve;
+    });
     let release!: () => void;
-    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const pending = new Promise<void>((resolve) => {
+        release = resolve;
+    });
     const creator = new InstanceCreateCoordinator({
         ...testRuntimeHooks(),
         assertCleanupSettled: async (_instance, reconcile = true) => {
@@ -121,7 +137,8 @@ test("stale cleanup reconciliation during instance creation does not hold the co
                 },
             }),
             new Promise<never>((_resolve, reject) =>
-                setTimeout(() => reject(new Error("slow cleanup held global config lock")), 1500)),
+                setTimeout(() => reject(new Error("slow cleanup held global config lock")), 1500),
+            ),
         ]);
         assert.equal(config.web.listenPort, 17910);
     } finally {

@@ -46,10 +46,7 @@ export function MessageSidebar({
     currentMessageKeys: Set<string>;
     navigate(route: WebRoute): void;
     onClose(): void;
-    persistPreferences(
-        next: MessagePreferencesSnapshot,
-        patch: MessagePreferencesPatch,
-    ): void;
+    persistPreferences(next: MessagePreferencesSnapshot, patch: MessagePreferencesPatch): void;
     preferenceError?: string;
     preferencesAvailable: boolean;
     route: Extract<WebRoute, { page: "messages" }>;
@@ -59,18 +56,14 @@ export function MessageSidebar({
     open: boolean;
 }) {
     const [query, setQuery] = useState("");
-    const [sessionScope, setSessionScope] = useState<
-        "current" | "history" | "hidden"
-    >("current");
-    const [expandedHistoryGroups, setExpandedHistoryGroups] = useState<
-        Set<string>
-    >(() => new Set());
-    const [editingMessageKey, setEditingMessageKey] =
-        useState<string>();
+    const [sessionScope, setSessionScope] = useState<"current" | "history" | "hidden">("current");
+    const [expandedHistoryGroups, setExpandedHistoryGroups] = useState<Set<string>>(
+        () => new Set(),
+    );
+    const [editingMessageKey, setEditingMessageKey] = useState<string>();
     const [editingTitle, setEditingTitle] = useState("");
     const [openMenuKey, setOpenMenuKey] = useState<string>();
-    const [draggingMessageKey, setDraggingMessageKey] =
-        useState<string>();
+    const [draggingMessageKey, setDraggingMessageKey] = useState<string>();
     const draggingMessageKeyRef = useRef<string>();
     const openMenuKeyRef = useRef<string>();
     const rowMenuRef = useRef<HTMLDivElement>(null);
@@ -97,10 +90,7 @@ export function MessageSidebar({
         [allBaseSessions, messagePreferences, currentMessageKeys],
     );
     const hiddenSessions = useMemo(
-        () =>
-            allBaseSessions.filter((session) =>
-                isMessageHidden(messagePreferences, session),
-            ),
+        () => allBaseSessions.filter((session) => isMessageHidden(messagePreferences, session)),
         [allBaseSessions, messagePreferences],
     );
     const sessions = useMemo(
@@ -113,20 +103,10 @@ export function MessageSidebar({
                       : hiddenSessions,
                 messagePreferences,
             ),
-        [
-            messagePreferences,
-            currentSessions,
-            hiddenSessions,
-            historySessions,
-            sessionScope,
-        ],
+        [messagePreferences, currentSessions, hiddenSessions, historySessions, sessionScope],
     );
     const allSessions = useMemo(
-        () =>
-            applyMessagePreferences(
-                allBaseSessions,
-                messagePreferences,
-            ),
+        () => applyMessagePreferences(allBaseSessions, messagePreferences),
         [allBaseSessions, messagePreferences],
     );
     const activeMessageKeys = useMemo(
@@ -141,22 +121,16 @@ export function MessageSidebar({
         () => groupMessageSessionsByWorkspace(visibleSessions),
         [visibleSessions],
     );
-    const allGroups = useMemo(
-        () => groupMessageSessionsByWorkspace(allSessions),
-        [allSessions],
-    );
+    const allGroups = useMemo(() => groupMessageSessionsByWorkspace(allSessions), [allSessions]);
     const idleCurrentCount = currentSessions.filter(
         (session) =>
-            !activeMessageKeys.has(messageKey(session)) &&
-            messageKey(session) !== threadKey,
+            !activeMessageKeys.has(messageKey(session)) && messageKey(session) !== threadKey,
     ).length;
 
     useEffect(() => {
         if (!open) return;
         const previous =
-            document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : undefined;
+            document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
         searchRef.current?.focus();
         const keyDown = (event: KeyboardEvent) => {
             if (event.key === "Escape") {
@@ -172,9 +146,7 @@ export function MessageSidebar({
                     'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
                 ) ?? [],
             ).filter(
-                (element) =>
-                    element.offsetParent !== null ||
-                    element === document.activeElement,
+                (element) => element.offsetParent !== null || element === document.activeElement,
             );
             if (controls.length === 0) return;
             const first = controls[0]!;
@@ -193,8 +165,7 @@ export function MessageSidebar({
             const active = document.activeElement;
             if (
                 active === document.body ||
-                (active instanceof Node &&
-                    sidebarRef.current?.contains(active) === true)
+                (active instanceof Node && sidebarRef.current?.contains(active) === true)
             ) {
                 (triggerRef.current ?? previous)?.focus();
             }
@@ -253,12 +224,8 @@ export function MessageSidebar({
 
     function moveMessage(sourceKey: string, targetKey: string): void {
         if (sourceKey === targetKey || !preferencesAvailable) return;
-        const source = allSessions.find(
-            (session) => messageKey(session) === sourceKey,
-        );
-        const target = allSessions.find(
-            (session) => messageKey(session) === targetKey,
-        );
+        const source = allSessions.find((session) => messageKey(session) === sourceKey);
+        const target = allSessions.find((session) => messageKey(session) === targetKey);
         if (
             source === undefined ||
             target === undefined ||
@@ -267,9 +234,7 @@ export function MessageSidebar({
             return;
         const workspace = workspacePreferenceKey(source);
         const order = reorderMessageKeys(
-            allSessions.filter(
-                (session) => workspacePreferenceKey(session) === workspace,
-            ),
+            allSessions.filter((session) => workspacePreferenceKey(session) === workspace),
             sourceKey,
             targetKey,
             messagePreferences.orderByWorkspace[workspace] ?? [],
@@ -286,19 +251,13 @@ export function MessageSidebar({
         );
     }
 
-    function moveMessageBy(
-        session: WebMessageSession,
-        direction: -1 | 1,
-    ): void {
+    function moveMessageBy(session: WebMessageSession, direction: -1 | 1): void {
         if (!preferencesAvailable) return;
         const workspace = workspacePreferenceKey(session);
         const group = allSessions.filter(
             (candidate) => workspacePreferenceKey(candidate) === workspace,
         );
-        const index = group.findIndex(
-            (candidate) =>
-                messageKey(candidate) === messageKey(session),
-        );
+        const index = group.findIndex((candidate) => messageKey(candidate) === messageKey(session));
         const target = group[index + direction];
         if (target === undefined) return;
         moveMessage(messageKey(session), messageKey(target));
@@ -320,19 +279,12 @@ export function MessageSidebar({
         setCurrentMessageKeys(
             (current) =>
                 new Set(
-                    [...current].filter(
-                        (key) =>
-                            activeMessageKeys.has(key) ||
-                            key === threadKey,
-                    ),
+                    [...current].filter((key) => activeMessageKeys.has(key) || key === threadKey),
                 ),
         );
     }
 
-    function setContextsHidden(
-        ctxIds: readonly string[],
-        hidden: boolean,
-    ): void {
+    function setContextsHidden(ctxIds: readonly string[], hidden: boolean): void {
         closeRowMenu();
         if (!preferencesAvailable) return;
         const uniqueIds = [...new Set(ctxIds)];
@@ -344,26 +296,15 @@ export function MessageSidebar({
             else delete hiddenContexts[ctxId];
             patch[ctxId] = hidden ? true : null;
         }
-        persistPreferences(
-            { ...messagePreferences, hiddenContexts },
-            { hiddenContexts: patch },
-        );
-        if (
-            hidden &&
-            route.view === "thread" &&
-            uniqueIds.includes(route.ctxId)
-        ) {
+        persistPreferences({ ...messagePreferences, hiddenContexts }, { hiddenContexts: patch });
+        if (hidden && route.view === "thread" && uniqueIds.includes(route.ctxId)) {
             navigate({ page: "messages", view: "contexts" });
         }
     }
 
     function projectContextIds(workspaceKey: string): string[] {
-        const group = allGroups.find(
-            (candidate) => candidate.key === workspaceKey,
-        );
-        return [
-            ...new Set((group?.sessions ?? []).map((session) => session.ctxId)),
-        ];
+        const group = allGroups.find((candidate) => candidate.key === workspaceKey);
+        return [...new Set((group?.sessions ?? []).map((session) => session.ctxId))];
     }
 
     function renderSession(session: WebMessageSession) {
@@ -375,18 +316,12 @@ export function MessageSidebar({
         const editing = editingMessageKey === key;
         const menuOpen = openMenuKey === key;
         const group = allSessions.filter(
-            (candidate) =>
-                workspacePreferenceKey(candidate) ===
-                workspacePreferenceKey(session),
+            (candidate) => workspacePreferenceKey(candidate) === workspacePreferenceKey(session),
         );
-        const groupIndex = group.findIndex(
-            (candidate) => messageKey(candidate) === key,
-        );
+        const groupIndex = group.findIndex((candidate) => messageKey(candidate) === key);
         const canMoveUp = preferencesAvailable && groupIndex > 0;
         const canMoveDown =
-            preferencesAvailable &&
-            groupIndex !== -1 &&
-            groupIndex < group.length - 1;
+            preferencesAvailable && groupIndex !== -1 && groupIndex < group.length - 1;
         return (
             <div
                 className={`message-row${active ? " selected" : ""}${draggingMessageKey === key ? " dragging" : ""}`}
@@ -402,27 +337,15 @@ export function MessageSidebar({
                         setDraggingMessageKey(undefined);
                     }}
                     onPointerDown={(event) => {
-                        if (
-                            editing ||
-                            !preferencesAvailable ||
-                            event.button !== 0
-                        )
-                            return;
+                        if (editing || !preferencesAvailable || event.button !== 0) return;
                         draggingMessageKeyRef.current = key;
                         setDraggingMessageKey(key);
-                        if (
-                            typeof event.currentTarget.setPointerCapture ===
-                            "function"
-                        ) {
-                            event.currentTarget.setPointerCapture(
-                                event.pointerId,
-                            );
+                        if (typeof event.currentTarget.setPointerCapture === "function") {
+                            event.currentTarget.setPointerCapture(event.pointerId);
                         }
                         event.preventDefault();
                     }}
-                    onPointerUp={(event) =>
-                        finishMessageDrag(event.clientX, event.clientY)
-                    }
+                    onPointerUp={(event) => finishMessageDrag(event.clientX, event.clientY)}
                     title="Drag to reorder"
                 >
                     ⋮⋮
@@ -435,9 +358,7 @@ export function MessageSidebar({
                                 aria-label="Message title"
                                 autoFocus
                                 maxLength={120}
-                                onChange={(event) =>
-                                    setEditingTitle(event.target.value)
-                                }
+                                onChange={(event) => setEditingTitle(event.target.value)}
                                 onKeyDown={(event) => {
                                     if (event.key === "Escape") {
                                         setEditingMessageKey(undefined);
@@ -511,17 +432,12 @@ export function MessageSidebar({
                         <div className="message-row-actions">
                             <button
                                 aria-label={
-                                    sessionScope === "hidden"
-                                        ? "Restore message"
-                                        : "Hide message"
+                                    sessionScope === "hidden" ? "Restore message" : "Hide message"
                                 }
                                 className="message-visibility-action"
                                 disabled={!preferencesAvailable}
                                 onClick={() =>
-                                    setContextsHidden(
-                                        [session.ctxId],
-                                        sessionScope !== "hidden",
-                                    )
+                                    setContextsHidden([session.ctxId], sessionScope !== "hidden")
                                 }
                                 title={
                                     sessionScope === "hidden"
@@ -536,9 +452,7 @@ export function MessageSidebar({
                                 aria-expanded={menuOpen}
                                 aria-label="Message actions"
                                 className="message-menu-trigger"
-                                onClick={(event) =>
-                                    toggleRowMenu(key, event.currentTarget)
-                                }
+                                onClick={(event) => toggleRowMenu(key, event.currentTarget)}
                                 title="Message actions"
                                 type="button"
                             >
@@ -590,9 +504,7 @@ export function MessageSidebar({
                                     }
                                     type="button"
                                 >
-                                    {sessionScope === "hidden"
-                                        ? "Restore"
-                                        : "Hide"}
+                                    {sessionScope === "hidden" ? "Restore" : "Hide"}
                                 </button>
                             </div>
                         ) : null}
@@ -611,17 +523,10 @@ export function MessageSidebar({
                 tabIndex={open ? 0 : -1}
                 type="button"
             />
-            <div
-                className={`messages-sidebar${open ? " open" : ""}`}
-                ref={sidebarRef}
-            >
+            <div className={`messages-sidebar${open ? " open" : ""}`} ref={sidebarRef}>
                 <div className="messages-sidebar-heading">
                     <strong>Messages</strong>
-                    <div
-                        aria-label="Message scope"
-                        className="messages-session-scope"
-                        role="group"
-                    >
+                    <div aria-label="Message scope" className="messages-session-scope" role="group">
                         <button
                             aria-pressed={sessionScope === "current"}
                             onClick={() => setSessionScope("current")}
@@ -654,18 +559,13 @@ export function MessageSidebar({
                     </button>
                 </div>
                 {sessionScope === "current" && idleCurrentCount > 0 ? (
-                    <button
-                        className="messages-archive-idle"
-                        onClick={archiveIdle}
-                        type="button"
-                    >
+                    <button className="messages-archive-idle" onClick={archiveIdle} type="button">
                         Clear idle from Current
                     </button>
                 ) : null}
                 {preferenceError === undefined ? null : (
                     <p className="messages-preference-error error" role="alert">
-                        Message preferences are not being persisted:{" "}
-                        {preferenceError}
+                        Message preferences are not being persisted: {preferenceError}
                     </p>
                 )}
                 <label className="messages-search">
@@ -707,27 +607,18 @@ export function MessageSidebar({
                                             aria-expanded={expanded}
                                             className="message-workspace-heading"
                                             onClick={() =>
-                                                setExpandedHistoryGroups(
-                                                    (current) => {
-                                                        const next = new Set(
-                                                            current,
-                                                        );
-                                                        if (next.has(group.key))
-                                                            next.delete(
-                                                                group.key,
-                                                            );
-                                                        else
-                                                            next.add(group.key);
-                                                        return next;
-                                                    },
-                                                )
+                                                setExpandedHistoryGroups((current) => {
+                                                    const next = new Set(current);
+                                                    if (next.has(group.key)) next.delete(group.key);
+                                                    else next.add(group.key);
+                                                    return next;
+                                                })
                                             }
                                             title={group.workspace}
                                             type="button"
                                         >
                                             <span>
-                                                {expanded ? "▾" : "▸"}{" "}
-                                                {group.label}
+                                                {expanded ? "▾" : "▸"} {group.label}
                                             </span>
                                             <span>{group.sessions.length}</span>
                                         </button>
@@ -743,12 +634,9 @@ export function MessageSidebar({
                                                 setContextsHidden(
                                                     sessionScope === "hidden"
                                                         ? group.sessions.map(
-                                                              (session) =>
-                                                                  session.ctxId,
+                                                              (session) => session.ctxId,
                                                           )
-                                                        : projectContextIds(
-                                                              group.key,
-                                                          ),
+                                                        : projectContextIds(group.key),
                                                     sessionScope !== "hidden",
                                                 )
                                             }
@@ -759,9 +647,7 @@ export function MessageSidebar({
                                             }
                                             type="button"
                                         >
-                                            {sessionScope === "hidden"
-                                                ? "Restore"
-                                                : "Hide"}
+                                            {sessionScope === "hidden" ? "Restore" : "Hide"}
                                         </button>
                                     </div>
                                     {expanded ? (
@@ -784,9 +670,7 @@ function formatMessageDate(value: string, now = new Date()): string {
     if (Number.isNaN(date.getTime())) return value;
     const sameYear = date.getFullYear() === now.getFullYear();
     const sameDay =
-        sameYear &&
-        date.getMonth() === now.getMonth() &&
-        date.getDate() === now.getDate();
+        sameYear && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
     return new Intl.DateTimeFormat(undefined, {
         ...(sameDay
             ? {}

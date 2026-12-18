@@ -25,10 +25,7 @@ export class TuiInputFramer {
     #pasteBuffer?: string;
 
     push(chunk: string | Uint8Array): TuiInputFrame[] {
-        this.#buffer +=
-            typeof chunk === "string"
-                ? chunk
-                : this.#decoder.write(Buffer.from(chunk));
+        this.#buffer += typeof chunk === "string" ? chunk : this.#decoder.write(Buffer.from(chunk));
         const actions: TuiInputFrame[] = [];
 
         while (this.#buffer.length > 0) {
@@ -81,8 +78,7 @@ export class TuiInputFramer {
                 this.#buffer = this.#buffer.slice(1);
                 continue;
             }
-            const end =
-                controlIndex === -1 ? this.#buffer.length : controlIndex;
+            const end = controlIndex === -1 ? this.#buffer.length : controlIndex;
             appendDataFrames(actions, this.#buffer.slice(0, end));
             this.#buffer = this.#buffer.slice(end);
         }
@@ -91,9 +87,7 @@ export class TuiInputFramer {
     }
 
     hasPendingEscape(): boolean {
-        return (
-            this.#pasteBuffer === undefined && this.#buffer.startsWith(ESCAPE)
-        );
+        return this.#pasteBuffer === undefined && this.#buffer.startsWith(ESCAPE);
     }
 
     flushPendingEscape(): TuiInputFrame[] {
@@ -145,8 +139,7 @@ function firstControlIndex(value: string): number {
 function isPartialMouse(value: string): boolean {
     if (!value.startsWith(MOUSE_PREFIX)) return MOUSE_PREFIX.startsWith(value);
     return [...value.slice(MOUSE_PREFIX.length)].every(
-        (character) =>
-            character === ";" || (character >= "0" && character <= "9"),
+        (character) => character === ";" || (character >= "0" && character <= "9"),
     );
 }
 
@@ -183,11 +176,7 @@ function parseMouse(value: string):
     return undefined;
 }
 
-function appendFrame(
-    actions: TuiInputFrame[],
-    data: string,
-    type: "data" | "paste",
-): void {
+function appendFrame(actions: TuiInputFrame[], data: string, type: "data" | "paste"): void {
     if (data.length === 0) return;
     actions.push({ data, type });
 }

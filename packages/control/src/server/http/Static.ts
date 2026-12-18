@@ -105,7 +105,10 @@ export async function serveContainedStaticFile(
         const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
         let closeHandle = true;
         try {
-            if (process.platform === "linux" && !within(root, await realpath(`/proc/self/fd/${handle.fd}`))) {
+            if (
+                process.platform === "linux" &&
+                !within(root, await realpath(`/proc/self/fd/${handle.fd}`))
+            ) {
                 fail(403);
                 return;
             }
@@ -115,7 +118,10 @@ export async function serveContainedStaticFile(
                 return;
             }
             res.statusCode = 200;
-            res.setHeader("content-type", MIME_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream");
+            res.setHeader(
+                "content-type",
+                MIME_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream",
+            );
             applyStaticSecurityHeaders(res, relative(root, file));
             res.setHeader("content-length", info.size);
             if (method === "HEAD") {
@@ -127,13 +133,27 @@ export async function serveContainedStaticFile(
             if (options.awaitFinish) {
                 await new Promise<void>((resolveStream, rejectStream) => {
                     const done = (err?: Error) => {
-                        stream.off("error", onError); res.off("close", onClose); res.off("finish", onFinish);
-                        if (err) rejectStream(err); else resolveStream();
+                        stream.off("error", onError);
+                        res.off("close", onClose);
+                        res.off("finish", onFinish);
+                        if (err) rejectStream(err);
+                        else resolveStream();
                     };
-                    const onError = (err: Error) => { stream.destroy(); if (res.headersSent) { res.destroy(err); done(); } else done(err); };
-                    const onClose = () => { stream.destroy(); done(); };
+                    const onError = (err: Error) => {
+                        stream.destroy();
+                        if (res.headersSent) {
+                            res.destroy(err);
+                            done();
+                        } else done(err);
+                    };
+                    const onClose = () => {
+                        stream.destroy();
+                        done();
+                    };
                     const onFinish = () => done();
-                    stream.once("error", onError); res.once("close", onClose); res.once("finish", onFinish);
+                    stream.once("error", onError);
+                    res.once("close", onClose);
+                    res.once("finish", onFinish);
                     stream.pipe(res);
                 });
             } else {
@@ -145,7 +165,10 @@ export async function serveContainedStaticFile(
             if (closeHandle) await handle.close();
         }
     } catch (error) {
-        if (res.headersSent) { res.destroy(error instanceof Error ? error : undefined); return; }
+        if (res.headersSent) {
+            res.destroy(error instanceof Error ? error : undefined);
+            return;
+        }
         const code = (error as NodeJS.ErrnoException).code;
         fail(code === "EACCES" || code === "EPERM" || code === "ELOOP" ? 403 : 404);
     }

@@ -1,11 +1,7 @@
 import type { WorkerCommandInteractiveSession } from "../../../../Api.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 
-import type {
-    CommandDiagnostic,
-    CommandResult,
-    RemoteError,
-} from "@portable-devshell/shared";
+import type { CommandDiagnostic, CommandResult, RemoteError } from "@portable-devshell/shared";
 
 export interface CommandOptions {
     env?: NodeJS.ProcessEnv;
@@ -15,8 +11,6 @@ export interface CommandOptions {
 }
 
 export type ChannelCommandOptions = Omit<CommandOptions, "input">;
-
-
 
 export interface ProviderCommandContext extends CommandDiagnostic {
     command: string[];
@@ -67,18 +61,12 @@ export async function waitForCommandResult(
                     command: [...context.command],
                     commandDisplay: context.commandDisplay,
                     ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
-                    ...(context.instance === undefined
-                        ? {}
-                        : { instance: context.instance }),
+                    ...(context.instance === undefined ? {} : { instance: context.instance }),
                     operation: context.operation,
                     provider: context.provider,
                     ...(signal === null ? {} : { signal }),
-                    ...(stderr.length === 0
-                        ? {}
-                        : { stderrTail: tail(stderr) }),
-                    ...(stdout.length === 0
-                        ? {}
-                        : { stdoutTail: tail(stdout) }),
+                    ...(stderr.length === 0 ? {} : { stderrTail: tail(stderr) }),
+                    ...(stdout.length === 0 ? {} : { stdoutTail: tail(stdout) }),
                     exitCode: code,
                 },
                 exitCode: code,

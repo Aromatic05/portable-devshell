@@ -1,5 +1,15 @@
-import { type ArtifactImageContent, type ArtifactTransport, type ProcessTransport, type ToolCallRecord, type ToolTransport } from "@portable-devshell/shared";
-import { isPresentationBinaryPayload, isPresentationSecretKey, redactPresentationText } from "./Presentation.js";
+import {
+    type ArtifactImageContent,
+    type ArtifactTransport,
+    type ProcessTransport,
+    type ToolCallRecord,
+    type ToolTransport,
+} from "@portable-devshell/shared";
+import {
+    isPresentationBinaryPayload,
+    isPresentationSecretKey,
+    redactPresentationText,
+} from "./Presentation.js";
 import { mcpAppFileEditSummary } from "./WidgetPayload.js";
 
 const ACTIVITY_OUTPUT_PAGE_BYTES = 256 * 1024;
@@ -39,20 +49,32 @@ function protect(text: string, limit: number): string {
 
 function object(value: unknown): Record<string, unknown> | undefined {
     return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value as Record<string, unknown> : undefined;
+        ? (value as Record<string, unknown>)
+        : undefined;
 }
 
 function safeValue(value: unknown, depth = 0): unknown {
     if (typeof value === "string") return protect(value, 4_000);
     if (depth >= 5) return "[nested value]";
-    if (Array.isArray(value)) return [...value.slice(0, 12).map((entry) => safeValue(entry, depth + 1)),
-        ...(value.length > 12 ? [`… ${value.length - 12} more entries`] : [])];
+    if (Array.isArray(value))
+        return [
+            ...value.slice(0, 12).map((entry) => safeValue(entry, depth + 1)),
+            ...(value.length > 12 ? [`… ${value.length - 12} more entries`] : []),
+        ];
     const data = object(value);
     if (!data) return value;
-    return Object.fromEntries(Object.entries(data).slice(0, 24).map(([key, entry]) =>
-        [key, isPresentationSecretKey(key) ? "[redacted]" :
-            isPresentationBinaryPayload(key, entry) ? "[binary payload omitted]" :
-                safeValue(entry, depth + 1)]));
+    return Object.fromEntries(
+        Object.entries(data)
+            .slice(0, 24)
+            .map(([key, entry]) => [
+                key,
+                isPresentationSecretKey(key)
+                    ? "[redacted]"
+                    : isPresentationBinaryPayload(key, entry)
+                      ? "[binary payload omitted]"
+                      : safeValue(entry, depth + 1),
+            ]),
+    );
 }
 
 function presentationValue(value: unknown, maximum: number): unknown {
@@ -66,19 +88,25 @@ function presentationValue(value: unknown, maximum: number): unknown {
         }
         if (depth >= 6) return "[nested value]";
         if (Array.isArray(entry)) {
-            return [...entry.slice(0, 32).map((item) => visit(item, depth + 1)),
-                ...(entry.length > 32 ? [`${entry.length - 32} more entries`] : [])];
+            return [
+                ...entry.slice(0, 32).map((item) => visit(item, depth + 1)),
+                ...(entry.length > 32 ? [`${entry.length - 32} more entries`] : []),
+            ];
         }
         const data = object(entry);
         if (!data) return entry;
-        return Object.fromEntries(Object.entries(data).slice(0, 36).map(([key, item]) => {
-            remaining -= key.length;
-            if (isPresentationSecretKey(key)) return [key, "[redacted]"];
-            // Native image payloads never cross the Live audit boundary.
-            if (isPresentationBinaryPayload(key, item))
-                return [key, "[binary payload omitted]"];
-            return [key, visit(item, depth + 1)];
-        }));
+        return Object.fromEntries(
+            Object.entries(data)
+                .slice(0, 36)
+                .map(([key, item]) => {
+                    remaining -= key.length;
+                    if (isPresentationSecretKey(key)) return [key, "[redacted]"];
+                    // Native image payloads never cross the Live audit boundary.
+                    if (isPresentationBinaryPayload(key, item))
+                        return [key, "[binary payload omitted]"];
+                    return [key, visit(item, depth + 1)];
+                }),
+        );
     };
     return visit(value, 0);
 }
@@ -88,13 +116,23 @@ function target(record: ToolCallRecord): string | undefined {
     if (input) {
         const command = input.command;
         if (typeof command === "string") return protect(command, 400);
-        for (const key of ["path", "workspace", "cwd", "pane", "task", "pattern", "target", "handle"]) {
+        for (const key of [
+            "path",
+            "workspace",
+            "cwd",
+            "pane",
+            "task",
+            "pattern",
+            "target",
+            "handle",
+        ]) {
             if (typeof input[key] === "string") return protect(input[key], 400);
         }
         for (const key of ["files", "paths", "patterns"]) {
             const entries = input[key];
             if (!Array.isArray(entries)) continue;
-            const paths = entries.map((item) => typeof item === "string" ? item : object(item)?.path)
+            const paths = entries
+                .map((item) => (typeof item === "string" ? item : object(item)?.path))
                 .filter((item): item is string => typeof item === "string");
             if (paths.length) return protect(paths.slice(0, 4).join(", "), 400);
         }
@@ -103,7 +141,8 @@ function target(record: ToolCallRecord): string | undefined {
 }
 
 function taskId(record: ToolCallRecord): string | undefined {
-    if (!["bash_run", "task_input", "task_inspect", "task_manage"].includes(record.toolName)) return undefined;
+    if (!["bash_run", "task_input", "task_inspect", "task_manage"].includes(record.toolName))
+        return undefined;
     const requested = object(record.input)?.task;
     if (typeof requested === "string") return protect(requested, 160);
     const out = object(record.output);
@@ -122,8 +161,10 @@ function detail(name: string, output: unknown): string | undefined {
             const file = object(item);
             if (!file) return "";
             const path = typeof file.path === "string" ? protect(file.path, 300) : "File";
-            const content = typeof file.content === "string" ? protect(file.content, 4_000)
-                : JSON.stringify(safeValue(file), null, 2);
+            const content =
+                typeof file.content === "string"
+                    ? protect(file.content, 4_000)
+                    : JSON.stringify(safeValue(file), null, 2);
             return `${path}\n${content}`;
         });
         return protect(files.filter(Boolean).join("\n\n"), 7_000);
@@ -134,8 +175,10 @@ function detail(name: string, output: unknown): string | undefined {
             .map((key) => `${key}:\n${protect(result[key] as string, 4_000)}`);
         if (text.length) return protect(text.join("\n\n"), 7_000);
     }
-    const formatted = typeof output === "string" ? protect(output, 7_000)
-        : JSON.stringify(safeValue(output), null, 2);
+    const formatted =
+        typeof output === "string"
+            ? protect(output, 7_000)
+            : JSON.stringify(safeValue(output), null, 2);
     return formatted ? protect(formatted, 7_000) : undefined;
 }
 
@@ -154,12 +197,17 @@ function summary(record: ToolCallRecord): string | undefined {
  * Only this Context's calls are projected, and no raw audit payload crosses
  * the MCP App Live boundary. Every tool has a generic structured fallback.
  */
-export function projectMcpAppActivity(records: readonly ToolCallRecord[], ctxId: string): McpAppActivity[] {
-    return records.filter((record) => record.ctxId === ctxId)
+export function projectMcpAppActivity(
+    records: readonly ToolCallRecord[],
+    ctxId: string,
+): McpAppActivity[] {
+    return records
+        .filter((record) => record.ctxId === ctxId)
         .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
         .slice(0, 50)
         .map((record) => {
-            const editSummary = record.toolName === "file_edit" ? mcpAppFileEditSummary(record.output) : undefined;
+            const editSummary =
+                record.toolName === "file_edit" ? mcpAppFileEditSummary(record.output) : undefined;
             return {
                 callId: record.callId,
                 name: record.toolName,
@@ -170,35 +218,69 @@ export function projectMcpAppActivity(records: readonly ToolCallRecord[], ctxId:
                 ...(target(record) === undefined ? {} : { target: target(record) }),
                 ...(taskId(record) === undefined ? {} : { taskId: taskId(record) }),
                 ...(summary(record) === undefined ? {} : { summary: summary(record) }),
-                ...(record.input === undefined ? {} : { input: presentationValue(record.input, 2_000) }),
-                ...(record.toolName === "bash_run" || record.toolName === "task_input" ? {
-                    output: presentationValue({
-                        ...(object(record.output) ?? {}),
-                        ...(record.stdoutBytes === undefined ? {} : { stdoutBytes: record.stdoutBytes }),
-                        ...(record.stderrBytes === undefined ? {} : { stderrBytes: record.stderrBytes }),
-                    }, 8_000),
-                } : record.output === undefined ? {} : { output: presentationValue(
-                    editSummary === undefined ? record.output : {
-                        editSummary, ...object(record.output),
-                    }, 8_000) }),
-                ...(detail(record.toolName, record.output) === undefined ? {}
+                ...(record.input === undefined
+                    ? {}
+                    : { input: presentationValue(record.input, 2_000) }),
+                ...(record.toolName === "bash_run" || record.toolName === "task_input"
+                    ? {
+                          output: presentationValue(
+                              {
+                                  ...(object(record.output) ?? {}),
+                                  ...(record.stdoutBytes === undefined
+                                      ? {}
+                                      : { stdoutBytes: record.stdoutBytes }),
+                                  ...(record.stderrBytes === undefined
+                                      ? {}
+                                      : { stderrBytes: record.stderrBytes }),
+                              },
+                              8_000,
+                          ),
+                      }
+                    : record.output === undefined
+                      ? {}
+                      : {
+                            output: presentationValue(
+                                editSummary === undefined
+                                    ? record.output
+                                    : {
+                                          editSummary,
+                                          ...object(record.output),
+                                      },
+                                8_000,
+                            ),
+                        }),
+                ...(detail(record.toolName, record.output) === undefined
+                    ? {}
                     : { detail: detail(record.toolName, record.output) }),
             };
         });
 }
 
-export async function readMcpAppActivity(transport: Pick<ToolTransport, "listCalls">, ctxId: string): Promise<McpAppActivity[]> {
+export async function readMcpAppActivity(
+    transport: Pick<ToolTransport, "listCalls">,
+    ctxId: string,
+): Promise<McpAppActivity[]> {
     const records = await transport.listCalls({
-        ctxId, limit: 50, includeInput: false, includeOutput: false,
+        ctxId,
+        limit: 50,
+        includeInput: false,
+        includeOutput: false,
     });
     if (records.length === 0) return [];
     try {
         const details = await transport.listCalls({
-            ctxId, callIds: records.map((record) => record.callId), limit: records.length,
-            includeInput: true, includeOutput: true, maxBytes: 8 * 1024 * 1024,
+            ctxId,
+            callIds: records.map((record) => record.callId),
+            limit: records.length,
+            includeInput: true,
+            includeOutput: true,
+            maxBytes: 8 * 1024 * 1024,
         });
         const byId = new Map(details.map((record) => [record.callId, record]));
-        return projectMcpAppActivity(records.map((record) => byId.get(record.callId) ?? record), ctxId);
+        return projectMcpAppActivity(
+            records.map((record) => byId.get(record.callId) ?? record),
+            ctxId,
+        );
     } catch {
         return projectMcpAppActivity(records, ctxId);
     }
@@ -215,13 +297,20 @@ export async function readMcpAppActivityImage(
     requestedImageRef?: string,
 ): Promise<ArtifactImageContent | undefined> {
     const records = await tools.listCalls({
-        ctxId, callIds: [callId], limit: 1, includeInput: false,
-        includeOutput: true, maxBytes: 64 * 1024,
+        ctxId,
+        callIds: [callId],
+        limit: 1,
+        includeInput: false,
+        includeOutput: true,
+        maxBytes: 64 * 1024,
     });
-    const audited = records.find((entry) =>
-        entry.callId === callId && entry.ctxId === ctxId &&
-        (entry.toolName === "file_read" || entry.toolName === "artifact_viewImage") &&
-        entry.status === "completed");
+    const audited = records.find(
+        (entry) =>
+            entry.callId === callId &&
+            entry.ctxId === ctxId &&
+            (entry.toolName === "file_read" || entry.toolName === "artifact_viewImage") &&
+            entry.status === "completed",
+    );
     if (audited === undefined) return undefined;
     const refs = extractAuditedImageRefs(audited.toolName, audited.output);
     if (refs.length === 0) return undefined;
@@ -237,9 +326,7 @@ function extractAuditedImageRefs(toolName: string, output: unknown): string[] {
     const root = object(output);
     if (root === undefined) return [];
     if (toolName === "artifact_viewImage") {
-        return typeof root.imageRef === "string" && root.imageRef.length > 0
-            ? [root.imageRef]
-            : [];
+        return typeof root.imageRef === "string" && root.imageRef.length > 0 ? [root.imageRef] : [];
     }
     if (toolName !== "file_read" || !Array.isArray(root.files)) return [];
     const refs: string[] = [];
@@ -268,18 +355,29 @@ export async function readMcpAppActivityOutput(
     offset = 0,
 ): Promise<McpAppActivityOutput | undefined> {
     const records = await tools.listCalls({
-        ctxId, callIds: [callId], limit: 1, includeInput: false,
-        includeOutput: false, maxBytes: 64 * 1024,
+        ctxId,
+        callIds: [callId],
+        limit: 1,
+        includeInput: false,
+        includeOutput: false,
+        maxBytes: 64 * 1024,
     });
-    const audited = records.find((entry) =>
-        entry.callId === callId && entry.ctxId === ctxId && entry.toolName === "bash_run");
+    const audited = records.find(
+        (entry) =>
+            entry.callId === callId && entry.ctxId === ctxId && entry.toolName === "bash_run",
+    );
     if (audited === undefined) return undefined;
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > ACTIVITY_OUTPUT_READ_BYTES)
         throw new TypeError("Invalid Activity output offset");
-    const entries = await process.readLogs({
-        callId, ctxId, fromSeq, limit: ACTIVITY_OUTPUT_PAGE_ENTRIES,
-        maxDecodedBytes: ACTIVITY_OUTPUT_READ_BYTES,
-    }).then((logs) => logs.filter((entry) => entry.callId === callId && entry.ctxId === ctxId));
+    const entries = await process
+        .readLogs({
+            callId,
+            ctxId,
+            fromSeq,
+            limit: ACTIVITY_OUTPUT_PAGE_ENTRIES,
+            maxDecodedBytes: ACTIVITY_OUTPUT_READ_BYTES,
+        })
+        .then((logs) => logs.filter((entry) => entry.callId === callId && entry.ctxId === ctxId));
     if (offset > 0 && entries[0]?.seq !== fromSeq)
         throw new Error("Activity output offset is no longer retained");
     const output: McpAppActivityOutput = { callId, stdout: "", stderr: "" };
@@ -305,8 +403,14 @@ export async function readMcpAppActivityOutput(
         }
     }
     const last = entries.at(-1);
-    const readBytes = entries.reduce((total, entry) => total + Buffer.byteLength(entry.message, "utf8"), 0);
-    if (last && (entries.length >= ACTIVITY_OUTPUT_PAGE_ENTRIES || readBytes >= ACTIVITY_OUTPUT_READ_BYTES))
+    const readBytes = entries.reduce(
+        (total, entry) => total + Buffer.byteLength(entry.message, "utf8"),
+        0,
+    );
+    if (
+        last &&
+        (entries.length >= ACTIVITY_OUTPUT_PAGE_ENTRIES || readBytes >= ACTIVITY_OUTPUT_READ_BYTES)
+    )
         output.nextSeq = last.seq + 1;
     return output;
 }

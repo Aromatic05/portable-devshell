@@ -24,9 +24,9 @@ import { createGzip, gunzipSync, gzipSync } from "node:zlib";
 import { createTestTempDirectory } from "../test/TestTempDirectory.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-const { pack } = createRequire(
-    new URL("../packages/core/package.json", import.meta.url),
-)("tar-stream");
+const { pack } = createRequire(new URL("../packages/core/package.json", import.meta.url))(
+    "tar-stream",
+);
 
 // Use the workspace's JS tar writer: Windows tar.exe can crash while creating
 // archives containing Unicode names, even with --format=gnutar. Extraction
@@ -99,7 +99,9 @@ async function windowsArchiveExtractor(source) {
     source ??= await readFile(resolve(repositoryRoot, "scripts/install-release.ps1"), "utf8");
     // Windows checkouts may use CRLF, including inside the Node here-string.
     source = source.replaceAll("\r\n", "\n");
-    const match = source.match(/function Expand-ApplicationArchive\([^]*?\n\}\n(?=\nfunction Set-InstallMetadata)/u);
+    const match = source.match(
+        /function Expand-ApplicationArchive\([^]*?\n\}\n(?=\nfunction Set-InstallMetadata)/u,
+    );
     assert.ok(match, "installer extraction function must remain directly testable");
     const payload = match[0].match(/ {4}\$script = @'\r?\n([^]*?)\r?\n'@/u);
     assert.ok(payload);
@@ -109,8 +111,20 @@ async function windowsArchiveExtractor(source) {
 async function runWindowsArchiveExtraction(root, archive, destination, source) {
     const { functionSource } = await windowsArchiveExtractor(source);
     const script = resolve(root, "extract.ps1");
-    await writeFile(script, `\ufeffparam([string]$Archive, [string]$Destination)\n$ErrorActionPreference = "Stop"\n${functionSource}\nExpand-ApplicationArchive $Archive $Destination\n`);
-    run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, archive, destination]);
+    await writeFile(
+        script,
+        `\ufeffparam([string]$Archive, [string]$Destination)\n$ErrorActionPreference = "Stop"\n${functionSource}\nExpand-ApplicationArchive $Archive $Destination\n`,
+    );
+    run("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        script,
+        archive,
+        destination,
+    ]);
 }
 
 async function runArchivePayload(root, archive, destination, source) {
@@ -124,14 +138,24 @@ async function runArchivePayload(root, archive, destination, source) {
 }
 
 test("Windows archive extractor parses LF and CRLF sources identically and executes the CRLF-derived payload", async () => {
-    const source = (await readFile(resolve(repositoryRoot, "scripts/install-release.ps1"), "utf8")).replaceAll("\r\n", "\n");
+    const source = (
+        await readFile(resolve(repositoryRoot, "scripts/install-release.ps1"), "utf8")
+    ).replaceAll("\r\n", "\n");
     const crlfSource = source.replaceAll("\n", "\r\n");
     const extracted = await windowsArchiveExtractor(source);
     assert.deepEqual(await windowsArchiveExtractor(crlfSource), extracted);
     assert.ok(extracted.functionSource.startsWith("function Expand-ApplicationArchive("));
     assert.ok(extracted.payload.length > 0);
     for (const input of [source, crlfSource]) {
-        await assert.rejects(windowsArchiveExtractor(input.replace("function Expand-ApplicationArchive(", "function Missing-ApplicationArchive(")), /installer extraction function must remain directly testable/u);
+        await assert.rejects(
+            windowsArchiveExtractor(
+                input.replace(
+                    "function Expand-ApplicationArchive(",
+                    "function Missing-ApplicationArchive(",
+                ),
+            ),
+            /installer extraction function must remain directly testable/u,
+        );
     }
     const root = await createTestTempDirectory("windows-extractor-crlf-test");
     const archive = resolve(root, "发布 应用.tar.gz");
@@ -142,7 +166,11 @@ test("Windows archive extractor parses LF and CRLF sources identically and execu
         await mkdir(destination);
         await writeTarEntries(archive, [{ name: member, data: payload }]);
         const result = await runArchivePayload(root, archive, destination, crlfSource);
-        assert.equal(result.status, 0, `${result.error?.stack ?? ""}\n${result.stdout}${result.stderr}`);
+        assert.equal(
+            result.status,
+            0,
+            `${result.error?.stack ?? ""}\n${result.stdout}${result.stderr}`,
+        );
         assert.deepEqual(await readFile(resolve(destination, member)), payload);
         if (process.platform === "win32") {
             await rm(destination, { recursive: true });
@@ -162,8 +190,9 @@ async function writeTarEntries(archive, entries) {
     try {
         for (const { data = Buffer.alloc(0), ...header } of entries) {
             await new Promise((resolveEntry, reject) => {
-                output.entry({ ...header, size: data.length }, data,
-                    error => error ? reject(error) : resolveEntry());
+                output.entry({ ...header, size: data.length }, data, (error) =>
+                    error ? reject(error) : resolveEntry(),
+                );
             });
         }
         output.finalize();
@@ -179,15 +208,31 @@ test("Windows installer Node extractor preserves UTF-8 PAX paths, long names and
     const root = await createTestTempDirectory("windows-extractor-test");
     const archive = resolve(root, "发布 应用.tar.gz");
     const destination = resolve(root, "解包 空间");
-    const names = ["入口 空间/devshell-entry.js", `${"a".repeat(120)}.js`, `${"prefix/".repeat(15)}entry.js`, "large.bin", "empty"];
+    const names = [
+        "入口 空间/devshell-entry.js",
+        `${"a".repeat(120)}.js`,
+        `${"prefix/".repeat(15)}entry.js`,
+        "large.bin",
+        "empty",
+    ];
     const payload = Buffer.from(Array.from({ length: 160_001 }, (_, index) => index % 256));
     try {
         await mkdir(destination);
-        await writeTarEntries(archive, names.map(name => ({ name, data: name === "empty" ? Buffer.alloc(0) : payload })));
+        await writeTarEntries(
+            archive,
+            names.map((name) => ({ name, data: name === "empty" ? Buffer.alloc(0) : payload })),
+        );
         const result = await runArchivePayload(root, archive, destination);
-        assert.equal(result.status, 0, `${result.error?.stack ?? ""}\n${result.stdout}${result.stderr}`);
+        assert.equal(
+            result.status,
+            0,
+            `${result.error?.stack ?? ""}\n${result.stdout}${result.stderr}`,
+        );
         for (const name of names) {
-            assert.deepEqual(await readFile(resolve(destination, name)), name === "empty" ? Buffer.alloc(0) : payload);
+            assert.deepEqual(
+                await readFile(resolve(destination, name)),
+                name === "empty" ? Buffer.alloc(0) : payload,
+            );
         }
     } finally {
         await rm(root, { force: true, recursive: true });
@@ -199,14 +244,32 @@ test("Windows installer Node extractor rejects traversal, Windows aliases, unsaf
     const archive = resolve(root, "archive.tar.gz");
     const destination = resolve(root, "app");
     const cases = [
-        ...["../escape", "目录/../../escape", "/absolute", "C:/drive", "C:relative", "a\\..\\escape", "file:stream", "NUL.txt", "dir/COM1", "trailing. /file", "trailing./file"].map(name => [{ name }]),
+        ...[
+            "../escape",
+            "目录/../../escape",
+            "/absolute",
+            "C:/drive",
+            "C:relative",
+            "a\\..\\escape",
+            "file:stream",
+            "NUL.txt",
+            "dir/COM1",
+            "trailing. /file",
+            "trailing./file",
+        ].map((name) => [{ name }]),
         [{ name: "link", type: "symlink", linkname: "../outside" }],
         [{ name: "link", type: "link", linkname: "../outside" }],
         [{ name: "link", type: "link", linkname: "missing" }],
-        [{ name: "original", data: Buffer.from("safe") }, { name: "link", type: "link", linkname: "original", pax: { linkpath: "../escape" } }],
+        [
+            { name: "original", data: Buffer.from("safe") },
+            { name: "link", type: "link", linkname: "original", pax: { linkpath: "../escape" } },
+        ],
         [{ name: "fifo", type: "fifo" }],
         [{ name: "innocent", pax: { path: "../escape" } }],
-        [{ name: "same", data: Buffer.from("first") }, { name: "same", data: Buffer.from("second") }],
+        [
+            { name: "same", data: Buffer.from("first") },
+            { name: "same", data: Buffer.from("second") },
+        ],
     ];
     try {
         for (const entries of cases) {
@@ -276,12 +339,20 @@ test("Windows installer Node extractor rejects corrupt and truncated archives", 
         badChecksum[0] ^= 1;
         const badCrc = Buffer.from(gzip);
         badCrc[badCrc.length - 8] ^= 1;
-        for (const bytes of [gzipSync(badChecksum), gzipSync(tar.subarray(0, 514)), gzip.subarray(0, gzip.length - 5), badCrc]) {
+        for (const bytes of [
+            gzipSync(badChecksum),
+            gzipSync(tar.subarray(0, 514)),
+            gzip.subarray(0, gzip.length - 5),
+            badCrc,
+        ]) {
             await mkdir(destination);
             await writeFile(archive, bytes);
             const result = await runArchivePayload(root, archive, destination);
             assert.notEqual(result.status, 0);
-            assert.match(result.stderr, /Invalid tar checksum|Truncated tar archive|unexpected end|incorrect data check/u);
+            assert.match(
+                result.stderr,
+                /Invalid tar checksum|Truncated tar archive|unexpected end|incorrect data check/u,
+            );
             await rm(destination, { recursive: true, force: true });
         }
     } finally {
@@ -309,8 +380,13 @@ const allTargets = [
 ];
 
 test("Windows installer checks Worker ownership before any install work", async () => {
-    const source = await readFile(resolve(repositoryRoot, "scripts", "install-release.ps1"), "utf8");
-    const guard = source.indexOf("if ($env:DEVSHELL_WORKER_TOOL -or $env:DEVSHELL_MODEL_CTX_ID -or $env:DEVSHELL_MODEL_PARENT_CALL_ID)");
+    const source = await readFile(
+        resolve(repositoryRoot, "scripts", "install-release.ps1"),
+        "utf8",
+    );
+    const guard = source.indexOf(
+        "if ($env:DEVSHELL_WORKER_TOOL -or $env:DEVSHELL_MODEL_CTX_ID -or $env:DEVSHELL_MODEL_PARENT_CALL_ID)",
+    );
     assert.ok(guard >= 0 && guard < source.indexOf("$script:InstallStep = 0"));
 });
 
@@ -434,13 +510,7 @@ test(
             );
             await mkdir(resolve(preflightModule, ".."), { recursive: true });
             await writeFile(
-                resolve(
-                    app,
-                    "node_modules",
-                    "@portable-devshell",
-                    "control",
-                    "package.json",
-                ),
+                resolve(app, "node_modules", "@portable-devshell", "control", "package.json"),
                 '{"type":"module"}\n',
                 "utf8",
             );
@@ -489,9 +559,7 @@ test(
                 ...externalTerminalEnv(),
                 HOME: home,
                 XDG_DATA_HOME: resolve(root, "data"),
-                PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(
-                    release,
-                ).href.replace(/\/$/u, ""),
+                PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
                 PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
                 PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
                 PORTABLE_DEVSHELL_HOME: devshellHome,
@@ -503,19 +571,14 @@ test(
                 .trim()
                 .split("\n")
                 .map((line) => JSON.parse(line));
-            assert.deepEqual(preflights, [
-                { currentApplicationDirectory: null },
-            ]);
+            assert.deepEqual(preflights, [{ currentApplicationDirectory: null }]);
             await assertInstalledLayout({
                 applicationVersion,
                 binDirectory,
                 devshellHome,
                 installRoot,
             });
-            assert.equal(
-                await readFile(preexistingPi, "utf8"),
-                "preexisting pi\n",
-            );
+            assert.equal(await readFile(preexistingPi, "utf8"), "preexisting pi\n");
 
             runInstaller(environment);
             preflights = (await readFile(preflightLog, "utf8"))
@@ -532,10 +595,7 @@ test(
                 devshellHome,
                 installRoot,
             });
-            assert.equal(
-                await readFile(preexistingPi, "utf8"),
-                "preexisting pi\n",
-            );
+            assert.equal(await readFile(preexistingPi, "utf8"), "preexisting pi\n");
         } finally {
             await rm(root, { force: true, recursive: true });
         }
@@ -548,9 +608,7 @@ test(
         skip: process.platform === "win32",
     },
     async () => {
-        const root = await createTestTempDirectory(
-            "release-runtime-restore-test",
-        );
+        const root = await createTestTempDirectory("release-runtime-restore-test");
         const release = resolve(root, "release");
         const app = resolve(root, "app");
         const home = resolve(root, "home");
@@ -571,11 +629,7 @@ test(
             expectedWorkerSha,
             "devshell-worker",
         );
-        const oldVersionDirectory = resolve(
-            installRoot,
-            "versions",
-            "9.8.6-old",
-        );
+        const oldVersionDirectory = resolve(installRoot, "versions", "9.8.6-old");
         let oldControl;
 
         try {
@@ -607,11 +661,7 @@ test(
                 packageManifest("9.8.6-old"),
                 "utf8",
             );
-            const oldCli = resolve(
-                oldVersionDirectory,
-                "custom",
-                "devshell-entry.js",
-            );
+            const oldCli = resolve(oldVersionDirectory, "custom", "devshell-entry.js");
             await writeFile(
                 oldCli,
                 [
@@ -645,14 +695,8 @@ test(
                 "utf8",
             );
             await chmod(oldCli, 0o755);
-            await symlink(
-                "versions/9.8.6-old",
-                resolve(installRoot, "current"),
-            );
-            oldControl = await startFakeControl(
-                oldVersionDirectory,
-                devshellHome,
-            );
+            await symlink("versions/9.8.6-old", resolve(installRoot, "current"));
+            oldControl = await startFakeControl(oldVersionDirectory, devshellHome);
 
             await writeFile(
                 resolve(app, "package.json"),
@@ -708,25 +752,20 @@ test(
                 ...externalTerminalEnv(),
                 HOME: home,
                 XDG_DATA_HOME: resolve(root, "data"),
-                PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(
-                    release,
-                ).href.replace(/\/$/u, ""),
+                PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
                 PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
                 PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
                 PORTABLE_DEVSHELL_HOME: devshellHome,
             });
 
-            assert.deepEqual(
-                (await readFile(calls, "utf8")).trim().split("\n"),
-                [
-                    "old:prepared:true:true",
-                    "old:stop",
-                    "new:start",
-                    "new:instance:ready-local",
-                    "new:instance:starting-ssh",
-                    "new:instance:stale-local",
-                ],
-            );
+            assert.deepEqual((await readFile(calls, "utf8")).trim().split("\n"), [
+                "old:prepared:true:true",
+                "old:stop",
+                "new:start",
+                "new:instance:ready-local",
+                "new:instance:starting-ssh",
+                "new:instance:stale-local",
+            ]);
             assert.match(result.stdout, /恢复.*3.*实例/u);
         } finally {
             oldControl?.kill("SIGKILL");
@@ -736,17 +775,30 @@ test(
 );
 
 test("Unix release installer stages workers and backs up aliases before shutdown, then atomically switches links", async () => {
-    const source = (await readFile(resolve(repositoryRoot, "scripts", "install-release.sh"), "utf8"))
-        .replace(/\r\n/gu, "\n");
+    const source = (
+        await readFile(resolve(repositoryRoot, "scripts", "install-release.sh"), "utf8")
+    ).replace(/\r\n/gu, "\n");
     const workerPreparation = source.indexOf('    prepare_worker "$target"');
     const backupPreparation = source.indexOf("\nbackup_worker_aliases\n", workerPreparation);
-    const shutdown = source.indexOf('if ! stop_installed_control "$current_cli"; then', backupPreparation);
-    const activation = source.indexOf('replace_symlink "versions/$version" "$current_link"', shutdown);
+    const shutdown = source.indexOf(
+        'if ! stop_installed_control "$current_cli"; then',
+        backupPreparation,
+    );
+    const activation = source.indexOf(
+        'replace_symlink "versions/$version" "$current_link"',
+        shutdown,
+    );
     assert.ok(workerPreparation >= 0 && backupPreparation > workerPreparation);
-    assert.ok(shutdown > backupPreparation, "Worker preparation and aliases backup must precede shutdown");
+    assert.ok(
+        shutdown > backupPreparation,
+        "Worker preparation and aliases backup must precede shutdown",
+    );
     assert.ok(activation > shutdown, "Application activation follows shutdown");
     assert.match(source, /renameSync\(process\.argv\[1\], process\.argv\[2\]\)/u);
-    assert.doesNotMatch(source.slice(activation, source.indexOf('step "验证安装结果"', activation)), /rm -f "\$command_link"/u);
+    assert.doesNotMatch(
+        source.slice(activation, source.indexOf('step "验证安装结果"', activation)),
+        /rm -f "\$command_link"/u,
+    );
 });
 
 test(
@@ -798,11 +850,7 @@ test(
             const cli = resolve(app, "dist", "CliMain.js");
             await writeFile(
                 cli,
-                [
-                    "#!/usr/bin/env node",
-                    "import './missing-runtime-module.js';",
-                    "",
-                ].join("\n"),
+                ["#!/usr/bin/env node", "import './missing-runtime-module.js';", ""].join("\n"),
                 "utf8",
             );
             await chmod(cli, 0o755);
@@ -829,9 +877,10 @@ test(
                         ...externalTerminalEnv(),
                         HOME: home,
                         XDG_DATA_HOME: resolve(root, "data"),
-                        PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(
-                            release,
-                        ).href.replace(/\/$/u, ""),
+                        PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(
+                            /\/$/u,
+                            "",
+                        ),
                         PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
                         PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
                         PORTABLE_DEVSHELL_HOME: devshellHome,
@@ -840,11 +889,7 @@ test(
                 },
             );
 
-            assert.notEqual(
-                result.status,
-                0,
-                `${result.stdout}${result.stderr}`,
-            );
+            assert.notEqual(result.status, 0, `${result.stdout}${result.stderr}`);
             await assert.rejects(lstat(resolve(installRoot, "current")), {
                 code: "ENOENT",
             });
@@ -861,16 +906,11 @@ for (const unicode of [false, true]) {
             skip: process.platform !== "win32",
         },
         async () => {
-            const root = await createTestTempDirectory(
-                "windows-release-install-test",
-            );
+            const root = await createTestTempDirectory("windows-release-install-test");
             const release = resolve(root, "release");
             const app = resolve(root, "app");
             const home = resolve(root, unicode ? "用户 空间" : "home");
-            const installRoot = resolve(
-                root,
-                unicode ? "安装 目录" : "installed",
-            );
+            const installRoot = resolve(root, unicode ? "安装 目录" : "installed");
             const binDirectory = resolve(home, unicode ? "命令 目录" : "bin");
             const devshellHome = resolve(root, unicode ? "状态 空间" : "devshell-home");
             const applicationVersion = "9.8.7-windows-test";
@@ -941,9 +981,10 @@ for (const unicode of [false, true]) {
                     HOME: home,
                     USERPROFILE: home,
                     LOCALAPPDATA: resolve(root, "local-app-data"),
-                    PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(
-                        release,
-                    ).href.replace(/\/$/u, ""),
+                    PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(
+                        /\/$/u,
+                        "",
+                    ),
                     PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
                     PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
                     PORTABLE_DEVSHELL_HOME: devshellHome,
@@ -956,11 +997,7 @@ for (const unicode of [false, true]) {
                         "-ExecutionPolicy",
                         "Bypass",
                         "-File",
-                        resolve(
-                            repositoryRoot,
-                            "scripts",
-                            "install-release.ps1",
-                        ),
+                        resolve(repositoryRoot, "scripts", "install-release.ps1"),
                     ],
                     {
                         cwd: repositoryRoot,
@@ -1012,21 +1049,13 @@ for (const unicode of [false, true]) {
                         timeout: 15_000,
                     },
                 );
-                assert.equal(
-                    argsResult.status,
-                    17,
-                    `${argsResult.stdout}${argsResult.stderr}`,
-                );
+                assert.equal(argsResult.status, 17, `${argsResult.stdout}${argsResult.stderr}`);
                 assert.deepEqual(JSON.parse(argsResult.stdout), {
                     args: ["two words", "中文参数"],
                     cwd: home,
                 });
                 const replaced = runInstallerRaw(environment, true);
-                assert.equal(
-                    replaced.status,
-                    0,
-                    `${replaced.stdout}${replaced.stderr}`,
-                );
+                assert.equal(replaced.status, 0, `${replaced.stdout}${replaced.stderr}`);
                 assert.deepEqual(await readFile(command), bytes);
                 await assert.rejects(lstat(resolve(binDirectory, "pi.cmd")), {
                     code: "ENOENT",
@@ -1037,11 +1066,7 @@ for (const unicode of [false, true]) {
                     assert.equal(
                         (
                             await lstat(
-                                resolve(
-                                    devshellHome,
-                                    "bin",
-                                    `devshell-worker-${target}${suffix}`,
-                                ),
+                                resolve(devshellHome, "bin", `devshell-worker-${target}${suffix}`),
                             )
                         ).isFile(),
                         true,
@@ -1052,13 +1077,7 @@ for (const unicode of [false, true]) {
                 )) {
                     const suffix = target.startsWith("windows-") ? ".exe" : "";
                     await assert.rejects(
-                        lstat(
-                            resolve(
-                                devshellHome,
-                                "bin",
-                                `devshell-worker-${target}${suffix}`,
-                            ),
-                        ),
+                        lstat(resolve(devshellHome, "bin", `devshell-worker-${target}${suffix}`)),
                         { code: "ENOENT" },
                     );
                 }
@@ -1081,28 +1100,19 @@ async function assertInstalledLayout({
     const command = resolve(binDirectory, "devshell");
     const commandMetadata = await lstat(command);
     assert.equal(commandMetadata.isSymbolicLink(), true);
-    assert.equal(
-        await readlink(command),
-        resolve(current, "custom", "devshell-entry.js"),
-    );
+    assert.equal(await readlink(command), resolve(current, "custom", "devshell-entry.js"));
 
     const result = spawnSync(command, ["status"], { encoding: "utf8" });
     assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 
-    const installedManifest = JSON.parse(
-        await readFile(resolve(current, "package.json"), "utf8"),
-    );
+    const installedManifest = JSON.parse(await readFile(resolve(current, "package.json"), "utf8"));
     assert.equal(installedManifest.bin.devshell, "./custom/devshell-entry.js");
     assert.equal(installedManifest.bin.pi, undefined);
     assert.equal(installedManifest.version, applicationVersion);
 
     for (const target of preinstalledTargets()) {
         const suffix = target.startsWith("windows-") ? ".exe" : "";
-        const worker = resolve(
-            devshellHome,
-            "bin",
-            `devshell-worker-${target}${suffix}`,
-        );
+        const worker = resolve(devshellHome, "bin", `devshell-worker-${target}${suffix}`);
         assert.equal((await lstat(worker)).isSymbolicLink(), true);
     }
     for (const target of allTargets.filter(
@@ -1110,37 +1120,24 @@ async function assertInstalledLayout({
     )) {
         const suffix = target.startsWith("windows-") ? ".exe" : "";
         await assert.rejects(
-            lstat(
-                resolve(
-                    devshellHome,
-                    "bin",
-                    `devshell-worker-${target}${suffix}`,
-                ),
-            ),
+            lstat(resolve(devshellHome, "bin", `devshell-worker-${target}${suffix}`)),
             { code: "ENOENT" },
         );
     }
 
     const installManifest = JSON.parse(
-        await readFile(
-            resolve(current, "portable-devshell-install.json"),
-            "utf8",
-        ),
+        await readFile(resolve(current, "portable-devshell-install.json"), "utf8"),
     );
     assert.equal(typeof installManifest.workerReleaseDirectoryUrl, "string");
 }
 
 function runInstaller(environment) {
-    const result = spawnSync(
-        "sh",
-        [resolve(repositoryRoot, "scripts", "install-release.sh")],
-        {
-            cwd: repositoryRoot,
-            encoding: "utf8",
-            env: environment,
-            timeout: 30_000,
-        },
-    );
+    const result = spawnSync("sh", [resolve(repositoryRoot, "scripts", "install-release.sh")], {
+        cwd: repositoryRoot,
+        encoding: "utf8",
+        env: environment,
+        timeout: 30_000,
+    });
     assert.equal(
         result.status,
         0,
@@ -1199,9 +1196,7 @@ test(
         skip: process.platform === "win32",
     },
     async () => {
-        const root = await createTestTempDirectory(
-            "release-command-rollback-test",
-        );
+        const root = await createTestTempDirectory("release-command-rollback-test");
         const release = resolve(root, "release");
         const app = resolve(root, "app");
         const home = resolve(root, "home");
@@ -1212,20 +1207,16 @@ test(
             ...externalTerminalEnv(),
             HOME: home,
             XDG_DATA_HOME: resolve(root, "data"),
-            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(
-                release,
-            ).href.replace(/\/$/u, ""),
+            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
             PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
             PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
             PORTABLE_DEVSHELL_HOME: devshellHome,
         };
         try {
             await mkdir(binDirectory, { recursive: true });
-            await writeFile(
-                resolve(binDirectory, "devshell"),
-                "original devshell\n",
-                { mode: 0o755 },
-            );
+            await writeFile(resolve(binDirectory, "devshell"), "original devshell\n", {
+                mode: 0o755,
+            });
             await writeFile(resolve(binDirectory, "pi"), "original pi\n", {
                 mode: 0o755,
             });
@@ -1238,27 +1229,14 @@ test(
             });
 
             const failed = runInstallerRaw(environment, false);
-            assert.notEqual(
-                failed.status,
-                0,
-                `${failed.stdout}${failed.stderr}`,
-            );
+            assert.notEqual(failed.status, 0, `${failed.stdout}${failed.stderr}`);
             assert.equal(
                 await readFile(resolve(binDirectory, "devshell"), "utf8"),
                 "original devshell\n",
             );
-            assert.equal(
-                await readFile(resolve(binDirectory, "pi"), "utf8"),
-                "original pi\n",
-            );
-            assert.equal(
-                (await lstat(resolve(binDirectory, "devshell"))).isFile(),
-                true,
-            );
-            assert.equal(
-                (await lstat(resolve(binDirectory, "pi"))).isFile(),
-                true,
-            );
+            assert.equal(await readFile(resolve(binDirectory, "pi"), "utf8"), "original pi\n");
+            assert.equal((await lstat(resolve(binDirectory, "devshell"))).isFile(), true);
+            assert.equal((await lstat(resolve(binDirectory, "pi"))).isFile(), true);
         } finally {
             await rm(root, { force: true, recursive: true });
         }
@@ -1271,9 +1249,7 @@ test(
         skip: process.platform === "win32",
     },
     async () => {
-        const root = await createTestTempDirectory(
-            "release-runtime-rollback-test",
-        );
+        const root = await createTestTempDirectory("release-runtime-rollback-test");
         const release = resolve(root, "release");
         const app = resolve(root, "app");
         const home = resolve(root, "home");
@@ -1286,9 +1262,7 @@ test(
             ...externalTerminalEnv(),
             HOME: home,
             XDG_DATA_HOME: resolve(root, "data"),
-            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(
-                release,
-            ).href.replace(/\/$/u, ""),
+            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
             PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
             PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
             PORTABLE_DEVSHELL_HOME: devshellHome,
@@ -1303,21 +1277,10 @@ test(
                 workerContent: "old-worker\n",
             });
             const installed = runInstallerRaw(environment, false);
-            assert.equal(
-                installed.status,
-                0,
-                `${installed.stdout}${installed.stderr}`,
-            );
+            assert.equal(installed.status, 0, `${installed.stdout}${installed.stderr}`);
 
-            const oldVersionDirectory = resolve(
-                installRoot,
-                "versions",
-                "9.8.7-runtime-old",
-            );
-            oldControl = await startFakeControl(
-                oldVersionDirectory,
-                devshellHome,
-            );
+            const oldVersionDirectory = resolve(installRoot, "versions", "9.8.7-runtime-old");
+            oldControl = await startFakeControl(oldVersionDirectory, devshellHome);
             await writeTransactionalReleaseFixture({
                 app,
                 failAfterActivation: true,
@@ -1333,26 +1296,16 @@ test(
                 },
                 false,
             );
-            assert.notEqual(
-                failed.status,
-                0,
-                `${failed.stdout}${failed.stderr}`,
-            );
-            assert.deepEqual(
-                (await readFile(runtimeLog, "utf8")).trim().split("\n"),
-                [
-                    "stop",
-                    "start",
-                    "instance:ready-local",
-                    "instance:starting-ssh",
-                    "instance:stale-local",
-                ],
-            );
+            assert.notEqual(failed.status, 0, `${failed.stdout}${failed.stderr}`);
+            assert.deepEqual((await readFile(runtimeLog, "utf8")).trim().split("\n"), [
+                "stop",
+                "start",
+                "instance:ready-local",
+                "instance:starting-ssh",
+                "instance:stale-local",
+            ]);
             const restored = JSON.parse(
-                await readFile(
-                    resolve(installRoot, "current", "package.json"),
-                    "utf8",
-                ),
+                await readFile(resolve(installRoot, "current", "package.json"), "utf8"),
             );
             assert.equal(restored.version, "9.8.7-runtime-old");
         } finally {
@@ -1368,9 +1321,7 @@ test(
         skip: process.platform === "win32",
     },
     async () => {
-        const root = await createTestTempDirectory(
-            "release-stale-activation-test",
-        );
+        const root = await createTestTempDirectory("release-stale-activation-test");
         const release = resolve(root, "release");
         const app = resolve(root, "app");
         const home = resolve(root, "home");
@@ -1382,9 +1333,7 @@ test(
             ...externalTerminalEnv(),
             HOME: home,
             XDG_DATA_HOME: resolve(root, "data"),
-            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(
-                release,
-            ).href.replace(/\/$/u, ""),
+            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
             PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
             PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
             PORTABLE_DEVSHELL_HOME: devshellHome,
@@ -1399,17 +1348,9 @@ test(
                 workerContent: "old-worker\n",
             });
             const installed = runInstallerRaw(environment, false);
-            assert.equal(
-                installed.status,
-                0,
-                `${installed.stdout}${installed.stderr}`,
-            );
+            assert.equal(installed.status, 0, `${installed.stdout}${installed.stderr}`);
 
-            const liveGeneration = resolve(
-                installRoot,
-                "versions",
-                "9.8.9-actually-running",
-            );
+            const liveGeneration = resolve(installRoot, "versions", "9.8.9-actually-running");
             liveControl = await startFakeControl(liveGeneration, devshellHome);
             await writeTransactionalReleaseFixture({
                 app,
@@ -1426,26 +1367,13 @@ test(
                 },
                 false,
             );
-            assert.notEqual(
-                failed.status,
-                0,
-                `${failed.stdout}${failed.stderr}`,
-            );
-            assert.match(
-                failed.stderr,
-                /不属于当前激活的 application generation/u,
-            );
+            assert.notEqual(failed.status, 0, `${failed.stdout}${failed.stderr}`);
+            assert.match(failed.stderr, /不属于当前激活的 application generation/u);
             const current = JSON.parse(
-                await readFile(
-                    resolve(installRoot, "current", "package.json"),
-                    "utf8",
-                ),
+                await readFile(resolve(installRoot, "current", "package.json"), "utf8"),
             );
             assert.equal(current.version, "9.8.7-activated");
-            assert.equal(
-                await readFile(runtimeLog, "utf8").catch(() => ""),
-                "",
-            );
+            assert.equal(await readFile(runtimeLog, "utf8").catch(() => ""), "");
             assert.doesNotThrow(() => process.kill(liveControl.pid, 0));
         } finally {
             liveControl?.kill("SIGKILL");
@@ -1460,9 +1388,7 @@ test(
         skip: process.platform === "win32",
     },
     async () => {
-        const root = await createTestTempDirectory(
-            "release-real-runtime-failure-test",
-        );
+        const root = await createTestTempDirectory("release-real-runtime-failure-test");
         const release = resolve(root, "release");
         const app = resolve(root, "app");
         const home = resolve(root, "home");
@@ -1474,9 +1400,7 @@ test(
             ...externalTerminalEnv(),
             HOME: home,
             XDG_DATA_HOME: resolve(root, "data"),
-            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(
-                release,
-            ).href.replace(/\/$/u, ""),
+            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
             PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
             PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
             PORTABLE_DEVSHELL_HOME: devshellHome,
@@ -1492,11 +1416,7 @@ test(
                 workerContent: "old-worker\n",
             });
             const installed = runInstallerRaw(environment, false);
-            assert.equal(
-                installed.status,
-                0,
-                `${installed.stdout}${installed.stderr}`,
-            );
+            assert.equal(installed.status, 0, `${installed.stdout}${installed.stderr}`);
 
             oldControl = await startFakeControl(
                 resolve(installRoot, "versions", "9.8.7-runtime-old"),
@@ -1516,31 +1436,21 @@ test(
                 },
                 false,
             );
-            assert.notEqual(
-                failed.status,
-                0,
-                `${failed.stdout}${failed.stderr}`,
-            );
+            assert.notEqual(failed.status, 0, `${failed.stdout}${failed.stderr}`);
             assert.match(failed.stderr, /候选 Control 无法恢复真实运行态/u);
             const current = JSON.parse(
-                await readFile(
-                    resolve(installRoot, "current", "package.json"),
-                    "utf8",
-                ),
+                await readFile(resolve(installRoot, "current", "package.json"), "utf8"),
             );
             assert.equal(current.version, "9.8.7-runtime-old");
-            assert.deepEqual(
-                (await readFile(runtimeLog, "utf8")).trim().split("\n"),
-                [
-                    "stop",
-                    "candidate-start-failed",
-                    "stop",
-                    "start",
-                    "instance:ready-local",
-                    "instance:starting-ssh",
-                    "instance:stale-local",
-                ],
-            );
+            assert.deepEqual((await readFile(runtimeLog, "utf8")).trim().split("\n"), [
+                "stop",
+                "candidate-start-failed",
+                "stop",
+                "start",
+                "instance:ready-local",
+                "instance:starting-ssh",
+                "instance:stale-local",
+            ]);
             const workerBackups = (await readdir(installRoot)).filter((name) =>
                 name.startsWith(".worker-activation-backup-"),
             );
@@ -1558,9 +1468,7 @@ test(
         skip: process.platform === "win32",
     },
     async () => {
-        const root = await createTestTempDirectory(
-            "release-instance-runtime-failure-test",
-        );
+        const root = await createTestTempDirectory("release-instance-runtime-failure-test");
         const release = resolve(root, "release");
         const app = resolve(root, "app");
         const home = resolve(root, "home");
@@ -1572,9 +1480,7 @@ test(
             ...externalTerminalEnv(),
             HOME: home,
             XDG_DATA_HOME: resolve(root, "data"),
-            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(
-                release,
-            ).href.replace(/\/$/u, ""),
+            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
             PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
             PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
             PORTABLE_DEVSHELL_HOME: devshellHome,
@@ -1590,11 +1496,7 @@ test(
                 workerContent: "old-worker\n",
             });
             const installed = runInstallerRaw(environment, false);
-            assert.equal(
-                installed.status,
-                0,
-                `${installed.stdout}${installed.stderr}`,
-            );
+            assert.equal(installed.status, 0, `${installed.stdout}${installed.stderr}`);
 
             oldControl = await startFakeControl(
                 resolve(installRoot, "versions", "9.8.7-instance-old"),
@@ -1616,22 +1518,14 @@ test(
                 },
                 false,
             );
-            assert.notEqual(
-                failed.status,
-                0,
-                `${failed.stdout}${failed.stderr}`,
-            );
+            assert.notEqual(failed.status, 0, `${failed.stdout}${failed.stderr}`);
             assert.match(failed.stderr, /恢复旧程序及持久状态/u);
             const current = JSON.parse(
-                await readFile(
-                    resolve(installRoot, "current", "package.json"),
-                    "utf8",
-                ),
+                await readFile(resolve(installRoot, "current", "package.json"), "utf8"),
             );
             assert.equal(current.version, "9.8.7-instance-old");
             assert.equal(await readFile(persistentMarker, "utf8"), "original-state\n");
-            const runtimeEvents = (await readFile(runtimeLog, "utf8"))
-                .trim().split("\n");
+            const runtimeEvents = (await readFile(runtimeLog, "utf8")).trim().split("\n");
             assert.deepEqual(runtimeEvents.slice(0, 5), [
                 "stop",
                 "start",
@@ -1663,15 +1557,10 @@ test(
 );
 
 for (const [label, bytes] of [
-    [
-        "UTF-8 BOM and Unicode without final newline",
-        Buffer.from("\ufeff@echo off\r\nrem 原命令"),
-    ],
+    ["UTF-8 BOM and Unicode without final newline", Buffer.from("\ufeff@echo off\r\nrem 原命令")],
     [
         "legacy codepage bytes",
-        Buffer.from([
-            0x40, 0x72, 0x65, 0x6d, 0x20, 0xd6, 0xd0, 0xce, 0xc4, 0x0d, 0x0a,
-        ]),
+        Buffer.from([0x40, 0x72, 0x65, 0x6d, 0x20, 0xd6, 0xd0, 0xce, 0xc4, 0x0d, 0x0a]),
     ],
     ["empty command", Buffer.alloc(0)],
 ]) {
@@ -1685,7 +1574,10 @@ for (const [label, bytes] of [
 }
 
 test("Windows release installer blocks rollback before starting a migration child", async () => {
-    const source = await readFile(resolve(repositoryRoot, "scripts", "install-release.ps1"), "utf8");
+    const source = await readFile(
+        resolve(repositoryRoot, "scripts", "install-release.ps1"),
+        "utf8",
+    );
     const started = source.indexOf("            $migrationStarted = $true");
     const child = source.indexOf("& node $cliPath migrate", started);
     const committed = source.indexOf("            $migrationCommitted = $true", child);
@@ -1693,7 +1585,10 @@ test("Windows release installer blocks rollback before starting a migration chil
     assert.ok(child > started);
     assert.ok(committed > child);
     assert.match(source, /if \(-not \$activated -and -not \$migrationStarted\) \{/u);
-    assert.doesNotMatch(source.slice(started, committed), /\$activated = \$true|\$runtimeWasStopped = \$false/u);
+    assert.doesNotMatch(
+        source.slice(started, committed),
+        /\$activated = \$true|\$runtimeWasStopped = \$false/u,
+    );
 });
 
 test(
@@ -1715,14 +1610,25 @@ test(
     async () => {
         await verifyWindowsMigrationFailure({
             crash: false,
-            expectedEvents: ["stop", "context-committed", "audit-committed", "candidate-start-failed", "stop"],
+            expectedEvents: [
+                "stop",
+                "context-committed",
+                "audit-committed",
+                "candidate-start-failed",
+                "stop",
+            ],
             expectedAudit: { version: 3, sentinel: "audit" },
             expectedError: /persistent migration 已提交/u,
         });
     },
 );
 
-async function verifyWindowsMigrationFailure({ crash, expectedEvents, expectedAudit, expectedError }) {
+async function verifyWindowsMigrationFailure({
+    crash,
+    expectedEvents,
+    expectedAudit,
+    expectedError,
+}) {
     const root = await createTestTempDirectory("windows-release-migration-failure");
     const release = resolve(root, "release");
     const app = resolve(root, "app");
@@ -1744,15 +1650,30 @@ async function verifyWindowsMigrationFailure({ crash, expectedEvents, expectedAu
     };
     let oldControl;
     try {
-        await writeTransactionalReleaseFixture({ app, release, version: "9.8.7-old-windows", workerContent: "old-worker\n" });
+        await writeTransactionalReleaseFixture({
+            app,
+            release,
+            version: "9.8.7-old-windows",
+            workerContent: "old-worker\n",
+        });
         const installed = runInstallerRaw(environment, true);
         assert.equal(installed.status, 0, `${installed.stdout}${installed.stderr}`);
         oldControl = await startFakeControl(resolve(installRoot, "current"), devshellHome);
-        await writeFile(resolve(devshellHome, "context.json"), JSON.stringify({ version: 1, sentinel: "context" }));
-        await writeFile(resolve(devshellHome, "audit.json"), JSON.stringify({ version: 2, sentinel: "audit" }));
+        await writeFile(
+            resolve(devshellHome, "context.json"),
+            JSON.stringify({ version: 1, sentinel: "context" }),
+        );
+        await writeFile(
+            resolve(devshellHome, "audit.json"),
+            JSON.stringify({ version: 2, sentinel: "audit" }),
+        );
 
         await writeTransactionalReleaseFixture({
-            app, release, version: "9.8.8-new-windows", workerContent: "new-worker\n", failRuntimeRestore: true,
+            app,
+            release,
+            version: "9.8.8-new-windows",
+            workerContent: "new-worker\n",
+            failRuntimeRestore: true,
         });
         // Simulate independently committed domains, with the child killed after the first.
         const cli = resolve(app, "custom", "devshell-entry.js");
@@ -1782,35 +1703,84 @@ async function verifyWindowsMigrationFailure({ crash, expectedEvents, expectedAu
         const control = resolve(app, "node_modules", "@portable-devshell", "control");
         await mkdir(resolve(control, "dist", "migration"), { recursive: true });
         await writeFile(resolve(control, "package.json"), '{"type":"module"}\n');
-        await writeFile(resolve(control, "dist", "migration", "Control.js"),
-            "export async function preflightControlUpdate() { return { extensions: { checkedGenerations: 0 }, migration: { required: true }, rollback: { feasible: false } }; }\n");
+        await writeFile(
+            resolve(control, "dist", "migration", "Control.js"),
+            "export async function preflightControlUpdate() { return { extensions: { checkedGenerations: 0 }, migration: { required: true }, rollback: { feasible: false } }; }\n",
+        );
         const archive = resolve(release, applicationAssetName());
         run("tar.exe", ["-czf", archive, "-C", app, "."]);
         await writeChecksum(archive);
 
-        const failed = runInstallerRaw({ ...environment, PORTABLE_DEVSHELL_TEST_RUNNING: "1" }, true);
+        const failed = runInstallerRaw(
+            { ...environment, PORTABLE_DEVSHELL_TEST_RUNNING: "1" },
+            true,
+        );
         assert.equal(failed.error, undefined);
         assert.notEqual(failed.status, 0, `${failed.stdout}${failed.stderr}`);
         assert.match(failed.stderr, expectedError);
         assert.match(failed.stderr, /禁止自动降级/u);
         assert.equal(failed.stdout.includes("Persistent migration 已提交"), !crash);
         assert.doesNotMatch(failed.stdout, /已安装 portable-devshell/u);
-        assert.equal(JSON.parse(await readFile(resolve(installRoot, "current", "package.json"), "utf8")).version, "9.8.8-new-windows");
-        assert.equal(JSON.parse(await readFile(resolve(installRoot, "versions", "9.8.8-new-windows", "package.json"), "utf8")).version, "9.8.8-new-windows");
-        assert.equal(await readFile(resolve(devshellHome, "bin", workerAssetName()), "utf8"), "new-worker\n");
-        assert.equal(await readFile(resolve(devshellHome, "bin", "devshell-worker.exe"), "utf8"), "new-worker\n");
+        assert.equal(
+            JSON.parse(await readFile(resolve(installRoot, "current", "package.json"), "utf8"))
+                .version,
+            "9.8.8-new-windows",
+        );
+        assert.equal(
+            JSON.parse(
+                await readFile(
+                    resolve(installRoot, "versions", "9.8.8-new-windows", "package.json"),
+                    "utf8",
+                ),
+            ).version,
+            "9.8.8-new-windows",
+        );
+        assert.equal(
+            await readFile(resolve(devshellHome, "bin", workerAssetName()), "utf8"),
+            "new-worker\n",
+        );
+        assert.equal(
+            await readFile(resolve(devshellHome, "bin", "devshell-worker.exe"), "utf8"),
+            "new-worker\n",
+        );
         const command = await readFile(resolve(binDirectory, "devshell.cmd"), "utf8");
-        assert.ok(command.includes(Buffer.from(resolve(installRoot, "current", "custom", "devshell-entry.js"), "utf8").toString("base64")));
-        assert.deepEqual(JSON.parse(await readFile(resolve(devshellHome, "context.json"), "utf8")), { version: 2, sentinel: "context" });
-        assert.deepEqual(JSON.parse(await readFile(resolve(devshellHome, "audit.json"), "utf8")), expectedAudit);
+        assert.ok(
+            command.includes(
+                Buffer.from(
+                    resolve(installRoot, "current", "custom", "devshell-entry.js"),
+                    "utf8",
+                ).toString("base64"),
+            ),
+        );
+        assert.deepEqual(
+            JSON.parse(await readFile(resolve(devshellHome, "context.json"), "utf8")),
+            { version: 2, sentinel: "context" },
+        );
+        assert.deepEqual(
+            JSON.parse(await readFile(resolve(devshellHome, "audit.json"), "utf8")),
+            expectedAudit,
+        );
         assert.deepEqual((await readFile(runtimeLog, "utf8")).trim().split("\n"), expectedEvents);
-        const backups = (await readdir(installRoot)).filter((name) => name.startsWith(".current-backup-"));
+        const backups = (await readdir(installRoot)).filter((name) =>
+            name.startsWith(".current-backup-"),
+        );
         assert.equal(backups.length, 1);
-        assert.equal(JSON.parse(await readFile(resolve(installRoot, backups[0], "package.json"), "utf8")).version, "9.8.7-old-windows");
-        const workerBackups = (await readdir(devshellHome)).filter((name) => name.startsWith(".install-worker-backup-"));
+        assert.equal(
+            JSON.parse(await readFile(resolve(installRoot, backups[0], "package.json"), "utf8"))
+                .version,
+            "9.8.7-old-windows",
+        );
+        const workerBackups = (await readdir(devshellHome)).filter((name) =>
+            name.startsWith(".install-worker-backup-"),
+        );
         assert.equal(workerBackups.length, 1);
-        assert.equal(await readFile(resolve(devshellHome, workerBackups[0], "devshell-worker.exe"), "utf8"), "old-worker\n");
-        await assert.rejects(lstat(resolve(devshellHome, "control", "control.pid")), { code: "ENOENT" });
+        assert.equal(
+            await readFile(resolve(devshellHome, workerBackups[0], "devshell-worker.exe"), "utf8"),
+            "old-worker\n",
+        );
+        await assert.rejects(lstat(resolve(devshellHome, "control", "control.pid")), {
+            code: "ENOENT",
+        });
     } finally {
         oldControl?.kill("SIGKILL");
         await rm(root, { force: true, recursive: true });
@@ -1831,24 +1801,32 @@ test("Windows release installer prepares rollback state before entering Control 
         transaction,
     );
     assert.ok(prepare >= 0, "Worker activation backup must be present");
-    assert.ok(
-        transaction > prepare,
-        "rollback scope must start after backup preparation",
-    );
-    assert.ok(
-        shutdown > transaction,
-        "Control shutdown must execute inside the rollback scope",
-    );
+    assert.ok(transaction > prepare, "rollback scope must start after backup preparation");
+    assert.ok(shutdown > transaction, "Control shutdown must execute inside the rollback scope");
 });
 
 test("Windows release installer stages all application and Worker copies before shutdown", async () => {
-    const source = await readFile(resolve(repositoryRoot, "scripts", "install-release.ps1"), "utf8");
-    const preparedApp = source.indexOf("Copy-Item -Recurse -Force -LiteralPath $stagingDirectory -Destination $preparedCurrentDirectory");
+    const source = await readFile(
+        resolve(repositoryRoot, "scripts", "install-release.ps1"),
+        "utf8",
+    );
+    const preparedApp = source.indexOf(
+        "Copy-Item -Recurse -Force -LiteralPath $stagingDirectory -Destination $preparedCurrentDirectory",
+    );
     const preparedWorker = source.indexOf("Prepare-Worker $target $temporary $devshellHome");
-    const shutdown = source.indexOf("Stop-InstalledControl $currentCli $devshellHome", preparedWorker);
-    const activateApp = source.indexOf("Move-Item -LiteralPath $preparedCurrentDirectory -Destination $currentDirectory", shutdown);
+    const shutdown = source.indexOf(
+        "Stop-InstalledControl $currentCli $devshellHome",
+        preparedWorker,
+    );
+    const activateApp = source.indexOf(
+        "Move-Item -LiteralPath $preparedCurrentDirectory -Destination $currentDirectory",
+        shutdown,
+    );
     assert.ok(preparedApp >= 0 && preparedWorker > preparedApp);
-    assert.ok(shutdown > preparedWorker, "Worker files and prepared application must precede shutdown");
+    assert.ok(
+        shutdown > preparedWorker,
+        "Worker files and prepared application must precede shutdown",
+    );
     assert.ok(activateApp > shutdown, "The prepared application is renamed after shutdown");
     assert.doesNotMatch(source.slice(shutdown, activateApp), /Copy-Item -Recurse/u);
 });
@@ -1920,19 +1898,12 @@ for (const shell of ["sh", "bash"]) {
 }
 
 async function verifyUnixMigrationInterruption(shell, scenario) {
-    const root = await createTestTempDirectory(
-        "release-migration-interruption",
-    );
+    const root = await createTestTempDirectory("release-migration-interruption");
     const app = resolve(root, "app");
     const release = resolve(root, "release");
     const installRoot = resolve(root, "installed");
     const devshellHome = resolve(root, "state");
-    const extensionData = resolve(
-        root,
-        "data",
-        "portable-devshell",
-        "extension-data",
-    );
+    const extensionData = resolve(root, "data", "portable-devshell", "extension-data");
     const runtimeLog = resolve(root, "runtime.log");
     const writerPidFile = resolve(root, "writer.pid");
     const readyFile = resolve(root, "writer.ready");
@@ -1948,10 +1919,7 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
         PORTABLE_DEVSHELL_HOME: devshellHome,
         PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
         PORTABLE_DEVSHELL_BIN_DIR: resolve(root, "bin"),
-        PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(
-            /\/$/u,
-            "",
-        ),
+        PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
         PORTABLE_DEVSHELL_TEST_LIVE_HOME: devshellHome,
         PORTABLE_DEVSHELL_TEST_RUNTIME_LOG: runtimeLog,
         PORTABLE_DEVSHELL_TEST_WRITER_PID: writerPidFile,
@@ -1963,11 +1931,7 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
     let installer;
     let writerPid;
     try {
-        for (const name of [
-            environment.HOME,
-            environment.TMPDIR,
-            environment.XDG_RUNTIME_DIR,
-        ]) {
+        for (const name of [environment.HOME, environment.TMPDIR, environment.XDG_RUNTIME_DIR]) {
             await mkdir(name, { recursive: true });
         }
         await writeTransactionalReleaseFixture({
@@ -1998,11 +1962,7 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
         );
         await packFixture(app, release);
         const installed = runInstallerRaw(environment, false);
-        assert.equal(
-            installed.status,
-            0,
-            `${installed.stdout}${installed.stderr}`,
-        );
+        assert.equal(installed.status, 0, `${installed.stdout}${installed.stderr}`);
         await writeFile(resolve(devshellHome, "config.json"), "old-config");
         await writeFile(resolve(devshellHome, "audit.json"), "old-audit");
         await mkdir(extensionData, { recursive: true });
@@ -2049,21 +2009,10 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
         );
         const manifestPath = resolve(app, "portable-devshell-install.json");
         const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-        await writeFile(
-            manifestPath,
-            JSON.stringify({ ...manifest, updatePreflight: true }),
-        );
-        const control = resolve(
-            app,
-            "node_modules",
-            "@portable-devshell",
-            "control",
-        );
+        await writeFile(manifestPath, JSON.stringify({ ...manifest, updatePreflight: true }));
+        const control = resolve(app, "node_modules", "@portable-devshell", "control");
         await mkdir(resolve(control, "dist", "migration"), { recursive: true });
-        await writeFile(
-            resolve(control, "package.json"),
-            '{"type":"module"}\n',
-        );
+        await writeFile(resolve(control, "package.json"), '{"type":"module"}\n');
         await writeFile(
             resolve(control, "dist", "migration", "Control.js"),
             "export async function preflightControlUpdate() { return { extensions: { checkedGenerations: 0 }, migration: { required: true }, rollback: { feasible: true } }; }\n",
@@ -2080,9 +2029,8 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
             // production fault hooks; run a private copy of the installer.
             await writeFile(
                 script,
-                source.replace(
-                    "    migration_pid=$!",
-                    () => [
+                source.replace("    migration_pid=$!", () =>
+                    [
                         '    while [ ! -f "$PORTABLE_DEVSHELL_TEST_READY" ]; do sleep 0.01; done',
                         "    kill -TERM $$",
                         "    migration_pid=$!",
@@ -2107,9 +2055,7 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
         // await the installer exit, not pipe closure.
         const exited = new Promise((resolveExit, reject) => {
             installer.once("error", reject);
-            installer.once("exit", (code, signal) =>
-                resolveExit({ code, signal }),
-            );
+            installer.once("exit", (code, signal) => resolveExit({ code, signal }));
         });
         await waitForFixtureFile(readyFile);
         writerPid = Number(await readFile(writerPidFile, "utf8"));
@@ -2131,10 +2077,7 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
             exited,
             new Promise((_, reject) => {
                 const timer = setTimeout(
-                    () =>
-                        reject(
-                            new Error(`installer timeout\n${stdout}${stderr}`),
-                        ),
+                    () => reject(new Error(`installer timeout\n${stdout}${stderr}`)),
                     15_000,
                 );
                 timer.unref();
@@ -2153,10 +2096,7 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
             `${stdout}${stderr}`,
         );
         const version = JSON.parse(
-            await readFile(
-                resolve(installRoot, "current", "package.json"),
-                "utf8",
-            ),
+            await readFile(resolve(installRoot, "current", "package.json"), "utf8"),
         ).version;
         const events = (await readFile(runtimeLog, "utf8")).trim().split("\n");
         const snapshots = (await readdir(installRoot)).filter((name) =>
@@ -2167,12 +2107,7 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
             assert.equal(snapshots.length, 1);
             assert.equal(
                 await readFile(
-                    resolve(
-                        installRoot,
-                        snapshots[0],
-                        "devshell",
-                        "config.json",
-                    ),
+                    resolve(installRoot, snapshots[0], "devshell", "config.json"),
                     "utf8",
                 ),
                 "old-config",
@@ -2181,10 +2116,7 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
             assert.match(stderr, /PID 尚未确认/u);
             assert.equal(process.kill(writerPid, 0), true);
         } else {
-            assert.equal(
-                version,
-                scenario === "success" ? newVersion : oldVersion,
-            );
+            assert.equal(version, scenario === "success" ? newVersion : oldVersion);
             assert.equal(
                 snapshots.length,
                 0,
@@ -2203,21 +2135,14 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
                 scenario === "success" ? "new-audit" : "old-audit",
             );
             assert.equal(
-                await readFile(
-                    resolve(devshellHome, "bin", workerAssetName()),
-                    "utf8",
-                ),
+                await readFile(resolve(devshellHome, "bin", workerAssetName()), "utf8"),
                 scenario === "success" ? "new-worker\n" : "old-worker\n",
             );
             if (scenario !== "success") {
-                await assert.rejects(
-                    lstat(resolve(devshellHome, "new-domain.json")),
-                    { code: "ENOENT" },
-                );
-                assert.equal(
-                    events[2],
-                    "old-start:writer-dead:old-config:old-host",
-                );
+                await assert.rejects(lstat(resolve(devshellHome, "new-domain.json")), {
+                    code: "ENOENT",
+                });
+                assert.equal(events[2], "old-start:writer-dead:old-config:old-host");
                 assert.deepEqual(events.slice(3), [
                     "start",
                     "instance:ready-local",
@@ -2234,12 +2159,16 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
         if (!writerPid) {
             try {
                 writerPid = Number(await readFile(writerPidFile, "utf8"));
-            } catch { /* The fixture may already have exited. */ }
+            } catch {
+                /* The fixture may already have exited. */
+            }
         }
         if (writerPid) {
             try {
                 process.kill(writerPid, "SIGKILL");
-            } catch { /* The fixture may already have exited. */ }
+            } catch {
+                /* The fixture may already have exited. */
+            }
         }
         oldControl?.kill("SIGKILL");
         await rm(root, { recursive: true, force: true });
@@ -2248,13 +2177,7 @@ async function verifyUnixMigrationInterruption(shell, scenario) {
 
 async function packFixture(app, release) {
     const archive = resolve(release, applicationAssetName());
-    run(process.platform === "win32" ? "tar.exe" : "tar", [
-        "-czf",
-        archive,
-        "-C",
-        app,
-        ".",
-    ]);
+    run(process.platform === "win32" ? "tar.exe" : "tar", ["-czf", archive, "-C", app, "."]);
     await writeChecksum(archive);
 }
 
@@ -2286,10 +2209,7 @@ async function verifyTransactionalRollback(windows, previousCommandBytes) {
         ...externalTerminalEnv(),
         HOME: home,
         XDG_DATA_HOME: resolve(root, "data"),
-        PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(
-            /\/$/u,
-            "",
-        ),
+        PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
         PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
         PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
         PORTABLE_DEVSHELL_HOME: devshellHome,
@@ -2313,11 +2233,7 @@ async function verifyTransactionalRollback(windows, previousCommandBytes) {
             workerContent: "old-worker\n",
         });
         const installed = runInstallerRaw(environment, windows);
-        assert.equal(
-            installed.status,
-            0,
-            `${installed.stdout}${installed.stderr}`,
-        );
+        assert.equal(installed.status, 0, `${installed.stdout}${installed.stderr}`);
 
         const commandPath = resolve(binDirectory, windows ? "devshell.cmd" : "devshell");
         if (previousCommandBytes !== undefined) await writeFile(commandPath, previousCommandBytes);
@@ -2343,10 +2259,7 @@ async function verifyTransactionalRollback(windows, previousCommandBytes) {
         assert.notEqual(failed.status, 0, `${failed.stdout}${failed.stderr}`);
 
         const restored = JSON.parse(
-            await readFile(
-                resolve(installRoot, "current", "package.json"),
-                "utf8",
-            ),
+            await readFile(resolve(installRoot, "current", "package.json"), "utf8"),
         );
         assert.equal(restored.version, oldVersion);
         assert.deepEqual(await readFile(commandPath), commandBefore);
@@ -2452,13 +2365,7 @@ async function writeTransactionalReleaseFixture({
     if (process.platform !== "win32") await chmod(cli, 0o755);
 
     const archive = resolve(release, applicationAssetName());
-    run(process.platform === "win32" ? "tar.exe" : "tar", [
-        "-czf",
-        archive,
-        "-C",
-        app,
-        ".",
-    ]);
+    run(process.platform === "win32" ? "tar.exe" : "tar", ["-czf", archive, "-C", app, "."]);
     await writeChecksum(archive);
     const worker = resolve(release, workerAssetName());
     await writeFile(worker, workerContent, "utf8");
@@ -2479,11 +2386,7 @@ async function startFakeControl(applicationDirectory, devshellHome) {
     await mkdir(resolve(devshellHome, "control"), { recursive: true });
     await writeFile(daemon, "setInterval(() => {}, 1000);\n", "utf8");
     const child = spawn(process.execPath, [daemon], { stdio: "ignore" });
-    await writeFile(
-        resolve(devshellHome, "control", "control.pid"),
-        `${child.pid}\n`,
-        "utf8",
-    );
+    await writeFile(resolve(devshellHome, "control", "control.pid"), `${child.pid}\n`, "utf8");
     return child;
 }
 
@@ -2562,9 +2465,7 @@ test("release installer restores Control and instances from a stable home cwd ra
         assert.equal(initial.status, 0, `${initial.stdout}${initial.stderr}`);
 
         fakeControl = await startFakeControl(
-            windows
-                ? resolve(installRoot, "current")
-                : resolve(installRoot, "versions", "1.3.0"),
+            windows ? resolve(installRoot, "current") : resolve(installRoot, "versions", "1.3.0"),
             devshellHome,
         );
 
@@ -2587,33 +2488,19 @@ test("release installer restores Control and instances from a stable home cwd ra
         );
         assert.equal(upgraded.status, 0, `${upgraded.stdout}${upgraded.stderr}`);
 
-        const lines = (await readFile(runtimeLog, "utf8"))
-            .trim()
-            .split(/\r?\n/u)
-            .filter(Boolean);
+        const lines = (await readFile(runtimeLog, "utf8")).trim().split(/\r?\n/u).filter(Boolean);
         const startEntry = lines.find((line) => line.startsWith("start@"));
-        const instanceEntry = lines.find((line) =>
-            line.startsWith("instance:ready-local@"),
-        );
+        const instanceEntry = lines.find((line) => line.startsWith("instance:ready-local@"));
         assert.ok(startEntry, `expected recorded start cwd in: ${lines.join(", ")}`);
-        assert.ok(
-            instanceEntry,
-            `expected recorded instance start cwd in: ${lines.join(", ")}`,
-        );
+        assert.ok(instanceEntry, `expected recorded instance start cwd in: ${lines.join(", ")}`);
         const canonicalHome = await realpath(home);
         const canonicalEphemeral = await realpath(ephemeralLaunchDir);
-        assert.equal(
-            await realpath(startEntry.slice("start@".length)),
-            canonicalHome,
-        );
+        assert.equal(await realpath(startEntry.slice("start@".length)), canonicalHome);
         assert.equal(
             await realpath(instanceEntry.slice("instance:ready-local@".length)),
             canonicalHome,
         );
-        assert.notEqual(
-            await realpath(startEntry.slice("start@".length)),
-            canonicalEphemeral,
-        );
+        assert.notEqual(await realpath(startEntry.slice("start@".length)), canonicalEphemeral);
     } finally {
         if (fakeControl !== undefined && fakeControl.exitCode === null) {
             fakeControl.kill("SIGKILL");

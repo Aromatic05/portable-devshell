@@ -8,10 +8,7 @@ import {
     type PrepareAgentModelToolInputOptions,
 } from "./ToolSpecs.js";
 
-export function hasExplicitAgentTaskCursor(
-    toolName: string,
-    params: unknown,
-): boolean {
+export function hasExplicitAgentTaskCursor(toolName: string, params: unknown): boolean {
     const normalized = stripDevshellPrefix(toolName);
     if (normalized !== "task_input") return false;
     if (typeof params !== "object" || params === null || Array.isArray(params)) {
@@ -40,24 +37,17 @@ export function prepareAgentModelToolInput(
     if (taskHandles === undefined || !toolSupportsTaskHandles(normalized)) {
         return withDefaults;
     }
-    const updated: Record<string, JsonValue> =
-        withDefaults === input ? { ...input } : withDefaults;
+    const updated: Record<string, JsonValue> = withDefaults === input ? { ...input } : withDefaults;
     const requestedInstance = normalizeRemoteHandleInstance(
         typeof updated.instance === "string" ? updated.instance : undefined,
         options.defaultInstance,
     );
     let resolvedHandle = undefined;
     if (updated.task !== undefined && updated.task !== null) {
-        const resolved = taskHandles.resolveReference(
-            updated.task,
-            requestedInstance,
-        );
+        const resolved = taskHandles.resolveReference(updated.task, requestedInstance);
         updated.task = resolved.taskId;
         resolvedHandle = resolved.handle;
-        if (
-            requestedInstance === undefined &&
-            resolved.instance !== undefined
-        ) {
+        if (requestedInstance === undefined && resolved.instance !== undefined) {
             updated.instance = resolved.instance;
         }
     }

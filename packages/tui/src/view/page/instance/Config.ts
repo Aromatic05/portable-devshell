@@ -8,15 +8,8 @@ import {
 import type { BoxModel } from "../../../layout/Box.js";
 import type { TuiDomainReader } from "../../../app/control/Reader.js";
 import type { TuiAppState } from "../../../state/store/Model.js";
-import {
-    buildSelectedInstancePageContext,
-    compactSummary,
-    makeBox,
-} from "../Support.js";
-import {
-        editorDraft,
-    readPath,
-} from "../../../state/editor/Draft.js";
+import { buildSelectedInstancePageContext, compactSummary, makeBox } from "../Support.js";
+import { editorDraft, readPath } from "../../../state/editor/Draft.js";
 import {
     normalizeTuiInstanceEditorRecord,
     toTuiInstanceEditorRecord,
@@ -36,23 +29,14 @@ export function buildConfigPageBoxes(
     reader: TuiDomainReader,
     instanceName: string,
 ): BoxModel[] {
-    const { instance, snapshot } = buildSelectedInstancePageContext(
-        reader,
-        instanceName,
-    );
-    const fallback = comparableInstanceDraft(
-        instanceDraft(reader, instanceName),
-    );
+    const { instance, snapshot } = buildSelectedInstancePageContext(reader, instanceName);
+    const fallback = comparableInstanceDraft(instanceDraft(reader, instanceName));
     const draft = editorDraft(state, `config:${instanceName}`, fallback);
     const comparableDraft = comparableInstanceDraft(draft);
     const dirty = !tuiEditorRecordsEqual(fallback, comparableDraft, true);
     const unsaved = dirty ? " [UNSAVED]" : "";
-    const restartRequired = configInstanceRequiresRestart(
-        fallback,
-        comparableDraft,
-    );
-    const running =
-        snapshot?.daemonState === "running" || snapshot?.ready === true;
+    const restartRequired = configInstanceRequiresRestart(fallback, comparableDraft);
+    const running = snapshot?.daemonState === "running" || snapshot?.ready === true;
     const selfManaged = snapshot?.reverse?.managementMode === "selfManaged";
     const remoteRestartRequired = restartRequired && running && selfManaged;
     const changes = draftDiff(fallback, comparableDraft);
@@ -62,11 +46,7 @@ export function buildConfigPageBoxes(
             detailLines: [
                 choiceLine("enabled", "enabled", readPath(draft, "enabled")),
                 choiceLine("provider", "provider", readPath(draft, "provider")),
-                fieldLine(
-                    "description",
-                    "description",
-                    readPath(draft, "description"),
-                ),
+                fieldLine("description", "description", readPath(draft, "description")),
                 fieldLine("tags", "tags", readPath(draft, "tags") ?? []),
                 ...editorErrorLine(state, "config", "configuration", [
                     "enabled",
@@ -83,10 +63,7 @@ export function buildConfigPageBoxes(
             ),
             summaryLines: [
                 compactSummary(
-                    [
-                        "provider",
-                        stringValue(readPath(draft, "provider"), "unknown"),
-                    ],
+                    ["provider", stringValue(readPath(draft, "provider"), "unknown")],
                     ...tagSummaryEntries(readPath(draft, "tags")),
                 ),
             ],
@@ -106,30 +83,17 @@ export function buildConfigPageBoxes(
             id: "provider",
             status: configStatus(
                 state,
-                [
-                    "provider",
-                    "ssh",
-                    "container",
-                    "dockerBinary",
-                    "podmanBinary",
-                ],
+                ["provider", "ssh", "container", "dockerBinary", "podmanBinary"],
                 "normal",
             ),
             summaryLines: [
-                compactSummary([
-                    "provider",
-                    stringValue(readPath(draft, "provider"), "unknown"),
-                ]),
+                compactSummary(["provider", stringValue(readPath(draft, "provider"), "unknown")]),
             ],
             title: "Provider",
         }),
         makeBox(state, "config", instanceName, {
             detailLines: [
-                choiceLine(
-                    "mcp.enabled",
-                    "mcp.enabled",
-                    readPath(draft, "mcp.enabled"),
-                ),
+                choiceLine("mcp.enabled", "mcp.enabled", readPath(draft, "mcp.enabled")),
                 {
                     id: "mcp-path",
                     text: `mcp.path           ${stringValue(readPath(draft, "mcp.path"), `/${instanceName}/mcp`)} (fixed)`,
@@ -139,12 +103,7 @@ export function buildConfigPageBoxes(
             id: "mcp",
             status: configStatus(state, ["mcp"], "normal"),
             summaryLines: [
-                compactSummary(
-                    [
-                        "enabled",
-                        stringValue(readPath(draft, "mcp.enabled"), "false"),
-                    ],
-                ),
+                compactSummary(["enabled", stringValue(readPath(draft, "mcp.enabled"), "false")]),
             ],
             title: "MCP",
         }),
@@ -168,9 +127,7 @@ export function buildConfigPageBoxes(
             status: configStatus(
                 state,
                 ["workspace"],
-                readPath(draft, "workspace.enabled") === false
-                    ? "disabled"
-                    : "normal",
+                readPath(draft, "workspace.enabled") === false ? "disabled" : "normal",
             ),
             summaryLines: [
                 compactSummary(
@@ -183,11 +140,7 @@ export function buildConfigPageBoxes(
         makeBox(state, "config", instanceName, {
             detailLines: [
                 "",
-                choiceLine(
-                    "security.mode",
-                    "security.mode",
-                    readPath(draft, "security.mode"),
-                ),
+                choiceLine("security.mode", "security.mode", readPath(draft, "security.mode")),
                 remoteFieldLine(readPath(draft, "security.remote")),
                 "Remote ACL: * (all), comma-separated instance names, or empty (disabled).",
                 choiceLine(
@@ -195,33 +148,15 @@ export function buildConfigPageBoxes(
                     "approvalPolicy.mode",
                     readPath(draft, "approvalPolicy.mode"),
                 ),
-                ...editorErrorLine(state, "config", "security", [
-                    "security",
-                    "approvalPolicy",
-                ]),
+                ...editorErrorLine(state, "config", "security", ["security", "approvalPolicy"]),
             ],
             id: "security",
             status: securityStatus(state, draft),
             summaryLines: [
                 compactSummary(
-                    [
-                        "security",
-                        stringValue(
-                            readPath(draft, "security.mode"),
-                            "disabled",
-                        ),
-                    ],
-                    [
-                        "remote",
-                        formatRemoteSummary(readPath(draft, "security.remote")),
-                    ],
-                    [
-                        "approval",
-                        stringValue(
-                            readPath(draft, "approvalPolicy.mode"),
-                            "disabled",
-                        ),
-                    ],
+                    ["security", stringValue(readPath(draft, "security.mode"), "disabled")],
+                    ["remote", formatRemoteSummary(readPath(draft, "security.remote"))],
+                    ["approval", stringValue(readPath(draft, "approvalPolicy.mode"), "disabled")],
                 ),
             ],
             title: "Security & Approval",
@@ -253,10 +188,7 @@ export function buildConfigPageBoxes(
                     "queueTimeoutMs",
                     readPath(draft, "tools.scheduler.queueTimeoutMs"),
                 ),
-                ...editorErrorLine(state, "config", "tool-runtime", [
-                    "tools",
-                    "scheduler",
-                ]),
+                ...editorErrorLine(state, "config", "tool-runtime", ["tools", "scheduler"]),
             ],
             id: "tool-runtime",
             status: configStatus(state, ["tools", "scheduler"], "normal"),
@@ -264,17 +196,11 @@ export function buildConfigPageBoxes(
                 compactSummary(
                     [
                         "maxRunning",
-                        stringValue(
-                            readPath(draft, "tools.scheduler.maxRunning"),
-                            "default",
-                        ),
+                        stringValue(readPath(draft, "tools.scheduler.maxRunning"), "default"),
                     ],
                     [
                         "queueDepth",
-                        stringValue(
-                            readPath(draft, "tools.scheduler.queueDepth"),
-                            "default",
-                        ),
+                        stringValue(readPath(draft, "tools.scheduler.queueDepth"), "default"),
                     ],
                 ),
             ],
@@ -287,11 +213,7 @@ export function buildConfigPageBoxes(
                     "retentionDays",
                     readPath(draft, "logs.retentionDays"),
                 ),
-                fieldLine(
-                    "logs.maxBytes",
-                    "maxBytes",
-                    readPath(draft, "logs.maxBytes"),
-                ),
+                fieldLine("logs.maxBytes", "maxBytes", readPath(draft, "logs.maxBytes")),
                 fieldLine(
                     "logs.eventBufferSize",
                     "eventBufferSize",
@@ -303,27 +225,9 @@ export function buildConfigPageBoxes(
             status: configStatus(state, ["logs"], "normal"),
             summaryLines: [
                 compactSummary(
-                    [
-                        "retention",
-                        stringValue(
-                            readPath(draft, "logs.retentionDays"),
-                            "default",
-                        ),
-                    ],
-                    [
-                        "maxBytes",
-                        stringValue(
-                            readPath(draft, "logs.maxBytes"),
-                            "default",
-                        ),
-                    ],
-                    [
-                        "buffer",
-                        stringValue(
-                            readPath(draft, "logs.eventBufferSize"),
-                            "default",
-                        ),
-                    ],
+                    ["retention", stringValue(readPath(draft, "logs.retentionDays"), "default")],
+                    ["maxBytes", stringValue(readPath(draft, "logs.maxBytes"), "default")],
+                    ["buffer", stringValue(readPath(draft, "logs.eventBufferSize"), "default")],
                 ),
             ],
             title: "Logs",
@@ -331,20 +235,13 @@ export function buildConfigPageBoxes(
         makeBox(state, "config", instanceName, {
             detailLines: [
                 `Apply mode          ${restartRequired ? (selfManaged ? "remote restart required" : "restart required") : "hot apply"}`,
-                ...editorErrorLine(
-                    state,
-                    "config",
-                    "configuration-actions",
-                    [],
-                ),
+                ...editorErrorLine(state, "config", "configuration-actions", []),
                 ...(remoteRestartRequired
                     ? [
                           "Stop this worker on the remote machine, save while it is offline, then start it on the remote machine.",
                       ]
                     : restartRequired && running
-                      ? [
-                            "Save Only is unavailable until the instance is stopped.",
-                        ]
+                      ? ["Save Only is unavailable until the instance is stopped."]
                       : []),
                 ...(dirty
                     ? [
@@ -390,9 +287,7 @@ export function buildConfigPageBoxes(
                       : restartRequired
                         ? "warning"
                         : "ready",
-            summaryLines: [
-                compactSummary(["apply", restartRequired ? "restart" : "hot"]),
-            ],
+            summaryLines: [compactSummary(["apply", restartRequired ? "restart" : "hot"])],
             title: `Actions${unsaved}`,
         }),
     ];
@@ -404,9 +299,7 @@ function configStatus(
     fallback: "disabled" | "normal",
 ): "disabled" | "failed" | "normal" {
     const error =
-        state.interaction.editor?.kind === "config"
-            ? state.interaction.editor.error
-            : undefined;
+        state.interaction.editor?.kind === "config" ? state.interaction.editor.error : undefined;
     return error !== undefined && fields.some((field) => error.includes(field))
         ? "failed"
         : fallback;
@@ -416,11 +309,7 @@ function securityStatus(
     state: TuiAppState,
     draft: Record<string, JsonValue>,
 ): "disabled" | "failed" | "normal" | "ready" | "warning" {
-    const validation = configStatus(
-        state,
-        ["security", "approvalPolicy"],
-        "normal",
-    );
+    const validation = configStatus(state, ["security", "approvalPolicy"], "normal");
     if (validation === "failed") {
         return validation;
     }
@@ -442,10 +331,7 @@ function securityStatus(
     return "normal";
 }
 
-function draftDiff(
-    previous: Record<string, JsonValue>,
-    next: Record<string, JsonValue>,
-): string[] {
+function draftDiff(previous: Record<string, JsonValue>, next: Record<string, JsonValue>): string[] {
     const paths = configInstanceChangedPaths(previous, next);
     return paths.length === 0
         ? ["No semantic changes detected."]
@@ -457,23 +343,13 @@ function draftDiff(
 
 function display(value: JsonValue | undefined): string {
     if (value === undefined) return "<unset>";
-    return typeof value === "string"
-        ? JSON.stringify(value)
-        : JSON.stringify(value);
+    return typeof value === "string" ? JSON.stringify(value) : JSON.stringify(value);
 }
 
-function providerLines(
-    draft: Record<string, JsonValue>,
-): Array<{ id: string; text: string }> {
+function providerLines(draft: Record<string, JsonValue>): Array<{ id: string; text: string }> {
     const provider = readPath(draft, "provider");
     if (provider === "ssh") {
-        return [
-            fieldLine(
-                "ssh.command",
-                "ssh.command",
-                readPath(draft, "ssh.command"),
-            ),
-        ];
+        return [fieldLine("ssh.command", "ssh.command", readPath(draft, "ssh.command"))];
     }
     if (provider !== "docker" && provider !== "podman") {
         return ["No provider-specific settings."].map((text, index) => ({
@@ -486,20 +362,8 @@ function providerLines(
     const common = [
         choiceLine("container.mode", "container.mode", mode),
         ...(provider === "docker"
-            ? [
-                  fieldLine(
-                      "dockerBinary",
-                      "dockerBinary",
-                      readPath(draft, "dockerBinary"),
-                  ),
-              ]
-            : [
-                  fieldLine(
-                      "podmanBinary",
-                      "podmanBinary",
-                      readPath(draft, "podmanBinary"),
-                  ),
-              ]),
+            ? [fieldLine("dockerBinary", "dockerBinary", readPath(draft, "dockerBinary"))]
+            : [fieldLine("podmanBinary", "podmanBinary", readPath(draft, "podmanBinary"))]),
     ];
     switch (mode) {
         case "preset":
@@ -510,11 +374,7 @@ function providerLines(
                     "container.preset",
                     readPath(draft, "container.preset"),
                 ),
-                fieldLine(
-                    "container.image",
-                    "container.image",
-                    readPath(draft, "container.image"),
-                ),
+                fieldLine("container.image", "container.image", readPath(draft, "container.image")),
                 ...managedContainerLines(draft),
             ];
         case "dockerfile":
@@ -574,11 +434,7 @@ function providerLines(
         default:
             return [
                 ...common,
-                fieldLine(
-                    "container.image",
-                    "container.image",
-                    readPath(draft, "container.image"),
-                ),
+                fieldLine("container.image", "container.image", readPath(draft, "container.image")),
                 ...managedContainerLines(draft),
             ];
     }
@@ -593,33 +449,14 @@ function managedContainerLines(
             "container.name",
             readPath(draft, "container.containerName"),
         ),
-        fieldLine(
-            "container.user",
-            "container.user",
-            readPath(draft, "container.user"),
-        ),
-        fieldLine(
-            "container.network",
-            "container.network",
-            readPath(draft, "container.network"),
-        ),
-        fieldLine(
-            "container.mounts",
-            "mounts JSON",
-            readPath(draft, "container.mounts"),
-        ),
-        secretRecordFieldLine(
-            "container.env",
-            "container env",
-            readPath(draft, "container.env"),
-        ),
+        fieldLine("container.user", "container.user", readPath(draft, "container.user")),
+        fieldLine("container.network", "container.network", readPath(draft, "container.network")),
+        fieldLine("container.mounts", "mounts JSON", readPath(draft, "container.mounts")),
+        secretRecordFieldLine("container.env", "container env", readPath(draft, "container.env")),
     ];
 }
 
-function instanceDraft(
-    reader: TuiDomainReader,
-    instanceName: string,
-): Record<string, JsonValue> {
+function instanceDraft(reader: TuiDomainReader, instanceName: string): Record<string, JsonValue> {
     const entries = reader.config.view?.instances;
     const existing = Array.isArray(entries)
         ? entries.find((entry) => Input.asRecord(entry)?.name === instanceName)
@@ -642,9 +479,7 @@ function instanceDraft(
         : toTuiInstanceEditorRecord(record);
 }
 
-function comparableInstanceDraft(
-    value: Record<string, JsonValue>,
-): Record<string, JsonValue> {
+function comparableInstanceDraft(value: Record<string, JsonValue>): Record<string, JsonValue> {
     return normalizeTuiInstanceEditorRecord(value);
 }
 
@@ -654,12 +489,7 @@ function stringValue(value: JsonValue | undefined, fallback: string): string {
 
 function remoteFieldLine(value: JsonValue | undefined) {
     if (value === undefined) {
-        return editableLine(
-            "security.remote",
-            "security.remote",
-            "",
-            "  (default: *)",
-        );
+        return editableLine("security.remote", "security.remote", "", "  (default: *)");
     }
     if (Array.isArray(value) && value.length === 0) {
         return editableLine(
@@ -690,9 +520,7 @@ function formatRemoteSummary(value: JsonValue | undefined): string {
     return String(value);
 }
 
-function tagSummaryEntries(
-    value: JsonValue | undefined,
-): Array<[string, string]> {
+function tagSummaryEntries(value: JsonValue | undefined): Array<[string, string]> {
     if (Array.isArray(value)) {
         const items = value
             .filter((entry): entry is string => typeof entry === "string")

@@ -3,8 +3,7 @@
 
 import type { JsonValue } from "../../types/Json.js";
 
-export type ArtifactImageMediaType =
-    "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+export type ArtifactImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
 export interface ArtifactImageContent {
     blake3: string;
@@ -90,17 +89,14 @@ const terminalArtifactTransferStatuses = new Set<ArtifactTransferStatus>([
     "interrupted",
 ]);
 
-export function isArtifactTransferTerminal(
-    status: ArtifactTransferStatus,
-): boolean {
+export function isArtifactTransferTerminal(status: ArtifactTransferStatus): boolean {
     return terminalArtifactTransferStatuses.has(status);
 }
 
 export function recoverArtifactTransferStatus(
     status: ArtifactTransferStatus,
 ): ArtifactTransferStatus {
-    if (status === "queued" || isArtifactTransferTerminal(status))
-        return status;
+    if (status === "queued" || isArtifactTransferTerminal(status)) return status;
     return "interrupted";
 }
 

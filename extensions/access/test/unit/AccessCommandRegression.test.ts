@@ -9,7 +9,11 @@ import {
 } from "../../src/builtin/AccessCapability.js";
 
 const runAccess = (runtime: AccessRuntime) =>
-    projectCapabilityObjectToCli(accessCapability.descriptor, createAccessCapabilityBinding(runtime), "native");
+    projectCapabilityObjectToCli(
+        accessCapability.descriptor,
+        createAccessCapabilityBinding(runtime),
+        "native",
+    );
 
 function fixture(chunks: string[], state = "running") {
     const saved: ExtensionJsonValue[] = [];
@@ -17,16 +21,27 @@ function fixture(chunks: string[], state = "running") {
     const runtime = {
         async upsert(value: ExtensionJsonValue) {
             saved.push(value);
-            return { id: "ssh-mcp", state, origin: "http://127.0.0.1:17890/",
-                ...(state === "error" ? { error: "SSH authentication refused" } : {}) };
+            return {
+                id: "ssh-mcp",
+                state,
+                origin: "http://127.0.0.1:17890/",
+                ...(state === "error" ? { error: "SSH authentication refused" } : {}),
+            };
         },
     } as unknown as AccessRuntime;
     const context = {
-        localOwner: true, requestId: "fixture", signal: new AbortController().signal,
+        localOwner: true,
+        requestId: "fixture",
+        signal: new AbortController().signal,
         io: {
-            async readInput() { const next = chunks.shift(); return next === undefined ? undefined : Buffer.from(next); },
+            async readInput() {
+                const next = chunks.shift();
+                return next === undefined ? undefined : Buffer.from(next);
+            },
             async requestInput() {},
-            async writeStderr(text: string) { stderr += text; },
+            async writeStderr(text: string) {
+                stderr += text;
+            },
             async writeStdout() {},
         },
     };
@@ -34,11 +49,26 @@ function fixture(chunks: string[], state = "running") {
 }
 
 test("SSH wizard preserves pasted lines and CRLF split across chunks", async () => {
-    const f = fixture(["gateway\r", "\nalice\r\n22\r\n127.0.0.1\r", "\n17890\nhttps://public.example\n"]);
+    const f = fixture([
+        "gateway\r",
+        "\nalice\r\n22\r\n127.0.0.1\r",
+        "\n17890\nhttps://public.example\n",
+    ]);
     await runAccess(f.runtime)(["ssh"], f.context);
-    assert.deepEqual(f.saved, [{ enabled: true, host: "gateway", id: "ssh-mcp", port: 22,
-        provider: "ssh", user: "alice", remoteBindHost: "127.0.0.1", remotePort: 17890,
-        publicUrl: "https://public.example", target: "mcp" }]);
+    assert.deepEqual(f.saved, [
+        {
+            enabled: true,
+            host: "gateway",
+            id: "ssh-mcp",
+            port: 22,
+            provider: "ssh",
+            user: "alice",
+            remoteBindHost: "127.0.0.1",
+            remotePort: 17890,
+            publicUrl: "https://public.example",
+            target: "mcp",
+        },
+    ]);
 });
 
 test("SSH wizard rejects whole invalid ports and retries the same field", async () => {

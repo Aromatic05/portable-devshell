@@ -13,7 +13,10 @@ const DEFAULT_USER_AGENT =
 
 export function isPrivateOrReservedIp(rawAddress) {
     if (typeof rawAddress !== "string" || rawAddress.length === 0) return true;
-    const address = rawAddress.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+    const address = rawAddress
+        .toLowerCase()
+        .replace(/^\[|\]$/g, "")
+        .split("%")[0];
     const family = isIP(address);
     if (family === 4) return isPrivateIpv4(address);
     if (family === 6) return isPrivateIpv6(address);
@@ -22,7 +25,10 @@ export function isPrivateOrReservedIp(rawAddress) {
 
 function isPrivateIpv4(ip) {
     const parts = ip.split(".").map(Number);
-    if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) {
+    if (
+        parts.length !== 4 ||
+        parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)
+    ) {
         return true;
     }
     const [a, b] = parts;
@@ -68,7 +74,11 @@ function isHostAllowlisted(hostname, allowPrivateHosts) {
         if (!entry) continue;
         if (entry === "*") return true;
         if (entry === normalized) return true;
-        if (entry.startsWith("*.") && normalized.endsWith(entry.slice(1)) && normalized.length > entry.length - 1) {
+        if (
+            entry.startsWith("*.") &&
+            normalized.endsWith(entry.slice(1)) &&
+            normalized.length > entry.length - 1
+        ) {
             return true;
         }
     }
@@ -115,10 +125,12 @@ export async function assertSafeUrl(rawUrl, options = {}) {
     try {
         addresses = await lookup(bareHost, { all: true, verbatim: true });
     } catch (error) {
-        throw new Error(`DNS resolution failed for ${bareHost}: ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(
+            `DNS resolution failed for ${bareHost}: ${error instanceof Error ? error.message : String(error)}`,
+        );
     }
     const ips = (Array.isArray(addresses) ? addresses : [addresses])
-        .map(entry => (typeof entry === "string" ? entry : entry?.address))
+        .map((entry) => (typeof entry === "string" ? entry : entry?.address))
         .filter(Boolean);
     if (ips.length === 0) {
         throw new Error(`DNS resolution returned no addresses for ${bareHost}.`);
@@ -126,7 +138,9 @@ export async function assertSafeUrl(rawUrl, options = {}) {
     if (!allowPrivate) {
         for (const ip of ips) {
             if (isPrivateOrReservedIp(ip)) {
-                throw new Error(`Blocked host ${bareHost} resolving to private or reserved IP ${ip}.`);
+                throw new Error(
+                    `Blocked host ${bareHost} resolving to private or reserved IP ${ip}.`,
+                );
             }
         }
     }
@@ -148,7 +162,9 @@ export async function safeFetch(rawUrl, options = {}) {
     const redirects = [];
     let currentUrl = rawUrl;
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+    const signal = options.signal
+        ? AbortSignal.any([options.signal, timeoutSignal])
+        : timeoutSignal;
 
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
         await assertSafeUrl(currentUrl, {
@@ -204,7 +220,9 @@ async function readBoundedBytes(response, maxBytes, signal) {
     if (!response.body) {
         const arrayBuffer = await response.arrayBuffer();
         if (arrayBuffer.byteLength > maxBytes) {
-            throw new Error(`Response exceeds byte budget (${arrayBuffer.byteLength} > ${maxBytes} bytes).`);
+            throw new Error(
+                `Response exceeds byte budget (${arrayBuffer.byteLength} > ${maxBytes} bytes).`,
+            );
         }
         return new Uint8Array(arrayBuffer);
     }

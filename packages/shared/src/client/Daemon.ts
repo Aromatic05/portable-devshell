@@ -1,20 +1,7 @@
 import { Input } from "../util/Input.js";
-import {
-    spawn,
-    type ChildProcess,
-    type SpawnOptions,
-} from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
-import {
-    appendFile,
-    mkdir,
-    open,
-    readFile,
-    readlink,
-    rm,
-    stat,
-    writeFile,
-} from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -26,15 +13,8 @@ import type {
     ControlInstanceLoadFailure,
     ControlServerMemorySnapshot,
 } from "../control/server/Model.js";
-import {
-    ControlPathHome,
-    ControlSocketFile,
-    type ControlSocketFilePort,
-} from "./Path.js";
-import {
-    isolateProcessInSystemdScope,
-    SYSTEMD_SCOPE_ENV,
-} from "./SystemdScope.js";
+import { ControlPathHome, ControlSocketFile, type ControlSocketFilePort } from "./Path.js";
+import { isolateProcessInSystemdScope, SYSTEMD_SCOPE_ENV } from "./SystemdScope.js";
 
 export interface ControlDaemonLaunchOptions {
     daemonModulePath: string;
@@ -42,11 +22,7 @@ export interface ControlDaemonLaunchOptions {
     homeDirectory?: string;
     isolateProcess?: (pid: number) => void;
     noSandbox?: boolean;
-    spawnFunction?: (
-        command: string,
-        args: string[],
-        options: SpawnOptions,
-    ) => ChildProcess;
+    spawnFunction?: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
     startupLogPath?: string;
     xdgRuntimeDir?: string;
 }
@@ -124,8 +100,7 @@ export class ControlDaemonLauncher {
             env.XDG_RUNTIME_DIR = options.xdgRuntimeDir;
         }
         const startupLogPath =
-            options.startupLogPath ??
-            controlStartupLogPath(options.homeDirectory);
+            options.startupLogPath ?? controlStartupLogPath(options.homeDirectory);
         mkdirSync(dirname(startupLogPath), { recursive: true });
         const startupLogFd = openSync(startupLogPath, "w", 0o600);
         let child: ChildProcess;
@@ -170,10 +145,7 @@ export class ControlLogger implements ControlLoggerPort {
     readonly path: string;
 
     constructor(homeDirectory?: string) {
-        this.#logsDir = join(
-            new ControlPathHome(homeDirectory).controlHomeDir,
-            "logs",
-        );
+        this.#logsDir = join(new ControlPathHome(homeDirectory).controlHomeDir, "logs");
         this.path = join(this.#logsDir, "control.log");
     }
 
@@ -226,19 +198,14 @@ export class ControlPidFile implements ControlPidFilePort {
     readonly path: string;
 
     constructor(homeDirectory?: string) {
-        this.path = join(
-            new ControlPathHome(homeDirectory).controlHomeDir,
-            "control.pid",
-        );
+        this.path = join(new ControlPathHome(homeDirectory).controlHomeDir, "control.pid");
     }
 
     async read(): Promise<number | undefined> {
         try {
             const source = (await readFile(this.path, "utf8")).trim();
             const pid = Number.parseInt(source, 10);
-            return source.length > 0 && Number.isSafeInteger(pid) && pid > 0
-                ? pid
-                : undefined;
+            return source.length > 0 && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
         } catch (error) {
             if (isFileMissingError(error)) {
                 return undefined;
@@ -272,21 +239,16 @@ export class ControlLifecycleManager {
     readonly #waitTimeoutMs: number;
 
     constructor(options: ControlLifecycleManagerOptions = {}) {
-        this.#logger =
-            options.logger ?? new ControlLogger(options.homeDirectory);
-        this.#pidFile =
-            options.pidFile ?? new ControlPidFile(options.homeDirectory);
-        this.#socketFile =
-            options.socketFile ?? new ControlSocketFile(options.xdgRuntimeDir);
+        this.#logger = options.logger ?? new ControlLogger(options.homeDirectory);
+        this.#pidFile = options.pidFile ?? new ControlPidFile(options.homeDirectory);
+        this.#socketFile = options.socketFile ?? new ControlSocketFile(options.xdgRuntimeDir);
         this.#startupLogPath =
-            options.startupLogPath ??
-            controlStartupLogPath(options.homeDirectory);
+            options.startupLogPath ?? controlStartupLogPath(options.homeDirectory);
         this.#waitTimeoutMs = options.waitTimeoutMs ?? 5_000;
         // Cold startup installs the builtin Extensions before advertising
         // readiness. Keep its deadline separate from the normal 5s RPC/stop
         // budget; nine bundled Extensions can exceed 15s on CI runners.
-        this.#startWaitTimeoutMs =
-            options.startWaitTimeoutMs ?? options.waitTimeoutMs ?? 45_000;
+        this.#startWaitTimeoutMs = options.startWaitTimeoutMs ?? options.waitTimeoutMs ?? 45_000;
         this.#processIsRunning = options.processIsRunning ?? processIsRunning;
         this.#processIdentity =
             options.processIdentity ??
@@ -310,11 +272,9 @@ export class ControlLifecycleManager {
             options.rpcClient ??
             createSocketControlLifecycleRpcClient(
                 this.#socketFile.path,
-                options.requestTimeoutMs ??
-                    Math.min(this.#waitTimeoutMs, 1_000),
+                options.requestTimeoutMs ?? Math.min(this.#waitTimeoutMs, 1_000),
             );
-        const lifecycleLockDirectory =
-            this.#socketFile.runtimeDir ?? dirname(this.#pidFile.path);
+        const lifecycleLockDirectory = this.#socketFile.runtimeDir ?? dirname(this.#pidFile.path);
         this.#lifecycleLock = new ControlLifecycleFileLock(
             join(lifecycleLockDirectory, "control.lifecycle.lock"),
             this.#processIsRunning,
@@ -327,17 +287,16 @@ export class ControlLifecycleManager {
             const current = (await this.#probeStatus()).status;
             const noSandbox = options.noSandbox ?? this.#launchOptions.noSandbox ?? false;
             if (current.running && noSandbox)
-                throw new Error("Control is already running. Use devshell restart --no-sandbox to change its launch mode.");
+                throw new Error(
+                    "Control is already running. Use devshell restart --no-sandbox to change its launch mode.",
+                );
             if (current.running && current.ready) {
                 return current;
             }
             if (current.running) {
                 return await this.#awaitReady(this.#startWaitTimeoutMs);
             }
-            if (
-                current.pid !== undefined &&
-                this.#processIsRunning(current.pid)
-            ) {
+            if (current.pid !== undefined && this.#processIsRunning(current.pid)) {
                 const identity = await this.#processIdentity(current.pid);
                 if (identity === "control") {
                     await this.#terminateProcess(current.pid);
@@ -352,9 +311,7 @@ export class ControlLifecycleManager {
             await this.#socketFile.ensureRuntimeDir();
             const daemonModulePath = this.#launchOptions.daemonModulePath;
             if (daemonModulePath === undefined) {
-                throw new Error(
-                    "Control lifecycle start requires daemonModulePath.",
-                );
+                throw new Error("Control lifecycle start requires daemonModulePath.");
             }
 
             const child = ControlDaemonLauncher.spawnDetached({
@@ -364,9 +321,7 @@ export class ControlLifecycleManager {
             });
             const pid = child.pid;
             if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) {
-                throw new Error(
-                    "Control daemon spawn did not return a process id.",
-                );
+                throw new Error("Control daemon spawn did not return a process id.");
             }
 
             try {
@@ -421,10 +376,7 @@ export class ControlLifecycleManager {
                 }
                 if (current.running && probe.verifiedPid !== undefined) {
                     try {
-                        await this.#waitForProcessExit(
-                            pid,
-                            "control server did not stop",
-                        );
+                        await this.#waitForProcessExit(pid, "control server did not stop");
                     } catch {
                         await this.#terminateProcess(pid);
                     }
@@ -450,41 +402,26 @@ export class ControlLifecycleManager {
         return (await this.#probeStatus(options)).status;
     }
 
-    async #probeStatus(
-        options?: { includeMemory?: boolean },
-    ): Promise<ControlLifecycleProbe> {
+    async #probeStatus(options?: { includeMemory?: boolean }): Promise<ControlLifecycleProbe> {
         const recordedPid = await this.#pidFile.read();
         try {
             const result = await this.#rpcClient.request("status", options);
-            if (
-                !Input.isRecord(result) ||
-                typeof result.instanceCount !== "number"
-            ) {
+            if (!Input.isRecord(result) || typeof result.instanceCount !== "number") {
                 throw new Error("Invalid core.status response.");
             }
-            const reportedPid = isPositiveInteger(result.pid)
-                ? result.pid
-                : undefined;
+            const reportedPid = isPositiveInteger(result.pid) ? result.pid : undefined;
             const memory = readMemorySnapshot(result.memory);
-            const instanceLoadFailures = readInstanceLoadFailures(
-                result.instanceLoadFailures,
-            );
+            const instanceLoadFailures = readInstanceLoadFailures(result.instanceLoadFailures);
             return {
                 status: {
                     instanceCount: result.instanceCount,
-                    ...(instanceLoadFailures === undefined
-                        ? {}
-                        : { instanceLoadFailures }),
+                    ...(instanceLoadFailures === undefined ? {} : { instanceLoadFailures }),
                     ...(memory === undefined ? {} : { memory }),
                     pid: reportedPid ?? recordedPid,
                     ready: readReady(result),
                     running: true,
-                    ...(result.runtimeStale === true
-                        ? { runtimeStale: true }
-                        : {}),
-                    ...(result.sandboxEnabled === false
-                        ? { sandboxEnabled: false }
-                        : {}),
+                    ...(result.runtimeStale === true ? { runtimeStale: true } : {}),
+                    ...(result.sandboxEnabled === false ? { sandboxEnabled: false } : {}),
                 },
                 verifiedPid: reportedPid,
             };
@@ -517,11 +454,7 @@ export class ControlLifecycleManager {
 
     async #cleanupRuntimeFiles(expectedPid: number | undefined): Promise<void> {
         const currentPid = await this.#pidFile.read();
-        if (
-            expectedPid !== undefined &&
-            currentPid !== undefined &&
-            currentPid !== expectedPid
-        ) {
+        if (expectedPid !== undefined && currentPid !== undefined && currentPid !== expectedPid) {
             return;
         }
         await this.#pidFile.remove();
@@ -534,10 +467,7 @@ export class ControlLifecycleManager {
         }
         this.#signalProcess(pid, "SIGTERM");
         try {
-            await this.#waitForProcessExit(
-                pid,
-                `control process ${pid} did not terminate`,
-            );
+            await this.#waitForProcessExit(pid, `control process ${pid} did not terminate`);
             return;
         } catch {
             this.#signalProcess(pid, "SIGKILL");
@@ -569,10 +499,7 @@ export class ControlLifecycleManager {
         throw new Error(timeoutMessage);
     }
 
-    async #waitForProcessExit(
-        pid: number,
-        timeoutMessage: string,
-    ): Promise<void> {
+    async #waitForProcessExit(pid: number, timeoutMessage: string): Promise<void> {
         await this.#waitFor(
             async () => (this.#processIsRunning(pid) ? undefined : true),
             timeoutMessage,
@@ -581,10 +508,7 @@ export class ControlLifecycleManager {
 
     async #renderStartFailure(error: unknown): Promise<string> {
         const message = error instanceof Error ? error.message : String(error);
-        const tail = tailLines(
-            await readOptionalFile(this.#startupLogPath),
-            80,
-        );
+        const tail = tailLines(await readOptionalFile(this.#startupLogPath), 80);
         return tail.length === 0
             ? `${message}\ncontrol startup log (${this.#startupLogPath}) is empty.`
             : `${message}\ncontrol startup log (${this.#startupLogPath}):\n${tail}`;
@@ -627,9 +551,7 @@ class ControlLifecycleFileLock {
                     await handle.close();
                 }
                 return async () => {
-                    if (
-                        (await readPositiveInteger(this.#path)) === process.pid
-                    ) {
+                    if ((await readPositiveInteger(this.#path)) === process.pid) {
                         await rm(this.#path, { force: true });
                     }
                 };
@@ -644,18 +566,13 @@ class ControlLifecycleFileLock {
                 await rm(this.#path, { force: true });
                 continue;
             }
-            if (
-                ownerPid === undefined &&
-                (await fileAgeMs(this.#path)) > this.#waitTimeoutMs
-            ) {
+            if (ownerPid === undefined && (await fileAgeMs(this.#path)) > this.#waitTimeoutMs) {
                 await rm(this.#path, { force: true });
                 continue;
             }
             await sleep(50);
         }
-        throw new Error(
-            `Timed out waiting for control lifecycle lock ${this.#path}.`,
-        );
+        throw new Error(`Timed out waiting for control lifecycle lock ${this.#path}.`);
     }
 }
 
@@ -711,7 +628,8 @@ function collectNodeLaunchArgs(
     for (let index = 0; index < execArgv.length; index += 1) {
         const current = execArgv[index]!;
         if (
-            (current === "--import" || current === "--loader" ||
+            (current === "--import" ||
+                current === "--loader" ||
                 (heapSizeFlag.test(current) && !current.includes("="))) &&
             execArgv[index + 1] !== undefined
         ) {
@@ -729,20 +647,19 @@ function collectNodeLaunchArgs(
     }
     // NODE_OPTIONS is inherited unchanged. Do not override an explicit
     // semispace or combined heap limit with a command-line default.
-    const environmentHeapSize = /(?:^|[\s"'])--(?:max[-_]semi[-_]space[-_]size|max[-_]heap[-_]size)(?=$|[=\s"'])/u;
-    if (!args.some((argument) => heapSizeFlag.test(argument)) &&
-        !environmentHeapSize.test(nodeOptions ?? "")) {
+    const environmentHeapSize =
+        /(?:^|[\s"'])--(?:max[-_]semi[-_]space[-_]size|max[-_]heap[-_]size)(?=$|[=\s"'])/u;
+    if (
+        !args.some((argument) => heapSizeFlag.test(argument)) &&
+        !environmentHeapSize.test(nodeOptions ?? "")
+    ) {
         args.push(`--max-semi-space-size=${DEFAULT_CONTROL_SEMI_SPACE_SIZE_MIB}`);
     }
     return args;
 }
 
 function controlStartupLogPath(homeDirectory?: string): string {
-    return join(
-        new ControlPathHome(homeDirectory).controlHomeDir,
-        "logs",
-        "control.startup.log",
-    );
+    return join(new ControlPathHome(homeDirectory).controlHomeDir, "logs", "control.startup.log");
 }
 
 async function readOptionalFile(path: string): Promise<string> {
@@ -764,26 +681,18 @@ async function fileAgeMs(path: string): Promise<number> {
 
 function isFileExistsError(error: unknown): error is NodeJS.ErrnoException {
     return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "EEXIST"
+        typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST"
     );
 }
 
 function isFileMissingError(error: unknown): error is NodeJS.ErrnoException {
     return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
+        typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
     );
 }
 
 function isPositiveInteger(value: unknown): value is number {
-    return (
-        typeof value === "number" && Number.isSafeInteger(value) && value > 0
-    );
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 function readReady(result: Record<string, unknown>): boolean {
@@ -792,9 +701,7 @@ function readReady(result: Record<string, unknown>): boolean {
     return typeof result.ready === "boolean" ? result.ready : true;
 }
 
-function readMemorySnapshot(
-    value: unknown,
-): ControlServerMemorySnapshot | undefined {
+function readMemorySnapshot(value: unknown): ControlServerMemorySnapshot | undefined {
     if (!Input.isRecord(value)) return undefined;
     const fields = [
         "rssBytes",
@@ -806,8 +713,7 @@ function readMemorySnapshot(
         "mallocedMemoryBytes",
     ] as const;
     for (const field of fields) {
-        if (typeof value[field] !== "number" || !Number.isFinite(value[field]))
-            return undefined;
+        if (typeof value[field] !== "number" || !Number.isFinite(value[field])) return undefined;
     }
     const activeExtensions =
         Array.isArray(value.activeExtensions) &&
@@ -848,10 +754,7 @@ async function identifyControlProcess(
         xdgRuntimeDir?: string;
     },
 ): Promise<ControlProcessIdentity> {
-    if (
-        process.platform !== "linux" ||
-        options.daemonModulePath === undefined
-    ) {
+    if (process.platform !== "linux" || options.daemonModulePath === undefined) {
         return "unknown";
     }
 
@@ -872,8 +775,7 @@ async function identifyControlProcess(
             .some(
                 (argument) =>
                     argument === options.daemonModulePath ||
-                    (argument.startsWith("/") &&
-                        resolve(argument) === expectedModule),
+                    (argument.startsWith("/") && resolve(argument) === expectedModule),
             );
         if (!ownsModule) return "other";
 
@@ -885,21 +787,13 @@ async function identifyControlProcess(
                     const separator = entry.indexOf("=");
                     return separator === -1
                         ? ([entry, ""] as const)
-                        : ([
-                              entry.slice(0, separator),
-                              entry.slice(separator + 1),
-                          ] as const);
+                        : ([entry.slice(0, separator), entry.slice(separator + 1)] as const);
                 }),
         );
         const expectedHome = options.homeDirectory ?? process.env.HOME;
-        if (expectedHome !== undefined && values.get("HOME") !== expectedHome)
-            return "other";
-        const expectedRuntime =
-            options.xdgRuntimeDir ?? process.env.XDG_RUNTIME_DIR;
-        if (
-            expectedRuntime !== undefined &&
-            values.get("XDG_RUNTIME_DIR") !== expectedRuntime
-        )
+        if (expectedHome !== undefined && values.get("HOME") !== expectedHome) return "other";
+        const expectedRuntime = options.xdgRuntimeDir ?? process.env.XDG_RUNTIME_DIR;
+        if (expectedRuntime !== undefined && values.get("XDG_RUNTIME_DIR") !== expectedRuntime)
             return "other";
         return "control";
     } catch (error) {
@@ -912,9 +806,7 @@ async function readPositiveInteger(path: string): Promise<number | undefined> {
     try {
         const source = (await readFile(path, "utf8")).trim();
         const value = Number.parseInt(source, 10);
-        return source.length > 0 && Number.isSafeInteger(value) && value > 0
-            ? value
-            : undefined;
+        return source.length > 0 && Number.isSafeInteger(value) && value > 0 ? value : undefined;
     } catch (error) {
         if (isFileMissingError(error)) {
             return undefined;
@@ -938,9 +830,7 @@ function sendSignal(pid: number, signal: NodeJS.Signals): void {
     }
 }
 
-function readInstanceLoadFailures(
-    value: unknown,
-): ControlInstanceLoadFailure[] | undefined {
+function readInstanceLoadFailures(value: unknown): ControlInstanceLoadFailure[] | undefined {
     if (!Array.isArray(value) || value.length === 0) return undefined;
     const failures: ControlInstanceLoadFailure[] = [];
     for (const entry of value) {

@@ -9,9 +9,7 @@ import {
 } from "@portable-devshell/shared";
 import { TuiAppStore, TuiRuntimeOperations } from "../../src/testing.ts";
 import { type TuiDomainSession } from "../../src/app/control/Client.ts";
-import {
-    type TuiRuntimeOperationClients,
-} from "../../src/app/Operations.ts";
+import { type TuiRuntimeOperationClients } from "../../src/app/Operations.ts";
 import { toTuiInstanceEditorRecord } from "../../src/state/editor/Config.ts";
 import { round6Tui } from "../support/Round6Harness.ts";
 import { selectMainScreenModel } from "../../src/view/projection/View.ts";
@@ -102,8 +100,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
                 },
                 async updateInstance(input: { instanceName: string }) {
                     calls.push(`config.instance:${input.instanceName}`);
-                    if (options.failConfigUpdate)
-                        throw new Error("config update failed");
+                    if (options.failConfigUpdate) throw new Error("config update failed");
                     return { cleanupPending: options.cleanupPending ?? false };
                 },
                 async validateInstanceCreate(draft: InstanceCreateDraft) {
@@ -125,8 +122,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
             reverse: {
                 async createCode(instance: string) {
                     calls.push(`reverse.code:${instance}`);
-                    if (options.failReverseCode)
-                        throw new Error("device code unavailable");
+                    if (options.failReverseCode) throw new Error("device code unavailable");
                     return {
                         controllerUrl: "https://example.test",
                         deviceCode: "device-code",
@@ -140,11 +136,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
                 },
             },
             tool: (instance: string) => ({
-                async call(
-                    toolName: string,
-                    input: JsonValue,
-                    workspace: string,
-                ) {
+                async call(toolName: string, input: JsonValue, workspace: string) {
                     calls.push(
                         `tool.call:${instance}:${workspace}:${toolName}:${JSON.stringify(input)}`,
                     );
@@ -235,27 +227,21 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
             instances: {
                 get state() {
                     return {
-                        instances: Object.keys(homeDirectories).map(
-                            (name) => ({
-                                homeDirectory: homeDirectories[name],
-                                name,
-                            }),
-                        ),
+                        instances: Object.keys(homeDirectories).map((name) => ({
+                            homeDirectory: homeDirectories[name],
+                            name,
+                        })),
                     };
                 },
                 async refresh() {
                     refreshed.push("instances");
                     if (options.startedHomeDirectory !== undefined) {
-                        homeDirectories.alpha =
-                            options.startedHomeDirectory;
+                        homeDirectories.alpha = options.startedHomeDirectory;
                     }
                 },
             },
             mcp: {
-                async decideApproval(
-                    approvalId: string,
-                    decision: "approve" | "deny",
-                ) {
+                async decideApproval(approvalId: string, decision: "approve" | "deny") {
                     calls.push(`oauth.${decision}:${approvalId}`);
                 },
                 async refresh() {
@@ -292,9 +278,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
             reconnect: async () => {
                 reconnectAttempts += 1;
                 refreshed.push("reconnect");
-                if (
-                    reconnectAttempts <= (options.restartReconnectFailures ?? 0)
-                ) {
+                if (reconnectAttempts <= (options.restartReconnectFailures ?? 0)) {
                     throw new Error("control server is not running.");
                 }
             },
@@ -322,10 +306,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
             "runtime.load",
             "approval.load:alpha",
         ]);
-        assert.deepEqual(harness.refreshed, [
-            "instances",
-            "goals:alpha",
-        ]);
+        assert.deepEqual(harness.refreshed, ["instances", "goals:alpha"]);
         const command = harness.store.getState().commandRecords[0];
         assert.equal(command?.status, "succeeded");
         assert.equal(command?.targetInstance, "alpha");
@@ -348,11 +329,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
         await harness.operations.runInstanceAction("start", "alpha");
         assert.equal(harness.homeDirectory("alpha"), "/home/started-alpha");
         assert.equal(
-            await harness.operations.callTool(
-                "alpha",
-                "bash_run",
-                '{"command":"pwd"}',
-            ),
+            await harness.operations.callTool("alpha", "bash_run", '{"command":"pwd"}'),
             true,
         );
         assert.equal(
@@ -380,7 +357,8 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
 
     test("Instances shows another target's failure once and clears it after retry", async () => {
         const ui = round6Tui({
-            onInstanceAction: (action, instance) => runtime.operations.runInstanceAction(action, instance),
+            onInstanceAction: (action, instance) =>
+                runtime.operations.runInstanceAction(action, instance),
         });
         const options = { failStart: true, store: ui.store };
         const runtime = createHarness(options);
@@ -404,31 +382,54 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
     });
 
     for (const restartControlRequired of [false, true]) {
-    test(`config editor preserves pending cleanup with Control restart=${restartControlRequired}`, async () => {
-        const runtime = createHarness({ cleanupPending: true, restartControlRequired });
-        const ui = round6Tui({
-            onConfigUpdate: (request) => runtime.operations.updateConfig(request),
-            onValidateConfigDraft: async () => undefined,
+        test(`config editor preserves pending cleanup with Control restart=${restartControlRequired}`, async () => {
+            const runtime = createHarness({ cleanupPending: true, restartControlRequired });
+            const ui = round6Tui({
+                onConfigUpdate: (request) => runtime.operations.updateConfig(request),
+                onValidateConfigDraft: async () => undefined,
+            });
+            const config = createDefaultControlConfig();
+            config.instances = [normalizeConfigInstanceDraft({ name: "alpha", provider: "local" })];
+            const view = toConfigView(config);
+            ui.domains.setConfig(view);
+            ui.store.setFormDraft(
+                "config:alpha",
+                toTuiInstanceEditorRecord(
+                    view.instances[0]! as unknown as Record<string, JsonValue>,
+                ),
+                false,
+            );
+            ui.store.setSelectedPage("config");
+            await ui.dispatcher.dispatch({
+                type: "editor.open",
+                kind: "config",
+                key: "config:alpha",
+            });
+            ui.store.setFormDraft(
+                "config:alpha",
+                {
+                    ...(ui.store.getState().ui.formDrafts["config:alpha"] as Record<
+                        string,
+                        JsonValue
+                    >),
+                    enabled: false,
+                },
+                true,
+            );
+            assert.equal(
+                await ui.dispatcher.dispatch({ type: "editor.save" }),
+                true,
+                ui.store.getState().interaction.editor?.error,
+            );
+            assert.deepEqual(runtime.calls, ["config.update"]);
+            assert.equal(ui.store.getState().ui.dirtyForms["config:alpha"], false);
+            assert.equal(ui.store.getState().ui.controlRestartRequired, restartControlRequired);
+            assert.equal(
+                ui.model().statusLine,
+                "Config committed; instance lifecycle cleanup remains pending. Open Instances to check lifecycle status." +
+                    (restartControlRequired ? " Control restart is required for MCP changes." : ""),
+            );
         });
-        const config = createDefaultControlConfig();
-        config.instances = [normalizeConfigInstanceDraft({ name: "alpha", provider: "local" })];
-        const view = toConfigView(config);
-        ui.domains.setConfig(view);
-        ui.store.setFormDraft("config:alpha", toTuiInstanceEditorRecord(view.instances[0]! as unknown as Record<string, JsonValue>), false);
-        ui.store.setSelectedPage("config");
-        await ui.dispatcher.dispatch({ type: "editor.open", kind: "config", key: "config:alpha" });
-        ui.store.setFormDraft("config:alpha", {
-            ...ui.store.getState().ui.formDrafts["config:alpha"] as Record<string, JsonValue>,
-            enabled: false,
-        }, true);
-        assert.equal(await ui.dispatcher.dispatch({ type: "editor.save" }), true, ui.store.getState().interaction.editor?.error);
-        assert.deepEqual(runtime.calls, ["config.update"]);
-        assert.equal(ui.store.getState().ui.dirtyForms["config:alpha"], false);
-        assert.equal(ui.store.getState().ui.controlRestartRequired, restartControlRequired);
-        assert.equal(ui.model().statusLine,
-            "Config committed; instance lifecycle cleanup remains pending. Open Instances to check lifecycle status."
-            + (restartControlRequired ? " Control restart is required for MCP changes." : ""));
-    });
     }
 
     test("reverse instance creation reports committed creation when device code generation fails", async () => {
@@ -439,14 +440,9 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
         } as InstanceCreateDraft);
 
         assert.match(status ?? "", /was created/u);
-        assert.match(
-            status ?? "",
-            /devshell instance device-code reverse-one/u,
-        );
+        assert.match(status ?? "", /devshell instance device-code reverse-one/u);
         assert.equal(
-            harness.store.getState().panelErrors[
-                "instances:reverse-one:enrollment"
-            ]?.message,
+            harness.store.getState().panelErrors["instances:reverse-one:enrollment"]?.message,
             "device code unavailable",
         );
         assert.deepEqual(harness.refreshed, [
@@ -500,11 +496,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
 
         assert.equal(harness.reconnectAttempts(), 3);
         assert.deepEqual(harness.calls, ["server.restart"]);
-        assert.deepEqual(harness.refreshed, [
-            "reconnect",
-            "reconnect",
-            "reconnect",
-        ]);
+        assert.deepEqual(harness.refreshed, ["reconnect", "reconnect", "reconnect"]);
     });
 
     test("control restart reports failure when the replacement runtime never becomes reachable", async () => {
@@ -514,10 +506,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
             restartReconnectFailures: Number.MAX_SAFE_INTEGER,
         });
 
-        await assert.rejects(
-            harness.operations.restartControl(),
-            /did not become ready/u,
-        );
+        await assert.rejects(harness.operations.restartControl(), /did not become ready/u);
         assert.equal(harness.reconnectAttempts() > 1, true);
     });
 
@@ -531,17 +520,9 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
         const status = await harness.operations.createInstance(draft);
         assert.match(status ?? "", /devshell-worker enroll/u);
         await harness.operations.restartControl();
-        await harness.operations.decideApproval(
-            "alpha",
-            "approval-1",
-            "approve",
-        );
+        await harness.operations.decideApproval("alpha", "approval-1", "approve");
         assert.equal(
-            await harness.operations.callTool(
-                "alpha",
-                "bash_run",
-                '{"command":"pwd"}',
-            ),
+            await harness.operations.callTool("alpha", "bash_run", '{"command":"pwd"}'),
             true,
         );
         await harness.operations.reloadPage("config", "alpha");
@@ -549,20 +530,12 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
         await harness.operations.reloadPage("goals", "alpha");
         await harness.operations.reloadPage("connections", "alpha");
 
-        assert.equal(
-            harness.calls.includes("instance.create:remote-one"),
-            true,
-        );
+        assert.equal(harness.calls.includes("instance.create:remote-one"), true);
         assert.equal(harness.calls.includes("reverse.code:remote-one"), true);
         assert.equal(harness.calls.includes("server.restart"), true);
+        assert.equal(harness.calls.includes("approval.approve:alpha:approval-1"), true);
         assert.equal(
-            harness.calls.includes("approval.approve:alpha:approval-1"),
-            true,
-        );
-        assert.equal(
-            harness.calls.includes(
-                'tool.call:alpha:/home/alpha:bash_run:{"command":"pwd"}',
-            ),
+            harness.calls.includes('tool.call:alpha:/home/alpha:bash_run:{"command":"pwd"}'),
             true,
         );
         assert.deepEqual(harness.refreshed, [

@@ -1,10 +1,4 @@
-import {
-    type FormEvent,
-    useEffect,
-    useRef,
-    useState,
-    useSyncExternalStore,
-} from "react";
+import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
     parseContextMessageDirective,
     type ContextMessageDirective,
@@ -12,16 +6,8 @@ import {
 
 import type { WebRoute } from "../../../../../app/Route.js";
 import type { WebStore } from "../../../../../state/Store.js";
-import {
-    DownloadIcon,
-    PlusIcon,
-    SendIcon,
-} from "../../../../component/Icons.js";
-import {
-    buildMessageMarkdown,
-    downloadMarkdown,
-    markdownExportFilename,
-} from "../Export.js";
+import { DownloadIcon, PlusIcon, SendIcon } from "../../../../component/Icons.js";
+import { buildMessageMarkdown, downloadMarkdown, markdownExportFilename } from "../Export.js";
 import type { WebMessageEntry } from "../Model.js";
 
 export interface MessageDraft {
@@ -99,14 +85,10 @@ export function MessageComposer({
         const text = composeMessageText(messageDirective, draft);
         if (text.length === 0) return;
         setFeedback(undefined);
-        const queued = await store.queueContextMessage(
-            route.instance,
-            route.ctxId,
-            text,
-        );
+        const queued = await store.queueContextMessage(route.instance, route.ctxId, text);
         if (queued && draftRevision.current !== submittedRevision) return;
         if (queued) {
-            onDraftChange((current) => current === submittedDraft ? { text: "" } : current);
+            onDraftChange((current) => (current === submittedDraft ? { text: "" } : current));
             setControlMenuOpen(false);
             setFeedback({ kind: "success", text: "Message queued." });
             const textarea = textareaRef.current;
@@ -124,7 +106,10 @@ export function MessageComposer({
     const mounted = useRef(true);
     useEffect(() => {
         mounted.current = true;
-        return () => { mounted.current = false; exportPending.current?.abort(new Error("Export cancelled.")); };
+        return () => {
+            mounted.current = false;
+            exportPending.current?.abort(new Error("Export cancelled."));
+        };
     }, []);
 
     async function exportMarkdown(): Promise<void> {
@@ -139,13 +124,20 @@ export function MessageComposer({
             if (!mounted.current) return;
             downloadMarkdown(
                 markdownExportFilename(title, route.instance, route.ctxId),
-                buildMessageMarkdown({ ctxId: route.ctxId, entries,
-                    instance: route.instance, title }),
+                buildMessageMarkdown({
+                    ctxId: route.ctxId,
+                    entries,
+                    instance: route.instance,
+                    title,
+                }),
             );
             setFeedback({ kind: "success", text: `Exported ${entries.length} messages.` });
         } catch (error) {
-            if (mounted.current) setFeedback({ kind: "error",
-                text: `Export failed: ${error instanceof Error ? error.message : String(error)}` });
+            if (mounted.current)
+                setFeedback({
+                    kind: "error",
+                    text: `Export failed: ${error instanceof Error ? error.message : String(error)}`,
+                });
         } finally {
             if (exportPending.current === controller) exportPending.current = undefined;
             if (mounted.current) setExporting(false);
@@ -154,10 +146,7 @@ export function MessageComposer({
 
     const operation = `context-message:${route.instance}:${route.ctxId}`;
     return (
-        <form
-            className="messages-composer"
-            onSubmit={(event) => void submit(event)}
-        >
+        <form className="messages-composer" onSubmit={(event) => void submit(event)}>
             {messageDirective === undefined ? null : (
                 <div className="messages-composer-controls">
                     <span className="message-control-card">
@@ -197,7 +186,10 @@ export function MessageComposer({
                                 key={option.directive}
                                 onClick={() => {
                                     draftRevision.current += 1;
-                                    onDraftChange((current) => ({ ...current, directive: option.directive }));
+                                    onDraftChange((current) => ({
+                                        ...current,
+                                        directive: option.directive,
+                                    }));
                                     setControlMenuOpen(false);
                                 }}
                                 type="button"
@@ -225,11 +217,7 @@ export function MessageComposer({
                 }}
                 onFocus={onActivity}
                 onKeyDown={(event) => {
-                    if (
-                        event.key !== "Enter" ||
-                        event.shiftKey ||
-                        event.nativeEvent.isComposing
-                    )
+                    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing)
                         return;
                     event.preventDefault();
                     event.currentTarget.form?.requestSubmit();
@@ -249,13 +237,23 @@ export function MessageComposer({
             >
                 {exporting ? "Exporting…" : <DownloadIcon size={17} />}
             </button>
-            {exporting && <button type="button" onClick={() => exportPending.current?.abort(new Error("Export cancelled. Retry when ready."))}>Cancel export</button>}
+            {exporting && (
+                <button
+                    type="button"
+                    onClick={() =>
+                        exportPending.current?.abort(
+                            new Error("Export cancelled. Retry when ready."),
+                        )
+                    }
+                >
+                    Cancel export
+                </button>
+            )}
             <button
                 aria-label="Send Comment"
                 className="primary"
                 disabled={
-                    (draft.trim().length === 0 &&
-                        messageDirective === undefined) ||
+                    (draft.trim().length === 0 && messageDirective === undefined) ||
                     operations[operation] !== undefined
                 }
                 type="submit"
@@ -305,10 +303,7 @@ const messageControlOptions: ReadonlyArray<{
     },
 ];
 
-function composeMessageText(
-    directive: ContextMessageDirective | undefined,
-    draft: string,
-): string {
+function composeMessageText(directive: ContextMessageDirective | undefined, draft: string): string {
     const text = draft.trim();
     if (directive === undefined) return text;
     const parsed = parseContextMessageDirective(text);

@@ -1,10 +1,5 @@
 import { Errors } from "@portable-devshell/shared";
-import {
-    createHash,
-    randomBytes,
-    randomUUID,
-    timingSafeEqual,
-} from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -42,9 +37,7 @@ export class McpAppLeaseStore {
         this.#filePath = options.filePath;
         this.#initialized = this.#filePath === undefined;
         this.#now = options.now ?? Date.now;
-        this.#tokenFactory =
-            options.tokenFactory ??
-            (() => randomBytes(32).toString("base64url"));
+        this.#tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
     }
 
     async initialize(): Promise<void> {
@@ -71,16 +64,12 @@ export class McpAppLeaseStore {
 
             const token = this.#tokenFactory();
             if (token.length < 16)
-                throw new Error(
-                    "MCP App token factory returned an invalid token.",
-                );
+                throw new Error("MCP App token factory returned an invalid token.");
             const now = new Date(this.#now()).toISOString();
             const previous = cloneLeaseMap(this.#leases);
             const tokenHash = hashToken(token);
             const tokenHashes = [
-                ...(current?.tokenHashes ?? []).filter(
-                    (hash) => hash !== tokenHash,
-                ),
+                ...(current?.tokenHashes ?? []).filter((hash) => hash !== tokenHash),
                 tokenHash,
             ].slice(-MAX_TOKENS_PER_LEASE);
             this.#leases.set(key, {
@@ -101,20 +90,12 @@ export class McpAppLeaseStore {
         });
     }
 
-    async verify(
-        instance: string,
-        ctxId: string,
-        token: string,
-    ): Promise<boolean> {
+    async verify(instance: string, ctxId: string, token: string): Promise<boolean> {
         return await this.#run(async () => {
             this.#assertInitialized();
             const key = leaseKey(instance, ctxId);
             const lease = this.#leases.get(key);
-            if (
-                lease === undefined ||
-                !tokenMatchesAny(lease.tokenHashes, token)
-            )
-                return false;
+            if (lease === undefined || !tokenMatchesAny(lease.tokenHashes, token)) return false;
             this.#plainTokens.set(key, token);
             return true;
         });
@@ -135,9 +116,7 @@ export class McpAppLeaseStore {
         await this.#remove((lease) => lease.instance === instance);
     }
 
-    async #remove(
-        matches: (lease: McpAppLeaseRecord) => boolean,
-    ): Promise<void> {
+    async #remove(matches: (lease: McpAppLeaseRecord) => boolean): Promise<void> {
         await this.#run(async () => {
             this.#assertInitialized();
             const keys = [...this.#leases]
@@ -167,9 +146,7 @@ export class McpAppLeaseStore {
         }
         const document = parseDocument(JSON.parse(raw) as unknown);
         if (document === undefined) {
-            throw new Error(
-                `Invalid MCP App lease store: ${this.#filePath}`,
-            );
+            throw new Error(`Invalid MCP App lease store: ${this.#filePath}`);
         }
         this.#leases.clear();
         for (const lease of document.leases) {
@@ -190,14 +167,10 @@ export class McpAppLeaseStore {
         };
         const temporary = `${this.#filePath}.${process.pid}.${randomUUID()}.tmp`;
         try {
-            await writeFile(
-                temporary,
-                `${JSON.stringify(document, null, 2)}\n`,
-                {
-                    encoding: "utf8",
-                    mode: 0o600,
-                },
-            );
+            await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, {
+                encoding: "utf8",
+                mode: 0o600,
+            });
             await rename(temporary, this.#filePath);
         } catch (error) {
             await rm(temporary, { force: true }).catch(() => undefined);
@@ -206,8 +179,7 @@ export class McpAppLeaseStore {
     }
 
     #assertInitialized(): void {
-        if (!this.#initialized)
-            throw new Error("MCP App lease store is not initialized.");
+        if (!this.#initialized) throw new Error("MCP App lease store is not initialized.");
     }
 
     async #run<T>(operation: () => Promise<T>): Promise<T> {
@@ -231,28 +203,18 @@ function hashToken(token: string): string {
 function tokenMatches(expectedHash: string, token: string): boolean {
     const actual = Buffer.from(hashToken(token), "hex");
     const expected = Buffer.from(expectedHash, "hex");
-    return (
-        actual.length === expected.length && timingSafeEqual(actual, expected)
-    );
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-function tokenMatchesAny(
-    expectedHashes: readonly string[],
-    token: string,
-): boolean {
-    return expectedHashes.some((expectedHash) =>
-        tokenMatches(expectedHash, token),
-    );
+function tokenMatchesAny(expectedHashes: readonly string[], token: string): boolean {
+    return expectedHashes.some((expectedHash) => tokenMatches(expectedHash, token));
 }
 
 function cloneLeaseMap(
     leases: ReadonlyMap<string, McpAppLeaseRecord>,
 ): Map<string, McpAppLeaseRecord> {
     return new Map(
-        [...leases].map(([key, lease]) => [
-            key,
-            { ...lease, tokenHashes: [...lease.tokenHashes] },
-        ]),
+        [...leases].map(([key, lease]) => [key, { ...lease, tokenHashes: [...lease.tokenHashes] }]),
     );
 }
 
@@ -266,11 +228,9 @@ function restoreLeaseMap(
 }
 
 function parseDocument(value: unknown): McpAppLeaseDocument | undefined {
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-        return undefined;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
     const document = value as { leases?: unknown; version?: unknown };
-    if (document.version !== 2 || !Array.isArray(document.leases))
-        return undefined;
+    if (document.version !== 2 || !Array.isArray(document.leases)) return undefined;
     const leases = document.leases.map(parseLease);
     if (leases.some((lease) => lease === undefined)) return undefined;
     const keys = new Set<string>();
@@ -283,8 +243,7 @@ function parseDocument(value: unknown): McpAppLeaseDocument | undefined {
 }
 
 function parseLease(value: unknown): McpAppLeaseRecord | undefined {
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-        return undefined;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
     const lease = value as Partial<McpAppLeaseRecord> & {
         tokenHashes?: unknown;
     };
@@ -296,8 +255,7 @@ function parseLease(value: unknown): McpAppLeaseRecord | undefined {
         return undefined;
     }
     const tokenHashes = lease.tokenHashes.filter(
-        (hash): hash is string =>
-            typeof hash === "string" && /^[0-9a-f]{64}$/u.test(hash),
+        (hash): hash is string => typeof hash === "string" && /^[0-9a-f]{64}$/u.test(hash),
     );
     if (
         tokenHashes.length !== lease.tokenHashes.length ||

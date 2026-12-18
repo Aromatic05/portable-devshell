@@ -3,10 +3,7 @@ import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-    assertPackageBinFile,
-    readPackageBinPath,
-} from "./application-layout.mjs";
+import { assertPackageBinFile, readPackageBinPath } from "./application-layout.mjs";
 import { createTestTempDirectory } from "../test/TestTempDirectory.mjs";
 
 const workerArgument = process.argv[2];
@@ -19,15 +16,10 @@ const cli =
     process.env.PORTABLE_DEVSHELL_CLI_PATH ??
     (
         await assertPackageBinFile(
-            await readPackageBinPath(
-                resolve(repositoryRoot, "packages", "cli"),
-                "devshell",
-            ),
+            await readPackageBinPath(resolve(repositoryRoot, "packages", "cli"), "devshell"),
         )
     ).absolutePath;
-const worker = isAbsolute(workerArgument)
-    ? workerArgument
-    : resolve(process.cwd(), workerArgument);
+const worker = isAbsolute(workerArgument) ? workerArgument : resolve(process.cwd(), workerArgument);
 const root = await createTestTempDirectory("client-smoke");
 const home = resolve(root, "user");
 const devshellHome = resolve(home, ".devshell");
@@ -104,39 +96,24 @@ let controlStarted = false;
 let instanceStarted = false;
 try {
     stage("validate canonical instance configuration");
-    const instanceConfigFile = resolve(
-        devshellHome, "control", "instances", `${instance}.toml`,
-    );
+    const instanceConfigFile = resolve(devshellHome, "control", "instances", `${instance}.toml`);
     const beforeMigration = await readFile(instanceConfigFile, "utf8");
     runCli(["migrate"]);
-    const migratedInstanceConfig = await readFile(
-        instanceConfigFile,
-        "utf8",
-    );
+    const migratedInstanceConfig = await readFile(instanceConfigFile, "utf8");
     if (migratedInstanceConfig !== beforeMigration) {
         throw new Error("migrate unexpectedly rewrote the current v4 instance");
     }
     if (!/^version = 4$/mu.test(migratedInstanceConfig)) {
-        throw new Error(
-            `instance config is not current version 4:\n${migratedInstanceConfig}`,
-        );
+        throw new Error(`instance config is not current version 4:\n${migratedInstanceConfig}`);
     }
     if (/^\[mcp\.tools\]$/mu.test(migratedInstanceConfig)) {
         throw new Error(
             `retired mcp.tools policy unexpectedly exists in current v4 config:\n${migratedInstanceConfig}`,
         );
     }
-    for (const extensionId of [
-        "artifact",
-        "instance",
-        "mcp",
-        "secret",
-        "skill",
-    ]) {
+    for (const extensionId of ["artifact", "instance", "mcp", "secret", "skill"]) {
         if (
-            !new RegExp(`^model = \\[.*"${extensionId}".*\\]$`, "mu").test(
-                migratedInstanceConfig,
-            )
+            !new RegExp(`^model = \\[.*"${extensionId}".*\\]$`, "mu").test(migratedInstanceConfig)
         ) {
             throw new Error(
                 `version 4 config does not allow bundled model Extension ${extensionId}:\n${migratedInstanceConfig}`,
@@ -209,7 +186,11 @@ process.stdout.write("client smoke passed\n");
 function retireTestWorker() {
     for (const action of ["stop", "retire"]) {
         const result = spawnSync(worker, [action, "--instance", instance], {
-            cwd: workspace, env, encoding: "utf8", timeout: 30_000, windowsHide: true,
+            cwd: workspace,
+            env,
+            encoding: "utf8",
+            timeout: 30_000,
+            windowsHide: true,
         });
         if (result.error !== undefined || result.status !== 0) {
             throw new Error(`test Worker ${action} failed: ${result.error ?? result.stderr}`);
@@ -240,10 +221,7 @@ function runCli(args, ignoreFailure = false) {
 async function reportFailure(error) {
     const logs = [];
     for (const [label, path] of [
-        [
-            "control.log",
-            resolve(devshellHome, "control", "logs", "control.log"),
-        ],
+        ["control.log", resolve(devshellHome, "control", "logs", "control.log")],
         ["worker.log", resolve(devshellHome, instance, "logs", "worker.log")],
     ]) {
         try {
@@ -253,12 +231,7 @@ async function reportFailure(error) {
         }
     }
     try {
-        const auditDatabase = resolve(
-            devshellHome,
-            instance,
-            "control-worker",
-            "audit.sqlite3",
-        );
+        const auditDatabase = resolve(devshellHome, instance, "control-worker", "audit.sqlite3");
         const metadata = await stat(auditDatabase);
         logs.push(`audit.sqlite3: ${metadata.size} bytes`);
     } catch {
@@ -275,10 +248,7 @@ async function reportFailure(error) {
 }
 
 function escapeWorkflowCommand(value) {
-    return value
-        .replaceAll("%", "%25")
-        .replaceAll("\r", "%0D")
-        .replaceAll("\n", "%0A");
+    return value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }
 
 function stage(message) {
@@ -295,16 +265,9 @@ function resolveTargetKey(platform, architecture) {
               : platform === "linux"
                 ? "linux"
                 : undefined;
-    const arch =
-        architecture === "x64"
-            ? "x64"
-            : architecture === "arm64"
-              ? "arm64"
-              : undefined;
+    const arch = architecture === "x64" ? "x64" : architecture === "arm64" ? "arm64" : undefined;
     if (os === undefined || arch === undefined) {
-        throw new Error(
-            `unsupported client smoke platform: ${platform}-${architecture}`,
-        );
+        throw new Error(`unsupported client smoke platform: ${platform}-${architecture}`);
     }
     return `${os}-${arch}`;
 }

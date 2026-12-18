@@ -41,7 +41,9 @@ export class ExtensionArtifactCapabilityControl implements ExtensionArtifactCapa
         this.#service = options.service;
     }
 
-    async commitDirectory(input: ExtensionArtifactDirectoryCommitInput): Promise<ExtensionArtifactDirectoryRecord> {
+    async commitDirectory(
+        input: ExtensionArtifactDirectoryCommitInput,
+    ): Promise<ExtensionArtifactDirectoryRecord> {
         this.#assertAllowed();
         return await this.#service.commitDirectory(
             requireText(input.instance, "instance"),
@@ -55,9 +57,15 @@ export class ExtensionArtifactCapabilityControl implements ExtensionArtifactCapa
         );
     }
 
-    async inspectDirectory(instance: string, artifactId: string): Promise<ExtensionArtifactDirectoryRecord | undefined> {
+    async inspectDirectory(
+        instance: string,
+        artifactId: string,
+    ): Promise<ExtensionArtifactDirectoryRecord | undefined> {
         this.#assertAllowed();
-        return await this.#service.inspectDirectory(requireText(instance, "instance"), requireText(artifactId, "artifactId"));
+        return await this.#service.inspectDirectory(
+            requireText(instance, "instance"),
+            requireText(artifactId, "artifactId"),
+        );
     }
 
     async listDirectories(instance: string): Promise<readonly ExtensionArtifactDirectoryRecord[]> {
@@ -65,14 +73,26 @@ export class ExtensionArtifactCapabilityControl implements ExtensionArtifactCapa
         return await this.#service.listDirectories(requireText(instance, "instance"));
     }
 
-    async retainText(instance: string, text: string): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }> {
+    async retainText(
+        instance: string,
+        text: string,
+    ): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }> {
         this.#assertAllowed();
         return await this.#service.retainText(requireText(instance, "instance"), text);
     }
 
-    async createShare(input: ExtensionArtifactShareInput, ownership?: ArtifactOwnershipOptions): Promise<ExtensionArtifactShareRecord> {
+    async createShare(
+        input: ExtensionArtifactShareInput,
+        ownership?: ArtifactOwnershipOptions,
+    ): Promise<ExtensionArtifactShareRecord> {
         this.#assertAllowed();
-        return toShareRecord(await this.#service.createShare(toShareInput(input), input.authorityInstance, ownership));
+        return toShareRecord(
+            await this.#service.createShare(
+                toShareInput(input),
+                input.authorityInstance,
+                ownership,
+            ),
+        );
     }
 
     async listShares(): Promise<readonly ExtensionArtifactShareRecord[]> {
@@ -85,9 +105,18 @@ export class ExtensionArtifactCapabilityControl implements ExtensionArtifactCapa
         return await this.#service.revokeShare(requireText(shareId, "shareId"));
     }
 
-    async startTransfer(input: ExtensionArtifactTransferInput, ownership?: ArtifactOwnershipOptions): Promise<ExtensionArtifactTransferResult> {
+    async startTransfer(
+        input: ExtensionArtifactTransferInput,
+        ownership?: ArtifactOwnershipOptions,
+    ): Promise<ExtensionArtifactTransferResult> {
         this.#assertAllowed();
-        return toTransferResult(await this.#service.startTransfer(toTransferStartInput(input), input.authorityInstance, ownership));
+        return toTransferResult(
+            await this.#service.startTransfer(
+                toTransferStartInput(input),
+                input.authorityInstance,
+                ownership,
+            ),
+        );
     }
 
     async getTransfer(transferId: string): Promise<ExtensionArtifactTransferRecord> {
@@ -102,27 +131,41 @@ export class ExtensionArtifactCapabilityControl implements ExtensionArtifactCapa
 
     async cancelTransfer(transferId: string): Promise<ExtensionArtifactTransferResult> {
         this.#assertAllowed();
-        return toTransferResult(await this.#service.cancelTransfer(requireText(transferId, "transferId")));
+        return toTransferResult(
+            await this.#service.cancelTransfer(requireText(transferId, "transferId")),
+        );
     }
 
     async waitForTransfer(transferId: string): Promise<ExtensionArtifactTransferRecord> {
         this.#assertAllowed();
-        return toTransferRecord(await this.#service.waitForTransfer(requireText(transferId, "transferId")));
+        return toTransferRecord(
+            await this.#service.waitForTransfer(requireText(transferId, "transferId")),
+        );
     }
 
     #assertAllowed(): void {
-        if (!this.#allowed) throw new Error(`Extension ${this.#extensionId} did not declare the artifacts capability.`);
+        if (!this.#allowed)
+            throw new Error(
+                `Extension ${this.#extensionId} did not declare the artifacts capability.`,
+            );
     }
 }
 
 function toShareInput(input: ExtensionArtifactShareInput): ArtifactShareInput {
     const common = {
-        ...Input.compact({ expiresInSeconds: input.expiresInSeconds, maxDownloads: input.maxDownloads }),
+        ...Input.compact({
+            expiresInSeconds: input.expiresInSeconds,
+            maxDownloads: input.maxDownloads,
+        }),
         instance: requireText(input.source.instance, "source.instance"),
     };
     return input.source.handle !== undefined
         ? { ...common, handle: requireText(input.source.handle, "source.handle") }
-        : { ...common, path: requireText(input.source.path, "source.path"), workspace: requireText(input.source.workspace, "source.workspace") };
+        : {
+              ...common,
+              path: requireText(input.source.path, "source.path"),
+              workspace: requireText(input.source.workspace, "source.workspace"),
+          };
 }
 
 function toTransferStartInput(input: ExtensionArtifactTransferInput): ArtifactTransferStartInput {
@@ -136,7 +179,11 @@ function toTransferStartInput(input: ExtensionArtifactTransferInput): ArtifactTr
     };
     return input.source.handle !== undefined
         ? { ...common, handle: requireText(input.source.handle, "source.handle") }
-        : { ...common, sourcePath: requireText(input.source.path, "source.path"), sourceWorkspace: requireText(input.source.workspace, "source.workspace") };
+        : {
+              ...common,
+              sourcePath: requireText(input.source.path, "source.path"),
+              sourceWorkspace: requireText(input.source.workspace, "source.workspace"),
+          };
 }
 
 function toShareRecord(v: ArtifactShareResult): ExtensionArtifactShareRecord {
@@ -194,7 +241,8 @@ function toSource(value: ArtifactSourceDescriptor): ExtensionArtifactSource {
 }
 
 function toTarget(value: ArtifactTargetDescriptor): ExtensionArtifactTarget {
-    if (value.workspace === undefined) throw new Error("Artifact target record is missing its workspace identity.");
+    if (value.workspace === undefined)
+        throw new Error("Artifact target record is missing its workspace identity.");
     return { instance: value.instance, path: value.path, workspace: value.workspace };
 }
 

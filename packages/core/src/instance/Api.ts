@@ -5,7 +5,6 @@ import type {
     JsonValue,
 } from "@portable-devshell/shared";
 
-
 export interface InstanceEventInput {
     at: string;
     data?: JsonValue;
@@ -15,9 +14,7 @@ export interface InstanceEventInput {
 export interface InstanceEventPort {
     cursor(): number;
     append(event: InstanceEventInput): Promise<InstanceEventRecord>;
-    readFrom(
-        fromSeq?: number,
-    ): InstanceEventStreamGap | InstanceEventStreamSlice;
+    readFrom(fromSeq?: number): InstanceEventStreamGap | InstanceEventStreamSlice;
 }
 
 export interface WorkerProtocolRange {

@@ -16,25 +16,37 @@ test("Goal task getGoal only returns the requested Context when Workspaces overl
         instanceName: "alpha",
     });
     await service.manage("ctx-a", {
-        action: "start", objective: "Authorized goal", workspace: "/shared",
-
+        action: "start",
+        objective: "Authorized goal",
+        workspace: "/shared",
     });
     await service.manage("ctx-b", {
-        action: "start", objective: "Other Context secret", workspace: "/shared",
-
+        action: "start",
+        objective: "Other Context secret",
+        workspace: "/shared",
     });
     const route = createGoalTaskRouteModule({
         events: { cursor: () => 14 },
         goal: { list: () => service.list(), read: (ctxId) => service.read(ctxId) },
     });
     const read = route.operations.find((operation) => operation.name === "getGoal")!;
-    const result = await read.handle({ id: "read-a", name: "getGoal", payload: { ctxId: "ctx-a" } }, {} as never);
+    const result = await read.handle(
+        { id: "read-a", name: "getGoal", payload: { ctxId: "ctx-a" } },
+        {} as never,
+    );
     assert.equal((result as { goal?: { objective: string } }).goal?.objective, "Authorized goal");
     assert.equal(JSON.stringify(result).includes("Other Context secret"), false);
     assert.equal((result as { lastSeq: number }).lastSeq, 14);
-    const missing = await read.handle({ id: "read-missing", name: "getGoal", payload: { ctxId: "ctx-empty" } }, {} as never);
+    const missing = await read.handle(
+        { id: "read-missing", name: "getGoal", payload: { ctxId: "ctx-empty" } },
+        {} as never,
+    );
     assert.deepEqual(missing, { goal: null, lastSeq: 14 });
-    await assert.rejects(() => Promise.resolve(read.handle({ id: "bad", name: "getGoal", payload: {} }, {} as never)), /Context ID/u);
+    await assert.rejects(
+        () =>
+            Promise.resolve(read.handle({ id: "bad", name: "getGoal", payload: {} }, {} as never)),
+        /Context ID/u,
+    );
 });
 
 test("GoalService stopAll terminalizes every live Goal while preserving completed history", async () => {
@@ -50,12 +62,10 @@ test("GoalService stopAll terminalizes every live Goal while preserving complete
     await service.manage("ctx-active", {
         action: "start",
         objective: "Active goal",
-
     });
     await service.manage("ctx-blocked", {
         action: "start",
         objective: "Blocked goal",
-
     });
     await service.manage("ctx-blocked", {
         action: "block",
@@ -64,7 +74,6 @@ test("GoalService stopAll terminalizes every live Goal while preserving complete
     await service.manage("ctx-completed", {
         action: "start",
         objective: "Completed goal",
-
     });
     await service.manage("ctx-completed", { action: "finish" });
 
@@ -77,10 +86,7 @@ test("GoalService stopAll terminalizes every live Goal while preserving complete
     assert.equal((await service.read("ctx-active"))?.status, "stopped");
     assert.equal((await service.read("ctx-blocked"))?.status, "stopped");
     assert.equal((await service.read("ctx-completed"))?.status, "completed");
-    assert.equal(
-        events.filter((type) => type === "goal.updated").length >= 2,
-        true,
-    );
+    assert.equal(events.filter((type) => type === "goal.updated").length >= 2, true);
 });
 
 test("GoalService persists ordinary activity outside the structural Goal document", async () => {
@@ -97,17 +103,13 @@ test("GoalService persists ordinary activity outside the structural Goal documen
     await service.manage("ctx-goal", {
         action: "start",
         objective: "Keep working",
-
     });
     const structural = await readFile(filePath, "utf8");
 
     now += 10_000;
     await service.touch("ctx-goal", "execution");
     assert.equal(await readFile(filePath, "utf8"), structural);
-    assert.equal(
-        (await service.read("ctx-goal"))?.lastExecutionAt,
-        "2026-09-05T10:00:10.000Z",
-    );
+    assert.equal((await service.read("ctx-goal"))?.lastExecutionAt, "2026-09-05T10:00:10.000Z");
 
     const reloaded = new GoalService({
         appendEvent: async () => undefined,
@@ -115,10 +117,7 @@ test("GoalService persists ordinary activity outside the structural Goal documen
         instanceName: "alpha",
         state: new GoalState({ now: () => new Date(now).toISOString() }),
     });
-    assert.equal(
-        (await reloaded.read("ctx-goal"))?.lastExecutionAt,
-        "2026-09-05T10:00:10.000Z",
-    );
+    assert.equal((await reloaded.read("ctx-goal"))?.lastExecutionAt, "2026-09-05T10:00:10.000Z");
 });
 
 test("GoalService persists real file-edit progress epochs across restart", async () => {
@@ -166,7 +165,6 @@ test("GoalService keeps continuation settlement on the structural persistence pa
     await service.manage("ctx-goal", {
         action: "start",
         objective: "Settle continuation",
-
     });
     await service.continuation("ctx-goal", {
         action: "claim",
@@ -202,14 +200,9 @@ test("GoalService falls back to structural persistence when the activity sidecar
     await service.manage("ctx-goal", {
         action: "start",
         objective: "Fallback",
-
     });
     const before = await readFile(filePath, "utf8");
-    await writeFile(
-        join(root, "goals.activity.sqlite3"),
-        "not-a-sqlite-database",
-        "utf8",
-    );
+    await writeFile(join(root, "goals.activity.sqlite3"), "not-a-sqlite-database", "utf8");
 
     now += 1_000;
     await service.touch("ctx-goal", "execution");
@@ -229,26 +222,43 @@ test("concurrent Goal claims have one owner and a persisted human pause prevents
     const service = new GoalService(options);
     for (const ctxId of ["ctx-a", "ctx-b"]) {
         await service.manage(ctxId, {
-            action: "start", objective: `Goal ${ctxId}`, workspace: "/shared",
-
+            action: "start",
+            objective: `Goal ${ctxId}`,
+            workspace: "/shared",
         });
     }
     const claim = (claimId: string) => ({
-        action: "claim" as const, available: true, userInitiated: true, claimId,
+        action: "claim" as const,
+        available: true,
+        userInitiated: true,
+        claimId,
     });
     const claims = await Promise.all([
         service.continuation("ctx-a", claim("app-a")),
         service.continuation("ctx-a", claim("app-b")),
     ]);
-    assert.deepEqual(claims.map((result) => (result as { claimed: boolean }).claimed), [true, false]);
-    assert.equal((await service.continuation("ctx-b", claim("app-other")) as { claimed: boolean }).claimed, true);
+    assert.deepEqual(
+        claims.map((result) => (result as { claimed: boolean }).claimed),
+        [true, false],
+    );
+    assert.equal(
+        ((await service.continuation("ctx-b", claim("app-other"))) as { claimed: boolean }).claimed,
+        true,
+    );
     await service.manage("ctx-a", { action: "pause", userControl: true });
     const restored = new GoalService(options);
     assert.equal((await restored.read("ctx-a"))?.status, "paused");
-    assert.equal((await restored.continuation("ctx-a", claim("late-app")) as { claimed: boolean }).claimed, false);
+    assert.equal(
+        ((await restored.continuation("ctx-a", claim("late-app"))) as { claimed: boolean }).claimed,
+        false,
+    );
     await assert.rejects(restored.manage("ctx-a", { action: "resume" }), /explicit user resume/u);
     assert.equal((await restored.read("ctx-a"))?.status, "paused");
     assert.equal((await restored.read("ctx-b"))?.continuationPending, true);
     await restored.manage("ctx-a", { action: "resume", userControl: true });
-    assert.equal((await restored.continuation("ctx-a", claim("resumed-app")) as { claimed: boolean }).claimed, true);
+    assert.equal(
+        ((await restored.continuation("ctx-a", claim("resumed-app"))) as { claimed: boolean })
+            .claimed,
+        true,
+    );
 });

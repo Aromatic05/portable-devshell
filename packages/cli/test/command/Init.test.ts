@@ -23,10 +23,7 @@ test("init starts stopped Control before reconciling first-run state through RPC
                     calls.push("config.update");
                     assert.equal(request.mcp?.enabled, true);
                     assert.equal(request.mcp?.oauth2?.approval, "token");
-                    assert.match(
-                        request.mcp?.oauth2?.token ?? "",
-                        /^ds_[A-Za-z0-9_-]{40,}$/u,
-                    );
+                    assert.match(request.mcp?.oauth2?.token ?? "", /^ds_[A-Za-z0-9_-]{40,}$/u);
                     view = configView({
                         enabled: true,
                         instances: view.instances,
@@ -112,10 +109,7 @@ test("init reconciles a running fresh-like Control through RPC without restartin
                     calls.push("config.update");
                     assert.equal(request.mcp?.enabled, true);
                     assert.equal(request.mcp?.oauth2?.approval, "token");
-                    assert.match(
-                        request.mcp?.oauth2?.token ?? "",
-                        /^ds_[A-Za-z0-9_-]{40,}$/u,
-                    );
+                    assert.match(request.mcp?.oauth2?.token ?? "", /^ds_[A-Za-z0-9_-]{40,}$/u);
                     view = configView({
                         enabled: true,
                         instances: view.instances,
@@ -166,11 +160,7 @@ test("init reconciles a running fresh-like Control through RPC without restartin
     } as unknown as CliDispatchContext;
 
     assert.equal(await executeInit({ kind: "init" }, context), true);
-    assert.deepEqual(calls, [
-        "config.update",
-        "instance.create",
-        "start:local-pc",
-    ]);
+    assert.deepEqual(calls, ["config.update", "instance.create", "start:local-pc"]);
     assert.match(renderedText, /DevShell is initialized/u);
     assert.match(renderedText, /Stateless: http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp\/stateless/u);
     assert.match(renderedText, /ds_[A-Za-z0-9_-]{40,}/u);
@@ -225,10 +215,7 @@ test("init preserves TUI approval and reuses an existing local instance", async 
 
     assert.equal(await executeInit({ kind: "init" }, context), true);
     assert.deepEqual(calls, ["start:work-station"]);
-    assert.match(
-        renderedText,
-        /TUI approval \(existing configuration preserved\)/u,
-    );
+    assert.match(renderedText, /TUI approval \(existing configuration preserved\)/u);
     assert.doesNotMatch(renderedText, /ds_[A-Za-z0-9_-]{40,}/u);
 });
 
@@ -244,11 +231,7 @@ test("fresh interactive init offers Access choices through the optional Access c
                 async commands() {
                     return [{ id: "access" }];
                 },
-                async command(
-                    commandId: string,
-                    args: readonly string[],
-                    options: unknown,
-                ) {
+                async command(commandId: string, args: readonly string[], options: unknown) {
                     calls.push(`cli:${commandId}:${args.join(" ")}`);
                     assert.equal(commandId, "access");
                     assert.deepEqual(args, ["cloudflare"]);
@@ -279,7 +262,11 @@ test("fresh interactive init offers Access choices through the optional Access c
                 },
             },
             runtime(instance: string) {
-                return { async start() { return readySnapshot(instance); } };
+                return {
+                    async start() {
+                        return readySnapshot(instance);
+                    },
+                };
             },
         },
         controlNegotiated: true,
@@ -341,7 +328,11 @@ test("fresh interactive init silently skips Access when the Access command is ab
                 },
             },
             runtime(instance: string) {
-                return { async start() { return readySnapshot(instance); } };
+                return {
+                    async start() {
+                        return readySnapshot(instance);
+                    },
+                };
             },
         },
         controlNegotiated: true,
@@ -401,8 +392,14 @@ for (const failure of ["read", "collision", "create", "start"] as const) {
                 },
             },
             controlNegotiated: true,
-            stderr: { write(chunk: string) { output += chunk; } },
-            writeValue() { assert.fail("failed init must not report success"); },
+            stderr: {
+                write(chunk: string) {
+                    output += chunk;
+                },
+            },
+            writeValue() {
+                assert.fail("failed init must not report success");
+            },
         } as unknown as CliDispatchContext;
 
         const errors = {
@@ -422,12 +419,20 @@ test("init does not deliver an approval token when its write fails", async () =>
     const context = {
         clients: {
             config: {
-                async get() { return configView(); },
-                async update() { throw new Error("config write failed"); },
+                async get() {
+                    return configView();
+                },
+                async update() {
+                    throw new Error("config write failed");
+                },
             },
         },
         controlNegotiated: true,
-        stderr: { write(chunk: string) { output += chunk; } },
+        stderr: {
+            write(chunk: string) {
+                output += chunk;
+            },
+        },
     } as unknown as CliDispatchContext;
 
     await assert.rejects(executeInit({ kind: "init" }, context), /config write failed/u);
@@ -442,9 +447,17 @@ for (const enabled of [true, false]) {
         let result: unknown;
         const context = {
             clients: {
-                config: { async get() { return view; } },
+                config: {
+                    async get() {
+                        return view;
+                    },
+                },
                 runtime(instance: string) {
-                    return { async start() { return readySnapshot(instance); } };
+                    return {
+                        async start() {
+                            return readySnapshot(instance);
+                        },
+                    };
                 },
             },
             controlNegotiated: true,
@@ -456,9 +469,12 @@ for (const enabled of [true, false]) {
 
         assert.equal(await executeInit({ kind: "init" }, context), true);
         assert.equal((result as { mcpEnabled: boolean }).mcpEnabled, enabled);
-        assert.match(output, enabled
-            ? /enabled \(public URL not configured\)/u
-            : /disabled \(existing configuration preserved\)/u);
+        assert.match(
+            output,
+            enabled
+                ? /enabled \(public URL not configured\)/u
+                : /disabled \(existing configuration preserved\)/u,
+        );
     });
 }
 
@@ -469,9 +485,17 @@ test("init does not advertise MCP endpoints for a disabled instance", async () =
     let result: unknown;
     const context = {
         clients: {
-            config: { async get() { return view; } },
+            config: {
+                async get() {
+                    return view;
+                },
+            },
             runtime(instance: string) {
-                return { async start() { return readySnapshot(instance); } };
+                return {
+                    async start() {
+                        return readySnapshot(instance);
+                    },
+                };
             },
         },
         controlNegotiated: true,
@@ -506,26 +530,13 @@ test("parseInitCommand parses preset, sandbox, client, --yes, --no-doctor and re
             yes: true,
         },
     );
-    assert.throws(
-        () => parseInitCommand(["--preset", "unknown"]),
-        /Unknown init preset/u,
-    );
-    assert.throws(
-        () => parseInitCommand(["--client", "vscode"]),
-        /Unknown init client/u,
-    );
-    assert.throws(
-        () => parseInitCommand(["--sandbox", "strict"]),
-        /Unknown init sandbox option/u,
-    );
+    assert.throws(() => parseInitCommand(["--preset", "unknown"]), /Unknown init preset/u);
+    assert.throws(() => parseInitCommand(["--client", "vscode"]), /Unknown init client/u);
+    assert.throws(() => parseInitCommand(["--sandbox", "strict"]), /Unknown init sandbox option/u);
 });
 
 test("init renders copy-paste client setup snippets for claude, cursor, codex, gemini, and openai", async () => {
-    const snippet = buildClientSnippet(
-        "cursor",
-        "http://127.0.0.1:17890/local-pc/mcp",
-        "local-pc",
-    );
+    const snippet = buildClientSnippet("cursor", "http://127.0.0.1:17890/local-pc/mcp", "local-pc");
     assert.equal(snippet.endpoint, "http://127.0.0.1:17890/local-pc/mcp/stateless");
     assert.match(snippet.snippet, /"mcpServers"/u);
 
@@ -534,9 +545,17 @@ test("init renders copy-paste client setup snippets for claude, cursor, codex, g
     let result: unknown;
     const context = {
         clients: {
-            config: { async get() { return view; } },
+            config: {
+                async get() {
+                    return view;
+                },
+            },
             runtime(instance: string) {
-                return { async start() { return readySnapshot(instance); } };
+                return {
+                    async start() {
+                        return readySnapshot(instance);
+                    },
+                };
             },
         },
         controlNegotiated: true,
@@ -570,9 +589,17 @@ test("init --preset local-coding --client claude falls back to local listener UR
     let result: unknown;
     const context = {
         clients: {
-            config: { async get() { return view; } },
+            config: {
+                async get() {
+                    return view;
+                },
+            },
             runtime(instance: string) {
-                return { async start() { return readySnapshot(instance); } };
+                return {
+                    async start() {
+                        return readySnapshot(instance);
+                    },
+                };
             },
         },
         controlNegotiated: true,
@@ -628,7 +655,11 @@ test("init --preset remote-mcp --client gemini prints updated client snippet aft
                 },
             },
             runtime(instance: string) {
-                return { async start() { return readySnapshot(instance); } };
+                return {
+                    async start() {
+                        return readySnapshot(instance);
+                    },
+                };
             },
         },
         controlNegotiated: true,
@@ -666,7 +697,11 @@ test("init --preset local-coding keeps OS sandbox disabled by default unless --s
                     return view;
                 },
                 async update() {
-                    view = configView({ enabled: true, instances: view.instances, token: "********" });
+                    view = configView({
+                        enabled: true,
+                        instances: view.instances,
+                        token: "********",
+                    });
                     return {};
                 },
             },
@@ -691,10 +726,7 @@ test("init --preset local-coding keeps OS sandbox disabled by default unless --s
     } as unknown as CliDispatchContext;
 
     assert.equal(
-        await executeInit(
-            { kind: "init", noDoctor: true, preset: "local-coding" },
-            context,
-        ),
+        await executeInit({ kind: "init", noDoctor: true, preset: "local-coding" }, context),
         true,
     );
     assert.equal(createdDraft?.execution, undefined);
@@ -764,20 +796,48 @@ test("interactive init validates a public base URL and displays the complete end
     let view = configView({ instances: [], token: undefined });
     const saved: ConfigMcpPatch[] = [];
     let output = "";
-    const stdin = Readable.from(["1\nnot-a-url\nftp://example.test\nhttps://user:pass@example.test\nhttps://example.test/?token=bad\nhttps://example.test/local-pc/mcp\nhttps://example.test/local-pc/mcp/stateless\nhttps://example.test/proxy/?\n"]) as Readable & { isTTY: boolean };
+    const stdin = Readable.from([
+        "1\nnot-a-url\nftp://example.test\nhttps://user:pass@example.test\nhttps://example.test/?token=bad\nhttps://example.test/local-pc/mcp\nhttps://example.test/local-pc/mcp/stateless\nhttps://example.test/proxy/?\n",
+    ]) as Readable & { isTTY: boolean };
     stdin.isTTY = true;
     await executeInit({ kind: "init" }, {
-        controlNegotiated: true, outputFormat: "text", stdin,
-        stdout: { write(text: string) { output += text; } }, stderr: { write() {} },
+        controlNegotiated: true,
+        outputFormat: "text",
+        stdin,
+        stdout: {
+            write(text: string) {
+                output += text;
+            },
+        },
+        stderr: { write() {} },
         writeValue() {},
         clients: {
             config: {
-                async get() { return view; },
-                async update(patch: { mcp: ConfigMcpPatch }) { saved.push(patch.mcp); return {}; },
+                async get() {
+                    return view;
+                },
+                async update(patch: { mcp: ConfigMcpPatch }) {
+                    saved.push(patch.mcp);
+                    return {};
+                },
             },
-            instance: { async createInstance() { view = configView({ token: "masked" }); } },
-            runtime() { return { async start() { return readySnapshot("local-pc"); } }; },
-            cli: { async commands() { return [{ id: "access" }]; } },
+            instance: {
+                async createInstance() {
+                    view = configView({ token: "masked" });
+                },
+            },
+            runtime() {
+                return {
+                    async start() {
+                        return readySnapshot("local-pc");
+                    },
+                };
+            },
+            cli: {
+                async commands() {
+                    return [{ id: "access" }];
+                },
+            },
         },
     } as unknown as CliDispatchContext);
     assert.deepEqual(saved.at(-1), { publicBaseUrl: "https://example.test/proxy" });

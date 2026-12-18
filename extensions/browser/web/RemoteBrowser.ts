@@ -1,8 +1,22 @@
-import { CONTROL_WEB_BASE_PATH, CONTROL_WEB_RPC_SUBPROTOCOL, ServerSession, connectBrowserControlChannel, createPortClient, type BrowserTransportLinkInfo, type WebSocketClientLike } from "@portable-devshell/shared";
+import {
+    CONTROL_WEB_BASE_PATH,
+    CONTROL_WEB_RPC_SUBPROTOCOL,
+    ServerSession,
+    connectBrowserControlChannel,
+    createPortClient,
+    type BrowserTransportLinkInfo,
+    type WebSocketClientLike,
+} from "@portable-devshell/shared";
 import { WireDecoder, WireKind, decodeFrame } from "../src/Wire.js";
 
-export interface Target { instance: string; profile: string }
-export interface State { active: number; tabs: { index: number; url: string; title: string }[] }
+export interface Target {
+    instance: string;
+    profile: string;
+}
+export interface State {
+    active: number;
+    tabs: { index: number; url: string; title: string }[];
+}
 
 function rpcUrl(): string {
     const segments = location.pathname.split("/");
@@ -17,20 +31,27 @@ export class RemoteBrowser {
     private readonly linkListeners = new Set<(link: BrowserTransportLinkInfo) => void>();
     private readonly server = new ServerSession({
         clientKind: "web",
-        connectChannel: signal => connectBrowserControlChannel({
-            onLinkChange: link => {
-                this.linkInfo = link;
-                for (const listener of this.linkListeners) listener(link);
-            },
-            protocols: [CONTROL_WEB_RPC_SUBPROTOCOL],
-            url: rpcUrl(),
-            webSocketFactory: (url, protocols) => new WebSocket(url, protocols) as unknown as WebSocketClientLike,
-        }, signal),
+        connectChannel: (signal) =>
+            connectBrowserControlChannel(
+                {
+                    onLinkChange: (link) => {
+                        this.linkInfo = link;
+                        for (const listener of this.linkListeners) listener(link);
+                    },
+                    protocols: [CONTROL_WEB_RPC_SUBPROTOCOL],
+                    url: rpcUrl(),
+                    webSocketFactory: (url, protocols) =>
+                        new WebSocket(url, protocols) as unknown as WebSocketClientLike,
+                },
+                signal,
+            ),
     });
     private readonly port = createPortClient(this.server.endpoint, "@control", "object");
     private readonly viewerPath = "/extensions/browser/capabilities/browser-viewer";
 
-    get link(): BrowserTransportLinkInfo | undefined { return this.linkInfo; }
+    get link(): BrowserTransportLinkInfo | undefined {
+        return this.linkInfo;
+    }
     onLinkChange(listener: (link: BrowserTransportLinkInfo) => void): () => void {
         this.linkListeners.add(listener);
         return () => this.linkListeners.delete(listener);
@@ -38,29 +59,47 @@ export class RemoteBrowser {
 
     private async connect() {
         if (this.server.state.status !== "online") await this.server.connect();
-        if (this.server.state.status !== "online") throw this.server.state.failure ?? new Error("Control is unavailable.");
+        if (this.server.state.status !== "online")
+            throw this.server.state.failure ?? new Error("Control is unavailable.");
     }
     private subscription?: AbortController;
 
     async request<T>(op: string, target?: Partial<Target>, args?: unknown): Promise<T> {
         await this.connect();
-        return this.port.request<T>("invoke", { path: this.viewerPath, method: "request", input: { op, ...target, args } });
+        return this.port.request<T>("invoke", {
+            path: this.viewerPath,
+            method: "request",
+            input: { op, ...target, args },
+        });
     }
 
-    stop(): void { this.subscription?.abort(); this.subscription = undefined; }
+    stop(): void {
+        this.subscription?.abort();
+        this.subscription = undefined;
+    }
 
-    async watch(target: Target, frame: (value: ReturnType<typeof decodeFrame>) => void): Promise<void> {
+    async watch(
+        target: Target,
+        frame: (value: ReturnType<typeof decodeFrame>) => void,
+    ): Promise<void> {
         this.stop();
-        const controller = this.subscription = new AbortController();
+        const controller = (this.subscription = new AbortController());
         await this.connect();
-        const stream = await this.port.open("subscribe", { path: this.viewerPath, input: target }, controller.signal);
+        const stream = await this.port.open(
+            "subscribe",
+            { path: this.viewerPath, input: target },
+            controller.signal,
+        );
         const decoder = new WireDecoder();
         try {
             while (!controller.signal.aborted) {
                 const data = await stream.read();
                 if (data === undefined) break;
-                for (const record of decoder.push(data)) if (record.kind === WireKind.frame) frame(decodeFrame(record.data));
+                for (const record of decoder.push(data))
+                    if (record.kind === WireKind.frame) frame(decodeFrame(record.data));
             }
-        } finally { await stream.close(); }
+        } finally {
+            await stream.close();
+        }
     }
 }

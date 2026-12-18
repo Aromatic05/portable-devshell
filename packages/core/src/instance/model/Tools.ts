@@ -18,14 +18,9 @@ interface StoredToolDefinitionRegistration {
  */
 export class InstanceToolCatalog {
     readonly #listeners = new Set<() => void>();
-    readonly #registrations = new Map<
-        symbol,
-        StoredToolDefinitionRegistration
-    >();
+    readonly #registrations = new Map<symbol, StoredToolDefinitionRegistration>();
 
-    register(
-        definitions: readonly ToolDefinition[],
-    ): InstanceToolDefinitionRegistration {
+    register(definitions: readonly ToolDefinition[]): InstanceToolDefinitionRegistration {
         const id = Symbol("instance-tool-definitions");
         const registration: StoredToolDefinitionRegistration = {
             definitions: normalizeToolDefinitions(definitions),
@@ -44,9 +39,7 @@ export class InstanceToolCatalog {
             },
             replace: (next) => {
                 if (disposed)
-                    throw new Error(
-                        "Instance tool definition registration is already disposed.",
-                    );
+                    throw new Error("Instance tool definition registration is already disposed.");
                 const replacement: StoredToolDefinitionRegistration = {
                     definitions: normalizeToolDefinitions(next),
                     id,
@@ -82,10 +75,7 @@ export class InstanceToolCatalog {
         for (const listener of [...this.#listeners]) listener();
     }
 
-    #assertNoConflicts(
-        candidate: StoredToolDefinitionRegistration,
-        replacing?: symbol,
-    ): void {
+    #assertNoConflicts(candidate: StoredToolDefinitionRegistration, replacing?: symbol): void {
         for (const current of this.#registrations.values()) {
             if (current.id === replacing) continue;
             for (const toolName of candidate.definitions.keys()) {

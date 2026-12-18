@@ -1,8 +1,4 @@
-import type {
-    Channel,
-    ControlClientKind,
-    ControlPeerSubject,
-} from "@portable-devshell/shared";
+import type { Channel, ControlClientKind, ControlPeerSubject } from "@portable-devshell/shared";
 
 export interface ControlTransportAdmission {
     readonly allowedPeers: readonly ControlClientKind[];

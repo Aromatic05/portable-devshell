@@ -51,7 +51,5 @@ export interface AgentProvider {
     readonly id: string;
     readonly version: string;
     start(context: AgentProviderStartContext): Promise<AgentProviderHandle>;
-    startWeb?(
-        context: AgentProviderWebStartContext,
-    ): Promise<AgentProviderWebHandle>;
+    startWeb?(context: AgentProviderWebStartContext): Promise<AgentProviderWebHandle>;
 }

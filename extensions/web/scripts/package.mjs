@@ -16,8 +16,6 @@ await writeFile(
     `${JSON.stringify(distManifest, null, 2)}\n`,
     "utf8",
 );
-await cp(
-    new URL("../skills/", import.meta.url),
-    new URL("../dist/skills/", import.meta.url),
-    { recursive: true },
-);
+await cp(new URL("../skills/", import.meta.url), new URL("../dist/skills/", import.meta.url), {
+    recursive: true,
+});

@@ -10,10 +10,7 @@ import { TuiCommandDispatcherOverlay } from "../Overlay.js";
 import { TuiCommandDispatcherViewport } from "./Viewport.js";
 import { selectTuiOverviewInstanceName } from "../../../state/route/Overview.js";
 import { topTuiOverlay } from "../../../state/Overlay.js";
-import {
-    currentTuiRoute,
-    currentTuiRouteScrollKey,
-} from "../../../state/route/State.js";
+import { currentTuiRoute, currentTuiRouteScrollKey } from "../../../state/route/State.js";
 import {
     contextMessageDraftKey,
     readContextMessageDraft,
@@ -29,11 +26,7 @@ export interface TuiCommandDispatcherNavigationOptions {
     dispatch?(intent: TuiUiIntent): Promise<boolean>;
     focus: TuiCommandDispatcherFocus;
     focusManager: TuiFocusManager;
-    onContextMessage?(
-        instance: string,
-        ctxId: string,
-        text: string,
-    ): Promise<void>;
+    onContextMessage?(instance: string, ctxId: string, text: string): Promise<void>;
     onPageReload(page: TuiPageId, instance: string | undefined): Promise<void>;
     onRedraw(): void;
     projection: TuiInteractionProjection;
@@ -88,9 +81,7 @@ export class TuiCommandDispatcherNavigation {
             case "ui.help":
                 return (
                     (await this.#overlay.dispatch({
-                        body: buildContextualHelpLines(
-                            this.#store.getState(),
-                        ).join("\n"),
+                        body: buildContextualHelpLines(this.#store.getState()).join("\n"),
                         title: `${this.#store.getState().ui.selectedPage} · help`,
                         type: "textDetail.open",
                     })) ?? false
@@ -112,10 +103,7 @@ export class TuiCommandDispatcherNavigation {
                 this.#store.setScreenStatus(intent.page, intent.status);
                 return true;
             case "screen.clearStatus":
-                this.#store.setScreenStatus(
-                    this.#store.getState().ui.selectedPage,
-                    undefined,
-                );
+                this.#store.setScreenStatus(this.#store.getState().ui.selectedPage, undefined);
                 return true;
             case "contextMessage.openCurrent":
                 return this.#openContextMessage();
@@ -219,10 +207,7 @@ export class TuiCommandDispatcherNavigation {
     }
 
     cancelPassiveScope(): boolean {
-        if (
-            topTuiOverlay(this.#store.getState().interaction.overlays) !==
-            undefined
-        ) {
+        if (topTuiOverlay(this.#store.getState().interaction.overlays) !== undefined) {
             return this.#overlay.cancelPassiveScope();
         }
         if (this.#store.popRoute()) {
@@ -230,8 +215,7 @@ export class TuiCommandDispatcherNavigation {
             return true;
         }
         if (
-            this.#store.getState().interaction.focusScope ===
-                "sidebarContext" &&
+            this.#store.getState().interaction.focusScope === "sidebarContext" &&
             this.#store.getState().ui.sidebarLevel === "section"
         ) {
             this.#store.setSidebarLevel("root");
@@ -247,14 +231,9 @@ export class TuiCommandDispatcherNavigation {
     openFocusedRoute(): boolean {
         const state = this.#store.getState();
         if (state.ui.selectedPage === "overview") {
-            const instance = selectTuiOverviewInstanceName(
-                state.ui.mainFocusId,
-            );
+            const instance = selectTuiOverviewInstanceName(state.ui.mainFocusId);
             if (instance === undefined) {
-                this.#store.setScreenStatus(
-                    "overview",
-                    "Select an instance row first.",
-                );
+                this.#store.setScreenStatus("overview", "Select an instance row first.");
                 return false;
             }
             this.#store.setSelectedInstance(instance);
@@ -267,10 +246,7 @@ export class TuiCommandDispatcherNavigation {
             .selectMainScreenModel(state)
             .boxes.find((candidate) => candidate.id === state.ui.mainFocusId);
         if (box?.primaryAction?.kind !== "navigate" || box.disabled === true) {
-            this.#store.setScreenStatus(
-                state.ui.selectedPage,
-                "This box has no detail page.",
-            );
+            this.#store.setScreenStatus(state.ui.selectedPage, "This box has no detail page.");
             return false;
         }
         this.#store.pushRoute(box.primaryAction.route);
@@ -286,13 +262,10 @@ export class TuiCommandDispatcherNavigation {
         this.#store.setSelectedPage(page);
         this.#store.setFocusScope("sidebarContext");
         this.#store.setSidebarFocus("context");
-        const context = this.#projection
-            .selectSidebarModel(this.#store.getState()).context.items;
+        const context = this.#projection.selectSidebarModel(this.#store.getState()).context.items;
         const cursor = context.find((entry) => entry.selected) ?? context[0];
         this.#store.setSidebarCursor(
-            cursor === undefined
-                ? undefined
-                : { id: cursor.id, kind: "context" },
+            cursor === undefined ? undefined : { id: cursor.id, kind: "context" },
         );
         this.#focus.syncMainFocus();
         return true;
@@ -316,8 +289,7 @@ export class TuiCommandDispatcherNavigation {
     #scrollSidebar(section: "context" | "instances", delta: number): boolean {
         const state = this.#store.getState();
         const sidebar = this.#projection.selectSidebarModel(state);
-        const items =
-            section === "context" ? sidebar.context.items : sidebar.instances;
+        const items = section === "context" ? sidebar.context.items : sidebar.instances;
         if (items.length === 0) return false;
 
         const cursor = state.interaction.sidebarCursor;
@@ -328,15 +300,8 @@ export class TuiCommandDispatcherNavigation {
         );
         const selectedIndex = items.findIndex((item) => item.selected);
         const currentIndex =
-            cursorIndex >= 0
-                ? cursorIndex
-                : selectedIndex >= 0
-                  ? selectedIndex
-                  : 0;
-        const nextIndex = Math.min(
-            Math.max(0, currentIndex + Math.trunc(delta)),
-            items.length - 1,
-        );
+            cursorIndex >= 0 ? cursorIndex : selectedIndex >= 0 ? selectedIndex : 0;
+        const nextIndex = Math.min(Math.max(0, currentIndex + Math.trunc(delta)), items.length - 1);
         if (nextIndex === currentIndex) return true;
         const item = items[nextIndex]!;
         return this.#focusManager.setFocus(
@@ -378,11 +343,7 @@ export class TuiCommandDispatcherNavigation {
         const target = this.#contextMessageTarget();
         if (target === undefined) return false;
         const state = this.#store.getState();
-        const draft = readContextMessageDraft(
-            state,
-            target.instance,
-            target.ctxId,
-        );
+        const draft = readContextMessageDraft(state, target.instance, target.ctxId);
         this.#store.setEditor({
             cursor: draft.length,
             editing: true,
@@ -396,11 +357,7 @@ export class TuiCommandDispatcherNavigation {
     #editContextMessageDraft(edit: TextEdit): boolean {
         const target = this.#contextMessageTarget();
         const editor = this.#store.getState().interaction.editor;
-        if (
-            target === undefined ||
-            editor?.kind !== "comment" ||
-            editor.editing !== true
-        )
+        if (target === undefined || editor?.kind !== "comment" || editor.editing !== true)
             return false;
         const draft = readContextMessageDraft(
             this.#store.getState(),
@@ -421,21 +378,14 @@ export class TuiCommandDispatcherNavigation {
     #moveContextMessageCursor(direction: "left" | "right"): boolean {
         const target = this.#contextMessageTarget();
         const editor = this.#store.getState().interaction.editor;
-        if (
-            target === undefined ||
-            editor?.kind !== "comment" ||
-            editor.editing !== true
-        )
+        if (target === undefined || editor?.kind !== "comment" || editor.editing !== true)
             return false;
         const draft = readContextMessageDraft(
             this.#store.getState(),
             target.instance,
             target.ctxId,
         );
-        const cursor = normalizeTuiGraphemeCursor(
-            draft,
-            editor.cursor ?? draft.length,
-        );
+        const cursor = normalizeTuiGraphemeCursor(draft, editor.cursor ?? draft.length);
         this.#store.setEditor({
             ...editor,
             cursor:
@@ -450,23 +400,13 @@ export class TuiCommandDispatcherNavigation {
         const target = this.#contextMessageTarget();
         if (target === undefined) return false;
         const state = this.#store.getState();
-        const text = readContextMessageDraft(
-            state,
-            target.instance,
-            target.ctxId,
-        ).trim();
+        const text = readContextMessageDraft(state, target.instance, target.ctxId).trim();
         if (text.length === 0) {
-            this.#store.setScreenStatus(
-                target.page,
-                "Comment cannot be empty.",
-            );
+            this.#store.setScreenStatus(target.page, "Comment cannot be empty.");
             return false;
         }
         if (this.#onContextMessage === undefined) {
-            this.#store.setScreenStatus(
-                target.page,
-                "Context Comment service is unavailable.",
-            );
+            this.#store.setScreenStatus(target.page, "Context Comment service is unavailable.");
             return false;
         }
         const key = contextMessageDraftKey(target.instance, target.ctxId);
@@ -516,11 +456,7 @@ export class TuiCommandDispatcherNavigation {
             };
         }
         if (state.ui.selectedInstance === undefined) return undefined;
-        if (
-            route.page === "audit" &&
-            route.view === "message" &&
-            route.scope === "context"
-        ) {
+        if (route.page === "audit" && route.view === "message" && route.scope === "context") {
             return {
                 ctxId: route.ctxId,
                 instance: state.ui.selectedInstance,
@@ -533,14 +469,8 @@ export class TuiCommandDispatcherNavigation {
     async #reloadPage(): Promise<boolean> {
         const state = this.#store.getState();
         try {
-            await this.#onPageReload(
-                state.ui.selectedPage,
-                state.ui.selectedInstance,
-            );
-            this.#store.setScreenStatus(
-                state.ui.selectedPage,
-                "Page reloaded.",
-            );
+            await this.#onPageReload(state.ui.selectedPage, state.ui.selectedInstance);
+            this.#store.setScreenStatus(state.ui.selectedPage, "Page reloaded.");
             this.#focus.syncMainFocus();
             return true;
         } catch (error) {

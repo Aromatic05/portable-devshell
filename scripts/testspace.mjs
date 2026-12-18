@@ -14,10 +14,7 @@ import {
     TESTSPACE_REVERSE_INSTANCE,
     testspaceUrls,
 } from "./testspace/TestspaceConfig.mjs";
-import {
-    readTestspaceConnectorHealth,
-    runConnectorLoop,
-} from "./testspace/TestspaceConnector.mjs";
+import { readTestspaceConnectorHealth, runConnectorLoop } from "./testspace/TestspaceConnector.mjs";
 import {
     ensureConnectorProcesses,
     ensureInstanceReady,
@@ -64,10 +61,7 @@ import {
 } from "./testspace/TestspaceNamespace.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
-const root = resolveTestspaceRoot(
-    repoRoot,
-    process.env.DEVSHELL_TESTSPACE_ROOT,
-);
+const root = resolveTestspaceRoot(repoRoot, process.env.DEVSHELL_TESTSPACE_ROOT);
 const paths = {
     connectorHealth: join(root, "connector-health.json"),
     connectorLog: join(root, "connector.jsonl"),
@@ -83,13 +77,7 @@ const paths = {
         "instances",
         `${TESTSPACE_INSTANCE}.toml`,
     ),
-    instanceConfigDirectory: join(
-        root,
-        "home",
-        ".devshell",
-        "control",
-        "instances",
-    ),
+    instanceConfigDirectory: join(root, "home", ".devshell", "control", "instances"),
     reverseDevshellHome: join(root, "reverse-home", ".devshell"),
     reverseConnectorHealth: join(root, "reverse-connector-health.json"),
     reverseConnectorLog: join(root, "reverse-connector.jsonl"),
@@ -198,10 +186,7 @@ async function start(argv) {
                 await readTestspaceInstanceSnapshot(runtimeDirectory, instance),
             startInstance: async (instance) => {
                 runCli(["instance", "start", instance], env);
-                return await readTestspaceInstanceSnapshot(
-                    runtimeDirectory,
-                    instance,
-                );
+                return await readTestspaceInstanceSnapshot(runtimeDirectory, instance);
             },
         });
         if (local.restarted) {
@@ -229,27 +214,20 @@ async function start(argv) {
             stateChanged = true;
             process.stdout.write("testspace reverse Worker was restarted.\n");
         }
-        const connectors = await ensureConnectorProcesses(
-            connectorTargets(existing),
-            {
-                isProcessAlive,
-                readHealth: async (target) =>
-                    await readTestspaceConnectorHealth(target.healthFile),
-                readPid: readOptionalConnectorPid,
-                restartConnector: async (target, pid) => {
-                    await stopConnector(target, pid);
-                    return await startConnector(target, env);
-                },
-                startConnector: async (target) =>
-                    await startConnector(target, env),
+        const connectors = await ensureConnectorProcesses(connectorTargets(existing), {
+            isProcessAlive,
+            readHealth: async (target) => await readTestspaceConnectorHealth(target.healthFile),
+            readPid: readOptionalConnectorPid,
+            restartConnector: async (target, pid) => {
+                await stopConnector(target, pid);
+                return await startConnector(target, env);
             },
-        );
+            startConnector: async (target) => await startConnector(target, env),
+        });
         for (const [instance, connector] of Object.entries(connectors)) {
             if (!connector.restarted) continue;
             repaired = true;
-            process.stdout.write(
-                `testspace activity connector was restarted for ${instance}.\n`,
-            );
+            process.stdout.write(`testspace activity connector was restarted for ${instance}.\n`);
         }
         if (!repaired) {
             process.stdout.write("testspace is already running.\n");
@@ -298,16 +276,13 @@ async function start(argv) {
     await removeOwnedTestspaceRoot(repoRoot, root);
     await Promise.all(
         runtimeDirectories(previousRuntime).map(
-            async (directory) =>
-                await rm(directory, { force: true, recursive: true }),
+            async (directory) => await rm(directory, { force: true, recursive: true }),
         ),
     );
 
     await markTestspaceRootOwned(repoRoot, root);
     await Promise.all(
-        connectorProcessTargets().map(
-            async (target) => await rm(target.stopFile, { force: true }),
-        ),
+        connectorProcessTargets().map(async (target) => await rm(target.stopFile, { force: true })),
     );
     await Promise.all([
         mkdir(join(paths.home, ".devshell", "control", "instances"), {
@@ -325,25 +300,10 @@ async function start(argv) {
     ]);
 
     const mcpPort = await reservePort(18790);
-    const webPort = await reservePort(
-        mcpPort === 18791 ? 18792 : 18791,
-        new Set([mcpPort]),
-    );
-    await writeFile(
-        paths.controlConfig,
-        buildTestspaceGlobalConfig({ mcpPort, webPort }),
-        "utf8",
-    );
-    await writeFile(
-        paths.instanceConfig,
-        buildTestspaceInstanceConfig(),
-        "utf8",
-    );
-    await writeFile(
-        paths.reverseInstanceConfig,
-        buildTestspaceReverseInstanceConfig(),
-        "utf8",
-    );
+    const webPort = await reservePort(mcpPort === 18791 ? 18792 : 18791, new Set([mcpPort]));
+    await writeFile(paths.controlConfig, buildTestspaceGlobalConfig({ mcpPort, webPort }), "utf8");
+    await writeFile(paths.instanceConfig, buildTestspaceInstanceConfig(), "utf8");
+    await writeFile(paths.reverseInstanceConfig, buildTestspaceReverseInstanceConfig(), "utf8");
 
     const env = testspaceEnvironment();
     runCli(["start"], env);
@@ -369,9 +329,7 @@ async function start(argv) {
             throw new AggregateError(
                 [
                     error instanceof Error ? error : new Error(String(error)),
-                    cleanupError instanceof Error
-                        ? cleanupError
-                        : new Error(String(cleanupError)),
+                    cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)),
                 ],
                 "Reverse Testspace startup failed and Worker cleanup was incomplete.",
             );
@@ -395,8 +353,7 @@ async function start(argv) {
         await ensureConnectorProcesses(connectorTargets(state), {
             isProcessAlive,
             readPid: readOptionalConnectorPid,
-            rollbackConnector: async (target, pid) =>
-                await stopConnector(target, pid),
+            rollbackConnector: async (target, pid) => await stopConnector(target, pid),
             startConnector: async (target) => await startConnector(target, env),
         });
     } catch (error) {
@@ -410,9 +367,7 @@ async function start(argv) {
             throw new AggregateError(
                 [
                     error instanceof Error ? error : new Error(String(error)),
-                    cleanupError instanceof Error
-                        ? cleanupError
-                        : new Error(String(cleanupError)),
+                    cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)),
                 ],
                 "Testspace connector startup failed and Worker cleanup was incomplete.",
             );
@@ -448,16 +403,11 @@ async function web(argv) {
         process.platform === "darwin"
             ? ["open", [url]]
             : process.platform === "win32"
-              ? [
-                    process.env.ComSpec ?? "cmd.exe",
-                    ["/d", "/s", "/c", "start", "", url],
-                ]
+              ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", "start", "", url]]
               : ["xdg-open", [url]];
     const result = spawnSync(opener[0], opener[1], { stdio: "ignore" });
     if (result.status !== 0) {
-        process.stdout.write(
-            "Browser opener is unavailable; open the URL above manually.\n",
-        );
+        process.stdout.write("Browser opener is unavailable; open the URL above manually.\n");
     }
 }
 
@@ -483,11 +433,12 @@ async function upgradeSmoke(args) {
     const result = await runTestspaceUpgradeSmoke({
         root,
         ...(readValue("--baseline-dir") === undefined
-            ? {} : { baselineDirectory: readValue("--baseline-dir") }),
+            ? {}
+            : { baselineDirectory: readValue("--baseline-dir") }),
         ...(readValue("--candidate-dir") === undefined
-            ? {} : { candidateDirectory: readValue("--candidate-dir") }),
-        ...(readValue("--case") === undefined
-            ? {} : { caseName: readValue("--case") }),
+            ? {}
+            : { candidateDirectory: readValue("--candidate-dir") }),
+        ...(readValue("--case") === undefined ? {} : { caseName: readValue("--case") }),
         diagnosticsOnly: args.includes("--diagnostics-only"),
     });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -495,7 +446,9 @@ async function upgradeSmoke(args) {
 
 async function retirementSmoke() {
     const state = await requireRunningState();
-    const result = await runTestspaceRetirementSmoke({ runtimeDirectory: stateRuntimeDirectory(state) });
+    const result = await runTestspaceRetirementSmoke({
+        runtimeDirectory: stateRuntimeDirectory(state),
+    });
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");
 }
 
@@ -608,10 +561,7 @@ async function status() {
         runtimeDirectory,
         async (shared, endpoint) => {
             const result = {};
-            for (const instance of [
-                TESTSPACE_INSTANCE,
-                TESTSPACE_REVERSE_INSTANCE,
-            ]) {
+            for (const instance of [TESTSPACE_INSTANCE, TESTSPACE_REVERSE_INSTANCE]) {
                 const snapshot = await shared.createProcessTransport(endpoint, instance).snapshot();
                 result[instance] = snapshot.snapshot;
             }
@@ -641,9 +591,7 @@ async function smoke() {
         runtimeDirectory,
     });
     if (!reverse.ready || !reverse.connected) {
-        throw new Error(
-            `reverse testspace instance is not connected: ${JSON.stringify(reverse)}`,
-        );
+        throw new Error(`reverse testspace instance is not connected: ${JSON.stringify(reverse)}`);
     }
     const terminals = await runTestspaceTerminalSmoke({
         runtimeDirectory,
@@ -721,9 +669,7 @@ async function stop() {
     stopTestspaceWorkerProcesses(runtimeDirectory);
     await waitForProcessExit(controlPid, 3_000);
     if (isProcessAlive(controlPid)) {
-        throw new Error(
-            `testspace control process ${String(controlPid)} is still running`,
-        );
+        throw new Error(`testspace control process ${String(controlPid)} is still running`);
     }
     await retireTestspaceProcessHost({
         workerPath: workerPath(),
@@ -744,8 +690,7 @@ async function stop() {
     await removeOwnedTestspaceRoot(repoRoot, root);
     await Promise.all(
         runtimeDirectories(runtimeDirectory).map(
-            async (directory) =>
-                await rm(directory, { force: true, recursive: true }),
+            async (directory) => await rm(directory, { force: true, recursive: true }),
         ),
     );
     process.stdout.write("testspace stopped and removed.\n");
@@ -792,9 +737,7 @@ async function stopConnector(target, pid) {
             await delay(25);
         }
         if (isProcessAlive(pid)) {
-            throw new Error(
-                `testspace connector process ${String(pid)} did not stop`,
-            );
+            throw new Error(`testspace connector process ${String(pid)} did not stop`);
         }
     }
     await rm(target.pidFile, { force: true });
@@ -810,11 +753,8 @@ async function connectorLoop(argv) {
     const state = await readState();
     if (state === undefined) throw new Error("missing testspace state");
     const instance = argv[0] ?? TESTSPACE_INSTANCE;
-    const target = connectorTargets(state).find(
-        (candidate) => candidate.instance === instance,
-    );
-    if (target === undefined)
-        throw new Error(`unknown testspace connector instance: ${instance}`);
+    const target = connectorTargets(state).find((candidate) => candidate.instance === instance);
+    if (target === undefined) throw new Error(`unknown testspace connector instance: ${instance}`);
     await runConnectorLoop({
         endpoint: target.endpoint,
         healthFile: target.healthFile,
@@ -831,14 +771,7 @@ function runCli(cliArgs, env, options = {}) {
     assertTestspaceLifecycleEnvironment(root, env);
     const result = spawnSync(
         process.execPath,
-        [
-            "--import",
-            "tsx",
-            "--import",
-            pathToFileURL(sourceLoader()).href,
-            cliEntry(),
-            ...cliArgs,
-        ],
+        ["--import", "tsx", "--import", pathToFileURL(sourceLoader()).href, cliEntry(), ...cliArgs],
         {
             cwd: repoRoot,
             encoding: options.inherit ? undefined : "utf8",
@@ -861,8 +794,7 @@ function run(executable, commandArgs) {
         env: process.env,
         stdio: "inherit",
     });
-    if (result.status !== 0)
-        throw new Error(`${executable} ${commandArgs.join(" ")} failed`);
+    if (result.status !== 0) throw new Error(`${executable} ${commandArgs.join(" ")} failed`);
 }
 
 function testspaceEnvironment(runtimeDirectory = paths.runtime) {
@@ -874,16 +806,13 @@ function testspaceEnvironment(runtimeDirectory = paths.runtime) {
 }
 
 function stateRuntimeDirectory(state) {
-    return typeof state?.runtimeDirectory === "string" &&
-        state.runtimeDirectory.length > 0
+    return typeof state?.runtimeDirectory === "string" && state.runtimeDirectory.length > 0
         ? state.runtimeDirectory
         : paths.runtime;
 }
 
 function runtimeDirectories(primary) {
-    return [
-        ...new Set([primary, paths.runtime, paths.reverseRuntime]),
-    ];
+    return [...new Set([primary, paths.runtime, paths.reverseRuntime])];
 }
 
 function connectorProcessTargets() {
@@ -911,23 +840,17 @@ function connectorTargets(state) {
     const urls = testspaceUrls(state);
     return connectorProcessTargets().map((target) => ({
         ...target,
-        endpoint:
-            target.instance === TESTSPACE_INSTANCE ? urls.mcp : urls.reverseMcp,
+        endpoint: target.instance === TESTSPACE_INSTANCE ? urls.mcp : urls.reverseMcp,
         workspace:
-            target.instance === TESTSPACE_INSTANCE
-                ? paths.workspace
-                : paths.reverseWorkspace,
+            target.instance === TESTSPACE_INSTANCE ? paths.workspace : paths.reverseWorkspace,
     }));
 }
 
 async function readTestspaceInstanceSnapshot(runtimeDirectory, instance) {
-    return await withTestspaceControlConnection(
-        runtimeDirectory,
-        async (shared, endpoint) => {
-            const response = await shared.createProcessTransport(endpoint, instance).snapshot();
-            return response.snapshot;
-        },
-    );
+    return await withTestspaceControlConnection(runtimeDirectory, async (shared, endpoint) => {
+        const response = await shared.createProcessTransport(endpoint, instance).snapshot();
+        return response.snapshot;
+    });
 }
 
 function stopTestspaceWorkerProcesses(runtimeDirectory) {
@@ -951,14 +874,10 @@ function stopTestspaceWorkerProcesses(runtimeDirectory) {
 
 function stopTestspaceLocalWorker(environment) {
     assertTestspaceLifecycleEnvironment(root, environment);
-    const result = spawnSync(
-        workerPath(),
-        ["stop", "--instance", TESTSPACE_INSTANCE],
-        {
-            encoding: "utf8",
-            env: environment,
-        },
-    );
+    const result = spawnSync(workerPath(), ["stop", "--instance", TESTSPACE_INSTANCE], {
+        encoding: "utf8",
+        env: environment,
+    });
     const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.toLowerCase();
     if (
         result.status !== 0 &&
@@ -985,14 +904,10 @@ async function waitForProcessExit(pid, timeoutMs) {
 }
 
 function workerEnvironmentName() {
-    const os = { darwin: "DARWIN", linux: "LINUX", win32: "WINDOWS" }[
-        process.platform
-    ];
+    const os = { darwin: "DARWIN", linux: "LINUX", win32: "WINDOWS" }[process.platform];
     const arch = { arm64: "ARM64", x64: "X64" }[process.arch];
     if (os === undefined || arch === undefined)
-        throw new Error(
-            `unsupported host: ${process.platform}-${process.arch}`,
-        );
+        throw new Error(`unsupported host: ${process.platform}-${process.arch}`);
     return `PORTABLE_DEVSHELL_WORKER_${os}_${arch}_PATH`;
 }
 
@@ -1001,10 +916,7 @@ function workerPath() {
     if (configured !== undefined && configured.length > 0) {
         return resolve(repoRoot, configured);
     }
-    const targetDirectory = resolve(
-        repoRoot,
-        process.env.CARGO_TARGET_DIR ?? "target",
-    );
+    const targetDirectory = resolve(repoRoot, process.env.CARGO_TARGET_DIR ?? "target");
     return resolve(
         targetDirectory,
         "debug",
@@ -1017,13 +929,7 @@ function cliEntry() {
 }
 
 function sourceLoader() {
-    return resolve(
-        repoRoot,
-        "packages",
-        "mcp",
-        "test",
-        "RegisterWorkspacePackages.mjs",
-    );
+    return resolve(repoRoot, "packages", "mcp", "test", "RegisterWorkspacePackages.mjs");
 }
 
 function tuiEntry() {
@@ -1040,11 +946,7 @@ async function ensureWorkspace(directory, role) {
         "",
     ].join("\n");
     await writeFile(join(directory, "README.md"), readme, "utf8");
-    await writeFile(
-        join(directory, "activity.txt"),
-        `${role} testspace activity\n`,
-        "utf8",
-    );
+    await writeFile(join(directory, "activity.txt"), `${role} testspace activity\n`, "utf8");
 }
 
 async function reservePort(preferred, excluded = new Set()) {
@@ -1059,9 +961,7 @@ function portAvailable(port) {
     return new Promise((resolvePromise) => {
         const server = createServer();
         server.once("error", () => resolvePromise(false));
-        server.listen(port, "127.0.0.1", () =>
-            server.close(() => resolvePromise(true)),
-        );
+        server.listen(port, "127.0.0.1", () => server.close(() => resolvePromise(true)));
     });
 }
 
@@ -1084,10 +984,7 @@ async function readOptionalControlPid() {
 
 async function readOptionalConnectorPid(target) {
     try {
-        return Number.parseInt(
-            (await readFile(target.pidFile, "utf8")).trim(),
-            10,
-        );
+        return Number.parseInt((await readFile(target.pidFile, "utf8")).trim(), 10);
     } catch {
         return undefined;
     }
@@ -1111,9 +1008,7 @@ async function writeState(state) {
 async function readState() {
     try {
         const state = JSON.parse(await readFile(paths.state, "utf8"));
-        return state?.namespaceToken === process.env[TESTSPACE_TOKEN_ENV]
-            ? state
-            : undefined;
+        return state?.namespaceToken === process.env[TESTSPACE_TOKEN_ENV] ? state : undefined;
     } catch {
         return undefined;
     }
@@ -1154,9 +1049,7 @@ function readIntegerFlag(argv, name, fallback, minimum, maximum) {
     if (index === -1) return fallback;
     const value = Number.parseInt(argv[index + 1] ?? "", 10);
     if (!Number.isInteger(value) || value < minimum || value > maximum) {
-        throw new Error(
-            `${name} must be an integer from ${minimum} to ${maximum}`,
-        );
+        throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`);
     }
     return value;
 }

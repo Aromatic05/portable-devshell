@@ -35,28 +35,44 @@ test("enabling OAuth on a running MCP Host installs authorization routes and dis
     );
     const http = new ControlHttpServer();
     const runtime = createTestMcpRuntimeState({ storageDir: storage });
-    const host = new McpHost({
-        instances: [{ name: "demo" }],
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-        publicBaseUrl: "http://127.0.0.1",
-        storageDir: storage,
-        toolSource: runtime.toolSource,
-    }, runtime.state, http);
+    const host = new McpHost(
+        {
+            instances: [{ name: "demo" }],
+            listenHost: "127.0.0.1",
+            listenPort: 0,
+            publicBaseUrl: "http://127.0.0.1",
+            storageDir: storage,
+            toolSource: runtime.toolSource,
+        },
+        runtime.state,
+        http,
+    );
     try {
         await runtime.contexts.initialize();
         await host.start();
         const jwksFile = join(storage, "jwks.json");
         await assert.rejects(access(jwksFile), { code: "ENOENT" });
         const origin = `http://127.0.0.1:${port(host.server.address)}`;
-        const authorize = () => fetch(`${origin}/authorize`, { signal: AbortSignal.timeout(5_000), redirect: "manual" });
-        const metadata = () => fetch(`${origin}/.well-known/oauth-protected-resource/demo/mcp`, { signal: AbortSignal.timeout(5_000) });
+        const authorize = () =>
+            fetch(`${origin}/authorize`, {
+                signal: AbortSignal.timeout(5_000),
+                redirect: "manual",
+            });
+        const metadata = () =>
+            fetch(`${origin}/.well-known/oauth-protected-resource/demo/mcp`, {
+                signal: AbortSignal.timeout(5_000),
+            });
         assert.equal((await authorize()).status, 404);
         assert.equal((await metadata()).status, 404);
 
-        host.registerInstance({ name: "demo", auth: {
-            enabled: true, provider: "oauth2", oauth2: { requiredScopes: ["mcp-dynamic"], resourceName: "demo" },
-        } });
+        host.registerInstance({
+            name: "demo",
+            auth: {
+                enabled: true,
+                provider: "oauth2",
+                oauth2: { requiredScopes: ["mcp-dynamic"], resourceName: "demo" },
+            },
+        });
         assert.equal(host.status().authMode, "oauth2");
         assert.equal((await metadata()).status, 200);
         // Resource discovery is static; no signing engine is needed yet.
@@ -66,7 +82,8 @@ test("enabling OAuth on a running MCP Host installs authorization routes and dis
 
         // Dynamic client registration is retired: the endpoint must be gone.
         const registered = await fetch(`${origin}/register`, {
-            method: "POST", headers: { "content-type": "application/json" },
+            method: "POST",
+            headers: { "content-type": "application/json" },
             body: JSON.stringify({ redirect_uris: ["http://localhost/callback"] }),
         });
         assert.equal(registered.status, 404);
@@ -75,13 +92,22 @@ test("enabling OAuth on a running MCP Host installs authorization routes and dis
         // introduced after Provider warmup, without dynamic registration.
         const authorization = new URL(`${origin}/authorize`);
         for (const [name, value] of Object.entries({
-            client_id: clientId, redirect_uri: "http://localhost/callback", response_type: "code",
-            scope: "openid offline_access mcp-dynamic", state: "dynamic-scopes-123",
-            code_challenge: "B".repeat(43), code_challenge_method: "S256",
+            client_id: clientId,
+            redirect_uri: "http://localhost/callback",
+            response_type: "code",
+            scope: "openid offline_access mcp-dynamic",
+            state: "dynamic-scopes-123",
+            code_challenge: "B".repeat(43),
+            code_challenge_method: "S256",
             resource: "http://127.0.0.1/demo/mcp",
-        })) authorization.searchParams.set(name, value);
+        }))
+            authorization.searchParams.set(name, value);
         const authRequest = await fetch(authorization, { redirect: "manual" });
-        assert.equal(authRequest.status, 303, "Scopes introduced after warmup must not be rejected by OIDC metadata validation");
+        assert.equal(
+            authRequest.status,
+            303,
+            "Scopes introduced after warmup must not be rejected by OIDC metadata validation",
+        );
         assert.match(authRequest.headers.get("location") ?? "", /^\/interaction\//u);
 
         host.registerInstance({ name: "demo", auth: { enabled: false, provider: "none" } });
@@ -89,9 +115,14 @@ test("enabling OAuth on a running MCP Host installs authorization routes and dis
         assert.equal((await metadata()).status, 404);
         assert.equal((await authorize()).status, 404);
 
-        host.registerInstance({ name: "demo", auth: {
-            enabled: true, provider: "oauth2", oauth2: { requiredScopes: ["mcp-dynamic"], resourceName: "demo" },
-        } });
+        host.registerInstance({
+            name: "demo",
+            auth: {
+                enabled: true,
+                provider: "oauth2",
+                oauth2: { requiredScopes: ["mcp-dynamic"], resourceName: "demo" },
+            },
+        });
         assert.notEqual((await authorize()).status, 404);
         host.unregisterInstance("demo");
         assert.equal((await authorize()).status, 404);

@@ -28,7 +28,12 @@ export class ControlHttpServer {
         const key = `${options.listenHost}:${options.listenPort}`;
         let host = this.#hosts.get(key);
         if (host === undefined) {
-            host = new Host(key, options.listenHost, options.listenPort, options.shutdownGraceMs ?? 10_000);
+            host = new Host(
+                key,
+                options.listenHost,
+                options.listenPort,
+                options.shutdownGraceMs ?? 10_000,
+            );
             const mux = this.#tlsMuxes.get(key);
             if (mux !== undefined) host.setTlsMux(mux);
             this.#hosts.set(key, host);

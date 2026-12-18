@@ -59,16 +59,13 @@ export class ComputerStore {
     }
 
     runtime(instance: string): Promise<ComputerRuntimeRow | undefined> {
-        return this.db.get<ComputerRuntimeRow>(
-            "SELECT * FROM runtimes WHERE instance = ?",
-            [instance],
-        );
+        return this.db.get<ComputerRuntimeRow>("SELECT * FROM runtimes WHERE instance = ?", [
+            instance,
+        ]);
     }
 
     runtimes(): Promise<ComputerRuntimeRow[]> {
-        return this.db.all<ComputerRuntimeRow>(
-            "SELECT * FROM runtimes ORDER BY instance",
-        );
+        return this.db.all<ComputerRuntimeRow>("SELECT * FROM runtimes ORDER BY instance");
     }
 
     async setRuntime(row: ComputerRuntimeRow): Promise<void> {

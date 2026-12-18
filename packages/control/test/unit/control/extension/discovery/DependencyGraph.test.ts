@@ -39,8 +39,7 @@ function makeManifest(
         ...(options.optionalExtensionDependencies === undefined
             ? {}
             : {
-                  optionalExtensionDependencies:
-                      options.optionalExtensionDependencies,
+                  optionalExtensionDependencies: options.optionalExtensionDependencies,
               }),
         schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
         version: options.version ?? "1.0.0",
@@ -167,14 +166,8 @@ test("assertUpgradePreservesDependents blocks breaking upgrades for strong depen
 test("resolveCascadeDisableOrder returns transitive strong dependents in reverse topological order", () => {
     const active = new Map<string, ExtensionManifest>([
         ["base", makeManifest("base")],
-        [
-            "mid",
-            makeManifest("mid", { extensionDependencies: { base: "^1.0.0" } }),
-        ],
-        [
-            "top",
-            makeManifest("top", { extensionDependencies: { mid: "^1.0.0" } }),
-        ],
+        ["mid", makeManifest("mid", { extensionDependencies: { base: "^1.0.0" } })],
+        ["top", makeManifest("top", { extensionDependencies: { mid: "^1.0.0" } })],
         [
             "opt",
             makeManifest("opt", {
@@ -183,11 +176,7 @@ test("resolveCascadeDisableOrder returns transitive strong dependents in reverse
         ],
     ]);
     assert.deepEqual(listDirectStrongDependents("base", active), ["mid"]);
-    assert.deepEqual(resolveCascadeDisableOrder("base", active), [
-        "top",
-        "mid",
-        "base",
-    ]);
+    assert.deepEqual(resolveCascadeDisableOrder("base", active), ["top", "mid", "base"]);
 });
 
 test("resolveStartupDependencyPlan isolates cyclic and unsatisfied subgraphs and orders healthy nodes topologically", () => {

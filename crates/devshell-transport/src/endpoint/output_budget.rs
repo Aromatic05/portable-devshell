@@ -26,7 +26,7 @@ impl OutputBudget {
         })
     }
 
-        pub fn reserved_bytes(&self) -> usize {
+    pub fn reserved_bytes(&self) -> usize {
         self.state.lock().unwrap().0
     }
 

@@ -9,18 +9,13 @@ export function hardenSandboxRuntime(): void {
 }
 
 function hardenProcessSignals(): void {
-    const sandboxKill = (
-        pid: number,
-        signal?: NodeJS.Signals | number,
-    ): true => {
+    const sandboxKill = (pid: number, signal?: NodeJS.Signals | number): true => {
         if (signal !== 0 && (pid === process.pid || pid <= 0)) {
             throw new Error(
                 "Extension sandbox cannot signal the Control process or its process group.",
             );
         }
-        return signal === undefined
-            ? signalProcess(pid)
-            : signalProcess(pid, signal);
+        return signal === undefined ? signalProcess(pid) : signalProcess(pid, signal);
     };
     Object.defineProperty(process, "kill", {
         configurable: false,
@@ -41,12 +36,9 @@ function hardenSharedMemory(): void {
     const memory = WebAssembly.Memory;
     const guardedMemory: typeof WebAssembly.Memory = new Proxy(memory, {
         construct(target, argumentsList, newTarget): WebAssembly.Memory {
-            const descriptor = argumentsList[0] as
-                WebAssembly.MemoryDescriptor | undefined;
+            const descriptor = argumentsList[0] as WebAssembly.MemoryDescriptor | undefined;
             if (descriptor?.shared === true) {
-                throw new Error(
-                    "Extension sandbox does not allow shared WebAssembly memory.",
-                );
+                throw new Error("Extension sandbox does not allow shared WebAssembly memory.");
             }
             return Reflect.construct(
                 target,
@@ -67,9 +59,7 @@ function hardenSharedMemory(): void {
             enumerable: true,
             value: (id: string) => {
                 if (id === "vm" || id === "node:vm") {
-                    throw new Error(
-                        `Extension sandbox does not allow builtin module ${id}.`,
-                    );
+                    throw new Error(`Extension sandbox does not allow builtin module ${id}.`);
                 }
                 return getBuiltinModule(id);
             },

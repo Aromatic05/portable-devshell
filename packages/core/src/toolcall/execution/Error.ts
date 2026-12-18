@@ -6,7 +6,6 @@ import {
     type RemoteErrorBody,
 } from "@portable-devshell/shared";
 
-
 export function readNonRunningSchedulerStatus(
     errorCode: string,
 ): "queueTimeout" | "cancelled" | undefined {
@@ -14,10 +13,7 @@ export function readNonRunningSchedulerStatus(
         return "queueTimeout";
     }
 
-    if (
-        errorCode === runtimeErrorCodes.toolCallCancelled ||
-        errorCode === "tool.cancelled"
-    ) {
+    if (errorCode === runtimeErrorCodes.toolCallCancelled || errorCode === "tool.cancelled") {
         return "cancelled";
     }
 
@@ -37,15 +33,9 @@ export function normalizeToolSchedulerError(error: unknown): unknown {
     }
 
     return createRemoteError({
-        code:
-            errorCode === "tool.cancelled"
-                ? runtimeErrorCodes.toolCallCancelled
-                : errorCode,
+        code: errorCode === "tool.cancelled" ? runtimeErrorCodes.toolCallCancelled : errorCode,
         cause: error,
-        message:
-            error instanceof Error
-                ? error.message
-                : "Tool scheduler rejected the tool call.",
+        message: error instanceof Error ? error.message : "Tool scheduler rejected the tool call.",
         retryable: true,
         details: readErrorDetails(error),
     });
@@ -76,10 +66,7 @@ export function throwIfToolCallAborted(signal: AbortSignal | undefined): void {
         message: "Tool call was cancelled by the client.",
         retryable: true,
         details: {
-            reason:
-                typeof signal.reason === "string"
-                    ? signal.reason
-                    : "client cancelled",
+            reason: typeof signal.reason === "string" ? signal.reason : "client cancelled",
         },
     });
 }
@@ -87,9 +74,7 @@ export function throwIfToolCallAborted(signal: AbortSignal | undefined): void {
 export function createErrorFromBody(body: RemoteErrorBody): Error {
     return createRemoteError({
         code: body.code,
-        ...(body.cause === undefined
-            ? {}
-            : { cause: createErrorFromBody(body.cause) }),
+        ...(body.cause === undefined ? {} : { cause: createErrorFromBody(body.cause) }),
         ...(body.details === undefined ? {} : { details: body.details }),
         message: body.message,
         retryable: body.retryable,
@@ -99,4 +84,3 @@ export function createErrorFromBody(body: RemoteErrorBody): Error {
 export function getErrorCode(error: unknown, fallback: string): string {
     return Errors.code(error) ?? fallback;
 }
-

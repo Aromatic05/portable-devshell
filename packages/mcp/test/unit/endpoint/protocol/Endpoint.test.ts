@@ -2,10 +2,7 @@ import { asInstanceName } from "@portable-devshell/shared";
 import type { ContextRecord, ContextTransport, ToolCallApi } from "@portable-devshell/shared";
 import { contextToolDefinitions } from "../../../../../control/src/context/tool/Definition.ts";
 import type { ToolCallHookValue } from "@portable-devshell/shared";
-import {
-    Client,
-    StreamableHTTPClientTransport,
-} from "@modelcontextprotocol/client";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -32,15 +29,10 @@ import {
     mcpAppToolCallResourceUri,
     mcpAppStableResourceUri,
 } from "@portable-devshell/mcp/testing";
-import {
-    createTestMcpEndpoint,
-} from "../../../ContextRuntime.ts";
+import { createTestMcpEndpoint } from "../../../ContextRuntime.ts";
 import { TestToolSource } from "../../../support/ToolSource.ts";
 
-const fixturesDirectory = resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "../../../fixtures",
-);
+const fixturesDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../../../fixtures");
 
 const modernProtocolVersion = "2026-07-28";
 
@@ -64,13 +56,7 @@ function discoverRequest(): JsonValue {
     };
 }
 
-type JsonValue =
-    | boolean
-    | number
-    | null
-    | string
-    | JsonValue[]
-    | { [key: string]: JsonValue };
+type JsonValue = boolean | number | null | string | JsonValue[] | { [key: string]: JsonValue };
 
 type CommandResult = {
     exitCode: number | null;
@@ -79,11 +65,7 @@ type CommandResult = {
 } & Record<string, JsonValue>;
 
 function structuredResult<T>(result: JsonValue | McpNativeToolResult): T {
-    return (
-        result instanceof McpNativeToolResult
-            ? result.structuredContent
-            : result
-    ) as T;
+    return (result instanceof McpNativeToolResult ? result.structuredContent : result) as T;
 }
 
 interface ToolDefinition {
@@ -105,17 +87,13 @@ test("server/discover negotiates the modern wire over HTTP", async () => {
         const response = await postJson(server.url, discoverRequest());
 
         assert.equal(response.status, 200);
-        assert.deepEqual(response.body.result?.supportedVersions, [
-            modernProtocolVersion,
-        ]);
+        assert.deepEqual(response.body.result?.supportedVersions, [modernProtocolVersion]);
         assert.equal(
-            response.body.result?._meta?.["io.modelcontextprotocol/serverInfo"]
-                ?.name,
+            response.body.result?._meta?.["io.modelcontextprotocol/serverInfo"]?.name,
             "portable-devshell-mcp",
         );
         assert.equal(
-            response.body.result?._meta?.["io.modelcontextprotocol/serverInfo"]
-                ?.version,
+            response.body.result?._meta?.["io.modelcontextprotocol/serverInfo"]?.version,
             "9.8.7",
         );
         assert.equal(response.headers.get("mcp-session-id"), null);
@@ -134,9 +112,7 @@ test("a real SDK v2 client negotiates the modern wire and drives tools/list and 
     );
 
     try {
-        await client.connect(
-            new StreamableHTTPClientTransport(new URL(server.url)),
-        );
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)));
 
         const listed = await client.listTools();
         assert.equal(
@@ -183,10 +159,9 @@ test("tool descriptors advertise endpoint authentication schemes on openai-sessi
         .listTools()
         .find((tool) => tool.name === "bash_run");
     assert.deepEqual(noauth?.securitySchemes, [{ type: "noauth" }]);
-    assert.deepEqual(
-        (noauth?._meta as { securitySchemes?: JsonValue })?.securitySchemes,
-        [{ type: "noauth" }],
-    );
+    assert.deepEqual((noauth?._meta as { securitySchemes?: JsonValue })?.securitySchemes, [
+        { type: "noauth" },
+    ]);
 
     const lightweight = createTestMcpEndpoint({
         ...base,
@@ -211,9 +186,7 @@ test("tool descriptors advertise endpoint authentication schemes on openai-sessi
     })
         .listTools()
         .find((tool) => tool.name === "bash_run");
-    const oauthSchemes = [
-        { type: "oauth2", scopes: ["repo:read", "repo:write"] },
-    ];
+    const oauthSchemes = [{ type: "oauth2", scopes: ["repo:read", "repo:write"] }];
     assert.deepEqual(oauth?.securitySchemes, oauthSchemes);
     assert.deepEqual(
         (oauth?._meta as { securitySchemes?: JsonValue })?.securitySchemes,
@@ -232,8 +205,7 @@ test("tool descriptors advertise endpoint authentication schemes on openai-sessi
         .find((tool) => tool.name === "bash_run");
     assert.equal(token?.securitySchemes, undefined);
     assert.equal(
-        (token?._meta as { securitySchemes?: JsonValue } | undefined)
-            ?.securitySchemes,
+        (token?._meta as { securitySchemes?: JsonValue } | undefined)?.securitySchemes,
         undefined,
     );
 });
@@ -264,10 +236,7 @@ test("bash_run does not render a Workspace App", () => {
     assert.equal(meta?.["openai/outputTemplate"], undefined);
     assert.equal(meta?.["openai/widgetAccessible"], undefined);
     assert.equal(meta?.["ui/resourceUri"], undefined);
-    assert.equal(
-        (meta?.ui as { resourceUri?: string } | undefined)?.resourceUri,
-        undefined,
-    );
+    assert.equal((meta?.ui as { resourceUri?: string } | undefined)?.resourceUri, undefined);
     assert.equal(meta?.["openai/toolInvocation/invoking"], undefined);
 });
 
@@ -310,9 +279,7 @@ test("MCP endpoint serves App resources and environment presentation from a gene
     try {
         const session = await initialize(server.url);
         assert.deepEqual(
-            session.initializeResult?.capabilities?.extensions?.[
-                "io.modelcontextprotocol/ui"
-            ],
+            session.initializeResult?.capabilities?.extensions?.["io.modelcontextprotocol/ui"],
             {},
         );
         const tools = await postJson(
@@ -322,13 +289,9 @@ test("MCP endpoint serves App resources and environment presentation from a gene
         );
         const environment = (
             tools.body.result?.tools as
-                | Array<{ _meta?: Record<string, JsonValue>; name?: string }>
-                | undefined
+                Array<{ _meta?: Record<string, JsonValue>; name?: string }> | undefined
         )?.find((tool) => tool.name === "environ_info");
-        assert.equal(
-            environment?._meta?.["openai/outputTemplate"],
-            "ui://example/app-v2.html",
-        );
+        assert.equal(environment?._meta?.["openai/outputTemplate"], "ui://example/app-v2.html");
 
         const listed = await postJson(
             server.url,
@@ -380,9 +343,7 @@ test("Workspace MCP App renders from a versioned URI while keeping the stable re
     try {
         const session = await initialize(server.url);
         assert.deepEqual(
-            session.initializeResult?.capabilities?.extensions?.[
-                "io.modelcontextprotocol/ui"
-            ],
+            session.initializeResult?.capabilities?.extensions?.["io.modelcontextprotocol/ui"],
             {},
         );
         const listed = await postJson(
@@ -397,12 +358,10 @@ test("Workspace MCP App renders from a versioned URI while keeping the stable re
         );
         assert.equal(listed.status, 200);
         assert.deepEqual(
-            listed.body.result?.resources?.map(
-                (resource: { mimeType?: string; uri?: string }) => ({
-                    mimeType: resource.mimeType,
-                    uri: resource.uri,
-                }),
-            ),
+            listed.body.result?.resources?.map((resource: { mimeType?: string; uri?: string }) => ({
+                mimeType: resource.mimeType,
+                uri: resource.uri,
+            })),
             [
                 {
                     mimeType: "text/html;profile=mcp-app",
@@ -422,14 +381,22 @@ test("Workspace MCP App renders from a versioned URI while keeping the stable re
         assert.notEqual(mcpAppInteractionResourceUri, mcpAppResourceUri);
         const inline = await postJson(
             server.url,
-            { id: "req-interaction-resource", jsonrpc: "2.0",
-                method: "resources/read", params: { uri: mcpAppInteractionStableResourceUri } },
+            {
+                id: "req-interaction-resource",
+                jsonrpc: "2.0",
+                method: "resources/read",
+                params: { uri: mcpAppInteractionStableResourceUri },
+            },
             session.headers,
         );
         assert.equal(inline.status, 200);
-        assert.deepEqual(inline.body.result?.contents?.[0]?._meta?.["openai/ui"],
-            { availableDisplayModes: ["inline"] });
-        assert.match(inline.body.result?.contents?.[0]?.text ?? "", /data-mcpapp-view="interaction"/u);
+        assert.deepEqual(inline.body.result?.contents?.[0]?._meta?.["openai/ui"], {
+            availableDisplayModes: ["inline"],
+        });
+        assert.match(
+            inline.body.result?.contents?.[0]?.text ?? "",
+            /data-mcpapp-view="interaction"/u,
+        );
 
         const read = await postJson(
             server.url,
@@ -442,18 +409,9 @@ test("Workspace MCP App renders from a versioned URI while keeping the stable re
             session.headers,
         );
         assert.equal(read.status, 200);
-        assert.equal(
-            read.body.result?.contents?.[0]?.mimeType,
-            "text/html;profile=mcp-app",
-        );
-        assert.equal(
-            read.body.result?.contents?.[0]?.uri,
-            mcpAppStableResourceUri,
-        );
-        assert.deepEqual(
-            read.body.result?.contents?.[0]?._meta,
-            mcpAppResourceMeta,
-        );
+        assert.equal(read.body.result?.contents?.[0]?.mimeType, "text/html;profile=mcp-app");
+        assert.equal(read.body.result?.contents?.[0]?.uri, mcpAppStableResourceUri);
+        assert.deepEqual(read.body.result?.contents?.[0]?._meta, mcpAppResourceMeta);
         assert.equal(mcpAppLegacyResourceUris.length, 6);
         for (const [index, uri] of mcpAppLegacyResourceUris.entries()) {
             const legacy = await postJson(
@@ -472,10 +430,7 @@ test("Workspace MCP App renders from a versioned URI while keeping the stable re
                 legacy.body.result?.contents?.[0]?.text,
                 read.body.result?.contents?.[0]?.text,
             );
-            assert.deepEqual(
-                legacy.body.result?.contents?.[0]?._meta,
-                mcpAppResourceMeta,
-            );
+            assert.deepEqual(legacy.body.result?.contents?.[0]?._meta, mcpAppResourceMeta);
         }
     } finally {
         await server.close();
@@ -546,10 +501,7 @@ test("Workspace MCP App does not advertise a wildcard listener as its component 
                 session.headers,
             );
             assert.equal(read.status, 200);
-            assert.deepEqual(
-                read.body.result?.contents?.[0]?._meta,
-                mcpAppResourceMeta,
-            );
+            assert.deepEqual(read.body.result?.contents?.[0]?._meta, mcpAppResourceMeta);
         } finally {
             await server.close();
         }
@@ -563,11 +515,7 @@ test("modern endpoint serves each request from its envelope without sessions", a
 
     try {
         const staleHeaders = { "mcp-session-id": "stale-session" };
-        const discoverResponse = await postJson(
-            server.url,
-            discoverRequest(),
-            staleHeaders,
-        );
+        const discoverResponse = await postJson(server.url, discoverRequest(), staleHeaders);
         assert.equal(discoverResponse.status, 200);
         assert.equal(discoverResponse.headers.get("mcp-session-id"), null);
 
@@ -611,9 +559,7 @@ test("tools/list exposes the fixed worker catalog without group or capability fi
         assert.equal(names.includes("bash_run"), true);
         assert.equal(names.includes("file_logs"), true);
         assert.equal(names.includes("workspace_goal"), false);
-        const bashTool = listedTools.find(
-            (tool: { name: string }) => tool.name === "bash_run",
-        ) as
+        const bashTool = listedTools.find((tool: { name: string }) => tool.name === "bash_run") as
             | {
                   _meta?: { securitySchemes?: unknown };
                   outputSchema?: unknown;
@@ -629,30 +575,42 @@ test("tools/list exposes the fixed worker catalog without group or capability fi
 });
 
 test("stateless tools/list preserves bash lifecycle guidance without advertising the model CLI", async () => {
-    const description = "Do not background long-lived services with '&' (process groups are cleaned up on shell exit); instead run them in the foreground with a short waitMs.";
-    const commandHint = "Shell command. Run in foreground with a short waitMs (not '&') for background services.";
+    const description =
+        "Do not background long-lived services with '&' (process groups are cleaned up on shell exit); instead run them in the foreground with a short waitMs.";
+    const commandHint =
+        "Shell command. Run in foreground with a short waitMs (not '&') for background services.";
     const toolSource = new TestToolSource();
-    toolSource.register("demo", [{
-        name: "bash_run",
-        group: "bash",
-        description,
-        inputSchema: {
-            type: "object",
-            properties: { command: { type: "string" }, cwd: { type: "string" } },
-            required: ["command"],
+    toolSource.register("demo", [
+        {
+            name: "bash_run",
+            group: "bash",
+            description,
+            inputSchema: {
+                type: "object",
+                properties: { command: { type: "string" }, cwd: { type: "string" } },
+                required: ["command"],
+            },
+            outputSchema: { type: "object" },
+            requiredCapabilities: ["execute"],
+            _meta: {
+                devshell: {
+                    mcp: {
+                        inputHints: {
+                            command: commandHint,
+                            cwd: "Working directory relative to the workspace.",
+                        },
+                    },
+                },
+            },
         },
-        outputSchema: { type: "object" },
-        requiredCapabilities: ["execute"],
-        _meta: { devshell: { mcp: { inputHints: {
-            command: commandHint,
-            cwd: "Working directory relative to the workspace.",
-        } } } },
-    }]);
-    const binding = new McpEndpointBinding(createTestMcpEndpoint({
-        contextMode: "stateless",
-        instanceName: "demo",
-        toolSource,
-    }));
+    ]);
+    const binding = new McpEndpointBinding(
+        createTestMcpEndpoint({
+            contextMode: "stateless",
+            instanceName: "demo",
+            toolSource,
+        }),
+    );
     const server = await createBindingServer(binding);
 
     try {
@@ -662,13 +620,19 @@ test("stateless tools/list preserves bash lifecycle guidance without advertising
         const [bash] = response.body.result.tools as Array<{
             name: string;
             description: string;
-            inputSchema: { required: string[]; properties: Record<string, { description?: string }> };
+            inputSchema: {
+                required: string[];
+                properties: Record<string, { description?: string }>;
+            };
         }>;
         assert.equal(bash?.name, "bash_run");
         assert.equal(bash.description.startsWith(description), true);
         assert.equal(bash.inputSchema.properties.command?.description, commandHint);
         assert.deepEqual(bash.inputSchema.required, ["command", "cwd"]);
-        assert.equal(bash.inputSchema.properties.cwd?.description, "Required absolute working directory on the Worker.");
+        assert.equal(
+            bash.inputSchema.properties.cwd?.description,
+            "Required absolute working directory on the Worker.",
+        );
         assert.doesNotMatch(JSON.stringify(bash), /devshell help/u);
     } finally {
         await server.close();
@@ -752,10 +716,7 @@ test("removed tool recipients are strictly rejected over MCP", async () => {
             await readFixture("mcp-tools-list.json"),
             session.headers,
         );
-        const names =
-            listed.body.result?.tools.map(
-                (tool: { name: string }) => tool.name,
-            ) ?? [];
+        const names = listed.body.result?.tools.map((tool: { name: string }) => tool.name) ?? [];
         assert.equal(names.includes("context_message_read"), false);
 
         const response = await postJson(
@@ -774,14 +735,8 @@ test("removed tool recipients are strictly rejected over MCP", async () => {
 
         assert.equal(response.status, 200);
         assert.equal(response.body.result, undefined);
-        assert.equal(
-            response.body.error?.data?.code,
-            "core.toolSchemaUnavailable",
-        );
-        assert.match(
-            response.body.error?.message ?? "",
-            /context_message_read is not exposed/u,
-        );
+        assert.equal(response.body.error?.data?.code, "core.toolSchemaUnavailable");
+        assert.match(response.body.error?.message ?? "", /context_message_read is not exposed/u);
     } finally {
         await server.close();
     }
@@ -820,10 +775,12 @@ test("tools/call delegates through the host ToolCall API", async () => {
         });
         assert.equal(response.body.result?.isError, false);
         assert.equal(response.body.result?.structuredContent, undefined);
-        assert.deepEqual(response.body.result?.content, [{
-            type: "text",
-            text: "exitCode=0\nstdout:\n/workspace\n",
-        }]);
+        assert.deepEqual(response.body.result?.content, [
+            {
+                type: "text",
+                text: "exitCode=0\nstdout:\n/workspace\n",
+            },
+        ]);
     } finally {
         await server.close();
     }
@@ -892,11 +849,7 @@ test("tools/call forwards stale worker arguments even when the advertised schema
         );
 
         assert.equal(response.status, 200);
-        assert.equal(
-            response.body.error,
-            undefined,
-            JSON.stringify(response.body),
-        );
+        assert.equal(response.body.error, undefined, JSON.stringify(response.body));
         assert.equal(harness.calls.length, 1);
         assert.deepEqual(harness.calls[0]?.input, {
             path: "./legacy.txt",
@@ -1074,25 +1027,18 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
         tools: harness.tools,
         toolSource: harness.toolRegistry,
     });
-    const bashTool = endpoint
-        .listTools()
-        .find((tool) => tool.name === "bash_run");
+    const bashTool = endpoint.listTools().find((tool) => tool.name === "bash_run");
     assert.notEqual(bashTool, undefined);
     const bashProperties = (
         bashTool?.inputSchema as {
-            properties?: Record<
-                string,
-                { description?: string; maxLength?: number }
-            >;
+            properties?: Record<string, { description?: string; maxLength?: number }>;
         }
     ).properties;
     assert.notEqual(bashProperties?.ctxId, undefined);
     assert.equal(bashProperties?.purpose, undefined);
     assert.equal(bashProperties?.explanation, undefined);
     assert.equal(bashTool?.outputSchema, undefined);
-    const environmentTool = endpoint
-        .listTools()
-        .find((tool) => tool.name === "environ_info");
+    const environmentTool = endpoint.listTools().find((tool) => tool.name === "environ_info");
     const environmentInputProperties = (
         environmentTool?.inputSchema as {
             properties?: Record<string, unknown>;
@@ -1122,8 +1068,7 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
         {
             command: "pwd",
             ctxId,
-            explanation:
-                "The prior result came from a different OpenAI session binding.",
+            explanation: "The prior result came from a different OpenAI session binding.",
             purpose: "Verify explicit Context authority",
         },
         {
@@ -1136,8 +1081,7 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
     assert.deepEqual(provenanceRecords, [
         {
             callId: "call-test",
-            explanation:
-                "The prior result came from a different OpenAI session binding.",
+            explanation: "The prior result came from a different OpenAI session binding.",
             instance: "demo",
             purpose: "Verify explicit Context authority",
         },
@@ -1149,14 +1093,12 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
             { command: "pwd", ctxId, purpose: "x".repeat(161) },
             requestContext,
         ),
-        (error: unknown) =>
-            (error as { code?: string }).code === "control.invalidTarget",
+        (error: unknown) => (error as { code?: string }).code === "control.invalidTarget",
     );
 
     await assert.rejects(
         endpoint.callTool("bash_run", { command: "pwd" }, requestContext),
-        (error: unknown) =>
-            (error as { code?: string }).code === "mcp.contextInvalid",
+        (error: unknown) => (error as { code?: string }).code === "mcp.contextInvalid",
     );
 });
 
@@ -1305,10 +1247,7 @@ test("closing the HTTP request aborts an in-flight tools/call handler", async ()
         await pendingCall;
         await waitFor(() => observedSignal?.aborted === true);
         assert.equal(observedSignal?.reason instanceof Error, true);
-        assert.match(
-            (observedSignal?.reason as Error).message,
-            /connection closed/iu,
-        );
+        assert.match((observedSignal?.reason as Error).message, /connection closed/iu);
     } finally {
         await server.close();
     }
@@ -1328,9 +1267,7 @@ test("tools/list returns cached schema while the instance is not ready", async (
 
         assert.equal(response.status, 200);
         assert.equal(
-            response.body.result?.tools.some(
-                (tool: { name: string }) => tool.name === "bash_run",
-            ),
+            response.body.result?.tools.some((tool: { name: string }) => tool.name === "bash_run"),
             true,
         );
     } finally {
@@ -1419,26 +1356,46 @@ test("lightweight file_grep sends the configured page budget on cursor calls and
     const files = Array.from({ length: 10 }, (_, i) => ({ path: `./${"x".repeat(155)}-${i}.ts` }));
     const page = { files, outputMode: "files", nextCursor: "next-page" };
     const harness = createWorkerHarness({
-        tools: [{ name: "file_grep", group: "file", description: "Search files",
-            inputSchema: { type: "object", properties: { cursor: { type: "string" } } },
-            outputSchema: { type: "object" }, requiredCapabilities: ["read"] }],
+        tools: [
+            {
+                name: "file_grep",
+                group: "file",
+                description: "Search files",
+                inputSchema: { type: "object", properties: { cursor: { type: "string" } } },
+                outputSchema: { type: "object" },
+                requiredCapabilities: ["read"],
+            },
+        ],
         result: page,
     });
-    const server = await createBindingServer(createBinding(harness, {
-        modelOutput: { byTool: { file_grep: 650 } },
-    }));
+    const server = await createBindingServer(
+        createBinding(harness, {
+            modelOutput: { byTool: { file_grep: 650 } },
+        }),
+    );
     t.after(() => server.close());
     const session = await initialize(server.url);
     const ctxId = await createContext(server.url, session.headers);
-    const response = await postJson(server.url, {
-        id: "req-grep", jsonrpc: "2.0", method: "tools/call",
-        params: { name: "file_grep", arguments: { ctxId, cursor: "previous-page" } },
-    }, session.headers);
+    const response = await postJson(
+        server.url,
+        {
+            id: "req-grep",
+            jsonrpc: "2.0",
+            method: "tools/call",
+            params: { name: "file_grep", arguments: { ctxId, cursor: "previous-page" } },
+        },
+        session.headers,
+    );
     assert.equal(response.body.error, undefined);
     assert.equal(harness.auditedCalls[0]!.context.grepPageBytes, 1950);
     assert.deepEqual(harness.calls[0]!.input, { cursor: "previous-page" });
-    assert.equal(response.body.result.content[0].text,
-        [...files.map(file => file.path), "nextCursor=next-page; continue with file_grep cursor only"].join("\n"));
+    assert.equal(
+        response.body.result.content[0].text,
+        [
+            ...files.map((file) => file.path),
+            "nextCursor=next-page; continue with file_grep cursor only",
+        ].join("\n"),
+    );
 });
 
 function createBinding(
@@ -1448,18 +1405,21 @@ function createBinding(
         publicBaseUrl?: string;
         serverVersion?: string;
         mcpApp?: boolean;
-        modelOutput?: { byTool?: Record<string, number>; defaultTokens?: number; maxTokens?: number };
+        modelOutput?: {
+            byTool?: Record<string, number>;
+            defaultTokens?: number;
+            maxTokens?: number;
+        };
     },
 ): McpEndpointBinding {
     const extensions =
         options?.mcpApp === true
-            ? new McpExtensionRegistry([
-                  createMcpAppMcpExtension(options.publicBaseUrl),
-              ])
+            ? new McpExtensionRegistry([createMcpAppMcpExtension(options.publicBaseUrl)])
             : undefined;
     return new McpEndpointBinding(
         createTestMcpEndpoint({
-            contextMode: options?.contextMode ?? (options?.mcpApp === true ? "openai-session" : undefined),
+            contextMode:
+                options?.contextMode ?? (options?.mcpApp === true ? "openai-session" : undefined),
             ...(extensions === undefined ? {} : { extensions }),
             context: harness.context,
             instanceName: "demo",
@@ -1528,8 +1488,7 @@ async function initialize(url: string): Promise<{
     assert.equal(response.headers.get("mcp-session-id"), null);
     const supportedVersions = response.body.result?.supportedVersions;
     assert.equal(
-        Array.isArray(supportedVersions) &&
-            supportedVersions.includes(modernProtocolVersion),
+        Array.isArray(supportedVersions) && supportedVersions.includes(modernProtocolVersion),
         true,
     );
 
@@ -1594,11 +1553,7 @@ function withToolContext(body: JsonValue, ctxId: string): JsonValue {
     return request as JsonValue;
 }
 
-async function postJson(
-    url: string,
-    body: JsonValue,
-    extraHeaders?: Record<string, string>,
-) {
+async function postJson(url: string, body: JsonValue, extraHeaders?: Record<string, string>) {
     const response = await postRawJson(url, body, extraHeaders);
 
     return {
@@ -1609,11 +1564,7 @@ async function postJson(
     };
 }
 
-async function postRawJson(
-    url: string,
-    body: JsonValue,
-    extraHeaders?: Record<string, string>,
-) {
+async function postRawJson(url: string, body: JsonValue, extraHeaders?: Record<string, string>) {
     const response = await fetch(url, {
         body: JSON.stringify(withModernEnvelope(body, modernEnvelope())),
         headers: {
@@ -1632,12 +1583,8 @@ async function postRawJson(
     };
 }
 
-function withModernEnvelope(
-    body: JsonValue,
-    envelope: Record<string, JsonValue>,
-): JsonValue {
-    if (typeof body !== "object" || body === null || Array.isArray(body))
-        return body;
+function withModernEnvelope(body: JsonValue, envelope: Record<string, JsonValue>): JsonValue {
+    if (typeof body !== "object" || body === null || Array.isArray(body)) return body;
     const request = structuredClone(body) as {
         method?: JsonValue;
         params?: Record<string, JsonValue>;
@@ -1648,9 +1595,7 @@ function withModernEnvelope(
         ...(request.params ?? {}),
         _meta: {
             ...envelope,
-            ...(typeof existing === "object" &&
-            existing !== null &&
-            !Array.isArray(existing)
+            ...(typeof existing === "object" && existing !== null && !Array.isArray(existing)
                 ? (existing as Record<string, JsonValue>)
                 : {}),
         },
@@ -1659,8 +1604,7 @@ function withModernEnvelope(
 }
 
 function modernWireHeaders(body: JsonValue): Record<string, string> {
-    if (typeof body !== "object" || body === null || Array.isArray(body))
-        return {};
+    if (typeof body !== "object" || body === null || Array.isArray(body)) return {};
     const request = body as {
         method?: JsonValue;
         params?: Record<string, JsonValue>;
@@ -1678,9 +1622,7 @@ function modernWireHeaders(body: JsonValue): Record<string, string> {
 }
 
 async function readFixture(name: string): Promise<JsonValue> {
-    return JSON.parse(
-        await readFile(resolve(fixturesDirectory, name), "utf8"),
-    ) as JsonValue;
+    return JSON.parse(await readFile(resolve(fixturesDirectory, name), "utf8")) as JsonValue;
 }
 
 function createWorkerHarness(options?: {
@@ -1775,17 +1717,13 @@ function createWorkerHarness(options?: {
                 },
             },
         },
-        async prepareExtensionResource(input: {
-            collection: string;
-            extensionId: string;
-        }) {
+        async prepareExtensionResource(input: { collection: string; extensionId: string }) {
             assert.deepEqual(input, {
                 collection: "managed",
                 extensionId: "skill",
             });
             return {
-                directory:
-                    "/home/demo/.devshell/demo/extensions/skill/resources/managed",
+                directory: "/home/demo/.devshell/demo/extensions/skill/resources/managed",
             };
         },
         async prepareWorkspace(workspace: string) {
@@ -1815,7 +1753,9 @@ function createWorkerHarness(options?: {
         async resolve(input: { ctxId?: string; principal: string }) {
             const record = input.ctxId === undefined ? undefined : contexts.get(input.ctxId);
             if (record === undefined || record.principal !== input.principal)
-                throw Object.assign(new Error("Context is invalid."), { code: "mcp.contextInvalid" });
+                throw Object.assign(new Error("Context is invalid."), {
+                    code: "mcp.contextInvalid",
+                });
             return record;
         },
     } as Pick<ContextTransport, "resolve">;
@@ -1824,19 +1764,30 @@ function createWorkerHarness(options?: {
             instance: string,
             toolName: string,
             input: JsonValue,
-            callContext: { ctxId?: string; principal?: string; requestId?: string; source?: string },
+            callContext: {
+                ctxId?: string;
+                principal?: string;
+                requestId?: string;
+                source?: string;
+            },
             signal?: AbortSignal,
             transformResult?: (result: JsonValue, callId: string) => Promise<JsonValue>,
-            invocationInput?: (input: JsonValue, callId: string, finalValue: ToolCallHookValue) => Promise<JsonValue> | JsonValue,
+            invocationInput?: (
+                input: JsonValue,
+                callId: string,
+                finalValue: ToolCallHookValue,
+            ) => Promise<JsonValue> | JsonValue,
         ): Promise<JsonValue> {
             signal?.throwIfAborted();
             if (toolName === "environ_info") {
-                const ctxId = typeof (input as { ctxId?: unknown }).ctxId === "string"
-                    ? (input as { ctxId: string }).ctxId
-                    : "ctx-endpoint-test";
-                const workspace = typeof (input as { workspace?: unknown }).workspace === "string"
-                    ? (input as { workspace: string }).workspace
-                    : "/workspace";
+                const ctxId =
+                    typeof (input as { ctxId?: unknown }).ctxId === "string"
+                        ? (input as { ctxId: string }).ctxId
+                        : "ctx-endpoint-test";
+                const workspace =
+                    typeof (input as { workspace?: unknown }).workspace === "string"
+                        ? (input as { workspace: string }).workspace
+                        : "/workspace";
                 const now = new Date(0).toISOString();
                 contexts.set(ctxId, {
                     createdAt: now,
@@ -1867,7 +1818,7 @@ function createWorkerHarness(options?: {
                 payload: input,
                 context: contextValue as ToolCallHookValue["context"],
             };
-            const effectiveInput = await invocationInput?.(input, callId, finalValue) ?? input;
+            const effectiveInput = (await invocationInput?.(input, callId, finalValue)) ?? input;
             if (!worker.snapshot().ready) {
                 throw Object.assign(new Error("not ready"), { code: "core.instanceNotReady" });
             }
@@ -1880,17 +1831,30 @@ function createWorkerHarness(options?: {
             worker.appendMcpToolCalled(toolName, executionContext);
             let toolResult: JsonValue;
             try {
-                toolResult = options?.callHandler === undefined
-                    ? result
-                    : await options.callHandler(toolName, effectiveInput, executionContext, signal);
+                toolResult =
+                    options?.callHandler === undefined
+                        ? result
+                        : await options.callHandler(
+                              toolName,
+                              effectiveInput,
+                              executionContext,
+                              signal,
+                          );
             } catch (error) {
                 if ((options?.comments?.length ?? 0) > 0 && error instanceof Error)
                     throw attachToolCallErrorPayload(error, { comment: [...options!.comments!] });
                 throw error;
             }
-            if ((options?.comments?.length ?? 0) > 0 && typeof toolResult === "object" && toolResult !== null && !Array.isArray(toolResult))
+            if (
+                (options?.comments?.length ?? 0) > 0 &&
+                typeof toolResult === "object" &&
+                toolResult !== null &&
+                !Array.isArray(toolResult)
+            )
                 toolResult = { ...toolResult, comment: [...options!.comments!] };
-            return transformResult === undefined ? toolResult : await transformResult(toolResult, callId);
+            return transformResult === undefined
+                ? toolResult
+                : await transformResult(toolResult, callId);
         },
     };
     return {

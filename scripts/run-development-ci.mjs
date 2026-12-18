@@ -15,11 +15,7 @@ export function runCiSteps(steps, options = {}) {
         try {
             result = execute(step);
         } catch (error) {
-            log(
-                error instanceof Error
-                    ? (error.stack ?? error.message)
-                    : String(error),
-            );
+            log(error instanceof Error ? (error.stack ?? error.message) : String(error));
             result = { error, status: 1 };
         }
         const status = Number.isInteger(result?.status) ? result.status : 1;
@@ -73,13 +69,10 @@ export function createCommonCiSteps(platform = process.platform) {
     if (platform !== "win32") {
         steps.push(pnpmStep("Worker process contract tests", ["test:worker:process"]));
     }
-    steps.push(
-        pnpmStep("Prepare test Worker", ["test:prepare"]),
-        {
-            ...pnpmStep("Package tests", ["test:packages"]),
-            env: { CI: "false" },
-        },
-    );
+    steps.push(pnpmStep("Prepare test Worker", ["test:prepare"]), {
+        ...pnpmStep("Package tests", ["test:packages"]),
+        env: { CI: "false" },
+    });
     return steps;
 }
 
@@ -104,11 +97,7 @@ export function createCommonCiShardSteps(shard, platform = process.platform) {
             },
         ];
         if (platform !== "win32") {
-            steps.push(
-                pnpmStep("Worker process contract tests", [
-                    "test:worker:process",
-                ]),
-            );
+            steps.push(pnpmStep("Worker process contract tests", ["test:worker:process"]));
         }
         return steps;
     }
@@ -117,9 +106,7 @@ export function createCommonCiShardSteps(shard, platform = process.platform) {
             pnpmStep("Build", ["build"]),
             pnpmStep("Prepare test Worker", ["test:prepare"]),
             {
-                ...pnpmStep("Package tests (non-control)", [
-                    "test:packages:non-control",
-                ]),
+                ...pnpmStep("Package tests (non-control)", ["test:packages:non-control"]),
                 env: { CI: "false" },
             },
         ];
@@ -159,10 +146,7 @@ export function createPlatformContractCiSteps(platform = process.platform) {
     ];
 }
 
-export function createPlatformContractCiShardSteps(
-    shard,
-    platform = process.platform,
-) {
+export function createPlatformContractCiShardSteps(shard, platform = process.platform) {
     if (platform === "win32") {
         throw new Error("Platform contract CI requires a Unix host.");
     }
@@ -184,9 +168,7 @@ export function createPlatformContractCiShardSteps(
             pnpmStep("Build", ["build"]),
             pnpmStep("Prepare test Worker", ["test:prepare"]),
             {
-                ...pnpmStep("Package tests (non-control)", [
-                    "test:packages:non-control",
-                ]),
+                ...pnpmStep("Package tests (non-control)", ["test:packages:non-control"]),
                 env: { CI: "false" },
             },
         ];
@@ -214,18 +196,10 @@ export function createTargetCiSteps(target, platform = process.platform) {
         "ci-artifacts",
         `devshell-worker-${target}${platform === "win32" ? ".exe" : ""}`,
     );
-    const application = pathJoin(
-        "ci-artifacts",
-        `portable-devshell-app-${target}.tar.gz`,
-    );
+    const application = pathJoin("ci-artifacts", `portable-devshell-app-${target}.tar.gz`);
     const steps = [
         pnpmStep("Build", ["build"]),
-        pnpmStep("Build native Worker", [
-            "build:worker",
-            target,
-            "--output-dir",
-            "./ci-artifacts",
-        ]),
+        pnpmStep("Build native Worker", ["build:worker", target, "--output-dir", "./ci-artifacts"]),
         {
             args: ["./scripts/smoke-worker.mjs", worker],
             command: process.execPath,
@@ -253,11 +227,7 @@ export function createTargetCiSteps(target, platform = process.platform) {
                 "--output-dir",
                 "./ci-artifacts",
             ]),
-            pnpmStep("Application package smoke", [
-                "smoke:package",
-                "--",
-                application,
-            ]),
+            pnpmStep("Application package smoke", ["smoke:package", "--", application]),
         );
         if (target === "windows-x64") {
             steps.push(
@@ -267,10 +237,7 @@ export function createTargetCiSteps(target, platform = process.platform) {
                     name: "Windows installer contract tests",
                 },
                 {
-                    args: [
-                        "./scripts/smoke-install-release-windows.mjs",
-                        application,
-                    ],
+                    args: ["./scripts/smoke-install-release-windows.mjs", application],
                     command: process.execPath,
                     name: "Windows release installer smoke",
                 },
@@ -288,16 +255,8 @@ export function createTargetCiSteps(target, platform = process.platform) {
             "--output-dir",
             "./ci-artifacts",
         ]),
-        pnpmStep("Application package smoke", [
-            "smoke:package",
-            "--",
-            application,
-        ]),
-        pnpmStep("Unix release installer smoke", [
-            "smoke:install-release",
-            "--",
-            application,
-        ]),
+        pnpmStep("Application package smoke", ["smoke:package", "--", application]),
+        pnpmStep("Unix release installer smoke", ["smoke:install-release", "--", application]),
     );
 
     if (target === "linux-x64") {
@@ -338,10 +297,7 @@ export function runPlatformContractCi(options = {}) {
 
 export function runPlatformContractCiShard(shard, options = {}) {
     const { platform = process.platform, ...runOptions } = options;
-    return runCiSteps(
-        createPlatformContractCiShardSteps(shard, platform),
-        runOptions,
-    );
+    return runCiSteps(createPlatformContractCiShardSteps(shard, platform), runOptions);
 }
 
 export function runTargetCi(target, options = {}) {
@@ -356,10 +312,7 @@ export function runDevelopmentCi(target, options = {}) {
 
 function executeCiStep(step) {
     const result = spawnSync(step.command, step.args, {
-        env:
-            step.env === undefined
-                ? process.env
-                : { ...process.env, ...step.env },
+        env: step.env === undefined ? process.env : { ...process.env, ...step.env },
         shell: false,
         stdio: "inherit",
     });
@@ -370,10 +323,7 @@ function executeCiStep(step) {
     return { status: result.status ?? 1 };
 }
 
-if (
-    process.argv[1] !== undefined &&
-    import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const [mode, target] = process.argv.slice(2);
     let result;
     if (mode === "--common") {

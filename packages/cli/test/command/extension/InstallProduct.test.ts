@@ -49,7 +49,13 @@ function createMockContext(overrides: Record<string, unknown> = {}) {
                         };
                     },
                     async install() {
-                        return { enabled: true, id: "web", retired: [], state: "installed", version: "0.1.0" };
+                        return {
+                            enabled: true,
+                            id: "web",
+                            retired: [],
+                            state: "installed",
+                            version: "0.1.0",
+                        };
                     },
                     async installFromCatalog(id: string) {
                         return {
@@ -156,13 +162,22 @@ test("extension install auto-installs product runtime onto default instance unle
                 cli: {
                     async command(commandId: string, argv: readonly string[]) {
                         cliCalls.push({ argv, commandId });
-                        return { kind: "json" as const, value: { generation: "gen-1", transferredBytes: 123 } };
+                        return {
+                            kind: "json" as const,
+                            value: { generation: "gen-1", transferredBytes: 123 },
+                        };
                     },
                 },
                 extension: {
                     async install(source: string) {
                         installedSources.push(source);
-                        return { enabled: true, id: "web", retired: [], state: "installed", version: "0.1.0" };
+                        return {
+                            enabled: true,
+                            id: "web",
+                            retired: [],
+                            state: "installed",
+                            version: "0.1.0",
+                        };
                     },
                 },
             },
@@ -172,11 +187,10 @@ test("extension install auto-installs product runtime onto default instance unle
         await executeExtensionCommand(parsed, mock.context as never);
 
         assert.deepEqual(installedSources, [extDir]);
-        assert.deepEqual(cliCalls, [
-            { argv: ["runtime", "install", rtDir], commandId: "web" },
-        ]);
+        assert.deepEqual(cliCalls, [{ argv: ["runtime", "install", rtDir], commandId: "web" }]);
         assert.equal(
-            (mock.writtenValues[0]!.value as { runtimeInstall?: { status: string } }).runtimeInstall?.status,
+            (mock.writtenValues[0]!.value as { runtimeInstall?: { status: string } }).runtimeInstall
+                ?.status,
             "installed",
         );
         assert.match(mock.writtenValues[0]!.text, /Installed extension "web"/u);
@@ -208,16 +222,32 @@ test("official catalog names take priority over same-named CWD directories while
         const localCalls: string[] = [];
         const mock = createMockContext({
             clients: {
-                cli: { async command() { return { kind: "json" as const, value: {} }; } },
+                cli: {
+                    async command() {
+                        return { kind: "json" as const, value: {} };
+                    },
+                },
                 extension: {
                     async install(source: string) {
                         localCalls.push(source);
-                        return { enabled: true, id: "web", retired: [], state: "installed", version: "0.1.0" };
+                        return {
+                            enabled: true,
+                            id: "web",
+                            retired: [],
+                            state: "installed",
+                            version: "0.1.0",
+                        };
                     },
                     async installFromCatalog(id: string, options: unknown) {
                         catalogCalls.push({ id, options });
                         return {
-                            extension: { enabled: true, id, retired: [], state: "installed", version: "0.1.0" },
+                            extension: {
+                                enabled: true,
+                                id,
+                                retired: [],
+                                state: "installed",
+                                version: "0.1.0",
+                            },
                             runtimeInstall: {
                                 hint: 'Run "devshell extension install web --version 1.4.0 --instance pc" once the target instance is ready.',
                                 instance: "pc",
@@ -229,7 +259,13 @@ test("official catalog names take priority over same-named CWD directories while
                     },
                     async list() {
                         return [
-                            { enabled: true, id: "web", retired: [], state: "installed", version: "0.1.0" },
+                            {
+                                enabled: true,
+                                id: "web",
+                                retired: [],
+                                state: "installed",
+                                version: "0.1.0",
+                            },
                         ];
                     },
                 },
@@ -253,10 +289,7 @@ test("official catalog names take priority over same-named CWD directories while
         assert.doesNotMatch(mock.writtenValues[0]!.text, /\/tmp\//u);
 
         // Batch update also installs directly from catalog without touching CWD ./web.
-        await executeExtensionCommand(
-            parseExtensionCommand(["update"]),
-            mock.context as never,
-        );
+        await executeExtensionCommand(parseExtensionCommand(["update"]), mock.context as never);
         assert.deepEqual(localCalls, []);
         assert.equal(catalogCalls.length, 2);
         assert.equal(catalogCalls[1]!.id, "web");
@@ -281,30 +314,48 @@ test("batch update strictly matches canonical official extension IDs and ignores
                 async installFromCatalog(id: string) {
                     catalogCalls.push(id);
                     return {
-                        extension: { enabled: true, id, retired: [], state: "installed", version: "0.1.0" },
+                        extension: {
+                            enabled: true,
+                            id,
+                            retired: [],
+                            state: "installed",
+                            version: "0.1.0",
+                        },
                         version: "1.4.0",
                     };
                 },
                 async list() {
                     return [
-                        { enabled: true, id: "playwright", retired: [], state: "installed", version: "9.9.9" },
-                        { enabled: true, id: "web-research", retired: [], state: "installed", version: "9.9.9" },
-                        { enabled: true, id: "computer-use", retired: [], state: "installed", version: "9.9.9" },
+                        {
+                            enabled: true,
+                            id: "playwright",
+                            retired: [],
+                            state: "installed",
+                            version: "9.9.9",
+                        },
+                        {
+                            enabled: true,
+                            id: "web-research",
+                            retired: [],
+                            state: "installed",
+                            version: "9.9.9",
+                        },
+                        {
+                            enabled: true,
+                            id: "computer-use",
+                            retired: [],
+                            state: "installed",
+                            version: "9.9.9",
+                        },
                     ];
                 },
             },
         },
     });
 
-    await executeExtensionCommand(
-        parseExtensionCommand(["update"]),
-        mock.context as never,
-    );
+    await executeExtensionCommand(parseExtensionCommand(["update"]), mock.context as never);
     assert.deepEqual(catalogCalls, []);
-    assert.match(
-        mock.writtenValues[0]!.text,
-        /No optional official extensions are installed/u,
-    );
+    assert.match(mock.writtenValues[0]!.text, /No optional official extensions are installed/u);
 });
 
 test("extension install browser reports on-demand runtime hint and supports browser runtime prepare", async () => {
@@ -416,12 +467,7 @@ test("extension install browser reports on-demand runtime hint and supports brow
         );
         assert.deepEqual(cliCalls, [
             {
-                argv: [
-                    "runtime",
-                    "install",
-                    "aromatic-server",
-                    "/tmp/staged-browser-runtime",
-                ],
+                argv: ["runtime", "install", "aromatic-server", "/tmp/staged-browser-runtime"],
                 commandId: "browser",
             },
         ]);
@@ -456,12 +502,22 @@ test("local Browser bundles prepare on the selected instance and official retrie
                 },
             },
             extension: {
-                async install() { return browser; },
-                async installFromCatalog() { return { extension: browser, version: "1.4.0" }; },
+                async install() {
+                    return browser;
+                },
+                async installFromCatalog() {
+                    return { extension: browser, version: "1.4.0" };
+                },
             },
         },
     });
-    const browser = { id: "browser", enabled: true, selectedGeneration: "gen-1", state: "installed", retired: [] };
+    const browser = {
+        id: "browser",
+        enabled: true,
+        selectedGeneration: "gen-1",
+        state: "installed",
+        retired: [],
+    };
     const args = ["--prepare-runtime", "--instance", "pc"];
     await executeExtensionCommand(
         parseExtensionCommand(["install", "./portable-devshell-browser.dsext", ...args]),
@@ -478,7 +534,11 @@ test("local Browser bundles prepare on the selected instance and official retrie
     await executeExtensionCommand(
         parseExtensionCommand(["install", "browser", ...args]),
         mock.context as never,
-        { prepareBrowserRuntime: async () => { throw new Error("download failed"); } },
+        {
+            prepareBrowserRuntime: async () => {
+                throw new Error("download failed");
+            },
+        },
     );
     assert.match(mock.writtenValues[1]!.text, /devshell browser runtime prepare --instance pc/u);
 });
@@ -573,7 +633,11 @@ test("human-readable renderers group installed vs builtin extensions and render 
 
 test("inspect does not assign official Browser metadata to a third-party alias", () => {
     const text = renderExtensionInspect({
-        enabled: true, id: "playwright", name: "Local package", retired: [], state: "installed",
+        enabled: true,
+        id: "playwright",
+        name: "Local package",
+        retired: [],
+        state: "installed",
     });
     assert.match(text, /Local package \(playwright\)/u);
     assert.doesNotMatch(text, /Surfaces:|Runtime:|browser runtime prepare/u);

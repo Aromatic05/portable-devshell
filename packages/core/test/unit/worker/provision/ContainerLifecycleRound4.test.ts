@@ -15,11 +15,15 @@ function providerFixture(initial: ContainerLifecycleStatus) {
     let failNextRemove = false;
     const operations: ContainerProvisionOperations = {
         provider: "podman",
-        async readContainerStatus() { return status; },
+        async readContainerStatus() {
+            return status;
+        },
         async runProviderCommand(operation, args): Promise<WorkerCommandResult> {
             calls.push({ operation, args: [...args] });
-            if (operation === "startContainer" || operation === "startContainerForRetire") status = "running";
-            if (operation === "stopContainer" || operation === "stopContainerAfterRetire") status = "stopped";
+            if (operation === "startContainer" || operation === "startContainerForRetire")
+                status = "running";
+            if (operation === "stopContainer" || operation === "stopContainerAfterRetire")
+                status = "stopped";
             if (operation === "removeContainer") {
                 if (failNextRemove) {
                     failNextRemove = false;
@@ -32,10 +36,18 @@ function providerFixture(initial: ContainerLifecycleStatus) {
     };
     return {
         calls,
-        failRemove() { failNextRemove = true; },
+        failRemove() {
+            failNextRemove = true;
+        },
         provision(containerName = "round4-container") {
             return createContainerProvision({
-                container: { mode: "preset", preset: "arch", containerName, image: "alpine:3", mounts: [] },
+                container: {
+                    mode: "preset",
+                    preset: "arch",
+                    containerName,
+                    image: "alpine:3",
+                    mounts: [],
+                },
                 keepIdUserNamespace: true,
                 operations,
             });
@@ -51,15 +63,24 @@ test("rootless Podman provisions once, then stops and removes only the named ins
     await provision.ensureReady("start");
     assert.equal(fixture.status(), "running");
     await provision.ensureReady("reconnect");
-    assert.equal(fixture.calls.filter(({ operation }) => operation === "createContainer").length, 1);
+    assert.equal(
+        fixture.calls.filter(({ operation }) => operation === "createContainer").length,
+        1,
+    );
     await provision.afterWorkerStop();
     assert.equal(fixture.status(), "stopped");
     await provision.retire();
     assert.equal(fixture.status(), "missing");
-    assert.deepEqual(fixture.calls.map(({ operation }) => operation), [
-        "createContainer", "startContainer", "stopContainer", "removeContainer",
+    assert.deepEqual(
+        fixture.calls.map(({ operation }) => operation),
+        ["createContainer", "startContainer", "stopContainer", "removeContainer"],
+    );
+    assert.deepEqual(fixture.calls[0]?.args.slice(0, 4), [
+        "create",
+        "--name",
+        "project-worker",
+        "--userns=keep-id",
     ]);
-    assert.deepEqual(fixture.calls[0]?.args.slice(0, 4), ["create", "--name", "project-worker", "--userns=keep-id"]);
     assert.deepEqual(fixture.calls.at(-1)?.args, ["rm", "-f", "project-worker"]);
 });
 
@@ -72,20 +93,35 @@ test("failed managed-container deletion remains observable and a later retire re
     assert.equal(fixture.status(), "running");
     await provision.retire();
     assert.equal(fixture.status(), "missing");
-    assert.deepEqual(fixture.calls.map(({ operation }) => operation), ["removeContainer", "removeContainer"]);
+    assert.deepEqual(
+        fixture.calls.map(({ operation }) => operation),
+        ["removeContainer", "removeContainer"],
+    );
 });
 
 test("adopted stopped-container lifecycle restores state after runtime retirement", async () => {
     let status: ContainerLifecycleStatus = "stopped";
     const calls: string[] = [];
     const provision = createContainerProvision({
-        container: { mode: "existingStoppedContainer", containerName: "adopt-runtime", adoptLifecycle: true },
+        container: {
+            mode: "existingStoppedContainer",
+            containerName: "adopt-runtime",
+            adoptLifecycle: true,
+        },
         keepIdUserNamespace: true,
         operations: {
             provider: "podman",
-            async readContainerStatus() { return status; },
+            async readContainerStatus() {
+                return status;
+            },
             async runProviderCommand(operation): Promise<WorkerCommandResult> {
-                if (operation === "inspectContainerIdentity") return { exitCode: 0, stderr: "", stdout: existingInspect(status), details: {} };
+                if (operation === "inspectContainerIdentity")
+                    return {
+                        exitCode: 0,
+                        stderr: "",
+                        stdout: existingInspect(status),
+                        details: {},
+                    };
                 calls.push(operation);
                 status = operation === "stopContainer" ? "stopped" : "running";
                 return { exitCode: 0, stderr: "", stdout: "", details: {} };
@@ -105,13 +141,25 @@ test("retirement of an already stopped adopted container brackets runtime work a
     let status: ContainerLifecycleStatus = "stopped";
     const calls: string[] = [];
     const provision = createContainerProvision({
-        container: { mode: "existingStoppedContainer", containerName: "retire-stopped", adoptLifecycle: true },
+        container: {
+            mode: "existingStoppedContainer",
+            containerName: "retire-stopped",
+            adoptLifecycle: true,
+        },
         keepIdUserNamespace: false,
         operations: {
             provider: "docker",
-            async readContainerStatus() { return status; },
+            async readContainerStatus() {
+                return status;
+            },
             async runProviderCommand(operation): Promise<WorkerCommandResult> {
-                if (operation === "inspectContainerIdentity") return { exitCode: 0, stderr: "", stdout: existingInspect(status), details: {} };
+                if (operation === "inspectContainerIdentity")
+                    return {
+                        exitCode: 0,
+                        stderr: "",
+                        stdout: existingInspect(status),
+                        details: {},
+                    };
                 calls.push(operation);
                 status = operation === "stopContainerAfterRetire" ? "stopped" : "running";
                 return { exitCode: 0, stderr: "", stdout: "", details: {} };

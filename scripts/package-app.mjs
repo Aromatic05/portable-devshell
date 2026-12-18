@@ -1,12 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-    chmod,
-    mkdir,
-    mkdtemp,
-    readFile,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,35 +14,27 @@ import { sha256File } from "./sha256-file.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
-const outputDirectory = resolve(
-    repoRoot,
-    readOption("--output-dir") ?? "release-assets",
-);
+const outputDirectory = resolve(repoRoot, readOption("--output-dir") ?? "release-assets");
 const target = readOption("--target") ?? hostTarget();
 if (target !== hostTarget()) {
     throw new Error(
         `cannot package ${target} on ${hostTarget()}; install dependencies on the target platform first.`,
     );
 }
-const packageJson = JSON.parse(
-    await readFile(resolve(repoRoot, "package.json"), "utf8"),
-);
+const packageJson = JSON.parse(await readFile(resolve(repoRoot, "package.json"), "utf8"));
 const version = requireString(packageJson.version, "package.json version");
 // pnpm 10 legacy deploy's hoisted linker needs a relative target on Windows.
 // A different volume cannot be expressed relative to the workspace, so use
 // the repository's ignored staging namespace only in that case.
 const temporaryDirectory = tmpdir();
 const stagingPrefix =
-    process.platform === "win32" &&
-    isAbsolute(relative(repoRoot, temporaryDirectory))
+    process.platform === "win32" && isAbsolute(relative(repoRoot, temporaryDirectory))
         ? join(repoRoot, ".portable-devshell-app-")
         : join(temporaryDirectory, "portable-devshell-app-");
 const stagingRoot = await mkdtemp(stagingPrefix);
 const appDirectory = resolve(stagingRoot, "app");
 const deployDirectory =
-    process.platform === "win32"
-        ? relative(repoRoot, appDirectory)
-        : appDirectory;
+    process.platform === "win32" ? relative(repoRoot, appDirectory) : appDirectory;
 const assetName = `portable-devshell-app-${target}.tar.gz`;
 const assetPath = resolve(outputDirectory, assetName);
 
@@ -67,17 +52,11 @@ try {
         minimumNodeMajor: 24,
         version,
     });
-    const cli = await assertPackageBinFile(
-        await readPackageBinPath(appDirectory, "devshell"),
-    );
+    const cli = await assertPackageBinFile(await readPackageBinPath(appDirectory, "devshell"));
     await chmod(cli.absolutePath, 0o755);
     await writeFile(
         resolve(appDirectory, "portable-devshell-install.json"),
-        `${JSON.stringify(
-            { minimumNodeMajor: 24, updatePreflight: true, version },
-            null,
-            2,
-        )}\n`,
+        `${JSON.stringify({ minimumNodeMajor: 24, updatePreflight: true, version }, null, 2)}\n`,
         "utf8",
     );
 
@@ -131,12 +110,7 @@ function hostTarget() {
             : process.platform === "win32"
               ? "windows"
               : "linux";
-    const arch =
-        process.arch === "arm64"
-            ? "arm64"
-            : process.arch === "x64"
-              ? "x64"
-              : undefined;
+    const arch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : undefined;
     if (arch === undefined) {
         throw new Error(`unsupported host architecture: ${process.arch}`);
     }

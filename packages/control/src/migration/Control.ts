@@ -72,19 +72,11 @@ export async function migrateControlState(
     options: ControlMigrationOptions = {},
 ): Promise<ControlMigrationResult> {
     await inspectAuditMigration(options.homeDirectory, options.environment);
-    const config = await new ControlConfigStore().migrate(
-        options.homeDirectory,
-    );
-    const auditChanged = await migrateAuditState(
-        options.homeDirectory,
-        options.environment,
-    );
+    const config = await new ControlConfigStore().migrate(options.homeDirectory);
+    const auditChanged = await migrateAuditState(options.homeDirectory, options.environment);
     return {
         changed: config.changed || auditChanged,
-        domains: [
-            ...(config.changed ? ["config"] : []),
-            ...(auditChanged ? ["audit"] : []),
-        ],
+        domains: [...(config.changed ? ["config"] : []), ...(auditChanged ? ["audit"] : [])],
     };
 }
 
@@ -112,9 +104,7 @@ export async function inspectControlConfigOnDisk(
         const result = await store.inspectReadOnly(options.homeDirectory);
         const hasInstanceErrors = result.instanceErrors.length > 0;
         return {
-            ...(result.config === undefined
-                ? {}
-                : { config: toConfigView(result.config) }),
+            ...(result.config === undefined ? {} : { config: toConfigView(result.config) }),
             configFile: result.configFile,
             ...(hasInstanceErrors
                 ? {
@@ -155,28 +145,30 @@ export async function inspectControlConfigOnDisk(
 export async function preflightControlUpdate(
     options: ControlUpdatePreflightOptions = {},
 ): Promise<ControlUpdatePreflightResult> {
-    const config = await new ControlConfigStore().inspectMigration(
-        options.homeDirectory,
-    );
-    const audit = await inspectAuditMigration(
-        options.homeDirectory,
-        options.environment,
-    );
-    const protocols = await inspectProtocolCompatibility(
-        options.currentApplicationDirectory,
-    );
+    const config = await new ControlConfigStore().inspectMigration(options.homeDirectory);
+    const audit = await inspectAuditMigration(options.homeDirectory, options.environment);
+    const protocols = await inspectProtocolCompatibility(options.currentApplicationDirectory);
     const paths = new ExtensionPathLayout({
         environment: options.environment,
         homeDirectory: options.homeDirectory,
     });
-    const controlHome = new ControlPathHome(options.homeDirectory, options.environment).controlHomeDir;
+    const controlHome = new ControlPathHome(options.homeDirectory, options.environment)
+        .controlHomeDir;
     const dbPath = join(controlHome, "control.sqlite3");
     let registry = emptyExtensionRegistry();
-    if (await access(dbPath).then(() => true, () => false)) {
+    if (
+        await access(dbPath).then(
+            () => true,
+            () => false,
+        )
+    ) {
         const db = new DatabaseSync(dbPath, { readOnly: true });
         try {
-            const row = db.prepare("SELECT value_json FROM state_nodes WHERE path = '/extensions/registry'").get() as { value_json?: string } | undefined;
-            if (row?.value_json !== undefined) registry = parseExtensionRegistry(JSON.parse(row.value_json));
+            const row = db
+                .prepare("SELECT value_json FROM state_nodes WHERE path = '/extensions/registry'")
+                .get() as { value_json?: string } | undefined;
+            if (row?.value_json !== undefined)
+                registry = parseExtensionRegistry(JSON.parse(row.value_json));
         } finally {
             db.close();
         }
@@ -186,10 +178,9 @@ export async function preflightControlUpdate(
     try {
         for (const [id, entry] of Object.entries(registry.extensions)) {
             const generations = new Set(
-                [
-                    entry.selectedGeneration,
-                    entry.lastKnownGoodGeneration,
-                ].filter((value): value is string => value !== undefined),
+                [entry.selectedGeneration, entry.lastKnownGoodGeneration].filter(
+                    (value): value is string => value !== undefined,
+                ),
             );
             for (const generation of generations) {
                 const raw = JSON.parse(
@@ -206,10 +197,7 @@ export async function preflightControlUpdate(
                     );
                 }
                 const apiVersion = (raw as { apiVersion?: unknown }).apiVersion;
-                if (
-                    typeof apiVersion === "string" &&
-                    /^4\.[0-9]+\.[0-9]+$/u.test(apiVersion)
-                ) {
+                if (typeof apiVersion === "string" && /^4\.[0-9]+\.[0-9]+$/u.test(apiVersion)) {
                     // Historical API 4 generations are retained as data only.
                     // The host may replace them with current builtins after start;
                     // it must not execute their incompatible code in ABI 5.
@@ -228,10 +216,7 @@ export async function preflightControlUpdate(
         resolver.dispose();
     }
     const required = config.changed || audit.required;
-    const domains = [
-        ...(config.changed ? ["config"] : []),
-        ...(audit.required ? ["audit"] : []),
-    ];
+    const domains = [...(config.changed ? ["config"] : []), ...(audit.required ? ["audit"] : [])];
     const rollbackBlockers: ControlUpdateRollbackBlocker[] = required
         ? ["persistentMigrationRequired"]
         : [];
@@ -271,16 +256,8 @@ async function inspectProtocolCompatibility(
             candidateProtocolRanges.control,
             current?.control,
         ),
-        frame: protocolCompatibility(
-            "frame",
-            candidateProtocolRanges.frame,
-            current?.frame,
-        ),
-        worker: protocolCompatibility(
-            "worker",
-            candidateProtocolRanges.worker,
-            current?.worker,
-        ),
+        frame: protocolCompatibility("frame", candidateProtocolRanges.frame, current?.frame),
+        worker: protocolCompatibility("worker", candidateProtocolRanges.worker, current?.worker),
     };
 }
 
@@ -289,10 +266,7 @@ function protocolCompatibility(
     candidate: ControlUpdateProtocolRange,
     current: ControlUpdateProtocolRange | undefined,
 ): ControlUpdateProtocolCompatibility {
-    const normalizedCandidate = validateProtocolRange(
-        candidate,
-        `${surface} candidate`,
-    );
+    const normalizedCandidate = validateProtocolRange(candidate, `${surface} candidate`);
     if (current === undefined) {
         return {
             candidate: normalizedCandidate,
@@ -300,10 +274,7 @@ function protocolCompatibility(
             current: null,
         };
     }
-    const normalizedCurrent = validateProtocolRange(
-        current,
-        `${surface} current`,
-    );
+    const normalizedCurrent = validateProtocolRange(current, `${surface} current`);
     return {
         candidate: normalizedCandidate,
         // The installer stops old Control/Worker before replacing their code.
@@ -324,13 +295,7 @@ async function readCurrentProtocolRanges(
         "shared",
         "dist",
     );
-    const core = join(
-        applicationDirectory,
-        "node_modules",
-        "@portable-devshell",
-        "core",
-        "dist",
-    );
+    const core = join(applicationDirectory, "node_modules", "@portable-devshell", "core", "dist");
     const [control, frame, worker] = await Promise.all([
         readProtocolModuleRange(
             "control",
@@ -349,10 +314,7 @@ async function readCurrentProtocolRanges(
         ),
         readProtocolModuleRange(
             "worker",
-            [
-                join(shared, "types", "Worker.js"),
-                join(core, "worker", "protocol", "Client.js"),
-            ],
+            [join(shared, "types", "Worker.js"), join(core, "worker", "protocol", "Client.js")],
             "WORKER_PROTOCOL_RANGE",
             "WORKER_PROTOCOL_VERSION",
         ),
@@ -372,16 +334,18 @@ async function readProtocolModuleRange(
 ): Promise<ControlUpdateProtocolRange | undefined> {
     let modulePath: string | undefined;
     for (const path of modulePaths) {
-        if (await access(path).then(() => true, () => false)) {
+        if (
+            await access(path).then(
+                () => true,
+                () => false,
+            )
+        ) {
             modulePath = path;
             break;
         }
     }
     if (modulePath === undefined) return undefined;
-    const exports = (await import(pathToFileURL(modulePath).href)) as Record<
-        string,
-        unknown
-    >;
+    const exports = (await import(pathToFileURL(modulePath).href)) as Record<string, unknown>;
     const range = exports[rangeExport];
     if (range !== undefined) {
         return validateProtocolRangeValue(range, `${surface} current`);
@@ -396,15 +360,10 @@ async function readProtocolModuleRange(
     if (typeof version === "number" && Number.isSafeInteger(version)) {
         return undefined;
     }
-    throw new Error(
-        `Current ${surface} protocol contract does not expose a supported range.`,
-    );
+    throw new Error(`Current ${surface} protocol contract does not expose a supported range.`);
 }
 
-function validateProtocolRangeValue(
-    value: unknown,
-    label: string,
-): ControlUpdateProtocolRange {
+function validateProtocolRangeValue(value: unknown, label: string): ControlUpdateProtocolRange {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
         throw new Error(`${label} protocol range must be an object.`);
     }
@@ -441,9 +400,7 @@ function compareProtocolVersions(left: string, right: string): number {
     return Protocol.compareVersion(parseProtocolVersion(left), parseProtocolVersion(right));
 }
 
-function parseProtocolVersion(
-    value: string,
-): readonly [number, number, number] {
+function parseProtocolVersion(value: string): readonly [number, number, number] {
     const version = Protocol.parseVersion(value);
     if (version === undefined) throw new Error(`Invalid protocol version ${value}.`);
     return version;

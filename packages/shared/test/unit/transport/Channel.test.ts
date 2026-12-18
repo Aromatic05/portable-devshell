@@ -34,9 +34,7 @@ async function listen(): Promise<ListeningEndpoint> {
 }
 
 async function closeListeningSocket(listening: ListeningEndpoint): Promise<void> {
-    await new Promise<void>((resolve) =>
-        listening.server.close(() => resolve()),
-    );
+    await new Promise<void>((resolve) => listening.server.close(() => resolve()));
     await rm(listening.directory, { force: true, recursive: true });
 }
 
@@ -63,9 +61,7 @@ async function rawSocket(socketPath: string): Promise<Socket> {
 
 test("LocalChannel connect/accept exchanges raw bytes", async (t) => {
     const listening = await listen();
-    const accepted = onceConnection(listening.server).then((socket) =>
-        LocalChannel.accept(socket),
-    );
+    const accepted = onceConnection(listening.server).then((socket) => LocalChannel.accept(socket));
     const client = await LocalChannel.connect(listening.socketPath);
     const service = await accepted;
     t.after(async () => {
@@ -96,9 +92,7 @@ test("LocalChannel aborts and destroys a pending socket connection", async () =>
 
 test("LocalChannel preserves byte order without interpreting chunk boundaries", async (t) => {
     const listening = await listen();
-    const accepted = onceConnection(listening.server).then((socket) =>
-        LocalChannel.accept(socket),
-    );
+    const accepted = onceConnection(listening.server).then((socket) => LocalChannel.accept(socket));
     const socket = await rawSocket(listening.socketPath);
     const service = await accepted;
     t.after(async () => {
@@ -123,9 +117,7 @@ test("LocalChannel preserves byte order without interpreting chunk boundaries", 
 
 test("LocalChannel treats EOF as a normal close regardless of byte content", async (t) => {
     const listening = await listen();
-    const accepted = onceConnection(listening.server).then((socket) =>
-        LocalChannel.accept(socket),
-    );
+    const accepted = onceConnection(listening.server).then((socket) => LocalChannel.accept(socket));
     const socket = await rawSocket(listening.socketPath);
     const service = await accepted;
     t.after(async () => {
@@ -134,18 +126,14 @@ test("LocalChannel treats EOF as a normal close regardless of byte content", asy
         await closeListeningSocket(listening);
     });
 
-    const closed = new Promise<Error | undefined>((resolve) =>
-        service.onClose(resolve),
-    );
+    const closed = new Promise<Error | undefined>((resolve) => service.onClose(resolve));
     socket.end(Buffer.from([0, 0, 0, 3, 1]));
     assert.equal(await closed, undefined);
 });
 
 test("LocalChannel flushes a completed write before normal close", async (t) => {
     const listening = await listen();
-    const accepted = onceConnection(listening.server).then((socket) =>
-        LocalChannel.accept(socket),
-    );
+    const accepted = onceConnection(listening.server).then((socket) => LocalChannel.accept(socket));
     const client = await LocalChannel.connect(listening.socketPath);
     const service = await accepted;
     t.after(async () => {
@@ -170,9 +158,7 @@ test("LocalChannel flushes a completed write before normal close", async (t) => 
 
 test("LocalChannel serializes concurrent writes and rejects writes after close", async (t) => {
     const listening = await listen();
-    const accepted = onceConnection(listening.server).then((socket) =>
-        LocalChannel.accept(socket),
-    );
+    const accepted = onceConnection(listening.server).then((socket) => LocalChannel.accept(socket));
     const client = await LocalChannel.connect(listening.socketPath);
     const service = await accepted;
     t.after(async () => {
@@ -188,10 +174,7 @@ test("LocalChannel serializes concurrent writes and rejects writes after close",
             if (value.length === 6) resolve(value);
         });
     });
-    await Promise.all([
-        client.write(Buffer.from("one")),
-        client.write(Buffer.from("two")),
-    ]);
+    await Promise.all([client.write(Buffer.from("one")), client.write(Buffer.from("two"))]);
     assert.equal(await bytes, "onetwo");
 
     client.close();
@@ -200,9 +183,7 @@ test("LocalChannel serializes concurrent writes and rejects writes after close",
 
 test("LocalChannel isolates late close listener failures", async (t) => {
     const listening = await listen();
-    const accepted = onceConnection(listening.server).then((socket) =>
-        LocalChannel.accept(socket),
-    );
+    const accepted = onceConnection(listening.server).then((socket) => LocalChannel.accept(socket));
     const client = await LocalChannel.connect(listening.socketPath);
     const service = await accepted;
     t.after(async () => {
@@ -332,9 +313,7 @@ test("StreamChannel preserves raw bytes and propagates writes", async () => {
     input.write(Buffer.from("incoming"));
     assert.equal(await incoming, "incoming");
 
-    const outgoing = new Promise<Buffer>((resolve) =>
-        output.once("data", resolve),
-    );
+    const outgoing = new Promise<Buffer>((resolve) => output.once("data", resolve));
     await stream.write(Buffer.from("outgoing"));
     assert.deepEqual(await outgoing, Buffer.from("outgoing"));
     stream.close();
@@ -345,9 +324,7 @@ test("WebServerChannel owns shared send, close, heartbeat, and binary-frame life
     const sendSocket = new FakeServerWebSocket();
     sendSocket.deferSend = true;
     const sendChannel = new WebServerChannel(sendSocket);
-    const sendClosed = new Promise<Error | undefined>((resolve) =>
-        sendChannel.onClose(resolve),
-    );
+    const sendClosed = new Promise<Error | undefined>((resolve) => sendChannel.onClose(resolve));
     const first = sendChannel.write(Buffer.from("one"));
     const second = sendChannel.write(Buffer.from("two"));
     await new Promise((resolve) => setImmediate(resolve));
@@ -360,9 +337,7 @@ test("WebServerChannel owns shared send, close, heartbeat, and binary-frame life
     const closeSocket = new FakeServerWebSocket();
     closeSocket.closeError = new Error("close failed");
     const closeChannel = new WebServerChannel(closeSocket);
-    const closeResult = new Promise<Error | undefined>((resolve) =>
-        closeChannel.onClose(resolve),
-    );
+    const closeResult = new Promise<Error | undefined>((resolve) => closeChannel.onClose(resolve));
     closeChannel.close();
     assert.equal((await closeResult)?.message, "close failed");
     assert.equal(closeSocket.terminated, true);
@@ -370,9 +345,7 @@ test("WebServerChannel owns shared send, close, heartbeat, and binary-frame life
     const textSocket = new FakeServerWebSocket();
     textSocket.closeError = new Error("close frame failed");
     const textChannel = new WebServerChannel(textSocket);
-    const textClosed = new Promise<Error | undefined>((resolve) =>
-        textChannel.onClose(resolve),
-    );
+    const textClosed = new Promise<Error | undefined>((resolve) => textChannel.onClose(resolve));
     textSocket.message("text", false);
     assert.notEqual(await textClosed, undefined);
     assert.equal(textChannel.closed, true);
@@ -385,11 +358,8 @@ test("WebServerChannel owns shared send, close, heartbeat, and binary-frame life
         now: () => 0,
     });
     assert.equal(
-        (
-            await new Promise<Error | undefined>((resolve) =>
-                heartbeatChannel.onClose(resolve),
-            )
-        )?.message,
+        (await new Promise<Error | undefined>((resolve) => heartbeatChannel.onClose(resolve)))
+            ?.message,
         "ping failed",
     );
     assert.equal(heartbeatSocket.terminated, true);
@@ -401,7 +371,9 @@ test("acknowledged WSS v2 frames deduplicate across sockets and acknowledge repl
     const reliableFrames = (session: string, seq: bigint): (() => void) | undefined => {
         const old = accepted.get(session) ?? 0n;
         if (seq <= old) return undefined;
-        return () => { accepted.set(session, seq); };
+        return () => {
+            accepted.set(session, seq);
+        };
     };
     const makeFrame = (seq: bigint, text: string): Buffer => {
         const header = Buffer.alloc(28);
@@ -437,7 +409,11 @@ test("WSS v2 does not acknowledge a frame until FrameProtocol subscribes", async
     const channel = new WebServerChannel(socket, {
         reliableFrames: (session, seq) => {
             const key = session + ":" + String(seq);
-            return admitted.has(key) ? undefined : () => { admitted.add(key); };
+            return admitted.has(key)
+                ? undefined
+                : () => {
+                      admitted.add(key);
+                  };
         },
     });
     const frame = Buffer.alloc(32);
@@ -462,7 +438,9 @@ test("WSS v2 never commits or acknowledges a Frame rejected by FrameProtocol", a
     const socket = new FakeServerWebSocket();
     let committed = 0;
     const channel = new WebServerChannel(socket, {
-        reliableFrames: (_session, _seq) => () => { committed++; },
+        reliableFrames: (_session, _seq) => () => {
+            committed++;
+        },
     });
     const protocol = new FrameProtocol(channel, { role: "acceptor" });
     // A DATA frame without an OPEN is a protocol violation, not a result

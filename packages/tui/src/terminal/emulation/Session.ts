@@ -1,10 +1,7 @@
 import { Errors } from "@portable-devshell/shared";
 import type { TuiTerminalCommand } from "./Model.js";
 import { TuiTerminalBuffer } from "./Buffer.js";
-import {
-    TuiTerminalGraphicsParser,
-    type TuiTerminalOutputToken,
-} from "../graphics/Parser.js";
+import { TuiTerminalGraphicsParser, type TuiTerminalOutputToken } from "../graphics/Parser.js";
 import type {
     TuiTerminalDisposable,
     TuiTerminalGraphic,
@@ -33,15 +30,9 @@ export class TuiTerminalSession {
     #ptyExitSubscription?: TuiTerminalDisposable;
     #snapshot: TuiTerminalSnapshot = emptySnapshot();
 
-    constructor(options: {
-        outputFlushDelayMs?: number;
-        ptyFactory: TuiTerminalPtyFactory;
-    }) {
+    constructor(options: { outputFlushDelayMs?: number; ptyFactory: TuiTerminalPtyFactory }) {
         this.#ptyFactory = options.ptyFactory;
-        this.#outputFlushDelayMs = Math.max(
-            0,
-            Math.floor(options.outputFlushDelayMs ?? 16),
-        );
+        this.#outputFlushDelayMs = Math.max(0, Math.floor(options.outputFlushDelayMs ?? 16));
     }
 
     dispose(): void {
@@ -71,21 +62,13 @@ export class TuiTerminalSession {
     resize(columns: number, rows: number): void {
         const safeColumns = clampDimension(columns);
         const safeRows = clampDimension(rows);
-        if (
-            safeColumns === this.#snapshot.columns &&
-            safeRows === this.#snapshot.rows
-        )
-            return;
+        if (safeColumns === this.#snapshot.columns && safeRows === this.#snapshot.rows) return;
         this.#buffer?.resize(safeColumns, safeRows);
         this.#pty?.resize(safeColumns, safeRows);
         this.#syncBuffer();
     }
 
-    setError(
-        message: string,
-        columns = this.#snapshot.columns,
-        rows = this.#snapshot.rows,
-    ): void {
+    setError(message: string, columns = this.#snapshot.columns, rows = this.#snapshot.rows): void {
         this.#processGeneration += 1;
         this.#disposeProcess();
         this.#replaceSnapshot({
@@ -130,12 +113,7 @@ export class TuiTerminalSession {
         this.#buffer.setFocused(this.#focused);
 
         try {
-            this.#spawn(
-                options.command,
-                options.environment,
-                options.instance,
-                generation,
-            );
+            this.#spawn(options.command, options.environment, options.instance, generation);
         } catch (error) {
             this.#replaceSnapshot({
                 ...this.#buffer.getSnapshot(),
@@ -342,10 +320,7 @@ export class TuiTerminalSession {
         const timer = setTimeout(() => {
             const barrier = this.#outputQueue;
             void barrier.then(() => {
-                if (
-                    this.#outputFlushTimer !== timer ||
-                    generation !== this.#processGeneration
-                )
+                if (this.#outputFlushTimer !== timer || generation !== this.#processGeneration)
                     return;
                 this.#outputFlushTimer = undefined;
                 this.#syncBuffer();
@@ -360,15 +335,12 @@ export class TuiTerminalSession {
     }
 
     #clearOutputFlush(): void {
-        if (this.#outputFlushTimer !== undefined)
-            clearTimeout(this.#outputFlushTimer);
+        if (this.#outputFlushTimer !== undefined) clearTimeout(this.#outputFlushTimer);
         this.#outputFlushTimer = undefined;
     }
 }
 
-function terminalEnvironment(
-    environment: NodeJS.ProcessEnv | undefined,
-): Record<string, string> {
+function terminalEnvironment(environment: NodeJS.ProcessEnv | undefined): Record<string, string> {
     return Object.fromEntries(
         Object.entries(environment ?? process.env).filter(
             (entry): entry is [string, string] => entry[1] !== undefined,

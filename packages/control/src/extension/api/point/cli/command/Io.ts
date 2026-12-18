@@ -5,10 +5,7 @@ import {
     type MessageStream,
     Input,
 } from "@portable-devshell/shared";
-import type {
-    CliCommandInputOptions,
-    CliCommandIo,
-} from "@portable-devshell/extension/cli";
+import type { CliCommandInputOptions, CliCommandIo } from "@portable-devshell/extension/cli";
 
 export class CliCommandStreamIo implements CliCommandIo {
     readonly #queue: Buffer[] = [];
@@ -57,9 +54,7 @@ export class CliCommandStreamIo implements CliCommandIo {
         const chunk = this.#queue.shift();
         if (chunk !== undefined) return chunk;
         if (this.#closed) return undefined;
-        return await new Promise<Buffer | undefined>((resolve) =>
-            this.#waiters.push(resolve),
-        );
+        return await new Promise<Buffer | undefined>((resolve) => this.#waiters.push(resolve));
     }
 
     async requestInput(options: CliCommandInputOptions = {}): Promise<void> {
@@ -91,8 +86,7 @@ export class CliCommandStreamIo implements CliCommandIo {
     }
 
     #requireStream(): MessageStream {
-        if (this.#stream === undefined)
-            throw new Error("CLI command stream I/O is not bound.");
+        if (this.#stream === undefined) throw new Error("CLI command stream I/O is not bound.");
         return this.#stream;
     }
 }

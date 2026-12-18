@@ -17,8 +17,11 @@ export function readToolCallDisplay(): boolean {
 
 export function writeToolCallDisplay(enabled: boolean): void {
     fallback = enabled;
-    try { window.localStorage.setItem(key, enabled ? "on" : "off"); }
-    catch { /* Sandboxed hosts may block persistent storage. */ }
+    try {
+        window.localStorage.setItem(key, enabled ? "on" : "off");
+    } catch {
+        /* Sandboxed hosts may block persistent storage. */
+    }
     window.dispatchEvent(new Event(eventName));
 }
 

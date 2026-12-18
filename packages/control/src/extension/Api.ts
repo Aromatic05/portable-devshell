@@ -15,10 +15,7 @@ import type { ExtensionCatalogRegistration } from "./discovery/Catalog.js";
 import type { ObjectRegistry } from "../object/Api.js";
 import type { ExtensionGenerationLease } from "./registration/Generation.js";
 import type { ExtensionRuntimeRegistration } from "./registration/Registration.js";
-export type {
-    CliCommandPort,
-    DowngradedCliCommandExecutor,
-} from "./api/point/cli/Endpoint.js";
+export type { CliCommandPort, DowngradedCliCommandExecutor } from "./api/point/cli/Endpoint.js";
 export type { TuiPagePort } from "./api/point/tui/Service.js";
 
 export interface WebApplicationCatalogPort {
@@ -61,14 +58,9 @@ export interface ExtensionRuntime {
         id: string,
         expected?: Pick<ExtensionCatalogRegistration, "extensionId" | "declaration">,
     ): Promise<ExtensionRegistrationLease>;
-    contextEnvironmentRetired(
-        input: ExtensionContextEnvironmentRetiredEvent,
-    ): Promise<void>;
+    contextEnvironmentRetired(input: ExtensionContextEnvironmentRetiredEvent): Promise<void>;
     generationDirectory(id: string, generation: string): string;
-    installBuiltin(
-        id: string,
-        sourcePath: string,
-    ): Promise<ExtensionRuntimeRecord>;
+    installBuiltin(id: string, sourcePath: string): Promise<ExtensionRuntimeRecord>;
     listDeclarations(pointId: string): readonly ExtensionCatalogRegistration[];
     listSecretSlots?(): readonly {
         readonly extensionId: string;

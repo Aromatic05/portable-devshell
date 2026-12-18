@@ -53,10 +53,12 @@ class ToolCallHookSequence implements ToolCallHookSequenceApi {
     readonly #reviews: readonly ToolCallReview[];
     readonly #rewrites: readonly ToolCallRewrite[];
 
-    constructor(options: {
-        readonly reviews?: readonly ToolCallReview[];
-        readonly rewrites?: readonly ToolCallRewrite[];
-    } = {}) {
+    constructor(
+        options: {
+            readonly reviews?: readonly ToolCallReview[];
+            readonly rewrites?: readonly ToolCallRewrite[];
+        } = {},
+    ) {
         this.#reviews = options.reviews ?? [];
         this.#rewrites = options.rewrites ?? [];
     }
@@ -88,8 +90,7 @@ class ToolCallHookRegistry implements ToolCallHooks {
             throw new Error(`ToolCall execute already registered: ${toolName}`);
         this.#executes.set(toolName, execute);
         return () => {
-            if (this.#executes.get(toolName) === execute)
-                this.#executes.delete(toolName);
+            if (this.#executes.get(toolName) === execute) this.#executes.delete(toolName);
         };
     }
 
@@ -135,10 +136,8 @@ class ToolCallHookRegistry implements ToolCallHooks {
             for (const contributor of this.#contributors) {
                 const contribution = await contributor(context, runtime);
                 releases.push(() => contribution.release());
-                if (contribution.reviews !== undefined)
-                    reviews.push(...contribution.reviews);
-                if (contribution.rewrites !== undefined)
-                    rewrites.push(...contribution.rewrites);
+                if (contribution.reviews !== undefined) reviews.push(...contribution.reviews);
+                if (contribution.rewrites !== undefined) rewrites.push(...contribution.rewrites);
             }
         } catch (error) {
             releaseAll(releases);
@@ -219,8 +218,7 @@ class ToolCallPipeline implements ToolCallApi {
             });
             if (review.decision === "reject") {
                 const rejectionMessage =
-                    review.reason ??
-                    `Tool call ${hookValue.toolName} was rejected by review.`;
+                    review.reason ?? `Tool call ${hookValue.toolName} was rejected by review.`;
                 const rejectionCause =
                     review.error === undefined
                         ? undefined
@@ -234,13 +232,9 @@ class ToolCallPipeline implements ToolCallApi {
                           });
                 const rejection = createRemoteError({
                     code: runtimeErrorCodes.toolCallRejected,
-                    ...(rejectionCause === undefined
-                        ? {}
-                        : { cause: rejectionCause }),
+                    ...(rejectionCause === undefined ? {} : { cause: rejectionCause }),
                     details: {
-                        ...(review.reason === undefined
-                            ? {}
-                            : { reason: review.reason }),
+                        ...(review.reason === undefined ? {} : { reason: review.reason }),
                         toolName: hookValue.toolName,
                     },
                     message: rejectionMessage,
@@ -249,7 +243,9 @@ class ToolCallPipeline implements ToolCallApi {
                 // Rejection is terminal, but still reaches the owning
                 // Instance Target to record denied Audit before returning.
                 return await this.#resolveTarget(hookValue.context.instance).dispatch({
-                    callId, hooks, recording,
+                    callId,
+                    hooks,
+                    recording,
                     ...(signal === undefined ? {} : { signal }),
                     rejection: rejection.toBody(),
                     value: hookValue,
@@ -313,9 +309,7 @@ export function presentToolCallResult(
     return { presentation, result, type: "presented-tool-call-result" };
 }
 
-function snapshotToolCallValue(
-    value: Readonly<ToolCallHookValue>,
-): Readonly<{
+function snapshotToolCallValue(value: Readonly<ToolCallHookValue>): Readonly<{
     context: Readonly<ToolCallHookContext>;
     kind: ToolCallHookKind;
     payload: JsonValue;
@@ -357,10 +351,7 @@ function interpretTerminalValue(
         const body = (value.payload as Record<string, JsonValue>)
             .error as unknown as RemoteErrorBody;
         return {
-            error: attachToolCallErrorPayload(
-                createErrorFromBody(body),
-                value.payload,
-            ),
+            error: attachToolCallErrorPayload(createErrorFromBody(body), value.payload),
         };
     }
     if (value.kind === "progress") {
@@ -376,9 +367,7 @@ function interpretTerminalValue(
 function createErrorFromBody(body: RemoteErrorBody): Error {
     return createRemoteError({
         code: body.code,
-        ...(body.cause === undefined
-            ? {}
-            : { cause: createErrorFromBody(body.cause) }),
+        ...(body.cause === undefined ? {} : { cause: createErrorFromBody(body.cause) }),
         ...(body.details === undefined ? {} : { details: body.details }),
         message: body.message,
         retryable: body.retryable,
@@ -393,10 +382,7 @@ function throwIfToolCallAborted(signal: AbortSignal | undefined): void {
         message: "Tool call was cancelled by the client.",
         retryable: true,
         details: {
-            reason:
-                typeof signal.reason === "string"
-                    ? signal.reason
-                    : "client cancelled",
+            reason: typeof signal.reason === "string" ? signal.reason : "client cancelled",
         },
     });
 }

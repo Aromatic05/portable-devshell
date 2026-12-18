@@ -1,5 +1,12 @@
 import { expect, it, vi, afterEach } from "vitest";
-import { CONTROL_PROTOCOL_VERSION, createEmptyMessagePreferences, Endpoint, Rpc, Stream, type Channel } from "@portable-devshell/shared";
+import {
+    CONTROL_PROTOCOL_VERSION,
+    createEmptyMessagePreferences,
+    Endpoint,
+    Rpc,
+    Stream,
+    type Channel,
+} from "@portable-devshell/shared";
 import { WebDomainSession } from "../../src/app/domain/Session.js";
 import { WebStore } from "../../src/state/Store.js";
 
@@ -17,7 +24,10 @@ afterEach(() => vi.useRealTimers());
 function peer(gate = Promise.resolve()) {
     const server = new Endpoint({ host: "control" });
     new Rpc(server.bind("server", "@control"), {
-        hello: () => ({ protocolVersion: CONTROL_PROTOCOL_VERSION, capabilities: ["request", "stream"] }),
+        hello: () => ({
+            protocolVersion: CONTROL_PROTOCOL_VERSION,
+            capabilities: ["request", "stream"],
+        }),
     });
     const session = new WebDomainSession({
         connectChannel: async (signal) => {
@@ -43,7 +53,8 @@ function recordWrites(server: Endpoint, writes: string[]) {
     const object = new Rpc(server.bind("object", "@control"), {
         invoke: (payload) => {
             const { path, method } = payload as { path: string; method: string };
-            if (path === "/control/server" && method === "status") return { instanceCount: 1, ok: true };
+            if (path === "/control/server" && method === "status")
+                return { instanceCount: 1, ok: true };
             if (path === "/extensions/comment/capabilities/message" && method === "preferences")
                 return createEmptyMessagePreferences();
             writes.push(`${path}:${method}`);
@@ -52,7 +63,10 @@ function recordWrites(server: Endpoint, writes: string[]) {
     });
     const approval = new Rpc(server.bind("approval", "alpha"), {
         snapshot: () => ({ approvals: [], lastSeq: 0 }),
-        decide: () => { writes.push("decide"); return {}; },
+        decide: () => {
+            writes.push("decide");
+            return {};
+        },
     });
     return [object, approval];
 }
@@ -65,8 +79,7 @@ const mutations = {
     enable: (s: WebStore) => s.setInstanceEnabled("alpha", true),
     disable: (s: WebStore) => s.setInstanceEnabled("alpha", false),
     delete: (s: WebStore) => s.deleteInstance("alpha"),
-    create: (s: WebStore) =>
-        s.createInstance({ name: "new", provider: "reverse" }),
+    create: (s: WebStore) => s.createInstance({ name: "new", provider: "reverse" }),
     approval: (s: WebStore) => s.decideTool("alpha", "approval", "approve"),
     revokeShare: (s: WebStore) => s.revokeArtifactShare("share"),
     cancelTransfer: (s: WebStore) => s.cancelArtifactTransfer("transfer"),
@@ -91,7 +104,9 @@ for (const [name, mutate] of Object.entries(mutations)) {
             await pending;
             expect(received).toEqual([]);
             gate.resolve();
-            expect(await session.messagePreferences.refresh()).toEqual(createEmptyMessagePreferences());
+            expect(await session.messagePreferences.refresh()).toEqual(
+                createEmptyMessagePreferences(),
+            );
             await flush();
             expect(received).toEqual([]);
             expect(store.state.error).toMatch(/unknown/i);
@@ -123,7 +138,9 @@ for (const name of [
             session.releaseInstance("alpha");
             gate.resolve();
             await pending;
-            expect(await session.messagePreferences.refresh()).toEqual(createEmptyMessagePreferences());
+            expect(await session.messagePreferences.refresh()).toEqual(
+                createEmptyMessagePreferences(),
+            );
             await flush();
             expect(writes).toEqual([]);
             expect(beta.aborted).toBe(false);
@@ -144,8 +161,12 @@ it("an already accepted queue timeout remains unknown and never replays", async 
     let writes = 0;
     const rpc = new Rpc(server.bind("object", "@control"), {
         invoke: async (payload) => {
-            if ((payload as { method: string }).method === "status") return { instanceCount: 1, ok: true };
-            expect(payload).toMatchObject({ path: "/extensions/comment/capabilities/message", method: "queueContextMessage" });
+            if ((payload as { method: string }).method === "status")
+                return { instanceCount: 1, ok: true };
+            expect(payload).toMatchObject({
+                path: "/extensions/comment/capabilities/message",
+                method: "queueContextMessage",
+            });
             writes++;
             entered.resolve();
             return await reply.promise;
@@ -240,8 +261,7 @@ class MemoryChannel implements Channel {
         this.#peer = peer;
     }
     async write(data: Uint8Array) {
-        if (this.closed || !this.#peer || this.#peer.closed)
-            throw new Error("closed");
+        if (this.closed || !this.#peer || this.#peer.closed) throw new Error("closed");
         const peer = this.#peer,
             copy = Uint8Array.from(data);
         queueMicrotask(() => {
@@ -293,24 +313,15 @@ it("normal delete releases all old projections through the catalog and leaves be
         const runtime = session.runtime("alpha"),
             approval = session.approval("alpha"),
             beta = session.runtime("beta");
-        const closes = [
-            vi.spyOn(runtime, "close"),
-            vi.spyOn(approval, "close"),
-        ];
-        const releases = [
-            session.goals,
-            session.toolCalls,
-            session.messages,
-        ].map((vm) => vi.spyOn(vm, "release"));
+        const closes = [vi.spyOn(runtime, "close"), vi.spyOn(approval, "close")];
+        const releases = [session.goals, session.toolCalls, session.messages].map((vm) =>
+            vi.spyOn(vm, "release"),
+        );
         expect(await store.deleteInstance("alpha")).toBe(true);
         closes.forEach((close) => expect(close).toHaveBeenCalledOnce());
-        releases.forEach((release) =>
-            expect(release).toHaveBeenCalledExactlyOnceWith("alpha"),
-        );
+        releases.forEach((release) => expect(release).toHaveBeenCalledExactlyOnceWith("alpha"));
         expect(session.runtime("beta")).toBe(beta);
-        expect(session.instances.state.instances.map((i) => i.name)).toEqual([
-            "beta",
-        ]);
+        expect(session.instances.state.instances.map((i) => i.name)).toEqual(["beta"]);
     } finally {
         store.close();
         stream.close();
@@ -319,11 +330,7 @@ it("normal delete releases all old projections through the catalog and leaves be
     }
 });
 
-for (const action of [
-    "createShare",
-    "startTransfer",
-    "approvalDecide",
-] as const) {
+for (const action of ["createShare", "startTransfer", "approvalDecide"] as const) {
     it(`${action} VM forwards cancellation to the existing domain RPC`, async () => {
         const gate = deferred<void>();
         const { server, session, store } = peer(gate.promise);
@@ -335,12 +342,7 @@ for (const action of [
                 approvalDecide: () =>
                     session
                         .approval("alpha")
-                        .decide(
-                            "approval",
-                            "approve",
-                            undefined,
-                            controller.signal,
-                        ),
+                        .decide("approval", "approve", undefined, controller.signal),
                 createShare: () =>
                     session.artifact.createShare(
                         "alpha",
@@ -365,7 +367,9 @@ for (const action of [
             controller.abort(new Error("cancelled"));
             gate.resolve();
             await rejected;
-            expect(await session.messagePreferences.refresh()).toEqual(createEmptyMessagePreferences());
+            expect(await session.messagePreferences.refresh()).toEqual(
+                createEmptyMessagePreferences(),
+            );
             await flush();
             expect(writes).toEqual([]);
         } finally {

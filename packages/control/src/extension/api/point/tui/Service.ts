@@ -13,16 +13,16 @@ export interface TuiPagePort {
     list(): readonly TuiPageDescriptor[];
 }
 
-export class TuiExtensionPageService extends ExtensionPageService<TuiPageRequest, TuiPageSnapshot> implements TuiPagePort {
+export class TuiExtensionPageService
+    extends ExtensionPageService<TuiPageRequest, TuiPageSnapshot>
+    implements TuiPagePort
+{
     constructor(extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">) {
         super(extensions, pages.id, "TUI", validateSnapshot);
     }
 }
 
-function validateSnapshot(
-    value: TuiPageSnapshot,
-    pageId: string,
-): TuiPageSnapshot {
+function validateSnapshot(value: TuiPageSnapshot, pageId: string): TuiPageSnapshot {
     if (!Input.isRecord(value) || !Array.isArray(value.items))
         throw new TypeError(`TUI page ${pageId} returned an invalid snapshot.`);
     const itemIds = new Set<string>();
@@ -40,15 +40,9 @@ function validateSnapshot(
         }
         if (
             item.status !== undefined &&
-            ![
-                "normal",
-                "ready",
-                "running",
-                "warning",
-                "failed",
-                "disabled",
-                "pending",
-            ].includes(String(item.status))
+            !["normal", "ready", "running", "warning", "failed", "disabled", "pending"].includes(
+                String(item.status),
+            )
         )
             invalid(pageId, "item status");
         if (item.actions !== undefined) {
@@ -56,11 +50,7 @@ function validateSnapshot(
             const actionIds = new Set<string>();
             for (const action of item.actions) {
                 if (!Input.isRecord(action)) invalid(pageId, "item action");
-                const actionId = readSnapshotText(
-                    action.id,
-                    pageId,
-                    "action id",
-                );
+                const actionId = readSnapshotText(action.id, pageId, "action id");
                 assertUnique(actionIds, actionId, pageId, "action id");
                 readSnapshotText(action.label, pageId, "action label");
                 if (
@@ -80,29 +70,17 @@ function validateLine(value: unknown, pageId: string): void {
     readSnapshotText(value.text, pageId, "line text");
     if (
         value.tone !== undefined &&
-        !["normal", "muted", "accent", "success", "warning", "danger"].includes(
-            String(value.tone),
-        )
+        !["normal", "muted", "accent", "success", "warning", "danger"].includes(String(value.tone))
     )
         invalid(pageId, "line tone");
 }
 
-function readSnapshotText(
-    value: unknown,
-    pageId: string,
-    label: string,
-): string {
-    if (typeof value === "string" && value.length > 0 && value.trim() === value)
-        return value;
+function readSnapshotText(value: unknown, pageId: string, label: string): string {
+    if (typeof value === "string" && value.length > 0 && value.trim() === value) return value;
     return invalid(pageId, label);
 }
 
-function assertUnique(
-    values: Set<string>,
-    value: string,
-    pageId: string,
-    label: string,
-): void {
+function assertUnique(values: Set<string>, value: string, pageId: string, label: string): void {
     if (values.has(value)) invalid(pageId, `duplicate ${label}`);
     values.add(value);
 }

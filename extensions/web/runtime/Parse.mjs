@@ -53,23 +53,35 @@ function detectNeedsBrowser(rawHtml, extractedText, status) {
     if (status === 403 || status === 503) {
         for (const marker of JS_SHELL_MARKERS) {
             if (lowerHtml.includes(marker) || lowerText.includes(marker)) {
-                return { needsBrowser: true, reason: `HTTP ${status} anti-bot or JS challenge detected (${marker}).` };
+                return {
+                    needsBrowser: true,
+                    reason: `HTTP ${status} anti-bot or JS challenge detected (${marker}).`,
+                };
             }
         }
     }
     if (trimmedText.length < 400) {
         for (const marker of JS_SHELL_MARKERS) {
             if (lowerHtml.includes(marker) || lowerText.includes(marker)) {
-                return { needsBrowser: true, reason: `Page appears to require JavaScript rendering (${marker}).` };
+                return {
+                    needsBrowser: true,
+                    reason: `Page appears to require JavaScript rendering (${marker}).`,
+                };
             }
         }
     }
     const scriptCount = (rawHtml.match(/<script\b/gi) ?? []).length;
     if (trimmedText.length < 200 && scriptCount >= 2 && SPA_ROOT_PATTERN.test(rawHtml)) {
-        return { needsBrowser: true, reason: "Empty client-side SPA root container with minimal static text." };
+        return {
+            needsBrowser: true,
+            reason: "Empty client-side SPA root container with minimal static text.",
+        };
     }
     if (trimmedText.length < 80 && rawHtml.length > 8_000 && scriptCount >= 3) {
-        return { needsBrowser: true, reason: "Very low static text ratio compared to HTML/script payload." };
+        return {
+            needsBrowser: true,
+            reason: "Very low static text ratio compared to HTML/script payload.",
+        };
     }
     return { needsBrowser: false, reason: undefined };
 }
@@ -103,7 +115,9 @@ export function parseHtmlToMarkdown(html, url, status = 200) {
         markdown = td.turndown(article.content).trim();
         plainText = (article.textContent ?? "").trim();
     } else {
-        for (const node of document.querySelectorAll("script, style, noscript, nav, footer, header, aside")) {
+        for (const node of document.querySelectorAll(
+            "script, style, noscript, nav, footer, header, aside",
+        )) {
             node.remove();
         }
         const root =
@@ -155,7 +169,8 @@ export async function parsePdfToMarkdown(bytes, url) {
         const title =
             (typeof info.Title === "string" && info.Title.trim()) ||
             decodeURIComponent(new URL(url).pathname.split("/").pop() || "document.pdf");
-        const author = typeof info.Author === "string" && info.Author.trim() ? info.Author.trim() : undefined;
+        const author =
+            typeof info.Author === "string" && info.Author.trim() ? info.Author.trim() : undefined;
 
         const sections = [];
         const outline = [];
@@ -181,7 +196,9 @@ export async function parsePdfToMarkdown(bytes, url) {
                 .replace(/\n{3,}/g, "\n\n")
                 .trim();
             outline.push({ level: 2, text: `Page ${pageNumber}` });
-            sections.push(`## Page ${pageNumber}\n\n${pageText || "_(no extractable text on this page)_"}`);
+            sections.push(
+                `## Page ${pageNumber}\n\n${pageText || "_(no extractable text on this page)_"}`,
+            );
         }
         const markdown = normalizeMarkdown(`# ${title}\n\n${sections.join("\n\n")}`);
         return {
@@ -225,7 +242,9 @@ export function parseTextOrJson(bytes, contentType, url) {
         markdown = normalizeMarkdown(rawText);
     }
     const outline = extractOutlineFromMarkdown(markdown);
-    const title = outline[0]?.text || decodeURIComponent(new URL(url).pathname.split("/").pop() || new URL(url).hostname);
+    const title =
+        outline[0]?.text ||
+        decodeURIComponent(new URL(url).pathname.split("/").pop() || new URL(url).hostname);
     return {
         parser,
         title,

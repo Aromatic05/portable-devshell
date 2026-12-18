@@ -18,20 +18,29 @@ test("MCP App Receipt store measures full-file persistence cost as records grow"
             const started = performance.now();
             for (let i = previous; i < count; i++) {
                 await store.prepareOnce("ctx-benchmark", "demo", {
-                    actionId: `receipt-${i}`, instance: "demo", itemId: `item-${i}`,
-                    operation: "goal-pause", targetId: `item-${i}`,
+                    actionId: `receipt-${i}`,
+                    instance: "demo",
+                    itemId: `item-${i}`,
+                    operation: "goal-pause",
+                    targetId: `item-${i}`,
                 });
             }
             const totalMs = performance.now() - started;
             const bytes = (await stat(filePath)).size;
             assert.ok(bytes > previousBytes);
-            console.log(`Receipt metrics: count=${count} fileBytes=${bytes} avgPersistMs=${(totalMs / (count - previous)).toFixed(3)}`);
+            console.log(
+                `Receipt metrics: count=${count} fileBytes=${bytes} avgPersistMs=${(totalMs / (count - previous)).toFixed(3)}`,
+            );
             previousBytes = bytes;
             previous = count;
         }
         const before = await stat(filePath);
         await store.revokeContext("ctx-no-match");
-        assert.equal((await stat(filePath)).mtimeMs, before.mtimeMs, "no-op revoke must not rewrite the entire store");
+        assert.equal(
+            (await stat(filePath)).mtimeMs,
+            before.mtimeMs,
+            "no-op revoke must not rewrite the entire store",
+        );
         const restored = new McpAppActionStore({ filePath });
         await restored.initialize();
         assert.ok(await restored.get("receipt-499"));

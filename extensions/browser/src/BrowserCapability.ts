@@ -8,7 +8,10 @@ import {
     optStr,
     strictObj,
 } from "@portable-devshell/extension/capability";
-import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
+import type {
+    CodeObjectBinding,
+    CodeObjectInvocationContext,
+} from "@portable-devshell/extension/code";
 import type { ContextScopeTracker } from "@portable-devshell/extension/context";
 import { BrowserRuntime, identity } from "./Browser.js";
 import { parseSource } from "./Source.js";
@@ -29,51 +32,271 @@ export const browserCapability = defineCapabilityObject({
         title: "Browser",
     },
     handleMethods: [
-        { input: strictObj({ url: optStr }), mutating: true, name: "open", summary: "Open or reuse this profile's browser session and optionally navigate to a URL." },
-        { mutating: true, name: "close", summary: "Close or disconnect this profile's browser session." },
-        { name: "state", summary: "Return active tab index and open tab titles/URLs for this profile." },
-        { name: "snapshot", summary: "Capture a structured accessibility/DOM snapshot with interactive refs." },
-        { input: strictObj({ url: nonEmpty }), mutating: true, name: "goto", summary: "Navigate the active tab to a URL." },
-        { input: strictObj({ ref: nonEmpty }), mutating: true, name: "click", summary: "Click an interactive element by snapshot ref." },
-        { input: strictObj({ ref: nonEmpty, text: nonEmpty }), mutating: true, name: "fill", summary: "Fill text or a stored credential name into an input ref." },
-        { input: strictObj({ key: nonEmpty }), mutating: true, name: "press", summary: "Press a keyboard key in the active tab." },
-        { input: strictObj({ filename: optStr }), mutating: true, name: "screenshot", summary: "Capture a screenshot into this profile's output directory." },
-        { input: strictObj({ expression: nonEmpty }), mutating: true, name: "eval", summary: "Evaluate a JavaScript expression inside the active browser page." },
+        {
+            input: strictObj({ url: optStr }),
+            mutating: true,
+            name: "open",
+            summary:
+                "Open or reuse this profile's browser session and optionally navigate to a URL.",
+        },
+        {
+            mutating: true,
+            name: "close",
+            summary: "Close or disconnect this profile's browser session.",
+        },
+        {
+            name: "state",
+            summary: "Return active tab index and open tab titles/URLs for this profile.",
+        },
+        {
+            name: "snapshot",
+            summary: "Capture a structured accessibility/DOM snapshot with interactive refs.",
+        },
+        {
+            input: strictObj({ url: nonEmpty }),
+            mutating: true,
+            name: "goto",
+            summary: "Navigate the active tab to a URL.",
+        },
+        {
+            input: strictObj({ ref: nonEmpty }),
+            mutating: true,
+            name: "click",
+            summary: "Click an interactive element by snapshot ref.",
+        },
+        {
+            input: strictObj({ ref: nonEmpty, text: nonEmpty }),
+            mutating: true,
+            name: "fill",
+            summary: "Fill text or a stored credential name into an input ref.",
+        },
+        {
+            input: strictObj({ key: nonEmpty }),
+            mutating: true,
+            name: "press",
+            summary: "Press a keyboard key in the active tab.",
+        },
+        {
+            input: strictObj({ filename: optStr }),
+            mutating: true,
+            name: "screenshot",
+            summary: "Capture a screenshot into this profile's output directory.",
+        },
+        {
+            input: strictObj({ expression: nonEmpty }),
+            mutating: true,
+            name: "eval",
+            summary: "Evaluate a JavaScript expression inside the active browser page.",
+        },
         { name: "files", summary: "List output and downloaded files in this profile." },
-        { input: strictObj({ destination: nonEmpty, file: nonEmpty }), mutating: true, name: "exportFile", summary: "Export a profile output file to a workspace-relative destination." },
+        {
+            input: strictObj({ destination: nonEmpty, file: nonEmpty }),
+            mutating: true,
+            name: "exportFile",
+            summary: "Export a profile output file to a workspace-relative destination.",
+        },
         { name: "source", summary: "Inspect this profile's source configuration." },
         { name: "credentials", summary: "List stored credential names available to this profile." },
     ],
     id: "browser",
     methods: [
-        { cli: { aliases: ["profile list"] }, example: "await devshell.browser.profiles()", name: "profiles", summary: "List browser profiles configured on the instance." },
-        { cli: { aliases: ["profile create"], positionals: ["name"] }, example: "await devshell.browser.createProfile({ name: 'work' })", input: strictObj({ name: nonEmpty }), mutating: true, name: "createProfile", summary: "Create a named browser profile on the instance." },
-        { cli: { positionals: ["url"] }, example: "await devshell.browser.open({ url: 'https://example.com' })", input: strictObj({ profile: optStr, url: optStr }), mutating: true, name: "open", summary: "Open or reuse a browser session and optionally navigate to a URL." },
-        { input: profileObj, mutating: true, name: "close", summary: "Close or disconnect the browser session." },
-        { input: profileObj, name: "state", summary: "Return active tab index and open tab titles/URLs." },
-        { example: "await devshell.browser.snapshot()", input: profileObj, name: "snapshot", summary: "Capture a structured accessibility/DOM snapshot with interactive refs." },
-        { cli: { positionals: ["url"] }, input: strictObj({ profile: optStr, url: nonEmpty }), mutating: true, name: "goto", summary: "Navigate the active browser tab to a URL." },
-        { cli: { positionals: ["ref"] }, input: strictObj({ profile: optStr, ref: nonEmpty }), mutating: true, name: "click", summary: "Click an interactive element by snapshot ref." },
-        { cli: { positionals: ["ref", "text"] }, input: strictObj({ profile: optStr, ref: nonEmpty, text: nonEmpty }), mutating: true, name: "fill", summary: "Fill text or a stored credential name into an input ref." },
-        { cli: { positionals: ["key"] }, input: strictObj({ key: nonEmpty, profile: optStr }), mutating: true, name: "press", summary: "Press a keyboard key in the active browser tab." },
-        { input: strictObj({ filename: optStr, profile: optStr }), mutating: true, name: "screenshot", summary: "Capture a screenshot into the profile output directory." },
-        { cli: { positionals: ["expression"] }, input: strictObj({ expression: nonEmpty, profile: optStr }), mutating: true, name: "eval", summary: "Evaluate a JavaScript expression inside the active browser page." },
-        { cli: { aliases: ["files list"] }, input: profileObj, name: "files", summary: "List output and downloaded files in the profile directory." },
-        { cli: { aliases: ["files export"], positionals: ["file", "destination"] }, input: strictObj({ destination: nonEmpty, file: nonEmpty, profile: optStr }), mutating: true, name: "exportFile", summary: "Export a profile output file to a workspace-relative destination." },
-        { cli: { aliases: ["profile source"], positionals: ["kind", "channel", "profileDirectory"] }, input: strictObj({ channel: optStr, kind: sourceKind, profile: optStr, profileDirectory: optStr }), name: "source", summary: "Inspect or (Owner) configure the browser profile source." },
-        { cli: { aliases: ["credential list"] }, input: profileObj, name: "credentials", summary: "List stored credential names available to the profile." },
-        { cli: { hidden: true, passthroughArgs: true }, input: strictObj({ args: Type.Array(nonEmpty, { minItems: 1 }), profile: optStr }), mutating: true, name: "exec", summary: "Execute a Playwright CLI subcommand on the active browser session." },
-        { audiences: ["native"], cli: { aliases: ["profile delete"] }, input: profileObj, mutating: true, name: "deleteProfile", summary: "Delete a browser profile and its stored credentials.", visibility: "owner" },
-        { audiences: ["native"], cli: { aliases: ["credential import"], positionals: ["file"] }, input: strictObj({ file: nonEmpty, profile: optStr }), mutating: true, name: "importCredentials", summary: "Import Playwright credentials from a local dotenv file.", visibility: "owner" },
-        { audiences: ["native"], cli: { aliases: ["credential clear"] }, input: profileObj, mutating: true, name: "clearCredentials", summary: "Clear stored credentials for a browser profile.", visibility: "owner" },
-        { audiences: ["native"], cli: { aliases: ["runtime list"], optionalInstance: true }, input: strictObj({ instance: optStr }), name: "runtimeList", summary: "List installed Browser runtimes across instances.", visibility: "owner" },
-        { audiences: ["native"], cli: { aliases: ["runtime install"], optionalInstance: true, positionals: ["target", "directory"] }, input: strictObj({ directory: optStr, target: optStr }), mutating: true, name: "runtimeInstall", summary: "Install a Browser runtime bundle onto an instance.", visibility: "owner" },
-        { audiences: ["native"], cli: { aliases: ["runtime use"], optionalInstance: true, positionals: ["target", "generation"] }, input: strictObj({ generation: optStr, target: optStr }), mutating: true, name: "runtimeUse", summary: "Activate an installed Browser runtime generation on an instance.", visibility: "owner" },
-        { input: strictObj({ profile: optStr, timeoutMs: Type.Optional(Type.Integer({ maximum: 60000, minimum: 1000 })), url: nonEmpty, waitMs: Type.Optional(Type.Integer({ maximum: 30000, minimum: 0 })) }), name: "renderExtract", summary: "Render a JS-heavy HTTP(S) page in an isolated temporary tab and return HTML and metadata." },
+        {
+            cli: { aliases: ["profile list"] },
+            example: "await devshell.browser.profiles()",
+            name: "profiles",
+            summary: "List browser profiles configured on the instance.",
+        },
+        {
+            cli: { aliases: ["profile create"], positionals: ["name"] },
+            example: "await devshell.browser.createProfile({ name: 'work' })",
+            input: strictObj({ name: nonEmpty }),
+            mutating: true,
+            name: "createProfile",
+            summary: "Create a named browser profile on the instance.",
+        },
+        {
+            cli: { positionals: ["url"] },
+            example: "await devshell.browser.open({ url: 'https://example.com' })",
+            input: strictObj({ profile: optStr, url: optStr }),
+            mutating: true,
+            name: "open",
+            summary: "Open or reuse a browser session and optionally navigate to a URL.",
+        },
+        {
+            input: profileObj,
+            mutating: true,
+            name: "close",
+            summary: "Close or disconnect the browser session.",
+        },
+        {
+            input: profileObj,
+            name: "state",
+            summary: "Return active tab index and open tab titles/URLs.",
+        },
+        {
+            example: "await devshell.browser.snapshot()",
+            input: profileObj,
+            name: "snapshot",
+            summary: "Capture a structured accessibility/DOM snapshot with interactive refs.",
+        },
+        {
+            cli: { positionals: ["url"] },
+            input: strictObj({ profile: optStr, url: nonEmpty }),
+            mutating: true,
+            name: "goto",
+            summary: "Navigate the active browser tab to a URL.",
+        },
+        {
+            cli: { positionals: ["ref"] },
+            input: strictObj({ profile: optStr, ref: nonEmpty }),
+            mutating: true,
+            name: "click",
+            summary: "Click an interactive element by snapshot ref.",
+        },
+        {
+            cli: { positionals: ["ref", "text"] },
+            input: strictObj({ profile: optStr, ref: nonEmpty, text: nonEmpty }),
+            mutating: true,
+            name: "fill",
+            summary: "Fill text or a stored credential name into an input ref.",
+        },
+        {
+            cli: { positionals: ["key"] },
+            input: strictObj({ key: nonEmpty, profile: optStr }),
+            mutating: true,
+            name: "press",
+            summary: "Press a keyboard key in the active browser tab.",
+        },
+        {
+            input: strictObj({ filename: optStr, profile: optStr }),
+            mutating: true,
+            name: "screenshot",
+            summary: "Capture a screenshot into the profile output directory.",
+        },
+        {
+            cli: { positionals: ["expression"] },
+            input: strictObj({ expression: nonEmpty, profile: optStr }),
+            mutating: true,
+            name: "eval",
+            summary: "Evaluate a JavaScript expression inside the active browser page.",
+        },
+        {
+            cli: { aliases: ["files list"] },
+            input: profileObj,
+            name: "files",
+            summary: "List output and downloaded files in the profile directory.",
+        },
+        {
+            cli: { aliases: ["files export"], positionals: ["file", "destination"] },
+            input: strictObj({ destination: nonEmpty, file: nonEmpty, profile: optStr }),
+            mutating: true,
+            name: "exportFile",
+            summary: "Export a profile output file to a workspace-relative destination.",
+        },
+        {
+            cli: {
+                aliases: ["profile source"],
+                positionals: ["kind", "channel", "profileDirectory"],
+            },
+            input: strictObj({
+                channel: optStr,
+                kind: sourceKind,
+                profile: optStr,
+                profileDirectory: optStr,
+            }),
+            name: "source",
+            summary: "Inspect or (Owner) configure the browser profile source.",
+        },
+        {
+            cli: { aliases: ["credential list"] },
+            input: profileObj,
+            name: "credentials",
+            summary: "List stored credential names available to the profile.",
+        },
+        {
+            cli: { hidden: true, passthroughArgs: true },
+            input: strictObj({ args: Type.Array(nonEmpty, { minItems: 1 }), profile: optStr }),
+            mutating: true,
+            name: "exec",
+            summary: "Execute a Playwright CLI subcommand on the active browser session.",
+        },
+        {
+            audiences: ["native"],
+            cli: { aliases: ["profile delete"] },
+            input: profileObj,
+            mutating: true,
+            name: "deleteProfile",
+            summary: "Delete a browser profile and its stored credentials.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            cli: { aliases: ["credential import"], positionals: ["file"] },
+            input: strictObj({ file: nonEmpty, profile: optStr }),
+            mutating: true,
+            name: "importCredentials",
+            summary: "Import Playwright credentials from a local dotenv file.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            cli: { aliases: ["credential clear"] },
+            input: profileObj,
+            mutating: true,
+            name: "clearCredentials",
+            summary: "Clear stored credentials for a browser profile.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            cli: { aliases: ["runtime list"], optionalInstance: true },
+            input: strictObj({ instance: optStr }),
+            name: "runtimeList",
+            summary: "List installed Browser runtimes across instances.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            cli: {
+                aliases: ["runtime install"],
+                optionalInstance: true,
+                positionals: ["target", "directory"],
+            },
+            input: strictObj({ directory: optStr, target: optStr }),
+            mutating: true,
+            name: "runtimeInstall",
+            summary: "Install a Browser runtime bundle onto an instance.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            cli: {
+                aliases: ["runtime use"],
+                optionalInstance: true,
+                positionals: ["target", "generation"],
+            },
+            input: strictObj({ generation: optStr, target: optStr }),
+            mutating: true,
+            name: "runtimeUse",
+            summary: "Activate an installed Browser runtime generation on an instance.",
+            visibility: "owner",
+        },
+        {
+            input: strictObj({
+                profile: optStr,
+                timeoutMs: Type.Optional(Type.Integer({ maximum: 60000, minimum: 1000 })),
+                url: nonEmpty,
+                waitMs: Type.Optional(Type.Integer({ maximum: 30000, minimum: 0 })),
+            }),
+            name: "renderExtract",
+            summary:
+                "Render a JS-heavy HTTP(S) page in an isolated temporary tab and return HTML and metadata.",
+        },
     ],
     requiresWorkspace: false,
     scopeLevel: "instance",
-    summary: "Operate Playwright browser sessions on the bound instance; call devshell.browser(profile) for a scoped profile handle.",
+    summary:
+        "Operate Playwright browser sessions on the bound instance; call devshell.browser(profile) for a scoped profile handle.",
 });
 
 export const browserCapabilityDescriptor = browserCapability.descriptor;
@@ -108,7 +331,8 @@ const ownerDenied = (message: string) =>
     new ExtensionError({ code: "control.ownerAccessDenied", message, retryable: false });
 
 function assertOwner(ctx: CodeObjectInvocationContext, label: string): void {
-    if (ctx.audience !== "native" || !ctx.localOwner) throw ownerDenied(`${label} requires Owner authority.`);
+    if (ctx.audience !== "native" || !ctx.localOwner)
+        throw ownerDenied(`${label} requires Owner authority.`);
 }
 
 function assertNativeOwner(ctx: CodeObjectInvocationContext, label: string): void {
@@ -122,7 +346,8 @@ function requireInstance(ctx: CodeObjectInvocationContext): string {
 
 function asRecord(value: ExtensionJsonValue | undefined): Record<string, ExtensionJsonValue> {
     if (value === undefined || value === null) return {};
-    if (typeof value !== "object" || Array.isArray(value)) throw new TypeError("Browser input must be an object.");
+    if (typeof value !== "object" || Array.isArray(value))
+        throw new TypeError("Browser input must be an object.");
     return value as Record<string, ExtensionJsonValue>;
 }
 
@@ -141,10 +366,17 @@ function optStrVal(args: Record<string, ExtensionJsonValue>, key: string): strin
 
 function validateSafeFilename(filename: string): string {
     if (
-        filename.includes("/") || filename.includes("\\") || filename.includes("\0") ||
-        filename.startsWith("-") || filename === "." || filename === ".." || filename.includes("..")
+        filename.includes("/") ||
+        filename.includes("\\") ||
+        filename.includes("\0") ||
+        filename.startsWith("-") ||
+        filename === "." ||
+        filename === ".." ||
+        filename.includes("..")
     ) {
-        throw new TypeError('Browser option "filename" must be a safe file name without path separators or leading "-".');
+        throw new TypeError(
+            'Browser option "filename" must be a safe file name without path separators or leading "-".',
+        );
     }
     return filename;
 }
@@ -152,13 +384,22 @@ function validateSafeFilename(filename: string): string {
 function resolveProfileFromTarget(target: ExtensionJsonValue): string {
     if (target === undefined) return "default";
     const options = typeof target === "string" ? { profile: target } : target;
-    if (typeof options !== "object" || options === null || Array.isArray(options) || Object.keys(options).some((k) => k !== "profile")) {
-        throw new TypeError("devshell.browser(target) accepts a profile name string or { profile?: string }.");
+    if (
+        typeof options !== "object" ||
+        options === null ||
+        Array.isArray(options) ||
+        Object.keys(options).some((k) => k !== "profile")
+    ) {
+        throw new TypeError(
+            "devshell.browser(target) accepts a profile name string or { profile?: string }.",
+        );
     }
     if (!("profile" in options)) return "default";
     const { profile } = options;
     if (typeof profile !== "string" || !profile.trim() || profile.includes("\0")) {
-        throw new TypeError('devshell.browser(target) option "profile" must be a non-empty string.');
+        throw new TypeError(
+            'devshell.browser(target) option "profile" must be a non-empty string.',
+        );
     }
     return profile;
 }
@@ -180,7 +421,12 @@ function resolveRuntimeTarget(
 function hasInstanceFlag(argv: readonly string[]): boolean {
     for (const token of argv) {
         if (token === "--") return false;
-        if (token === "--instance" || token.startsWith("--instance=") || token === "-i" || (token.startsWith("-i") && token.length > 2)) {
+        if (
+            token === "--instance" ||
+            token.startsWith("--instance=") ||
+            token === "-i" ||
+            (token.startsWith("-i") && token.length > 2)
+        ) {
             return true;
         }
     }
@@ -201,7 +447,13 @@ export async function runBrowserCommand(
     return await scopes.run(target.instance, ctxId, parentSignal, async (signal) => {
         if (cmd === "open") {
             scopes.attachSession(key, target.instance, ctxId);
-        } else if (cmd !== undefined && cmd !== "help" && cmd !== "close" && cmd !== "profile" && cmd !== "files") {
+        } else if (
+            cmd !== undefined &&
+            cmd !== "help" &&
+            cmd !== "close" &&
+            cmd !== "profile" &&
+            cmd !== "files"
+        ) {
             if (await browser.existing(target)) scopes.attachSession(key, target.instance, ctxId);
         }
         const out = await browser.command(target, argv, workspace, signal);
@@ -252,7 +504,9 @@ async function runProfileAction(
         case "screenshot": {
             const filename = optStrVal(args, "filename");
             const safe = filename === undefined ? undefined : validateSafeFilename(filename);
-            return await runCmd(safe === undefined ? ["screenshot"] : ["screenshot", `--filename=${safe}`]);
+            return await runCmd(
+                safe === undefined ? ["screenshot"] : ["screenshot", `--filename=${safe}`],
+            );
         }
         case "eval":
             return await runCmd(["eval", reqStr(args, "expression")]);
@@ -270,7 +524,10 @@ async function runProfileAction(
             const kind = optStrVal(args, "kind");
             const channel = optStrVal(args, "channel");
             const profileDirectory = optStrVal(args, "profileDirectory");
-            if (allowSourceMutation && (kind !== undefined || channel !== undefined || profileDirectory !== undefined)) {
+            if (
+                allowSourceMutation &&
+                (kind !== undefined || channel !== undefined || profileDirectory !== undefined)
+            ) {
                 assertOwner(ctx, "Changing a browser profile source");
                 if (kind === "managed" && channel === undefined && profileDirectory === undefined) {
                     return await browser.configureSource(target, { kind: "managed" });
@@ -278,10 +535,16 @@ async function runProfileAction(
                 if (kind === "extension" && channel !== undefined) {
                     return await browser.configureSource(
                         target,
-                        parseSource({ kind: "extension", channel, ...(profileDirectory ? { profileDirectory } : {}) }),
+                        parseSource({
+                            kind: "extension",
+                            channel,
+                            ...(profileDirectory ? { profileDirectory } : {}),
+                        }),
                     );
                 }
-                throw new Error("Usage: profile source [managed | extension <channel> [profile-directory]]");
+                throw new Error(
+                    "Usage: profile source [managed | extension <channel> [profile-directory]]",
+                );
             }
             return await runCmd(["profile", "source"]);
         }
@@ -298,14 +561,26 @@ export function createBrowserCapabilityBinding(
 ): CodeObjectBinding {
     const handles = new Map<string, { target: BrowserTarget; untrack?: () => void }>();
 
-    const targetOf = (args: Record<string, ExtensionJsonValue>, ctx: CodeObjectInvocationContext): BrowserTarget => ({
+    const targetOf = (
+        args: Record<string, ExtensionJsonValue>,
+        ctx: CodeObjectInvocationContext,
+    ): BrowserTarget => ({
         instance: requireInstance(ctx),
         profile: optStrVal(args, "profile") ?? "default",
     });
 
-    const profileHandler = (method: string, allowSourceMutation = false) =>
+    const profileHandler =
+        (method: string, allowSourceMutation = false) =>
         (args: Record<string, ExtensionJsonValue>, ctx: CodeObjectInvocationContext) =>
-            runProfileAction(browser, scopes, targetOf(args, ctx), method, args, ctx, allowSourceMutation);
+            runProfileAction(
+                browser,
+                scopes,
+                targetOf(args, ctx),
+                method,
+                args,
+                ctx,
+                allowSourceMutation,
+            );
 
     return browserCapability.bind(
         {
@@ -323,8 +598,13 @@ export function createBrowserCapabilityBinding(
                 ctx.signal.throwIfAborted();
                 assertNativeOwner(ctx, "browser.createProfile");
                 return await runBrowserCommand(
-                    browser, scopes, { instance: requireInstance(ctx), profile: "default" },
-                    ["profile", "create", reqStr(args, "name")], ctx.workspace, ctx.signal, ctx.ctxId,
+                    browser,
+                    scopes,
+                    { instance: requireInstance(ctx), profile: "default" },
+                    ["profile", "create", reqStr(args, "name")],
+                    ctx.workspace,
+                    ctx.signal,
+                    ctx.ctxId,
                 );
             },
             credentials: profileHandler("credentials"),
@@ -342,11 +622,15 @@ export function createBrowserCapabilityBinding(
                 assertNativeOwner(ctx, "browser.exec");
                 const argv = args.args as string[];
                 if (ctx.audience === "model" && hasInstanceFlag(argv)) {
-                    throw new Error("The model browser command binds to its current instance; omit --instance.");
+                    throw new Error(
+                        "The model browser command binds to its current instance; omit --instance.",
+                    );
                 }
                 if (argv[0] === "runtime") {
                     assertOwner(ctx, "Browser runtime management");
-                    throw new Error("Usage: devshell browser runtime <install [instance] <dir> | list [--instance <name>] | use [instance] <generation>>");
+                    throw new Error(
+                        "Usage: devshell browser runtime <install [instance] <dir> | list [--instance <name>] | use [instance] <generation>>",
+                    );
                 }
                 if (argv[0] === "credential") {
                     assertOwner(ctx, "Credential management");
@@ -357,7 +641,13 @@ export function createBrowserCapabilityBinding(
                     throw new Error("Usage: devshell browser profile delete [--profile <name>]");
                 }
                 return await runBrowserCommand(
-                    browser, scopes, targetOf(args, ctx), argv, ctx.workspace, ctx.signal, ctx.ctxId,
+                    browser,
+                    scopes,
+                    targetOf(args, ctx),
+                    argv,
+                    ctx.workspace,
+                    ctx.signal,
+                    ctx.ctxId,
                 );
             },
             exportFile: profileHandler("exportFile"),
@@ -369,7 +659,10 @@ export function createBrowserCapabilityBinding(
                 assertOwner(ctx, "browser.importCredentials");
                 const target = targetOf(args, ctx);
                 identity(target);
-                return await browser.credentials.import(target, resolve(ctx.workingDirectory ?? ".", reqStr(args, "file")));
+                return await browser.credentials.import(
+                    target,
+                    resolve(ctx.workingDirectory ?? ".", reqStr(args, "file")),
+                );
             },
             open: profileHandler("open"),
             press: profileHandler("press"),
@@ -377,8 +670,13 @@ export function createBrowserCapabilityBinding(
                 ctx.signal.throwIfAborted();
                 assertNativeOwner(ctx, "browser.profiles");
                 return await runBrowserCommand(
-                    browser, scopes, { instance: requireInstance(ctx), profile: "default" },
-                    ["profile", "list"], ctx.workspace, ctx.signal, ctx.ctxId,
+                    browser,
+                    scopes,
+                    { instance: requireInstance(ctx), profile: "default" },
+                    ["profile", "list"],
+                    ctx.workspace,
+                    ctx.signal,
+                    ctx.ctxId,
                 );
             },
             renderExtract: async (args, ctx) => {
@@ -404,9 +702,16 @@ export function createBrowserCapabilityBinding(
                 ctx.signal.throwIfAborted();
                 assertOwner(ctx, "browser.runtimeInstall");
                 const { instance, value } = resolveRuntimeTarget(
-                    args, ctx, "directory", "devshell browser runtime install [instance] <directory>",
+                    args,
+                    ctx,
+                    "directory",
+                    "devshell browser runtime install [instance] <directory>",
                 );
-                return await browser.install(instance, resolve(ctx.workingDirectory ?? ".", value), ctx.signal);
+                return await browser.install(
+                    instance,
+                    resolve(ctx.workingDirectory ?? ".", value),
+                    ctx.signal,
+                );
             },
             runtimeList: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
@@ -420,7 +725,10 @@ export function createBrowserCapabilityBinding(
                 ctx.signal.throwIfAborted();
                 assertOwner(ctx, "browser.runtimeUse");
                 const { instance, value } = resolveRuntimeTarget(
-                    args, ctx, "generation", "devshell browser runtime use [instance] <generation>",
+                    args,
+                    ctx,
+                    "generation",
+                    "devshell browser runtime use [instance] <generation>",
                 );
                 return await browser.useRuntime(instance, value, ctx.signal);
             },
@@ -440,18 +748,32 @@ export function createBrowserCapabilityBinding(
                 ctx.signal.throwIfAborted();
                 const entry = handles.get(handleId);
                 if (entry === undefined) throw new Error(`Browser handle ${handleId} is not open.`);
-                return await runProfileAction(browser, scopes, entry.target, method, asRecord(input), ctx, false);
+                return await runProfileAction(
+                    browser,
+                    scopes,
+                    entry.target,
+                    method,
+                    asRecord(input),
+                    ctx,
+                    false,
+                );
             },
             openHandle: (targetInput, ctx) => {
                 ctx.signal.throwIfAborted();
                 assertNativeOwner(ctx, "browser.openHandle");
                 const instance = requireInstance(ctx);
-                const target: BrowserTarget = { instance, profile: resolveProfileFromTarget(targetInput) };
+                const target: BrowserTarget = {
+                    instance,
+                    profile: resolveProfileFromTarget(targetInput),
+                };
                 identity(target);
                 const handleId = `browser_${randomUUID()}`;
-                const untrack = ctx.ctxId === undefined
-                    ? undefined
-                    : scopes.track(instance, ctx.ctxId, () => { handles.delete(handleId); });
+                const untrack =
+                    ctx.ctxId === undefined
+                        ? undefined
+                        : scopes.track(instance, ctx.ctxId, () => {
+                              handles.delete(handleId);
+                          });
                 handles.set(handleId, { target, ...(untrack === undefined ? {} : { untrack }) });
                 return handleId;
             },

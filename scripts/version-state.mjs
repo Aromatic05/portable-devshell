@@ -11,16 +11,14 @@ const versionPattern =
 export function parseVersion(value) {
     const match = versionPattern.exec(value);
     if (match === null) {
-        throw new Error(
-            `version must use x.y.z or x.y.z-prerelease without a prefix: ${value}`,
-        );
+        throw new Error(`version must use x.y.z or x.y.z-prerelease without a prefix: ${value}`);
     }
     const numbers = match.slice(1, 4).map(Number);
     if (
         numbers.some((number) => !Number.isSafeInteger(number)) ||
-        match[4]?.split(".").some((part) =>
-            /^\d+$/u.test(part) && part.length > 1 && part.startsWith("0"),
-        )
+        match[4]
+            ?.split(".")
+            .some((part) => /^\d+$/u.test(part) && part.length > 1 && part.startsWith("0"))
     ) {
         throw new Error(`version contains an invalid numeric identifier: ${value}`);
     }
@@ -38,7 +36,11 @@ export function compareVersions(left, right) {
     const rightIdentifiers = versionPattern.exec(right)?.[4]?.split(".");
     if (leftIdentifiers === undefined) return rightIdentifiers === undefined ? 0 : 1;
     if (rightIdentifiers === undefined) return -1;
-    for (let index = 0; index < Math.max(leftIdentifiers.length, rightIdentifiers.length); index += 1) {
+    for (
+        let index = 0;
+        index < Math.max(leftIdentifiers.length, rightIdentifiers.length);
+        index += 1
+    ) {
         const a = leftIdentifiers[index];
         const b = rightIdentifiers[index];
         if (a === undefined) return -1;
@@ -77,9 +79,7 @@ export function nextDevelopmentVersion(version, { patch = false } = {}) {
 }
 
 export async function readProjectVersions(root = defaultRepoRoot) {
-    const packageJson = JSON.parse(
-        await readFile(resolve(root, "package.json"), "utf8"),
-    );
+    const packageJson = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
     const workerCargoToml = await readFile(
         resolve(root, "crates/devshell-worker/Cargo.toml"),
         "utf8",
@@ -100,51 +100,31 @@ export async function readProjectVersions(root = defaultRepoRoot) {
             androidContainerCargoToml,
             "crates/devshell-android-container/Cargo.toml",
         ),
-        androidContainerLock: readCargoLockVersion(
-            cargoLock,
-            "devshell-android-container",
-        ),
+        androidContainerLock: readCargoLockVersion(cargoLock, "devshell-android-container"),
     };
 }
 
 export async function setProjectVersion(version, root = defaultRepoRoot) {
     parseVersion(version);
     const packagePath = resolve(root, "package.json");
-    const workerCargoTomlPath = resolve(
-        root,
-        "crates/devshell-worker/Cargo.toml",
-    );
+    const workerCargoTomlPath = resolve(root, "crates/devshell-worker/Cargo.toml");
     const androidContainerCargoTomlPath = resolve(
         root,
         "crates/devshell-android-container/Cargo.toml",
     );
     const cargoLockPath = resolve(root, "Cargo.lock");
-    const installLocalTestPath = resolve(
-        root,
-        "scripts/install-local.test.mjs",
-    );
+    const installLocalTestPath = resolve(root, "scripts/install-local.test.mjs");
     const packageJson = JSON.parse(await readFile(packagePath, "utf8"));
     const workerCargoToml = await readFile(workerCargoTomlPath, "utf8");
-    const androidContainerCargoToml = await readFile(
-        androidContainerCargoTomlPath,
-        "utf8",
-    );
+    const androidContainerCargoToml = await readFile(androidContainerCargoTomlPath, "utf8");
     const cargoLock = await readFile(cargoLockPath, "utf8");
     const installLocalTest = await readFile(installLocalTestPath, "utf8");
 
     packageJson.version = version;
-    await writeFile(
-        packagePath,
-        `${JSON.stringify(packageJson, null, 4)}\n`,
-        "utf8",
-    );
+    await writeFile(packagePath, `${JSON.stringify(packageJson, null, 4)}\n`, "utf8");
     await writeFile(
         workerCargoTomlPath,
-        replaceCargoPackageVersion(
-            workerCargoToml,
-            version,
-            "crates/devshell-worker/Cargo.toml",
-        ),
+        replaceCargoPackageVersion(workerCargoToml, version, "crates/devshell-worker/Cargo.toml"),
         "utf8",
     );
     await writeFile(
@@ -156,11 +136,7 @@ export async function setProjectVersion(version, root = defaultRepoRoot) {
         ),
         "utf8",
     );
-    let updatedCargoLock = replaceCargoLockVersion(
-        cargoLock,
-        "devshell-worker",
-        version,
-    );
+    let updatedCargoLock = replaceCargoLockVersion(cargoLock, "devshell-worker", version);
     updatedCargoLock = replaceCargoLockVersion(
         updatedCargoLock,
         "devshell-android-container",
@@ -178,10 +154,7 @@ export async function checkDevelopmentVersion(root = defaultRepoRoot) {
     const current = await requireSynchronizedVersions(root);
     const linePrefix = readMaintenanceLinePrefix(root);
     const latestRelease = readLatestReleaseVersion(root, linePrefix);
-    if (
-        latestRelease !== undefined &&
-        compareVersions(current, latestRelease) <= 0
-    ) {
+    if (latestRelease !== undefined && compareVersions(current, latestRelease) <= 0) {
         throw new Error(
             `development version ${current} must be greater than latest release v${latestRelease}; bump immediately after publishing`,
         );
@@ -199,21 +172,14 @@ export async function checkReleaseVersion(tag, root = defaultRepoRoot) {
     return current;
 }
 
-export async function advanceAfterRelease(
-    tag,
-    root = defaultRepoRoot,
-    options = {},
-) {
-    if (!tag.startsWith("v"))
-        throw new Error(`release tag must start with v: ${tag}`);
+export async function advanceAfterRelease(tag, root = defaultRepoRoot, options = {}) {
+    if (!tag.startsWith("v")) throw new Error(`release tag must start with v: ${tag}`);
     const released = tag.slice(1);
     parseVersion(released);
     const current = await requireSynchronizedVersions(root);
     const comparison = compareVersions(current, released);
     if (comparison < 0) {
-        throw new Error(
-            `default branch version ${current} is behind released version ${released}`,
-        );
+        throw new Error(`default branch version ${current} is behind released version ${released}`);
     }
     if (comparison > 0) {
         return { changed: false, version: current };
@@ -284,8 +250,7 @@ function readLatestReleaseVersion(root, linePrefix) {
 }
 
 function requireVersion(value, source) {
-    if (typeof value !== "string")
-        throw new Error(`${source} version is missing`);
+    if (typeof value !== "string") throw new Error(`${source} version is missing`);
     parseVersion(value);
     return value;
 }
@@ -293,11 +258,8 @@ function requireVersion(value, source) {
 function readCargoPackageVersion(content, source) {
     const packageBlock = /\[package\][\s\S]*?(?=\n\[|$)/u.exec(content)?.[0];
     const version =
-        packageBlock === undefined
-            ? undefined
-            : /^version = "([^"]+)"$/mu.exec(packageBlock)?.[1];
-    if (version === undefined)
-        throw new Error(`${source} package version is missing`);
+        packageBlock === undefined ? undefined : /^version = "([^"]+)"$/mu.exec(packageBlock)?.[1];
+    if (version === undefined) throw new Error(`${source} package version is missing`);
     return requireVersion(version, source);
 }
 
@@ -311,18 +273,14 @@ function readCargoLockVersion(content, packageName = "devshell-worker") {
         "u",
     );
     const version = pattern.exec(content)?.[1];
-    if (version === undefined)
-        throw new Error(`Cargo.lock ${packageName} version is missing`);
+    if (version === undefined) throw new Error(`Cargo.lock ${packageName} version is missing`);
     return requireVersion(version, `Cargo.lock (${packageName})`);
 }
 
 function replaceCargoPackageVersion(content, version, source = "Cargo.toml") {
     const packageBlockPattern = /\[package\][\s\S]*?(?=\n\[|$)/u;
     const packageBlock = packageBlockPattern.exec(content)?.[0];
-    if (
-        packageBlock === undefined ||
-        !/^version = "[^"]+"$/mu.test(packageBlock)
-    ) {
+    if (packageBlock === undefined || !/^version = "[^"]+"$/mu.test(packageBlock)) {
         throw new Error(`${source} package version is missing`);
     }
     return content.replace(
@@ -336,8 +294,7 @@ function replaceCargoLockVersion(content, packageName, version) {
         `(\\[\\[package\\]\\]\\r?\\nname = "${escapeRegExp(packageName)}"\\r?\\nversion = ")[^"]+("(?:\\r?\\n|$))`,
         "u",
     );
-    if (!pattern.test(content))
-        throw new Error(`Cargo.lock ${packageName} version is missing`);
+    if (!pattern.test(content)) throw new Error(`Cargo.lock ${packageName} version is missing`);
     return content.replace(pattern, `$1${version}$2`);
 }
 
@@ -370,9 +327,7 @@ async function main(args) {
         }
         case "check-release":
             if (value === undefined)
-                throw new Error(
-                    "usage: version-state.mjs check-release <vX.Y.Z[-prerelease]>",
-                );
+                throw new Error("usage: version-state.mjs check-release <vX.Y.Z[-prerelease]>");
             process.stdout.write(`${await checkReleaseVersion(value, root)}\n`);
             return;
         case "advance-after-release": {
@@ -400,21 +355,14 @@ function readRootOption(args) {
     const rootValue = args[rootIndex + 1];
     if (rootValue === undefined) throw new Error("--root requires a path");
     return {
-        commandArgs: args.filter(
-            (_value, index) => index !== rootIndex && index !== rootIndex + 1,
-        ),
+        commandArgs: args.filter((_value, index) => index !== rootIndex && index !== rootIndex + 1),
         root: resolve(rootValue),
     };
 }
 
-if (
-    process.argv[1] !== undefined &&
-    resolve(process.argv[1]) === resolve(scriptPath)
-) {
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(scriptPath)) {
     main(process.argv.slice(2)).catch((error) => {
-        process.stderr.write(
-            `${error instanceof Error ? error.message : String(error)}\n`,
-        );
+        process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
         process.exitCode = 1;
     });
 }

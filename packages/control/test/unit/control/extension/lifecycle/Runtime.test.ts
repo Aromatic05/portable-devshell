@@ -43,13 +43,6 @@ test("Extension runtime owns paths, registry, points, and loader lifecycle", asy
     assert.deepEqual(await runtime.control.list(), []);
     assert.equal(
         runtime.generationDirectory("example", "v1"),
-        join(
-            root,
-            "data",
-            "portable-devshell",
-            "extensions",
-            "example",
-            "v1",
-        ),
+        join(root, "data", "portable-devshell", "extensions", "example", "v1"),
     );
 });

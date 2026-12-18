@@ -1,7 +1,4 @@
-import {
-    createRemoteError,
-    controlErrorCodes,
-} from "@portable-devshell/shared";
+import { createRemoteError, controlErrorCodes } from "@portable-devshell/shared";
 import { parse, stringify, type TomlTableWithoutBigInt } from "smol-toml";
 
 export type ConfigTomlDocument = TomlTableWithoutBigInt;

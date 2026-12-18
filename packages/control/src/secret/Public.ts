@@ -1,7 +1,4 @@
-export {
-    ContextSecretStore,
-    validateSecretKey,
-} from "./ContextSecretStore.js";
+export { ContextSecretStore, validateSecretKey } from "./ContextSecretStore.js";
 export {
     defaultVisibilityForScope,
     PersistentSecretStore,
@@ -9,7 +6,4 @@ export {
     validateSecretVisibility,
 } from "./PersistentSecretStore.js";
 export { createSecretControlObject } from "./Route.js";
-export {
-    dispatchSecretStoreRequest,
-    SecretService,
-} from "./Service.js";
+export { dispatchSecretStoreRequest, SecretService } from "./Service.js";

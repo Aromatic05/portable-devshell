@@ -1,9 +1,6 @@
 import type { PiSessionLike } from "../runtime/Sdk.js";
 
-import {
-    PI_MAIN_AGENT_PATH,
-    resolvePiAgentReference,
-} from "./Namespace.js";
+import { PI_MAIN_AGENT_PATH, resolvePiAgentReference } from "./Namespace.js";
 
 export type PiSubagentActivity = "idle" | "running";
 export type PiSubagentLifecycle = "alive" | "terminated";
@@ -32,13 +29,7 @@ export interface PiSubagentEvent {
     readonly cursor: number;
     readonly detail?: string;
     readonly type:
-        | "activity"
-        | "completed"
-        | "failed"
-        | "input"
-        | "interrupted"
-        | "spawned"
-        | "terminated";
+        "activity" | "completed" | "failed" | "input" | "interrupted" | "spawned" | "terminated";
 }
 
 export interface PiSubagentRecord {
@@ -111,16 +102,10 @@ export class PiAgentRegistry {
     }
 
     eventsAfter(after: number, paths: ReadonlySet<string>): PiSubagentEvent[] {
-        return this.#events.filter(
-            (event) => event.cursor > after && paths.has(event.agent),
-        );
+        return this.#events.filter((event) => event.cursor > after && paths.has(event.agent));
     }
 
-    emit(
-        agent: string,
-        type: PiSubagentEvent["type"],
-        detail?: string,
-    ): PiSubagentEvent {
+    emit(agent: string, type: PiSubagentEvent["type"], detail?: string): PiSubagentEvent {
         const event: PiSubagentEvent = {
             agent,
             cursor: ++this.#cursor,
@@ -131,8 +116,7 @@ export class PiAgentRegistry {
         if (this.#events.length > MAX_EVENTS)
             this.#events.splice(0, this.#events.length - MAX_EVENTS);
         for (const waiter of [...this.#waiters]) {
-            if (event.cursor <= waiter.after || !waiter.paths.has(event.agent))
-                continue;
+            if (event.cursor <= waiter.after || !waiter.paths.has(event.agent)) continue;
             this.#waiters.delete(waiter);
             waiter.resolve();
         }
@@ -186,9 +170,7 @@ export function snapshot(record: PiSubagentRecord): PiSubagentSnapshot {
         activity: record.activity,
         agent: record.path,
         id: record.id,
-        ...(record.lastActivity === undefined
-            ? {}
-            : { lastActivity: record.lastActivity }),
+        ...(record.lastActivity === undefined ? {} : { lastActivity: record.lastActivity }),
         ...(record.lastTurn === undefined ? {} : { lastTurn: record.lastTurn }),
         lifecycle: record.lifecycle,
         ...(record.model === undefined ? {} : { model: record.model }),

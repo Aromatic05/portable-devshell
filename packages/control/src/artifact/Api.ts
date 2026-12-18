@@ -24,16 +24,17 @@ import type {
     MessageStream,
 } from "@portable-devshell/shared";
 
-export type ArtifactEventRecorder = (instance: string, type: ArtifactEventType, data?: JsonValue) => void;
+export type ArtifactEventRecorder = (
+    instance: string,
+    type: ArtifactEventType,
+    data?: JsonValue,
+) => void;
 
 export interface ArtifactHttpHost {
     registerRawRoute(
         method: "delete" | "get" | "head" | "options" | "post",
         path: string,
-        handler: (
-            request: IncomingMessage,
-            response: ServerResponse,
-        ) => void | Promise<void>,
+        handler: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>,
     ): () => void;
 }
 
@@ -87,7 +88,10 @@ export interface ArtifactManagementApi {
         artifactId: string,
     ): Promise<ArtifactDirectoryRecord | undefined>;
     listDirectories(instance: string): Promise<readonly ArtifactDirectoryRecord[]>;
-    retainText(instance: string, text: string): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }>;
+    retainText(
+        instance: string,
+        text: string,
+    ): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }>;
     createShare(
         input: ArtifactShareInput,
         defaultInstance: string,
@@ -108,11 +112,7 @@ export interface ArtifactManagementApi {
 
 export interface ArtifactRouteApi extends ArtifactImageApi, ArtifactManagementApi {
     snapshot(): ArtifactSnapshot;
-    subscribe(
-        stream: MessageStream,
-        fromSeq: number,
-        signal?: AbortSignal,
-    ): Promise<void>;
+    subscribe(stream: MessageStream, fromSeq: number, signal?: AbortSignal): Promise<void>;
 }
 
 export interface ArtifactApi extends ArtifactRouteApi {

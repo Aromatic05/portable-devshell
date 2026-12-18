@@ -17,10 +17,7 @@ import type {
     ConfigEditorPort,
     ConfigRuntimeChangeSet,
 } from "../config/Api.js";
-import {
-    CliExtensionCommandService,
-    TuiExtensionPageService,
-} from "../extension/Public.js";
+import { CliExtensionCommandService, TuiExtensionPageService } from "../extension/Public.js";
 import type {
     InstanceCreateCoordinator,
     InstanceEditorCoordinator,
@@ -89,7 +86,10 @@ export class ControlServer {
     #artifactHttp?: ControlHttpLease;
     #artifactUninstall?: () => void;
     #reverseHttp?: ControlHttpLease;
-    #httpRoutesConfig?: Pick<ControlConfig["mcp"], "enabled" | "listenHost" | "listenPort" | "publicBaseUrl">;
+    #httpRoutesConfig?: Pick<
+        ControlConfig["mcp"],
+        "enabled" | "listenHost" | "listenPort" | "publicBaseUrl"
+    >;
     readonly #reverseCredentials?: ReverseCredentials;
     readonly #reverseDirectHost?: ReverseDirectHost;
     readonly #reverseIngress?: ReverseIngress;
@@ -121,11 +121,7 @@ export class ControlServer {
             if (
                 entryInstance === undefined ||
                 targetInstance === undefined ||
-                !isEntryInstanceAllowedTarget(
-                    options.instances,
-                    entryInstance,
-                    targetInstance,
-                )
+                !isEntryInstanceAllowedTarget(options.instances, entryInstance, targetInstance)
             ) {
                 return `Instance ${targetInstance ?? target.host} is not accessible from ${entryInstance ?? initiator.host}.`;
             }
@@ -166,9 +162,7 @@ export class ControlServer {
             },
         });
         this.#unregisterPeerWorkers.push(
-            options.instances.onAdding((instance) =>
-                this.#registerPeerWorker(instance),
-            ),
+            options.instances.onAdding((instance) => this.#registerPeerWorker(instance)),
         );
         this.#unregisterPeerWorkers.push(
             options.instances.onDetached((instance) => {
@@ -191,7 +185,10 @@ export class ControlServer {
         const tuiPages = new TuiExtensionPageService(state.extensions);
         const webApplications = new WebApplicationCatalog(state.extensions);
         const webPages = new WebExtensionPageService(state.extensions);
-        const { isExtensionEnabled, resolveInstanceId } = createInstanceAccessors(options.instances, options.config);
+        const { isExtensionEnabled, resolveInstanceId } = createInstanceAccessors(
+            options.instances,
+            options.config,
+        );
         this.#routes = new ControlRouteRegistry({
             artifact: state.artifact.service,
             ...(state.code === undefined ? {} : { code: state.code }),
@@ -202,19 +199,22 @@ export class ControlServer {
                 secretService: state.secretService,
             }),
             config: options.configEditor,
-            ...(options.configRegistry === undefined ? {} : { configRegistry: options.configRegistry }),
+            ...(options.configRegistry === undefined
+                ? {}
+                : { configRegistry: options.configRegistry }),
             contexts: state.contexts.api,
             contextAdmin: state.contexts.api,
             ...(options.config === undefined
                 ? {}
                 : {
-                      configuredDefaultInstance: () =>
-                          options.config!().control.defaultInstance,
+                      configuredDefaultInstance: () => options.config!().control.defaultInstance,
                       configuredInstances: () => options.config!().instances,
                   }),
             controlReady: () => this.#ready,
             createMobilePair: () =>
-                options.web.createMobilePair(this.#readConfig()) as unknown as import("@portable-devshell/shared").JsonValue,
+                options.web.createMobilePair(
+                    this.#readConfig(),
+                ) as unknown as import("@portable-devshell/shared").JsonValue,
             activeExtensions: async () =>
                 (await state.extensions.control.list())
                     .filter((entry) => entry.state === "active")
@@ -222,8 +222,13 @@ export class ControlServer {
             controlDegradedServices: async () => {
                 const issues = [...this.#startupFailures];
                 const mcp = options.mcp.status();
-                if (mcp !== null && typeof mcp === "object" && !Array.isArray(mcp) &&
-                    mcp.running === true && mcp.appReady === false)
+                if (
+                    mcp !== null &&
+                    typeof mcp === "object" &&
+                    !Array.isArray(mcp) &&
+                    mcp.running === true &&
+                    mcp.appReady === false
+                )
                     issues.push("mcpapp");
                 try {
                     const extensions = await state.extensions.control.list();
@@ -240,13 +245,14 @@ export class ControlServer {
             extension: state.extensions.control,
             extensionState: {
                 objectRegistry: state.extensions.objectRegistry,
-                snapshot: () => state.extensions.snapshot(() => ({
-                    tuiPages: [...tuiPages.list()],
-                    tuiSupported: true,
-                    webApplications: [...webApplications.list()],
-                    webPages: [...webPages.list()],
-                    webSupported: true,
-                })),
+                snapshot: () =>
+                    state.extensions.snapshot(() => ({
+                        tuiPages: [...tuiPages.list()],
+                        tuiSupported: true,
+                        webApplications: [...webApplications.list()],
+                        webPages: [...webPages.list()],
+                        webSupported: true,
+                    })),
             },
             instanceCreate: options.instanceCreate,
             instanceEditor: options.instanceEditor,
@@ -306,10 +312,7 @@ export class ControlServer {
                 options.onConnectionDetached?.(connectionId);
             },
             onSessionNegotiated: ({ connectionId, host, peer }) => {
-                const kind =
-                    peer === "tui" || peer === "cli" || peer === "web"
-                        ? peer
-                        : "cli";
+                const kind = peer === "tui" || peer === "cli" || peer === "web" ? peer : "cli";
                 try {
                     this.#peer.registerNode({
                         host,
@@ -321,10 +324,7 @@ export class ControlServer {
                 } catch (error) {
                     throw createRemoteError({
                         code: controlErrorCodes.clientIdentityInvalid,
-                        message:
-                            error instanceof Error
-                                ? error.message
-                                : String(error),
+                        message: error instanceof Error ? error.message : String(error),
                         retryable: false,
                     });
                 }
@@ -333,8 +333,7 @@ export class ControlServer {
         });
         this.#transport.setExternalForwarder({
             canReach: (host) => this.#workerEndpoints.get(host)?.connected === true,
-            forward: (envelope) =>
-                this.#forwardAcrossEndpoints(envelope, this.#transport),
+            forward: (envelope) => this.#forwardAcrossEndpoints(envelope, this.#transport),
         });
         for (const instance of options.instances.list()) {
             this.#registerPeerWorker(instance);
@@ -450,11 +449,14 @@ export class ControlServer {
         if (config.network !== undefined) {
             this.#reverseDirectHost?.updateConfig(config.network);
         }
-        if (current !== undefined &&
+        if (
+            current !== undefined &&
             current.enabled === endpoint.enabled &&
             current.listenHost === endpoint.listenHost &&
             current.listenPort === endpoint.listenPort &&
-            current.publicBaseUrl === endpoint.publicBaseUrl) return;
+            current.publicBaseUrl === endpoint.publicBaseUrl
+        )
+            return;
 
         const oldArtifact = this.#artifactHttp;
         const oldUninstall = this.#artifactUninstall;
@@ -465,7 +467,10 @@ export class ControlServer {
         try {
             await this.#configureUnifiedNetworkMux(config);
             if (endpoint.enabled) {
-                const address = { listenHost: endpoint.listenHost, listenPort: endpoint.listenPort };
+                const address = {
+                    listenHost: endpoint.listenHost,
+                    listenPort: endpoint.listenPort,
+                };
                 const isUnified = config.network?.mode === "unified";
                 nextArtifact = this.#http.acquire(address);
                 await nextArtifact.start();
@@ -487,7 +492,10 @@ export class ControlServer {
                         this.#reverseIngress.setPublicBaseUrl(endpoint.publicBaseUrl);
                     }
                     this.#reverseIngress.install(nextReverse);
-                    if (this.#reverseDirectHost !== undefined && config.network?.mode !== "unified") {
+                    if (
+                        this.#reverseDirectHost !== undefined &&
+                        config.network?.mode !== "unified"
+                    ) {
                         await this.#reverseDirectHost.start();
                     }
                 } else {
@@ -496,7 +504,10 @@ export class ControlServer {
                 }
             }
             if (nextArtifact !== undefined) {
-                nextUninstall = this.#artifact.installHttpRoute(nextArtifact, endpoint.publicBaseUrl);
+                nextUninstall = this.#artifact.installHttpRoute(
+                    nextArtifact,
+                    endpoint.publicBaseUrl,
+                );
             }
         } catch (error) {
             const failures: unknown[] = [];
@@ -507,16 +518,25 @@ export class ControlServer {
                 }
                 if (oldReverse !== undefined) this.#reverseIngress?.install(oldReverse);
                 else this.#reverseIngress?.uninstall();
-            } catch (rollbackError) { failures.push(rollbackError); }
-            try { nextUninstall?.(); }
-            catch (cleanupError) { failures.push(cleanupError); }
+            } catch (rollbackError) {
+                failures.push(rollbackError);
+            }
+            try {
+                nextUninstall?.();
+            } catch (cleanupError) {
+                failures.push(cleanupError);
+            }
             const cleanup = await Promise.allSettled([
-                nextArtifact?.dispose(), nextReverse?.dispose(),
+                nextArtifact?.dispose(),
+                nextReverse?.dispose(),
             ]);
             for (const result of cleanup)
                 if (result.status === "rejected") failures.push(result.reason);
             if (failures.length > 0)
-                throw new AggregateError([error, ...failures], "Control HTTP route replacement rollback failed.");
+                throw new AggregateError(
+                    [error, ...failures],
+                    "Control HTTP route replacement rollback failed.",
+                );
             throw error;
         }
 
@@ -527,10 +547,15 @@ export class ControlServer {
             enabled: endpoint.enabled,
             listenHost: endpoint.listenHost,
             listenPort: endpoint.listenPort,
-            ...(endpoint.publicBaseUrl === undefined ? {} : { publicBaseUrl: endpoint.publicBaseUrl }),
+            ...(endpoint.publicBaseUrl === undefined
+                ? {}
+                : { publicBaseUrl: endpoint.publicBaseUrl }),
         };
-        try { oldUninstall?.(); }
-        catch (error) { console.warn("Retired Artifact route cleanup failed:", error); }
+        try {
+            oldUninstall?.();
+        } catch (error) {
+            console.warn("Retired Artifact route cleanup failed:", error);
+        }
         const retired = await Promise.allSettled([oldArtifact?.dispose(), oldReverse?.dispose()]);
         for (const result of retired)
             if (result.status === "rejected")
@@ -570,12 +595,19 @@ export class ControlServer {
             capabilities: ["peer_direct"],
             isOnline: () => endpoint.connected,
             configureTrust: async (authorityKey) => {
-                const reply = await trustRequest("peer.trust", { authorityKey }) as { publicKey?: string };
-                if (typeof reply?.publicKey !== "string") throw new Error("Worker did not provide a public key.");
+                const reply = (await trustRequest("peer.trust", { authorityKey })) as {
+                    publicKey?: string;
+                };
+                if (typeof reply?.publicKey !== "string")
+                    throw new Error("Worker did not provide a public key.");
                 return reply.publicKey;
             },
-            installCredential: async (credential) => { await trustRequest("peer.installCredential", { credential }); },
-            revokeCredential: async (grantId, expiresAt) => { await trustRequest("peer.revokeCredential", { grantId, expiresAt }); },
+            installCredential: async (credential) => {
+                await trustRequest("peer.installCredential", { credential });
+            },
+            revokeCredential: async (grantId, expiresAt) => {
+                await trustRequest("peer.revokeCredential", { grantId, expiresAt });
+            },
             resolveTerminalScope: ({ terminalId, generation, takeover }) => {
                 const scope = instance.terminalDirectScope(terminalId);
                 if (scope.generation === undefined) {
@@ -585,10 +617,7 @@ export class ControlServer {
                         retryable: false,
                     });
                 }
-                if (
-                    generation !== undefined &&
-                    scope.generation !== generation
-                ) {
+                if (generation !== undefined && scope.generation !== generation) {
                     throw createRemoteError({
                         code: "instance.conflict",
                         message: `Terminal ${terminalId} generation changed.`,
@@ -598,8 +627,7 @@ export class ControlServer {
                 if (scope.pty === false && takeover === true) {
                     throw createRemoteError({
                         code: "target.invalid",
-                        message:
-                            "Pipe tasks are read-only and do not support takeover.",
+                        message: "Pipe tasks are read-only and do not support takeover.",
                         retryable: false,
                     });
                 }
@@ -611,11 +639,7 @@ export class ControlServer {
                 };
             },
             dialOffer: async (stunServers, signal) => {
-                const conn = await endpoint.connect(
-                    workerHost,
-                    PEER_CONTROL_PORT,
-                    signal,
-                );
+                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
                 const rpc = new Rpc(conn);
                 try {
                     const reply = (await rpc.request(
@@ -623,10 +647,7 @@ export class ControlServer {
                         stunServers === undefined ? {} : { stunServers },
                         signal,
                     )) as { dialId?: string; offerSdp?: string };
-                    if (
-                        typeof reply?.dialId !== "string" ||
-                        typeof reply?.offerSdp !== "string"
-                    ) {
+                    if (typeof reply?.dialId !== "string" || typeof reply?.offerSdp !== "string") {
                         throw new Error(
                             `Worker ${workerHost} returned an invalid peer.dial response.`,
                         );
@@ -637,18 +658,10 @@ export class ControlServer {
                 }
             },
             completeDial: async (dialId, grant, answerSdp, signal) => {
-                const conn = await endpoint.connect(
-                    workerHost,
-                    PEER_CONTROL_PORT,
-                    signal,
-                );
+                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
                 const rpc = new Rpc(conn);
                 try {
-                    await rpc.request(
-                        "peer.completeDial",
-                        { dialId, grant, answerSdp },
-                        signal,
-                    );
+                    await rpc.request("peer.completeDial", { dialId, grant, answerSdp }, signal);
                 } finally {
                     rpc.close();
                 }
@@ -667,11 +680,7 @@ export class ControlServer {
                 }
             },
             acceptOffer: async (grant, offerSdp, signal) => {
-                const conn = await endpoint.connect(
-                    workerHost,
-                    PEER_CONTROL_PORT,
-                    signal,
-                );
+                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
                 const rpc = new Rpc(conn);
                 try {
                     const reply = (await rpc.request(
@@ -714,24 +723,18 @@ export class ControlServer {
                     if (destWorker !== undefined) return destWorker.connected;
                     const node = this.#peer.node(host);
                     return (
-                        node !== undefined &&
-                        node.kind !== "worker" &&
-                        node.isOnline?.() !== false
+                        node !== undefined && node.kind !== "worker" && node.isOnline?.() !== false
                     );
                 },
-                forward: (envelope) =>
-                    this.#forwardAcrossEndpoints(envelope, endpoint),
+                forward: (envelope) => this.#forwardAcrossEndpoints(envelope, endpoint),
             });
             offTransportClose = endpoint.onTransportClose(() => {
-                this.#peer.revokeByHost(
-                    workerHost,
-                    `Worker ${workerHost} transport disconnected.`,
-                );
+                this.#peer.revokeByHost(workerHost, `Worker ${workerHost} transport disconnected.`);
             });
             // Initialize a fresh Control authority immediately after a verified
             // management connection opens, including reverse Worker reconnects.
             const initializeTrust = () => {
-                void this.#peer.initializeTrust(workerHost).catch(error => {
+                void this.#peer.initializeTrust(workerHost).catch((error) => {
                     if (endpoint.connected && this.#workerEndpoints.get(workerHost) === endpoint)
                         console.warn(`Worker ${workerHost} trust initialization failed:`, error);
                 });
@@ -772,10 +775,7 @@ export class ControlServer {
             // Destination is a registered Worker host: deliver only to that
             // Worker's connected Endpoint, never looping back to sourceEndpoint
             // or misrouting a Worker host to the client transport server.
-            target =
-                destWorker !== sourceEndpoint && destWorker.connected
-                    ? destWorker
-                    : undefined;
+            target = destWorker !== sourceEndpoint && destWorker.connected ? destWorker : undefined;
         } else if (sourceEndpoint !== this.#transport) {
             const destNode = this.#peer.node(envelope.dest.host);
             if (
@@ -806,11 +806,17 @@ export class ControlServer {
             unregister();
         }
         const failures: unknown[] = [];
-        try { this.#artifactUninstall?.(); }
-        catch (error) { failures.push(error); }
+        try {
+            this.#artifactUninstall?.();
+        } catch (error) {
+            failures.push(error);
+        }
         this.#artifactUninstall = undefined;
-        try { this.#reverseIngress?.uninstall(); }
-        catch (error) { failures.push(error); }
+        try {
+            this.#reverseIngress?.uninstall();
+        } catch (error) {
+            failures.push(error);
+        }
         await this.#reverseDirectHost?.stop().catch((error) => failures.push(error));
         await this.#artifactHttp?.dispose().catch((error) => failures.push(error));
         await this.#reverseHttp?.dispose().catch((error) => failures.push(error));
@@ -824,7 +830,11 @@ export class ControlServer {
         }
         await this.#transport.close().catch((error) => failures.push(error));
         await this.#web.stopHost().catch((error) => failures.push(error));
-        try { this.#web.stop(); } catch (error) { failures.push(error); }
+        try {
+            this.#web.stop();
+        } catch (error) {
+            failures.push(error);
+        }
         await this.#mcp.stop().catch((error) => failures.push(error));
         await this.#http.close().catch((error) => failures.push(error));
         try {
@@ -837,14 +847,9 @@ export class ControlServer {
         } catch (error) {
             failures.push(error);
         }
-        await this.#socketListener
-            .removeEndpoint()
-            .catch((error) => failures.push(error));
+        await this.#socketListener.removeEndpoint().catch((error) => failures.push(error));
         if (failures.length > 0) {
-            throw new AggregateError(
-                failures,
-                "Control server runtime failed to stop cleanly.",
-            );
+            throw new AggregateError(failures, "Control server runtime failed to stop cleanly.");
         }
     }
 }

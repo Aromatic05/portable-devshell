@@ -138,8 +138,7 @@ fn opens_and_reads_artifact_content_through_a_persisted_lease() {
     draft.write_chunk(b"artifact bytes").unwrap();
     let reference = artifacts.persist(draft).unwrap();
     let payloads =
-        ArtifactPayloadStore::new(root.path().join("payloads"), Arc::clone(&artifacts))
-            .unwrap();
+        ArtifactPayloadStore::new(root.path().join("payloads"), Arc::clone(&artifacts)).unwrap();
 
     let opened = payloads
         .open_handle(&reference.handle, expires_at_ms())
@@ -400,8 +399,7 @@ fn payload_startup_defers_gc_to_maintenance() {
     let root = crate::testing::temp_dir();
     let artifacts = ArtifactStore::new(root.path().join("artifacts")).unwrap();
     let payload_root = root.path().join("payloads");
-    let payloads =
-        ArtifactPayloadStore::new(payload_root.clone(), Arc::clone(&artifacts)).unwrap();
+    let payloads = ArtifactPayloadStore::new(payload_root.clone(), Arc::clone(&artifacts)).unwrap();
     drop(payloads);
 
     let orphan = uuid::Uuid::new_v4().to_string();

@@ -28,16 +28,11 @@ test("token auth provider accepts a single case-insensitive Bearer credential an
         token,
     });
     assert.equal(provider.authorize(`BEARER ${token}`), true);
-    assert.equal(
-        provider.authorize("Bearer attacker-selected-token-value-0000"),
-        false,
-    );
+    assert.equal(provider.authorize("Bearer attacker-selected-token-value-0000"), false);
 });
 
 test("token auth provider rejects missing, empty, wrong-scheme, and multi-token headers", () => {
-    const provider = new McpAuthProviderToken(
-        "secret-token-secret-token-secret-token",
-    );
+    const provider = new McpAuthProviderToken("secret-token-secret-token-secret-token");
 
     for (const header of [
         undefined,
@@ -56,17 +51,10 @@ test("token auth provider rejects missing, empty, wrong-scheme, and multi-token 
 test("auth middleware bypasses disabled auth without writing a response", () => {
     const middleware = new McpAuthMiddleware();
 
-    for (const config of [
-        undefined,
-        { enabled: false, provider: "none" } as const,
-    ]) {
+    for (const config of [undefined, { enabled: false, provider: "none" } as const]) {
         const response = createResponseDouble();
         assert.equal(
-            middleware.authorize(
-                { headers: {} } as never,
-                response as never,
-                config,
-            ),
+            middleware.authorize({ headers: {} } as never, response as never, config),
             true,
         );
         assert.equal(response.statusCode, undefined);

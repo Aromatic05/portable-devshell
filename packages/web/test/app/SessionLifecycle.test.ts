@@ -3,7 +3,12 @@ import { InstanceConfigViewModel, MessageViewModel } from "@portable-devshell/sh
 
 import { WebDomainSession } from "../../src/app/domain/Session.js";
 
-const create = () => new WebDomainSession({ connectChannel: async () => { throw new Error("network not used"); } });
+const create = () =>
+    new WebDomainSession({
+        connectChannel: async () => {
+            throw new Error("network not used");
+        },
+    });
 
 function mockDomainReads(session: WebDomainSession): void {
     Object.assign(session.instances, { list: async () => {}, refresh: async () => {} });
@@ -19,7 +24,9 @@ function mockDomainReads(session: WebDomainSession): void {
 it("a disposed domain Session never starts pollers when its pending initial load finishes", async () => {
     const session = create();
     let release!: () => void;
-    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+    });
     mockDomainReads(session);
     Object.assign(session.server, { connect: async () => {} });
     Object.assign(session.config, { refresh: async () => await blocked });
@@ -40,7 +47,9 @@ it("a successful reconnect after an offline bootstrap arms Auth and Overview pol
     const authStart = vi.spyOn(session.mcp, "start");
     const overviewStart = vi.spyOn(session.overview, "start");
     Object.assign(session.server, {
-        connect: async () => { throw new Error("Control offline during bootstrap"); },
+        connect: async () => {
+            throw new Error("Control offline during bootstrap");
+        },
         reconnect: async () => {},
     });
     try {
@@ -48,18 +57,43 @@ it("a successful reconnect after an offline bootstrap arms Auth and Overview pol
         await session.reconnect();
         expect(authStart).toHaveBeenCalledOnce();
         expect(overviewStart).toHaveBeenCalledOnce();
-    } finally { session.close(); }
+    } finally {
+        session.close();
+    }
 });
 
 it("single-Instance release clears both Message views and closes their shared stream", async () => {
     const session = create();
     let closed = 0;
     let generation = 0;
-    const data = { id: "old", ctxId: "old", instance: "alpha", text: "old", status: "pending", kind: "comment", createdAt: "2026-01-01T00:00:00Z" };
+    const data = {
+        id: "old",
+        ctxId: "old",
+        instance: "alpha",
+        text: "old",
+        status: "pending",
+        kind: "comment",
+        createdAt: "2026-01-01T00:00:00Z",
+    };
     const transport = {
-        async listContextMessages() { return generation === 0 ? { lastSeq: 99, messages: [data] } : { lastSeq: 0, messages: [] }; },
-        async listMessageEntries() { return generation === 0 ? { lastSeq: 99, entries: [data] } : { lastSeq: 0, entries: [] }; },
-        async subscribe() { return { next: async () => await new Promise<never>(() => {}), close() { closed++; } }; },
+        async listContextMessages() {
+            return generation === 0
+                ? { lastSeq: 99, messages: [data] }
+                : { lastSeq: 0, messages: [] };
+        },
+        async listMessageEntries() {
+            return generation === 0
+                ? { lastSeq: 99, entries: [data] }
+                : { lastSeq: 0, entries: [] };
+        },
+        async subscribe() {
+            return {
+                next: async () => await new Promise<never>(() => {}),
+                close() {
+                    closed++;
+                },
+            };
+        },
     };
     const messages = new MessageViewModel({ transport: transport as never });
     Object.assign(session, { messages });
@@ -76,16 +110,20 @@ it("single-Instance release clears both Message views and closes their shared st
         expect(messages.state.instances.alpha?.messages).toEqual([]);
         expect(messages.state.instances.alpha?.entries).toEqual([]);
         expect(messages.state.instances.alpha?.lastSeq).toBe(0);
-    } finally { session.close(); }
+    } finally {
+        session.close();
+    }
 });
 
 it("a catalog removal from another client releases the old Instance without a local delete call", () => {
     const subscribe = InstanceConfigViewModel.prototype.subscribe;
     let published!: () => void;
-    const spy = vi.spyOn(InstanceConfigViewModel.prototype, "subscribe").mockImplementation(function (this: InstanceConfigViewModel, listener) {
-        published = listener;
-        return subscribe.call(this, listener);
-    });
+    const spy = vi
+        .spyOn(InstanceConfigViewModel.prototype, "subscribe")
+        .mockImplementation(function (this: InstanceConfigViewModel, listener) {
+            published = listener;
+            return subscribe.call(this, listener);
+        });
     const session = create();
     spy.mockRestore();
     let names = [{ name: "alpha" }];
@@ -93,7 +131,14 @@ it("a catalog removal from another client releases the old Instance without a lo
         configurable: true,
         get: () => ({ loading: false, refreshing: false, supported: true, instances: names }),
     });
-    const oldMessage = { id: "old", ctxId: "old", instance: "alpha", text: "old", status: "pending", createdAt: "2026-01-01T00:00:00Z" };
+    const oldMessage = {
+        id: "old",
+        ctxId: "old",
+        instance: "alpha",
+        text: "old",
+        status: "pending",
+        createdAt: "2026-01-01T00:00:00Z",
+    };
     try {
         published();
         session.messages.mergeMessage("alpha", oldMessage as never);
@@ -101,5 +146,7 @@ it("a catalog removal from another client releases the old Instance without a lo
         names = [];
         published();
         expect(session.messages.state.instances.alpha).toBeUndefined();
-    } finally { session.close(); }
+    } finally {
+        session.close();
+    }
 });

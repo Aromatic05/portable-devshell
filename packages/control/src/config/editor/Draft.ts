@@ -57,12 +57,8 @@ export class ConfigDraftValidator {
     }
 }
 
-function stripConfigViewMetadata(
-    value: JsonValue | undefined,
-): JsonValue | undefined {
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-        return value;
-    const { restartControlRequired: _restartControlRequired, ...config } =
-        value;
+function stripConfigViewMetadata(value: JsonValue | undefined): JsonValue | undefined {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+    const { restartControlRequired: _restartControlRequired, ...config } = value;
     return config;
 }

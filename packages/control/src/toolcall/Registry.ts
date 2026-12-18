@@ -40,17 +40,11 @@ interface InstanceBinding {
 }
 
 export interface ToolCallRegistryOptions {
-    readonly isExtensionEnabled?: (
-        instance: string,
-        extensionId: string,
-    ) => boolean;
+    readonly isExtensionEnabled?: (instance: string, extensionId: string) => boolean;
 }
 
 export class ToolCallRegistryState implements ToolCallRegistry {
-    readonly #isExtensionEnabled?: (
-        instance: string,
-        extensionId: string,
-    ) => boolean;
+    readonly #isExtensionEnabled?: (instance: string, extensionId: string) => boolean;
     readonly #registrations = new Map<symbol, StoredRegistration>();
     readonly #hooks = new Set<HookRegistration>();
     readonly #executes = new Map<string, ExecuteRegistration>();
@@ -184,9 +178,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         };
     }
 
-    registerAll(
-        definitions: readonly ToolDefinition[],
-    ): ToolCallDefinitionRegistration {
+    registerAll(definitions: readonly ToolDefinition[]): ToolCallDefinitionRegistration {
         return this.register(allToolCallInstances, definitions);
     }
 
@@ -198,14 +190,10 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         const entries: ToolCallDefinitionEntry[] = [];
         const source = this.#bindings.get(instance)?.instance;
         for (const registration of this.#registrations.values()) {
-            if (
-                registration.scope !== allToolCallInstances &&
-                registration.scope !== instance
-            )
+            if (registration.scope !== allToolCallInstances && registration.scope !== instance)
                 continue;
             for (const definition of registration.definitions.values()) {
-                if (this.#isToolDisabledOnInstance(instance, source, definition))
-                    continue;
+                if (this.#isToolDisabledOnInstance(instance, source, definition)) continue;
                 entries.push({
                     definition: structuredClone(definition),
                     scope: registration.scope,
@@ -219,8 +207,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             const registered = new Set(entries.map((entry) => entry.definition.name));
             for (const definition of source.toolDefinitions.list()) {
                 if (registered.has(definition.name)) continue;
-                if (this.#isToolDisabledOnInstance(instance, source, definition))
-                    continue;
+                if (this.#isToolDisabledOnInstance(instance, source, definition)) continue;
                 entries.push({ definition: structuredClone(definition), scope: instance });
             }
         }
@@ -269,29 +256,19 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         }
         for (const definition of source.toolDefinitions.list()) {
             if (controlManaged.has(definition.name)) continue;
-            this.#knownWorkerDefinitions.set(
-                definition.name,
-                structuredClone(definition),
-            );
+            this.#knownWorkerDefinitions.set(definition.name, structuredClone(definition));
         }
     }
 
-    get(
-        instance: string,
-        toolName: string,
-    ): ToolCallDefinitionEntry | undefined {
+    get(instance: string, toolName: string): ToolCallDefinitionEntry | undefined {
         validateInstance(instance);
         const source = this.#bindings.get(instance)?.instance;
         for (const registration of this.#registrations.values()) {
-            if (
-                registration.scope !== allToolCallInstances &&
-                registration.scope !== instance
-            )
+            if (registration.scope !== allToolCallInstances && registration.scope !== instance)
                 continue;
             const definition = registration.definitions.get(toolName);
             if (definition !== undefined) {
-                if (this.#isToolDisabledOnInstance(instance, source, definition))
-                    return undefined;
+                if (this.#isToolDisabledOnInstance(instance, source, definition)) return undefined;
                 return { definition: structuredClone(definition), scope: registration.scope };
             }
         }
@@ -375,8 +352,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             if (registration.scope !== allToolCallInstances && registration.scope !== instance)
                 continue;
             for (const definition of registration.definitions.values()) {
-                if (this.#isToolDisabledOnInstance(instance, source, definition))
-                    continue;
+                if (this.#isToolDisabledOnInstance(instance, source, definition)) continue;
                 definitions.push(definition);
             }
         }
@@ -408,13 +384,11 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             }
             this.#syncExecutes();
         } catch (error) {
-            for (const binding of updated.reverse())
-                binding.definitions.replace(binding.current);
+            for (const binding of updated.reverse()) binding.definitions.replace(binding.current);
             this.#syncExecutes();
             throw error;
         }
-        for (const [name, binding] of this.#bindings)
-            binding.current = this.#definitions(name);
+        for (const [name, binding] of this.#bindings) binding.current = this.#definitions(name);
         this.#catalogChanged();
     }
 
@@ -457,7 +431,10 @@ export class ToolCallRegistryState implements ToolCallRegistry {
                 hook.releases.set(instance, hook.install(instance.toolCallHooks));
             for (const [toolName, entry] of this.#executes) {
                 if (!current.some((definition) => definition.name === toolName)) continue;
-                entry.releases.set(instance, instance.toolCallHooks.registerExecute(toolName, entry.execute));
+                entry.releases.set(
+                    instance,
+                    instance.toolCallHooks.registerExecute(toolName, entry.execute),
+                );
             }
         } catch (error) {
             for (const hook of this.#hooks) {
@@ -499,19 +476,12 @@ export class ToolCallRegistryState implements ToolCallRegistry {
     }
 
     #detachAll(): void {
-        for (const [name, binding] of this.#bindings)
-            this.#detach(name, binding);
+        for (const [name, binding] of this.#bindings) this.#detach(name, binding);
     }
 
-    #assertNoConflicts(
-        candidate: StoredRegistration,
-        replacing?: symbol,
-    ): void {
+    #assertNoConflicts(candidate: StoredRegistration, replacing?: symbol): void {
         for (const current of this.#registrations.values()) {
-            if (
-                current.id === replacing ||
-                !scopesOverlap(current.scope, candidate.scope)
-            )
+            if (current.id === replacing || !scopesOverlap(current.scope, candidate.scope))
                 continue;
             for (const toolName of candidate.definitions.keys()) {
                 if (!current.definitions.has(toolName)) continue;
@@ -523,9 +493,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
     }
 }
 
-function normalizeDefinitions(
-    definitions: readonly ToolDefinition[],
-): Map<string, ToolDefinition> {
+function normalizeDefinitions(definitions: readonly ToolDefinition[]): Map<string, ToolDefinition> {
     const normalized = new Map<string, ToolDefinition>();
     for (const definition of definitions) {
         validateDefinition(definition);
@@ -552,11 +520,7 @@ function readToolExtensionId(definition: ToolDefinition): string | undefined {
         return undefined;
     }
     const devshell = (meta as Record<string, unknown>).devshell;
-    if (
-        typeof devshell !== "object" ||
-        devshell === null ||
-        Array.isArray(devshell)
-    ) {
+    if (typeof devshell !== "object" || devshell === null || Array.isArray(devshell)) {
         return undefined;
     }
     const extId = (devshell as Record<string, unknown>).extensionId;
@@ -574,11 +538,7 @@ function validateInstance(instance: string): void {
 }
 
 function scopesOverlap(left: string, right: string): boolean {
-    return (
-        left === allToolCallInstances ||
-        right === allToolCallInstances ||
-        left === right
-    );
+    return left === allToolCallInstances || right === allToolCallInstances || left === right;
 }
 
 export interface InstallInstanceToolDefinitionsOptions {

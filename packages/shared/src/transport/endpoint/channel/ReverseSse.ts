@@ -29,9 +29,7 @@ export class ReverseSseChannel extends ChannelBase {
         this.#response = response;
         this.#now = options.now ?? Date.now;
         this.#downstreamSeq = lastDownstreamAck;
-        response.once("close", () =>
-            this.#disconnect(new Error("reverse SSE connection closed")),
-        );
+        response.once("close", () => this.#disconnect(new Error("reverse SSE connection closed")));
         response.once("error", (error) => this.#disconnect(error));
         this.#heartbeat = setInterval(() => {
             if (!this.closed) {

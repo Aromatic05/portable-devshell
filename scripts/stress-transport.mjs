@@ -58,17 +58,14 @@ console.log(
 run("cargo", ["build", "--locked", "-p", "devshell-worker"]);
 
 const testRunner = join(root, "test", "RunPackageTests.mjs");
-run(
-    process.execPath,
-    [
-        testRunner,
-        "--loader",
-        "packages/core/test/RegisterWorkspacePackages.mjs",
-        "--concurrency",
-        "1",
-        "test/stress/*.stress.test.ts",
-    ],
-);
+run(process.execPath, [
+    testRunner,
+    "--loader",
+    "packages/core/test/RegisterWorkspacePackages.mjs",
+    "--concurrency",
+    "1",
+    "test/stress/*.stress.test.ts",
+]);
 
 const controlLoader = "packages/mcp/test/RegisterWorkspacePackages.mjs";
 for (let round = 1; round <= 8; round += 1) {

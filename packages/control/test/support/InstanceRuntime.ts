@@ -1,8 +1,5 @@
 import { Instance } from "@portable-devshell/core";
-import {
-    resolveEffectiveInstanceId,
-    type ControlConfig,
-} from "@portable-devshell/shared";
+import { resolveEffectiveInstanceId, type ControlConfig } from "@portable-devshell/shared";
 
 import { InstanceRegistry } from "../../src/instance/Registry.ts";
 
@@ -146,9 +143,7 @@ export function createTestInstance(
     } as never);
 }
 
-export function buildTestInstanceRegistry(
-    config: ControlConfig,
-): InstanceRegistry {
+export function buildTestInstanceRegistry(config: ControlConfig): InstanceRegistry {
     return new InstanceRegistry(
         config.instances
             .filter((instance) => instance.enabled)
@@ -160,7 +155,6 @@ export function testRuntimeHooks() {
     return {
         createRuntimeInstance: (config: ControlConfig["instances"][number]) =>
             createTestInstance(config),
-        finalizeRuntimeInstance: async (descriptor: Instance) =>
-            await descriptor.close(),
+        finalizeRuntimeInstance: async (descriptor: Instance) => await descriptor.close(),
     };
 }

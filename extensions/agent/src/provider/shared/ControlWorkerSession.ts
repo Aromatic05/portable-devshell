@@ -59,24 +59,16 @@ export interface ControlWorkerSession {
     readonly remoteManagement: boolean;
     readonly tools: readonly AgentToolDefinitionLike[];
     readonly workspace: string;
-    rebindWorkspace?(
-        workspace: string,
-        signal?: AbortSignal,
-    ): Promise<string>;
+    rebindWorkspace?(workspace: string, signal?: AbortSignal): Promise<string>;
     tool(instance: string): ToolTransport;
     close(): Promise<void>;
 }
 
 const INSTANCE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
-export function parseAgentTarget(
-    value: string,
-    label = "Target",
-): ParsedAgentTarget {
+export function parseAgentTarget(value: string, label = "Target"): ParsedAgentTarget {
     if (value.length === 0 || value.trim() !== value) {
-        throw new TypeError(
-            `${label} must not be empty or surrounded by whitespace.`,
-        );
+        throw new TypeError(`${label} must not be empty or surrounded by whitespace.`);
     }
     const delimiter = value.indexOf(":");
     if (delimiter <= 0) {
@@ -108,24 +100,21 @@ export async function openControlWorkerSession(
             configView?.instances,
             options.instance,
         );
-        const selected = instances.find(
-            (candidate) => candidate.name === selectedInstance,
-        );
+        const selected = instances.find((candidate) => candidate.name === selectedInstance);
         if (selected === undefined) {
             throw new Error(`Unknown devshell instance: ${selectedInstance}`);
         }
         const entryConfig = configView?.instances.find(
             (candidate) => candidate.name === selectedInstance,
         );
-        const aclAllowsRemote = hasRemoteInstanceAccess(
-            entryConfig?.security.remote,
-        );
-        const remoteManagement =
-            (options.remoteManagement ?? true) && aclAllowsRemote;
+        const aclAllowsRemote = hasRemoteInstanceAccess(entryConfig?.security.remote);
+        const remoteManagement = (options.remoteManagement ?? true) && aclAllowsRemote;
 
         const runtime = createProcessTransport(endpoint, selectedInstance);
         if (!selected.snapshot.ready) {
-            await (await runtime.start()).snapshot;
+            await (
+                await runtime.start()
+            ).snapshot;
         }
         const processEnvelope = await runtime.snapshot().catch(() => undefined);
         const homeDirectory = processEnvelope?.worker?.homeDirectory;
@@ -159,12 +148,7 @@ export async function openControlWorkerSession(
                 primaryInstance: selectedInstance,
                 primaryWorkspace: boundWorkspace,
                 remoteEnabled: remoteManagement,
-                resolveRemoteWorkspace: async (
-                    ctxId,
-                    entryInstance,
-                    targetInstance,
-                    signal,
-                ) =>
+                resolveRemoteWorkspace: async (ctxId, entryInstance, targetInstance, signal) =>
                     await resolveAutoRemoteWorkspace(
                         context,
                         ctxId,
@@ -208,9 +192,7 @@ export async function openControlWorkerSession(
                         signal?.throwIfAborted();
                     } catch (error) {
                         if (reopened.workspace !== previousWorkspace) {
-                            await primaryTool
-                                .openSession(previousWorkspace)
-                                .catch(() => undefined);
+                            await primaryTool.openSession(previousWorkspace).catch(() => undefined);
                         }
                         throw error;
                     }
@@ -250,15 +232,10 @@ async function connectAndNegotiateControl(
 ): Promise<Endpoint> {
     let endpoint = createControlEndpoint(options, environment);
     try {
-        await negotiateControlProtocol(
-            createServerTransport(endpoint, { clientKind: "cli" }),
-        );
+        await negotiateControlProtocol(createServerTransport(endpoint, { clientKind: "cli" }));
     } catch (firstError) {
         endpoint.close();
-        if (
-            options.autoStartControl !== true ||
-            !isControlUnavailableError(firstError)
-        ) {
+        if (options.autoStartControl !== true || !isControlUnavailableError(firstError)) {
             throw firstError;
         }
         await startLocalControl(options, environment);
@@ -278,11 +255,8 @@ function createControlEndpoint(
     environment: NodeJS.ProcessEnv,
 ): Endpoint {
     const controlUrl =
-        options.controlUrl !== undefined
-            ? options.controlUrl
-            : environment.DEVSHELL_CONTROL_URL;
-    const controlToken =
-        options.controlToken ?? environment.DEVSHELL_CONTROL_TOKEN;
+        options.controlUrl !== undefined ? options.controlUrl : environment.DEVSHELL_CONTROL_URL;
+    const controlToken = options.controlToken ?? environment.DEVSHELL_CONTROL_TOKEN;
     return new Endpoint({
         connectChannel: async (signal) =>
             await connectControlChannel(
@@ -299,9 +273,7 @@ function createControlEndpoint(
     });
 }
 
-async function negotiateControlProtocol(
-    service: ServerTransport,
-): Promise<void> {
+async function negotiateControlProtocol(service: ServerTransport): Promise<void> {
     const hello = await service.hello();
     if (hello.protocolVersion !== CONTROL_PROTOCOL_VERSION) {
         throw new Error(
@@ -314,8 +286,7 @@ async function startLocalControl(
     options: OpenControlWorkerSessionOptions,
     environment: NodeJS.ProcessEnv,
 ): Promise<void> {
-    const command =
-        options.controlCommand ?? environment.DEVSHELL_COMMAND ?? "devshell";
+    const command = options.controlCommand ?? environment.DEVSHELL_COMMAND ?? "devshell";
     await new Promise<void>((resolve, reject) => {
         const child = spawn(command, ["start"], {
             cwd: options.cwd ?? process.cwd(),
@@ -345,27 +316,13 @@ async function startLocalControl(
 
 function isControlUnavailableError(error: unknown): boolean {
     let current: unknown = error;
-    for (
-        let depth = 0;
-        depth < 5 && current !== undefined && current !== null;
-        depth += 1
-    ) {
+    for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth += 1) {
         if (typeof current !== "object") break;
-        const code =
-            "code" in current
-                ? String((current as { code?: unknown }).code)
-                : undefined;
-        if (
-            code === "ENOENT" ||
-            code === "ECONNREFUSED" ||
-            code === "control.notRunning"
-        ) {
+        const code = "code" in current ? String((current as { code?: unknown }).code) : undefined;
+        if (code === "ENOENT" || code === "ECONNREFUSED" || code === "control.notRunning") {
             return true;
         }
-        current =
-            "cause" in current
-                ? (current as { cause?: unknown }).cause
-                : undefined;
+        current = "cause" in current ? (current as { cause?: unknown }).cause : undefined;
     }
     return false;
 }

@@ -70,9 +70,7 @@ async function secureDirectoryTree(path: string): Promise<void> {
     for (const entry of await readdir(path, { withFileTypes: true })) {
         const child = join(path, entry.name);
         if (entry.isSymbolicLink()) {
-            throw new Error(
-                `OAuth storage must not contain symbolic links: ${child}`,
-            );
+            throw new Error(`OAuth storage must not contain symbolic links: ${child}`);
         }
         if (entry.isDirectory()) {
             await secureDirectoryTree(child);
@@ -82,25 +80,14 @@ async function secureDirectoryTree(path: string): Promise<void> {
             await secureWindowsPath(child, "file");
             continue;
         }
-        throw new Error(
-            `OAuth storage contains an unsupported filesystem entry: ${child}`,
-        );
+        throw new Error(`OAuth storage contains an unsupported filesystem entry: ${child}`);
     }
 }
 
-async function secureWindowsPath(
-    path: string,
-    kind: "directory" | "file",
-): Promise<void> {
+async function secureWindowsPath(path: string, kind: "directory" | "file"): Promise<void> {
     await execFileAsync(
         "powershell.exe",
-        [
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            WINDOWS_ACL_SCRIPT,
-        ],
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_ACL_SCRIPT],
         {
             env: {
                 ...process.env,
@@ -112,13 +99,8 @@ async function secureWindowsPath(
     );
 }
 
-export function isMcpOAuthStorageMissing(
-    error: unknown,
-): error is NodeJS.ErrnoException {
+export function isMcpOAuthStorageMissing(error: unknown): error is NodeJS.ErrnoException {
     return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
+        typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
     );
 }

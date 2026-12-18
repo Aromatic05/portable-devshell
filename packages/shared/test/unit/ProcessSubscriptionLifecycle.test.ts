@@ -50,8 +50,12 @@ for (const failure of ["send", "source"] as const) {
             },
             onClose: () => () => undefined,
             onCancel: () => () => undefined,
-            async close() { terminated++; },
-            async cancel() { terminated++; },
+            async close() {
+                terminated++;
+            },
+            async cancel() {
+                terminated++;
+            },
         } as unknown as MessageStream;
         const context = (id: string) => ({ connectionId: id, requestId: id }) as ControlPortContext;
 
@@ -60,7 +64,10 @@ for (const failure of ["send", "source"] as const) {
         failSend = failure === "send";
         events.push(event(1));
         await until(() => terminated === 1);
-        assert.deepEqual(messages.map((message) => message.name), ["seed"]);
+        assert.deepEqual(
+            messages.map((message) => message.name),
+            ["seed"],
+        );
 
         failSource = false;
         failSend = false;
@@ -68,10 +75,15 @@ for (const failure of ["send", "source"] as const) {
         const replay: typeof messages = [];
         const resumedStream = {
             ...stream,
-            async send(message: (typeof messages)[number]) { replay.push(message); },
+            async send(message: (typeof messages)[number]) {
+                replay.push(message);
+            },
         } as MessageStream;
         await manager.subscribe(resumedStream, context("resumed"), "alpha", source, 1);
-        assert.deepEqual(replay[0]?.payload?.events.map((item) => item.seq), [1, 2]);
+        assert.deepEqual(
+            replay[0]?.payload?.events.map((item) => item.seq),
+            [1, 2],
+        );
     });
 }
 
@@ -82,8 +94,12 @@ test("instance retirement terminates active subscriber streams without waiting f
         async send() {},
         onClose: () => () => undefined,
         onCancel: () => () => undefined,
-        async close() { terminated++; },
-        async cancel() { terminated++; },
+        async close() {
+            terminated++;
+        },
+        async cancel() {
+            terminated++;
+        },
     } as unknown as MessageStream;
     await manager.subscribe(
         stream,

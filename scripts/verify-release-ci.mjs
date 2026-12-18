@@ -22,9 +22,7 @@ export function evaluateDevelopmentCiRuns(runs, commitSha) {
         const candidates = matchingRuns
             .filter((run) => run.path === requirement.path)
             .sort((left, right) =>
-                String(right.created_at ?? "").localeCompare(
-                    String(left.created_at ?? ""),
-                ),
+                String(right.created_at ?? "").localeCompare(String(left.created_at ?? "")),
             );
         const successful = candidates.find(
             (run) => run.status === "completed" && run.conclusion === "success",
@@ -42,11 +40,7 @@ export function evaluateDevelopmentCiRuns(runs, commitSha) {
     };
 }
 
-export async function fetchRepositoryWorkflowRuns({
-    repository,
-    token,
-    fetchImpl = fetch,
-}) {
+export async function fetchRepositoryWorkflowRuns({ repository, token, fetchImpl = fetch }) {
     const runs = [];
     for (let page = 1; page <= 5; page += 1) {
         const response = await fetchImpl(
@@ -67,9 +61,7 @@ export async function fetchRepositoryWorkflowRuns({
         }
         const payload = await response.json();
         if (!Array.isArray(payload.workflow_runs)) {
-            throw new Error(
-                "GitHub Actions response did not contain workflow_runs.",
-            );
+            throw new Error("GitHub Actions response did not contain workflow_runs.");
         }
         runs.push(...payload.workflow_runs);
         if (payload.workflow_runs.length < 100) {
@@ -84,9 +76,7 @@ async function main() {
     const commitSha = process.env.GITHUB_SHA;
     const token = process.env.GITHUB_TOKEN;
     if (!repository || !commitSha || !token) {
-        throw new Error(
-            "GITHUB_REPOSITORY, GITHUB_SHA, and GITHUB_TOKEN are required.",
-        );
+        throw new Error("GITHUB_REPOSITORY, GITHUB_SHA, and GITHUB_TOKEN are required.");
     }
 
     const runs = await fetchRepositoryWorkflowRuns({ repository, token });
@@ -103,9 +93,7 @@ async function main() {
                     `${workflow.label}: latest matching run ${latest.head_branch} is ${latest.status}/${latest.conclusion ?? "unknown"} (${latest.html_url})\n`,
                 );
             } else {
-                process.stderr.write(
-                    `${workflow.label}: no dev-tag run found for ${commitSha}.\n`,
-                );
+                process.stderr.write(`${workflow.label}: no dev-tag run found for ${commitSha}.\n`);
             }
         }
         throw new Error(
@@ -120,8 +108,7 @@ async function main() {
     }
 }
 
-const entrypoint =
-    process.argv[1] === undefined ? undefined : resolve(process.argv[1]);
+const entrypoint = process.argv[1] === undefined ? undefined : resolve(process.argv[1]);
 if (entrypoint === fileURLToPath(import.meta.url)) {
     await main();
 }

@@ -37,22 +37,14 @@ export interface ToolCallRegistry extends ToolCallRegistration {
             onAdding(install: (instance: InstanceToolCatalogSource) => () => void): () => void;
         };
     }): () => void;
-    register(
-        scope: string,
-        definitions: readonly ToolDefinition[],
-    ): ToolCallDefinitionRegistration;
-    registerAll(
-        definitions: readonly ToolDefinition[],
-    ): ToolCallDefinitionRegistration;
+    register(scope: string, definitions: readonly ToolDefinition[]): ToolCallDefinitionRegistration;
+    registerAll(definitions: readonly ToolDefinition[]): ToolCallDefinitionRegistration;
     list(
         instance: string,
         options?: { readonly includeDisabledMcp?: boolean },
     ): readonly ToolCallDefinitionEntry[];
     listAll(): readonly ToolCallDefinitionEntry[];
-    get(
-        instance: string,
-        toolName: string,
-    ): ToolCallDefinitionEntry | undefined;
+    get(instance: string, toolName: string): ToolCallDefinitionEntry | undefined;
     onCatalogChange(listener: () => void): () => void;
     revision(instance: string): string;
     refreshCatalog?(): void;

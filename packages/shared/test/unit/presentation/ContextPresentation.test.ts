@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    compactContextId,
-    humanMessageTitle,
-    resolveToolOutput,
-} from "@portable-devshell/shared";
+import { compactContextId, humanMessageTitle, resolveToolOutput } from "@portable-devshell/shared";
 
 test("human presentation keeps message identity concise and consistent", () => {
     assert.equal(compactContextId("ctx-1234567890abcdef"), "ctx-12345678…");
@@ -17,10 +13,7 @@ test("human presentation keeps message identity concise and consistent", () => {
         }),
         "portable-devshell",
     );
-    assert.equal(
-        humanMessageTitle({ ctxId: "ctx-long-1234567890" }),
-        "ctx-long-123…",
-    );
+    assert.equal(humanMessageTitle({ ctxId: "ctx-long-1234567890" }), "ctx-long-123…");
 });
 
 test("resolveToolOutput merges durable metadata with linked stdout and stderr logs", () => {

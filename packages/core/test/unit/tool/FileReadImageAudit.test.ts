@@ -70,9 +70,7 @@ test("file_read presentation images persist to ArtifactImageStore and audit stor
     // Live caller gets the MCP outbound envelope with the native image block + stamped imageRef.
     const extracted = extractToolResultPresentation(liveResult);
     assert.equal(extracted.presented, true);
-    assert.deepEqual(extracted.images, [
-        { data: PNG_BASE64, mimeType: "image/png" },
-    ]);
+    assert.deepEqual(extracted.images, [{ data: PNG_BASE64, mimeType: "image/png" }]);
     const liveFiles = (extracted.structured as { files: Array<Record<string, JsonValue>> }).files;
     const liveImg = (liveFiles[0]?.images as Array<Record<string, JsonValue>>)[0];
     assert.equal(liveImg?.blake3, blake3);
@@ -119,9 +117,7 @@ test("outbound Rewrite removing file_read image prevents persisting the original
                 ],
             },
             {
-                content: [
-                    { data: PNG_BASE64, mediaType: "image/png", type: "image" },
-                ],
+                content: [{ data: PNG_BASE64, mediaType: "image/png", type: "image" }],
             },
         ),
     );
@@ -194,13 +190,27 @@ test("outbound Rewrite replacing or partially removing file_read images persists
             {
                 files: [
                     {
-                        images: [{ bytes: secretBytes.length, height: 10, mediaType: "image/png", width: 10 }],
+                        images: [
+                            {
+                                bytes: secretBytes.length,
+                                height: 10,
+                                mediaType: "image/png",
+                                width: 10,
+                            },
+                        ],
                         mediaType: "image/png",
                         path: "secret.png",
                         view: "image",
                     },
                     {
-                        images: [{ bytes: publicBytes.length, height: 10, mediaType: "image/png", width: 10 }],
+                        images: [
+                            {
+                                bytes: publicBytes.length,
+                                height: 10,
+                                mediaType: "image/png",
+                                width: 10,
+                            },
+                        ],
                         mediaType: "image/png",
                         path: "public.png",
                         view: "image",
@@ -256,7 +266,14 @@ test("outbound Rewrite replacing or partially removing file_read images persists
             {
                 files: [
                     {
-                        images: [{ bytes: secretBytes.length, height: 10, mediaType: "image/png", width: 10 }],
+                        images: [
+                            {
+                                bytes: secretBytes.length,
+                                height: 10,
+                                mediaType: "image/png",
+                                width: 10,
+                            },
+                        ],
                         mediaType: "image/png",
                         path: "blurred.png",
                         view: "image",
@@ -330,7 +347,14 @@ test("outbound Review failure never persists file_read images to ArtifactImageSt
             {
                 files: [
                     {
-                        images: [{ bytes: PNG_BYTES.length, height: 16, mediaType: "image/png", width: 32 }],
+                        images: [
+                            {
+                                bytes: PNG_BYTES.length,
+                                height: 16,
+                                mediaType: "image/png",
+                                width: 32,
+                            },
+                        ],
                         mediaType: "image/png",
                         path: "blocked.png",
                         view: "image",

@@ -27,8 +27,7 @@ export class McpOAuthProtectedResource {
         storageDir: string,
         options: McpOAuthProtectedResourceOptions = {},
     ) {
-        this.#approvals =
-            options.approvals ?? new McpOAuthApprovalService(storageDir);
+        this.#approvals = options.approvals ?? new McpOAuthApprovalService(storageDir);
         this.#runtime = new McpOAuthProviderRuntime({
             approvals: this.#approvals,
             config,
@@ -68,9 +67,7 @@ export class McpOAuthProtectedResource {
         return await this.#runtime.registerFirstPartyWebClient(redirectUri, requiredScopes);
     }
 
-    onAccessRevoked(
-        listener: (revocation: McpOAuthAccessRevocation) => void,
-    ): () => void {
+    onAccessRevoked(listener: (revocation: McpOAuthAccessRevocation) => void): () => void {
         return this.#runtime.onAccessRevoked(listener);
     }
 
@@ -107,26 +104,17 @@ export class McpOAuthProtectedResource {
         resourceServerUrl: URL,
         config?: McpOAuth2Config,
     ): RequestHandler {
-        return this.#runtime.protectedResourceMetadataHandler(
-            resourceServerUrl,
-            config,
-        );
+        return this.#runtime.protectedResourceMetadataHandler(resourceServerUrl, config);
     }
 
     protectedResourceMetadata(
         resourceServerUrl: URL,
         config?: McpOAuth2Config,
     ): OAuthProtectedResourceMetadata {
-        return this.#runtime.protectedResourceMetadata(
-            resourceServerUrl,
-            config,
-        );
+        return this.#runtime.protectedResourceMetadata(resourceServerUrl, config);
     }
 
-    requestAuthHandler(
-        resourceServerUrl: URL,
-        config?: McpOAuth2Config,
-    ): RequestHandler {
+    requestAuthHandler(resourceServerUrl: URL, config?: McpOAuth2Config): RequestHandler {
         return this.#runtime.requestAuthHandler(resourceServerUrl, config);
     }
 
@@ -146,15 +134,11 @@ export class McpOAuthProtectedResource {
         const current = new URL(request.url ?? "/", "http://127.0.0.1");
         if (current.pathname !== `${this.#runtime.basePath}/authorize`) return;
         const scopes = new Set(
-            (current.searchParams.get("scope") ?? "")
-                .split(/\s+/u)
-                .filter(Boolean),
+            (current.searchParams.get("scope") ?? "").split(/\s+/u).filter(Boolean),
         );
         if (!scopes.has("offline_access")) return;
         const prompts = new Set(
-            (current.searchParams.get("prompt") ?? "")
-                .split(/\s+/u)
-                .filter(Boolean),
+            (current.searchParams.get("prompt") ?? "").split(/\s+/u).filter(Boolean),
         );
         if (prompts.has("consent")) return;
         prompts.add("consent");
@@ -163,9 +147,7 @@ export class McpOAuthProtectedResource {
     }
 
     #shouldHandleRequest(requestUrl: string | undefined): boolean {
-        return this.#runtime.shouldHandleProviderPath(
-            this.#requestPathname(requestUrl),
-        );
+        return this.#runtime.shouldHandleProviderPath(this.#requestPathname(requestUrl));
     }
 
     #requestPathname(requestUrl: string | undefined): string {

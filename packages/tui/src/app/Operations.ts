@@ -73,25 +73,20 @@ export class TuiRuntimeOperations {
         this.callTool = execution.callTool.bind(execution);
         this.decideApproval = execution.decideApproval.bind(execution);
         this.runInstanceAction = execution.runInstanceAction.bind(execution);
-        this.cancelArtifactTransfer =
-            control.cancelArtifactTransfer.bind(control);
+        this.cancelArtifactTransfer = control.cancelArtifactTransfer.bind(control);
         this.createInstance = control.createInstance.bind(control);
         this.createReverseCode = control.createReverseCode.bind(control);
         this.revokeReverseToken = control.revokeReverseToken.bind(control);
         this.listReverseInvites = control.listReverseInvites.bind(control);
         this.createReverseInvite = control.createReverseInvite.bind(control);
         this.revokeReverseInvite = control.revokeReverseInvite.bind(control);
-        this.getReverseMigrationStatus =
-            control.getReverseMigrationStatus.bind(control);
-        this.startReverseMigration =
-            control.startReverseMigration.bind(control);
-        this.cancelReverseMigration =
-            control.cancelReverseMigration.bind(control);
+        this.getReverseMigrationStatus = control.getReverseMigrationStatus.bind(control);
+        this.startReverseMigration = control.startReverseMigration.bind(control);
+        this.cancelReverseMigration = control.cancelReverseMigration.bind(control);
         this.decideOAuthApproval = control.decideOAuthApproval.bind(control);
         this.deleteInstance = control.deleteInstance.bind(control);
         this.disableContext = control.disableContext.bind(control);
-        this.getInstanceCreateSchema =
-            control.getInstanceCreateSchema.bind(control);
+        this.getInstanceCreateSchema = control.getInstanceCreateSchema.bind(control);
         this.queueContextMessage = control.queueContextMessage.bind(control);
         this.reloadPage = control.reloadPage.bind(control);
         this.renewContext = control.renewContext.bind(control);
@@ -104,8 +99,7 @@ export class TuiRuntimeOperations {
         this.updateMcpEndpoint = control.updateMcpEndpoint.bind(control);
         this.updateWeb = control.updateWeb.bind(control);
         this.validateConfigDraft = control.validateConfigDraft.bind(control);
-        this.validateInstanceCreateDraft =
-            control.validateInstanceCreateDraft.bind(control);
+        this.validateInstanceCreateDraft = control.validateInstanceCreateDraft.bind(control);
     }
 }
 

@@ -6,8 +6,7 @@ import { ContainerProvisionExisting } from "./Existing.js";
 import { ContainerProvisionManaged } from "./Managed.js";
 import type { ContainerAdoptionIdentity } from "./Adoption.js";
 
-export type ContainerLifecycleStatus =
-    "missing" | "running" | "stopped";
+export type ContainerLifecycleStatus = "missing" | "running" | "stopped";
 
 export interface ContainerProvision {
     afterWorkerStop(): Promise<void>;
@@ -22,9 +21,7 @@ export interface ContainerProvisionOperations {
     provider: "docker" | "podman";
     binary?: string;
     setContainerTarget?(containerId: string): void;
-    readContainerStatus(
-        containerName: string,
-    ): Promise<ContainerLifecycleStatus>;
+    readContainerStatus(containerName: string): Promise<ContainerLifecycleStatus>;
     runProviderCommand(
         operation: string,
         args: readonly string[],

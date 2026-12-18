@@ -32,7 +32,11 @@ export const Fs = Object.freeze({
             await handle.close();
         }
     },
-    async atomicWrite(path: string, content: string | Uint8Array, options?: AtomicWriteFileOptions): Promise<void> {
+    async atomicWrite(
+        path: string,
+        content: string | Uint8Array,
+        options?: AtomicWriteFileOptions,
+    ): Promise<void> {
         const dir = dirname(path);
         if (options?.ensureDir) await mkdir(dir, { mode: 0o700, recursive: true });
         const mode = options?.mode ?? 0o600;
@@ -58,41 +62,76 @@ export const Fs = Object.freeze({
         }
         if (options?.syncDir !== false) await Fs.syncDirectory(dir);
     },
-    async atomicWriteJson(path: string, value: unknown, options?: AtomicWriteJsonOptions): Promise<void> {
+    async atomicWriteJson(
+        path: string,
+        value: unknown,
+        options?: AtomicWriteJsonOptions,
+    ): Promise<void> {
         const serialized = JSON.stringify(value, null, options?.spaces);
         const body = options?.trailingNewline === false ? serialized : `${serialized}\n`;
         await Fs.atomicWrite(path, body, options);
     },
-    async assertPlainDirectory(path: string, label = "Path", fail: InputFail = defaultFail): Promise<void> {
+    async assertPlainDirectory(
+        path: string,
+        label = "Path",
+        fail: InputFail = defaultFail,
+    ): Promise<void> {
         const metadata = await lstat(path);
         if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
             throw fail(`${label} must be a plain directory, not a symlink.`);
         }
     },
-    async assertPlainFile(path: string, label = "Path", fail: InputFail = defaultFail): Promise<void> {
+    async assertPlainFile(
+        path: string,
+        label = "Path",
+        fail: InputFail = defaultFail,
+    ): Promise<void> {
         const metadata = await lstat(path);
         if (metadata.isSymbolicLink() || !metadata.isFile()) {
             throw fail(`${label} must be a regular file, not a symlink.`);
         }
     },
-    resolveContained(root: string, relativePath: string, label = "Path", scopeLabel = root): string {
-        if (isAbsolute(relativePath)) throw new TypeError(`${label} must be relative to ${scopeLabel}.`);
+    resolveContained(
+        root: string,
+        relativePath: string,
+        label = "Path",
+        scopeLabel = root,
+    ): string {
+        if (isAbsolute(relativePath))
+            throw new TypeError(`${label} must be relative to ${scopeLabel}.`);
         const resolved = resolve(root, relativePath);
         const rel = relative(root, resolved);
-        if (rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) return resolved;
+        if (rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)))
+            return resolved;
         throw new TypeError(`${label} escapes ${scopeLabel}.`);
     },
     async exists(path: string): Promise<boolean> {
-        try { await access(path); return true; } catch { return false; }
+        try {
+            await access(path);
+            return true;
+        } catch {
+            return false;
+        }
     },
     isDirectory(path: string): boolean {
-        try { return statSync(path).isDirectory(); } catch { return false; }
+        try {
+            return statSync(path).isDirectory();
+        } catch {
+            return false;
+        }
     },
     isReadableFile(path: string): boolean {
-        try { accessSync(path, fsConstants.R_OK); return true; } catch { return false; }
+        try {
+            accessSync(path, fsConstants.R_OK);
+            return true;
+        } catch {
+            return false;
+        }
     },
     async readOptional(path: string): Promise<string | undefined> {
-        try { return await readFile(path, "utf8"); } catch (error) {
+        try {
+            return await readFile(path, "utf8");
+        } catch (error) {
             if (Errors.isEnoent(error)) return undefined;
             throw error;
         }

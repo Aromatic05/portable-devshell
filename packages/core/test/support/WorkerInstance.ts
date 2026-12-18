@@ -10,7 +10,10 @@ import { createAuditRuntime } from "../../src/audit/index.ts";
 import type { AuditRuntime } from "../../src/audit/Api.ts";
 import type { WorkerToolDefinition } from "../../src/instance/Api.ts";
 import { WorkerBinary } from "../../src/instance/runtime/Binary.ts";
-import { WorkerCommandClient, type WorkerRuntime } from "../../src/instance/runtime/execution/Command.ts";
+import {
+    WorkerCommandClient,
+    type WorkerRuntime,
+} from "../../src/instance/runtime/execution/Command.ts";
 import { LocalExecution } from "../../src/instance/runtime/execution/provider/Local.ts";
 import { WorkerInstance } from "../../src/instance/runtime/index.ts";
 import { resolveWorkerInstanceConfig } from "../../src/instance/runtime/provision/Config.ts";
@@ -24,7 +27,10 @@ import { createToolCallExecutionRuntime } from "../../src/toolcall/index.ts";
 import type { ToolCallExecutionRuntime } from "../../src/toolcall/Api.ts";
 import type { WorkerCommandResult } from "../../src/instance/runtime/execution/Command.ts";
 import type { WorkerCommandName } from "../../src/instance/runtime/Binary.ts";
-import type { WorkerCommandOptions, WorkerChannelOptions } from "../../src/instance/runtime/execution/Command.ts";
+import type {
+    WorkerCommandOptions,
+    WorkerChannelOptions,
+} from "../../src/instance/runtime/execution/Command.ts";
 
 export interface TestWorkerTransport {
     connectWorkerChannel(options: WorkerChannelOptions): Promise<Channel>;
@@ -52,9 +58,7 @@ export interface TestWorkerInstance extends WorkerInstance {
     readWorkerTools(): Promise<WorkerToolDefinition[]>;
 }
 
-export function createTestWorkerInstance(
-    options: TestWorkerInstanceOptions,
-): TestWorkerInstance {
+export function createTestWorkerInstance(options: TestWorkerInstanceOptions): TestWorkerInstance {
     const runtime = createRuntime(options);
     const connection = new TransportConnection(() =>
         runtime.connectChannel({
@@ -70,11 +74,7 @@ export function createTestWorkerInstance(
         transportConnection: connection,
     });
     const workerHost = `${options.name}-worker`;
-    const endpoint = TransportFactory.createEndpoint(
-        connection,
-        options.name,
-        workerHost,
-    );
+    const endpoint = TransportFactory.createEndpoint(connection, options.name, workerHost);
     const events = new InstanceEventBuffer(options.name, 1024);
     const protocolClient = new WorkerProtocolClient(endpoint, workerHost);
     const worker = new WorkerInstance({
@@ -110,10 +110,9 @@ export function createTestWorkerToolRuntime(options: {
                 await options.worker.supervision.state.appendEvent(type, data),
             assertReady: () => {
                 if (options.worker.supervision.snapshot().ready) return;
-                throw Object.assign(
-                    new Error(`Instance ${options.instanceName} is not ready.`),
-                    { code: runtimeErrorCodes.instanceNotReady },
-                );
+                throw Object.assign(new Error(`Instance ${options.instanceName} is not ready.`), {
+                    code: runtimeErrorCodes.instanceNotReady,
+                });
             },
             audit: audit.api,
             endpoint: options.worker.supervision.endpoint,
@@ -122,9 +121,7 @@ export function createTestWorkerToolRuntime(options: {
                 options.worker.execution.environment.prepareWorkspace(workspace),
             readTools: async () => await options.worker.readWorkerTools(),
             releaseWorkspace: async (workspace) =>
-                await options.worker.execution.environment.releaseAlerts(
-                    workspace,
-                ),
+                await options.worker.execution.environment.releaseAlerts(workspace),
         }),
     };
 }
@@ -135,8 +132,7 @@ function createRuntime(options: TestWorkerInstanceOptions): WorkerRuntime {
         return {
             connectChannel: (input) => transport.connectWorkerChannel(input),
             installWorker: () => transport.installWorker(),
-            runWorkerCommand: (command, input) =>
-                transport.runWorkerCommand(command, input),
+            runWorkerCommand: (command, input) => transport.runWorkerCommand(command, input),
         };
     }
     if (options.workerBinaryPath === undefined)

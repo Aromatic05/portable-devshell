@@ -3,12 +3,7 @@ import { join } from "node:path";
 
 export const playwrightCliVersion = "0.1.25";
 export const playwrightCoreVersion = "1.66.0-alpha-2026-11-18";
-export const runtimeHelperFiles = [
-    "helper.mjs",
-    "Browser.mjs",
-    "Attached.mjs",
-    "Files.mjs",
-];
+export const runtimeHelperFiles = ["helper.mjs", "Browser.mjs", "Attached.mjs", "Files.mjs"];
 
 /** Temporary upstream compatibility fix for fractional CDP device dimensions.
  * The pinned Playwright frame protocol accepts only integer viewport sizes.
@@ -20,8 +15,10 @@ async function normalizeScreencast(root) {
         throw new Error("Review the screencast compatibility fix for this Playwright version.");
     const path = join(core, "lib", "coreBundle.js");
     const content = await readFile(path, "utf8");
-    const before = "viewportWidth: payload.metadata.deviceWidth,\n          viewportHeight: payload.metadata.deviceHeight";
-    const after = "viewportWidth: Math.round(payload.metadata.deviceWidth),\n          viewportHeight: Math.round(payload.metadata.deviceHeight)";
+    const before =
+        "viewportWidth: payload.metadata.deviceWidth,\n          viewportHeight: payload.metadata.deviceHeight";
+    const after =
+        "viewportWidth: Math.round(payload.metadata.deviceWidth),\n          viewportHeight: Math.round(payload.metadata.deviceHeight)";
     if (content.includes(after) && !content.includes(before)) return;
     if (content.split(before).length !== 2 || content.includes(after))
         throw new Error("Unexpected Playwright screencast implementation.");

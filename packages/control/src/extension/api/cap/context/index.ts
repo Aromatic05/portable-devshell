@@ -22,17 +22,29 @@ export class ExtensionContextObserveCapabilityControl implements ExtensionContex
 
     async list(query: ExtensionContextQuery = {}): Promise<readonly ExtensionContextRecord[]> {
         if (!this.#allowed) {
-            throw new Error(`Extension ${this.#extensionId} did not declare the context.observe capability.`);
+            throw new Error(
+                `Extension ${this.#extensionId} did not declare the context.observe capability.`,
+            );
         }
-        if (!Input.isRecord(query)) throw new TypeError("Extension context.observe list query must be an object.");
+        if (!Input.isRecord(query))
+            throw new TypeError("Extension context.observe list query must be an object.");
         for (const field of ["instance", "workspace"] as const) {
             const val = query[field];
             if (val !== undefined && (typeof val !== "string" || val.trim().length === 0)) {
-                throw new TypeError(`Extension context.observe list ${field} must be a non-empty string.`);
+                throw new TypeError(
+                    `Extension context.observe list ${field} must be a non-empty string.`,
+                );
             }
         }
-        if (query.status !== undefined && query.status !== "active" && query.status !== "expired" && query.status !== "disabled") {
-            throw new TypeError("Extension context.observe list status must be active, expired, or disabled.");
+        if (
+            query.status !== undefined &&
+            query.status !== "active" &&
+            query.status !== "expired" &&
+            query.status !== "disabled"
+        ) {
+            throw new TypeError(
+                "Extension context.observe list status must be active, expired, or disabled.",
+            );
         }
         return (await this.#listContexts(query)).map((record) => ({
             createdAt: record.createdAt,

@@ -1,12 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-import {
-    ProtocolError,
-    ProtocolErrorCode,
-    Server,
-    type Tool,
-} from "@modelcontextprotocol/server";
+import { ProtocolError, ProtocolErrorCode, Server, type Tool } from "@modelcontextprotocol/server";
 import {
     AgentTaskHandleRegistry,
     extractToolResultPresentation,
@@ -22,10 +17,7 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 
-import {
-    openControlWorkerSession,
-    parseAgentTarget,
-} from "../shared/ControlWorkerSession.js";
+import { openControlWorkerSession, parseAgentTarget } from "../shared/ControlWorkerSession.js";
 import {
     UpstreamMcpRpcError,
     extractContextIdFromToolResult,
@@ -73,9 +65,7 @@ interface ShimBackend {
     readonly workspace: string;
     ensureContext(signal?: AbortSignal): Promise<string>;
     rebindWorkspace(workspace: string, signal?: AbortSignal): Promise<string>;
-    listUpstreamTools(
-        signal?: AbortSignal,
-    ): Promise<readonly AgentToolDefinitionLike[]>;
+    listUpstreamTools(signal?: AbortSignal): Promise<readonly AgentToolDefinitionLike[]>;
     callTool(request: {
         readonly args: Record<string, JsonValue>;
         readonly signal?: AbortSignal;
@@ -156,23 +146,14 @@ export class ExplicitMcpShim {
         return this.#workspaceExplicit;
     }
 
-    static async create(
-        options: ExplicitMcpShimOptions = {},
-    ): Promise<ExplicitMcpShim> {
+    static async create(options: ExplicitMcpShimOptions = {}): Promise<ExplicitMcpShim> {
         if (options.client !== undefined) {
-            return await ExplicitMcpShim.createForClient(
-                options.client,
-                options,
-            );
+            return await ExplicitMcpShim.createForClient(options.client, options);
         }
         const resolved = resolveCommonShimOptions(options);
         const backend = await createControlShimBackend({
-            ...(options.controlToken === undefined
-                ? {}
-                : { controlToken: options.controlToken }),
-            ...(options.controlUrl === undefined
-                ? {}
-                : { controlUrl: options.controlUrl }),
+            ...(options.controlToken === undefined ? {} : { controlToken: options.controlToken }),
+            ...(options.controlUrl === undefined ? {} : { controlUrl: options.controlUrl }),
             ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
             environment: resolved.environment,
             ...(resolved.defaultInstance === undefined
@@ -249,17 +230,12 @@ export class ExplicitMcpShim {
         const controller = new AbortController();
         this.#rebindController = controller;
         const rebindSignal =
-            signal === undefined
-                ? controller.signal
-                : AbortSignal.any([signal, controller.signal]);
+            signal === undefined ? controller.signal : AbortSignal.any([signal, controller.signal]);
         const run = this.#rebindQueue.then(async () => {
             if (rebindSignal.aborted || candidate === this.workspace) return false;
             const previousWorkspace = this.workspace;
             try {
-                const rebound = await this.#backend.rebindWorkspace(
-                    candidate,
-                    rebindSignal,
-                );
+                const rebound = await this.#backend.rebindWorkspace(candidate, rebindSignal);
                 if (rebound === previousWorkspace) return false;
                 this.#taskHandles.clear();
                 return true;
@@ -296,10 +272,7 @@ export class ExplicitMcpShim {
     ): Promise<UpstreamMcpCallResult> {
         const visible = await this.listProjectedTools(signal);
         if (!visible.some((tool) => tool.name === toolName)) {
-            throw new ProtocolError(
-                ProtocolErrorCode.InvalidParams,
-                `Unknown tool: ${toolName}`,
-            );
+            throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown tool: ${toolName}`);
         }
 
         const cleanArgs = stripShimManagedArgs(
@@ -362,17 +335,21 @@ export class ExplicitMcpShim {
             { capabilities: { tools: {} }, instructions },
         );
 
-        let pendingRootSync: {
-            readonly settled: Promise<void>;
-            supersede(): void;
-        } | undefined;
+        let pendingRootSync:
+            | {
+                  readonly settled: Promise<void>;
+                  supersede(): void;
+              }
+            | undefined;
         const triggerRootSync = (): void => {
             if (this.#workspaceExplicit) return;
             if (server.getClientCapabilities()?.roots === undefined) return;
             const controller = new AbortController();
             const { signal } = controller;
             let settle!: () => void;
-            const settled = new Promise<void>((resolve) => { settle = resolve; });
+            const settled = new Promise<void>((resolve) => {
+                settle = resolve;
+            });
             const previous = pendingRootSync;
             const refresh = {
                 settled,
@@ -404,12 +381,9 @@ export class ExplicitMcpShim {
             triggerRootSync();
         };
 
-        server.setNotificationHandler(
-            "notifications/roots/list_changed",
-            async () => {
-                triggerRootSync();
-            },
-        );
+        server.setNotificationHandler("notifications/roots/list_changed", async () => {
+            triggerRootSync();
+        });
 
         server.setRequestHandler("tools/list", async (_request, ctx) => {
             const tools = await this.listProjectedTools(ctx.mcpReq.signal);
@@ -441,10 +415,7 @@ export class ExplicitMcpShim {
                 return {
                     content: [
                         {
-                            text:
-                                error instanceof Error
-                                    ? error.message
-                                    : String(error),
+                            text: error instanceof Error ? error.message : String(error),
                             type: "text" as const,
                         },
                     ],
@@ -495,9 +466,7 @@ function resolveCommonShimOptions(
         ...(defaultInstance === undefined ? {} : { defaultInstance }),
         environment,
         name: options.name ?? DEFAULT_SHIM_NAME,
-        remoteManagement:
-            options.remoteManagement ??
-            isAgentRemoteManagementEnabled(environment),
+        remoteManagement: options.remoteManagement ?? isAgentRemoteManagementEnabled(environment),
         taskHandles: options.taskHandles ?? new AgentTaskHandleRegistry(),
         version: options.version ?? DEFAULT_SHIM_VERSION,
         workspace,
@@ -533,17 +502,11 @@ async function createControlShimBackend(options: {
     readonly workspace: string;
 }): Promise<ShimBackend> {
     const session = await openControlWorkerSession({
-        ...(options.controlToken === undefined
-            ? {}
-            : { controlToken: options.controlToken }),
-        ...(options.controlUrl === undefined
-            ? {}
-            : { controlUrl: options.controlUrl }),
+        ...(options.controlToken === undefined ? {} : { controlToken: options.controlToken }),
+        ...(options.controlUrl === undefined ? {} : { controlUrl: options.controlUrl }),
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         environment: options.environment,
-        ...(options.instance === undefined
-            ? {}
-            : { instance: options.instance }),
+        ...(options.instance === undefined ? {} : { instance: options.instance }),
         remoteManagement: options.remoteManagement,
         workspace: options.workspace,
     });
@@ -577,38 +540,21 @@ async function createControlShimBackend(options: {
             return await session.autoSession.execute(
                 toolName,
                 args,
-                async ({
-                    ctxId,
-                    instance: targetInstance,
-                    isRemote,
-                    payload,
-                    workspace,
-                }) => {
-                    const transport = isRemote
-                        ? session.tool(targetInstance)
-                        : session.primaryTool;
-                    const result = await transport.callStreaming(
-                        toolName,
-                        payload,
-                        workspace,
-                        {
-                            ...(ctxId === undefined
-                                ? {}
-                                : { ctxId, source: "mcp" as const }),
-                            operationId: randomUUID(),
-                            recording: "caller",
-                            signal,
-                        },
-                    );
+                async ({ ctxId, instance: targetInstance, isRemote, payload, workspace }) => {
+                    const transport = isRemote ? session.tool(targetInstance) : session.primaryTool;
+                    const result = await transport.callStreaming(toolName, payload, workspace, {
+                        ...(ctxId === undefined ? {} : { ctxId, source: "mcp" as const }),
+                        operationId: randomUUID(),
+                        recording: "caller",
+                        signal,
+                    });
                     const extracted = extractToolResultPresentation(result);
                     const projectedText = projectAgentModelToolResult(
                         toolName,
                         extracted.structured,
                         {
                             defaultInstance: session.instance,
-                            ...(isRemote
-                                ? { instance: targetInstance }
-                                : {}),
+                            ...(isRemote ? { instance: targetInstance } : {}),
                             taskHandles: options.taskHandles,
                             updateCursor,
                         },
@@ -619,13 +565,9 @@ async function createControlShimBackend(options: {
                             : JSON.stringify(extracted.structured);
                     const extraTexts = extracted.texts.filter(
                         (entry) =>
-                            entry.length > 0 &&
-                            entry !== projectedText &&
-                            entry !== structuredJson,
+                            entry.length > 0 && entry !== projectedText && entry !== structuredJson,
                     );
-                    const text = [projectedText, ...extraTexts]
-                        .filter(Boolean)
-                        .join("\n");
+                    const text = [projectedText, ...extraTexts].filter(Boolean).join("\n");
                     return {
                         content: [
                             { text, type: "text" },
@@ -659,16 +601,10 @@ function createClientShimBackend(options: {
         workspace: string,
         signal?: AbortSignal,
     ): Promise<string> => {
-        const result = await options.client.callTool(
-            "environ_info",
-            { workspace },
-            signal,
-        );
+        const result = await options.client.callTool("environ_info", { workspace }, signal);
         if (result.isError === true) {
             const detail = result.content
-                .map((entry) =>
-                    typeof entry.text === "string" ? entry.text : "",
-                )
+                .map((entry) => (typeof entry.text === "string" ? entry.text : ""))
                 .filter(Boolean)
                 .join("\n");
             throw new Error(
@@ -719,10 +655,7 @@ function createClientShimBackend(options: {
         ensureContext,
         async rebindWorkspace(nextWorkspace, signal) {
             if (nextWorkspace === currentWorkspace) return currentWorkspace;
-            const nextCtxId = await openContextForWorkspace(
-                nextWorkspace,
-                signal,
-            );
+            const nextCtxId = await openContextForWorkspace(nextWorkspace, signal);
             signal?.throwIfAborted();
             currentWorkspace = nextWorkspace;
             currentCtxId = nextCtxId;
@@ -739,24 +672,13 @@ function createClientShimBackend(options: {
             }));
         },
         async callTool({ args, signal, toolName }) {
-            const invoke = async (
-                ctxId: string,
-            ): Promise<UpstreamMcpCallResult> =>
-                await options.client.callTool(
-                    toolName,
-                    { ...args, ctxId },
-                    signal,
-                );
+            const invoke = async (ctxId: string): Promise<UpstreamMcpCallResult> =>
+                await options.client.callTool(toolName, { ...args, ctxId }, signal);
             const ctxId = await ensureContext(signal);
             try {
                 return await invoke(ctxId);
             } catch (error) {
-                if (
-                    !isRecoverableClientContextError(
-                        error,
-                        args.instance !== undefined,
-                    )
-                ) {
+                if (!isRecoverableClientContextError(error, args.instance !== undefined)) {
                     throw error;
                 }
                 currentCtxId = undefined;
@@ -785,10 +707,7 @@ function stripShimManagedArgs(
     return cleaned;
 }
 
-function isRecoverableClientContextError(
-    error: unknown,
-    isRemoteCall: boolean,
-): boolean {
+function isRecoverableClientContextError(error: unknown, isRemoteCall: boolean): boolean {
     if (!(error instanceof UpstreamMcpRpcError)) return false;
     if (error.remoteCode === undefined) return false;
     if (isRemoteCall && error.remoteCode === "mcp.contextWorkspaceRequired") {

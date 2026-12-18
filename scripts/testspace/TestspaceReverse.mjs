@@ -15,8 +15,7 @@ export async function startTestspaceReverse(options) {
         runtimeDirectory,
         workerPath,
     } = options;
-    const createDeviceCode =
-        options.createDeviceCode ?? defaultCreateDeviceCode;
+    const createDeviceCode = options.createDeviceCode ?? defaultCreateDeviceCode;
     const runWorker = options.runWorker ?? defaultRunWorker;
     const waitReady = options.waitReady ?? defaultWaitReady;
 
@@ -28,13 +27,7 @@ export async function startTestspaceReverse(options) {
     const workerEnvironment = reverseWorkerEnvironment(environment, paths);
     const code = await createDeviceCode({ instanceName, runtimeDirectory });
     const enrollment = runWorker({
-        args: [
-            "enroll",
-            "--controller",
-            controllerUrl,
-            "--device-code",
-            code.deviceCode,
-        ],
+        args: ["enroll", "--controller", controllerUrl, "--device-code", code.deviceCode],
         environment: workerEnvironment,
         workerPath,
     });
@@ -56,12 +49,7 @@ export async function startTestspaceReverse(options) {
 }
 
 export function stopTestspaceReverse(options) {
-    const {
-        environment,
-        instanceName = TESTSPACE_REVERSE_INSTANCE,
-        paths,
-        workerPath,
-    } = options;
+    const { environment, instanceName = TESTSPACE_REVERSE_INSTANCE, paths, workerPath } = options;
     const runWorker = options.runWorker ?? defaultRunWorker;
     const result = runWorker({
         args: ["stop", "--instance", instanceName],
@@ -87,15 +75,12 @@ export function stopTestspaceReverse(options) {
 }
 
 export async function readTestspaceReverseStatus(options) {
-    const { instanceName = TESTSPACE_REVERSE_INSTANCE, runtimeDirectory } =
-        options;
+    const { instanceName = TESTSPACE_REVERSE_INSTANCE, runtimeDirectory } = options;
     const readSnapshot = options.readSnapshot ?? defaultReadSnapshot;
     try {
         const snapshot = await readSnapshot({ instanceName, runtimeDirectory });
         return {
-            connected:
-                snapshot.ready === true &&
-                snapshot.reverse?.transport !== undefined,
+            connected: snapshot.ready === true && snapshot.reverse?.transport !== undefined,
             generation: snapshot.reverse?.generation,
             ready: snapshot.ready === true,
             transport: snapshot.reverse?.transport,
@@ -122,22 +107,16 @@ function defaultRunWorker({ args, environment, workerPath }) {
 }
 
 async function defaultCreateDeviceCode({ instanceName, runtimeDirectory }) {
-    return await withTestspaceControlConnection(
-        runtimeDirectory,
-        async (shared, endpoint) => {
-            return await shared.createConnectionTransport(endpoint).createCode(instanceName);
-        },
-    );
+    return await withTestspaceControlConnection(runtimeDirectory, async (shared, endpoint) => {
+        return await shared.createConnectionTransport(endpoint).createCode(instanceName);
+    });
 }
 
 async function defaultReadSnapshot({ instanceName, runtimeDirectory }) {
-    return await withTestspaceControlConnection(
-        runtimeDirectory,
-        async (shared, endpoint) => {
-            const response = await shared.createProcessTransport(endpoint, instanceName).snapshot();
-            return response.snapshot;
-        },
-    );
+    return await withTestspaceControlConnection(runtimeDirectory, async (shared, endpoint) => {
+        const response = await shared.createProcessTransport(endpoint, instanceName).snapshot();
+        return response.snapshot;
+    });
 }
 
 async function defaultWaitReady({ instanceName, runtimeDirectory }) {
@@ -149,10 +128,7 @@ async function defaultWaitReady({ instanceName, runtimeDirectory }) {
                 instanceName,
                 runtimeDirectory,
             });
-            if (
-                lastSnapshot.ready === true &&
-                lastSnapshot.reverse?.transport === "wss"
-            ) {
+            if (lastSnapshot.ready === true && lastSnapshot.reverse?.transport === "wss") {
                 return;
             }
         } catch {
@@ -165,15 +141,16 @@ async function defaultWaitReady({ instanceName, runtimeDirectory }) {
     );
 }
 
-export async function withTestspaceControlConnection(
-    runtimeDirectory,
-    operation,
-) {
+export async function withTestspaceControlConnection(runtimeDirectory, operation) {
     const shared = await import("../../packages/shared/dist/index.js");
     const endpoint = new shared.Endpoint({
-        connectChannel: (signal) => shared.connectControlChannel({
-            xdgRuntimeDir: runtimeDirectory,
-        }, signal),
+        connectChannel: (signal) =>
+            shared.connectControlChannel(
+                {
+                    xdgRuntimeDir: runtimeDirectory,
+                },
+                signal,
+            ),
     });
     try {
         await shared.createServerTransport(endpoint, { clientKind: "cli" }).hello();

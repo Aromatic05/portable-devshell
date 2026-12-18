@@ -32,16 +32,24 @@ export class DescriptorCatalog {
     collect(principal: CodeExecutionPrincipal, instance?: string): CodeObjectDescriptor[] {
         const merged = new Map<string, CodeObjectDescriptor>();
         const allowed = principal.audience === "model" ? principal.allowedExtensions : undefined;
-        const forAudience = <T extends { readonly audiences: readonly string[] }>(items: readonly T[]) =>
-            items.filter((m) => m.audiences.includes(principal.audience));
+        const forAudience = <T extends { readonly audiences: readonly string[] }>(
+            items: readonly T[],
+        ) => items.filter((m) => m.audiences.includes(principal.audience));
 
         for (const provider of this.#providers) {
             for (const descriptor of provider.describe(principal, instance)) {
-                if (descriptor.extensionId !== undefined && allowed !== undefined && !allowed.includes(descriptor.extensionId)) {
+                if (
+                    descriptor.extensionId !== undefined &&
+                    allowed !== undefined &&
+                    !allowed.includes(descriptor.extensionId)
+                ) {
                     continue;
                 }
                 const methods = forAudience(descriptor.methods);
-                if ((methods.length === 0 && descriptor.callable !== true) || merged.has(descriptor.id)) {
+                if (
+                    (methods.length === 0 && descriptor.callable !== true) ||
+                    merged.has(descriptor.id)
+                ) {
                     continue;
                 }
                 merged.set(descriptor.id, {
@@ -66,11 +74,16 @@ export class DescriptorCatalog {
             for (const descriptor of provider.describeGlobal()) {
                 if (descriptor.methods.length === 0 && descriptor.callable !== true) continue;
                 const existing = merged.get(descriptor.id);
-                const handleMethods = mergeByName(existing?.handleMethods, descriptor.handleMethods);
+                const handleMethods = mergeByName(
+                    existing?.handleMethods,
+                    descriptor.handleMethods,
+                );
                 const base = existing ?? descriptor;
                 const next: CodeObjectDescriptor = {
                     ...base,
-                    ...(existing?.callable === true || descriptor.callable === true ? { callable: true } : {}),
+                    ...(existing?.callable === true || descriptor.callable === true
+                        ? { callable: true }
+                        : {}),
                     methods: mergeByName(existing?.methods, descriptor.methods),
                 };
                 if (handleMethods.length > 0) {
@@ -89,7 +102,11 @@ export class DescriptorCatalog {
         return sortDescriptors(merged);
     }
 
-    findProvider(objectId: string, principal: CodeExecutionPrincipal, instance?: string): CodeObjectProvider {
+    findProvider(
+        objectId: string,
+        principal: CodeExecutionPrincipal,
+        instance?: string,
+    ): CodeObjectProvider {
         for (const provider of this.#providers) {
             if (provider.owns(objectId, principal, instance)) return provider;
         }

@@ -1,24 +1,14 @@
 import type { ToolCallRecordEventType } from "./Event.js";
-import type {
-    CommandResult,
-    JsonValue,
-    ToolCallContext,
-} from "@portable-devshell/shared";
+import type { CommandResult, JsonValue, ToolCallContext } from "@portable-devshell/shared";
 
 import type { LogQuery } from "../../../audit/Api.js";
-import type {
-    InstanceLogEntry,
-    AuditLogs,
-} from "../../../audit/Api.js";
+import type { InstanceLogEntry, AuditLogs } from "../../../audit/Api.js";
 import { toEventData } from "./Event.js";
 
 const LOG_CHUNK_BYTES = 256 * 1024;
 
 interface WorkerInstanceToolLogOptions {
-    appendEvent(
-        type: ToolCallRecordEventType,
-        data?: JsonValue,
-    ): Promise<unknown>;
+    appendEvent(type: ToolCallRecordEventType, data?: JsonValue): Promise<unknown>;
     logStore: AuditLogs;
 }
 
@@ -48,21 +38,14 @@ export class WorkerInstanceToolLog {
         const at = new Date().toISOString();
         const logContext = {
             callId: context.callId,
-            ...(context.requestId === undefined
-                ? {}
-                : { requestId: context.requestId }),
+            ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
             ...(context.ctxId === undefined ? {} : { ctxId: context.ctxId }),
             source: context.source,
             toolName: context.toolName,
         };
 
         if (result.stdout.length > 0) {
-            const bytes = await this.#appendStream(
-                "stdout",
-                result.stdout,
-                at,
-                logContext,
-            );
+            const bytes = await this.#appendStream("stdout", result.stdout, at, logContext);
             await this.#appendEvent(
                 "log.appended",
                 toEventData({
@@ -76,12 +59,7 @@ export class WorkerInstanceToolLog {
         }
 
         if (result.stderr.length > 0) {
-            const bytes = await this.#appendStream(
-                "stderr",
-                result.stderr,
-                at,
-                logContext,
-            );
+            const bytes = await this.#appendStream("stderr", result.stderr, at, logContext);
             await this.#appendEvent(
                 "log.appended",
                 toEventData({
@@ -99,10 +77,7 @@ export class WorkerInstanceToolLog {
         stream: InstanceLogEntry["stream"],
         message: string,
         at: string,
-        context: Pick<
-            InstanceLogEntry,
-            "callId" | "requestId" | "ctxId" | "source" | "toolName"
-        >,
+        context: Pick<InstanceLogEntry, "callId" | "requestId" | "ctxId" | "source" | "toolName">,
     ): Promise<number> {
         let bytes = 0;
         for (const chunk of logChunks(message)) {

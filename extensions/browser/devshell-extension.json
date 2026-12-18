@@ -6,13 +6,7 @@
   "name": "portable-devshell Browser",
   "version": "0.1.0",
   "entry": "index.js",
-  "capabilities": [
-    "assets",
-    "database",
-    "worker.process",
-    "artifacts",
-    "instance.observe"
-  ],
+  "capabilities": ["assets", "database", "worker.process", "artifacts", "instance.observe"],
   "extensions": {
     "capability.objects": [
       {

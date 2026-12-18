@@ -26,40 +26,25 @@ export const PI_WEB_ARCHIVE_FILENAME = "pi-web-standalone.tar.gz";
 const TAR_BLOCK_SIZE = 512;
 const MAX_OCTAL_TAR_SIZE = 0o77777777777;
 const defaultPiWebDirectory = resolve(repoRoot, "extensions/agent/web");
-const NATIVE_BINARY_EXTENSION_PATTERN =
-    /\.(?:node|dll|exe|dylib|so)(?:\.\d+)*$/iu;
+const NATIVE_BINARY_EXTENSION_PATTERN = /\.(?:node|dll|exe|dylib|so)(?:\.\d+)*$/iu;
 
 /**
  * Build the platform-neutral Agent Extension archive used for local development
  * and Extension distribution. The release matrix packages it on Linux x64.
  */
 export async function packageAgentArtifacts(options = {}) {
-    const outputDirectory = resolve(
-        repoRoot,
-        options.outputDirectory ?? "release-assets",
-    );
+    const outputDirectory = resolve(repoRoot, options.outputDirectory ?? "release-assets");
     const skipPiWebBuild = options.skipPiWebBuild === true;
-    const piWebDirectory = resolve(
-        repoRoot,
-        options.piWebDirectory ?? defaultPiWebDirectory,
-    );
-    const stagingRoot = await mkdtemp(
-        join(tmpdir(), "portable-devshell-agent-"),
-    );
+    const piWebDirectory = resolve(repoRoot, options.piWebDirectory ?? defaultPiWebDirectory);
+    const stagingRoot = await mkdtemp(join(tmpdir(), "portable-devshell-agent-"));
     const extensionDirectory = resolve(stagingRoot, "agent-extension");
-    const extensionAsset = resolve(
-        outputDirectory,
-        "portable-devshell-agent.dsext",
-    );
+    const extensionAsset = resolve(outputDirectory, "portable-devshell-agent.dsext");
 
     try {
         await mkdir(outputDirectory, { recursive: true });
         buildWorkspacePackage("@portable-devshell/agent-extension");
         buildWorkspacePackage("@portable-devshell/control");
-        deployWorkspacePackage(
-            "@portable-devshell/agent-extension",
-            extensionDirectory,
-        );
+        deployWorkspacePackage("@portable-devshell/agent-extension", extensionDirectory);
         await sanitizeDeployTree(extensionDirectory);
         await shapeThinAgentExtensionTree(extensionDirectory);
         if (!skipPiWebBuild) {
@@ -75,20 +60,11 @@ export async function packageAgentArtifacts(options = {}) {
 
         await rm(extensionAsset, { force: true });
         const archiveModule = await import(
-            pathToFileURL(
-                resolve(
-                    repoRoot,
-                    "packages/control/dist/artifact/Archive.js",
-                ),
-            ).href
+            pathToFileURL(resolve(repoRoot, "packages/control/dist/artifact/Archive.js")).href
         );
         const policyModule = await import(
-            pathToFileURL(
-                resolve(
-                    repoRoot,
-                    "packages/control/dist/extension/install/Policy.js",
-                ),
-            ).href
+            pathToFileURL(resolve(repoRoot, "packages/control/dist/extension/install/Policy.js"))
+                .href
         );
         const manifest = await archiveModule.createArtifactDirectoryArchive(
             extensionDirectory,
@@ -107,13 +83,9 @@ export async function packageAgentArtifacts(options = {}) {
     }
 }
 
-export async function buildPiWebStandalone(
-    webDirectory = defaultPiWebDirectory,
-) {
+export async function buildPiWebStandalone(webDirectory = defaultPiWebDirectory) {
     if (!existsSync(join(webDirectory, "package.json"))) {
-        throw new Error(
-            `Vendored Pi Web package.json not found at ${webDirectory}.`,
-        );
+        throw new Error(`Vendored Pi Web package.json not found at ${webDirectory}.`);
     }
     if (!existsSync(join(webDirectory, "node_modules"))) {
         runNpm(["ci", "--no-audit", "--no-fund"], webDirectory);
@@ -126,16 +98,9 @@ export async function buildPiWebStandalone(
         NEXT_TELEMETRY_DISABLED: "1",
         PI_WEB_BASE_PATH,
     });
-    const standaloneServer = join(
-        webDirectory,
-        ".next",
-        "standalone",
-        "server.js",
-    );
+    const standaloneServer = join(webDirectory, ".next", "standalone", "server.js");
     if (!existsSync(standaloneServer)) {
-        throw new Error(
-            `Vendored Pi Web build did not produce ${standaloneServer}.`,
-        );
+        throw new Error(`Vendored Pi Web build did not produce ${standaloneServer}.`);
     }
 }
 
@@ -146,19 +111,13 @@ export async function stagePiWebStandalone(
     const sourcePackageJson = join(webDirectory, "package.json");
     const sourceStandaloneDir = join(webDirectory, ".next", "standalone");
     if (!existsSync(sourcePackageJson)) {
-        throw new Error(
-            `Vendored Pi Web package.json not found at ${sourcePackageJson}.`,
-        );
+        throw new Error(`Vendored Pi Web package.json not found at ${sourcePackageJson}.`);
     }
     if (!existsSync(join(sourceStandaloneDir, "server.js"))) {
-        throw new Error(
-            `Vendored Pi Web standalone output not found at ${sourceStandaloneDir}.`,
-        );
+        throw new Error(`Vendored Pi Web standalone output not found at ${sourceStandaloneDir}.`);
     }
 
-    const tempStagingRoot = await mkdtemp(
-        join(tmpdir(), "portable-devshell-piweb-"),
-    );
+    const tempStagingRoot = await mkdtemp(join(tmpdir(), "portable-devshell-piweb-"));
     const stagedStandaloneDir = join(tempStagingRoot, "standalone");
 
     try {
@@ -170,11 +129,7 @@ export async function stagePiWebStandalone(
         await assertNoSymbolicLinks(stagedStandaloneDir);
         await assertNoNativeBinaries(stagedStandaloneDir);
         await assertRequiredPath(stagedStandaloneDir, "server.js", "file");
-        await assertRequiredPath(
-            stagedStandaloneDir,
-            ".next/static",
-            "directory",
-        );
+        await assertRequiredPath(stagedStandaloneDir, ".next/static", "directory");
         await assertRequiredPath(
             stagedStandaloneDir,
             "node_modules/quickjs-wasi/quickjs.wasm",
@@ -206,24 +161,14 @@ export async function createDeterministicTarGz(sourceDir, outputFile) {
 
     const chunks = [];
     for (const entry of entries) {
-        const tarPath =
-            entry.type === "directory"
-                ? `${entry.relativePath}/`
-                : entry.relativePath;
-        const content =
-            entry.type === "file" ? await readFile(entry.fullPath) : undefined;
+        const tarPath = entry.type === "directory" ? `${entry.relativePath}/` : entry.relativePath;
+        const content = entry.type === "file" ? await readFile(entry.fullPath) : undefined;
         const size = content === undefined ? 0 : content.length;
-        const mode =
-            entry.mode !== 0
-                ? entry.mode
-                : entry.type === "directory"
-                  ? 0o755
-                  : 0o644;
+        const mode = entry.mode !== 0 ? entry.mode : entry.type === "directory" ? 0o755 : 0o644;
 
         const paxRecords = [];
         const needsPaxPath =
-            Buffer.byteLength(tarPath, "utf8") > 100 ||
-            /[^\x20-\x7e]/u.test(tarPath);
+            Buffer.byteLength(tarPath, "utf8") > 100 || /[^\x20-\x7e]/u.test(tarPath);
         if (needsPaxPath) {
             paxRecords.push(formatPaxRecord("path", tarPath));
         }
@@ -247,9 +192,7 @@ export async function createDeterministicTarGz(sourceDir, outputFile) {
             if (paxPad > 0) chunks.push(Buffer.alloc(paxPad));
         }
 
-        const headerName = needsPaxPath
-            ? toAsciiFallback(tarPath, 100)
-            : tarPath;
+        const headerName = needsPaxPath ? toAsciiFallback(tarPath, 100) : tarPath;
         chunks.push(
             buildUstarHeader({
                 mode,
@@ -287,9 +230,7 @@ async function walkDeterministic(directory, prefix, output) {
         const relativePath = prefix.length === 0 ? name : `${prefix}/${name}`;
         const metadata = await lstat(fullPath);
         if (metadata.isSymbolicLink()) {
-            throw new Error(
-                `Cannot pack symbolic link into tar archive: ${relativePath}`,
-            );
+            throw new Error(`Cannot pack symbolic link into tar archive: ${relativePath}`);
         }
         if (metadata.isDirectory()) {
             output.push({
@@ -347,9 +288,7 @@ function formatPaxRecord(key, value) {
 
 function toAsciiFallback(text, maxBytes) {
     const sanitized = text.replace(/[^\x20-\x7e]/gu, "_");
-    return sanitized.length <= maxBytes
-        ? sanitized
-        : sanitized.slice(0, maxBytes);
+    return sanitized.length <= maxBytes ? sanitized : sanitized.slice(0, maxBytes);
 }
 
 function paddingBytes(length) {
@@ -407,8 +346,7 @@ async function removeNodeModulesDeploymentMetadata(directory) {
         if (
             insideNodeModules &&
             entry.isFile() &&
-            (entry.name === ".modules.yaml" ||
-                entry.name === ".pnpm-workspace-state-v1.json")
+            (entry.name === ".modules.yaml" || entry.name === ".pnpm-workspace-state-v1.json")
         ) {
             await rm(path, { force: true });
             continue;
@@ -427,9 +365,7 @@ async function removeNodeModulesDeploymentMetadata(directory) {
  */
 export async function shapeThinAgentExtensionTree(root) {
     const compiledManifestPath = join(root, "dist", "devshell-extension.json");
-    const compiledManifest = JSON.parse(
-        await readFile(compiledManifestPath, "utf8"),
-    );
+    const compiledManifest = JSON.parse(await readFile(compiledManifestPath, "utf8"));
     const packagedManifest = {
         ...compiledManifest,
         entry: "dist/builtin/index.js",
@@ -452,9 +388,7 @@ export async function shapeThinAgentExtensionTree(root) {
 export async function assertNoSymbolicLinks(root) {
     await walk(root, async (_path, relativePath, metadata) => {
         if (metadata.isSymbolicLink()) {
-            throw new Error(
-                `packaged Agent artifact contains symbolic link: ${relativePath}`,
-            );
+            throw new Error(`packaged Agent artifact contains symbolic link: ${relativePath}`);
         }
     });
 }
@@ -468,10 +402,7 @@ export async function assertNoNativeBinaries(root) {
                 `packaged Agent artifact contains platform-specific native binary: ${normalized}`,
             );
         }
-        const binaryKind = await detectNativeBinaryHeader(
-            fullPath,
-            metadata.size,
-        );
+        const binaryKind = await detectNativeBinaryHeader(fullPath, metadata.size);
         if (binaryKind !== undefined) {
             throw new Error(
                 `packaged Agent artifact contains platform-specific ${binaryKind} binary: ${normalized}`,
@@ -490,12 +421,7 @@ async function detectNativeBinaryHeader(path, size) {
         if (bytesRead < 4) return undefined;
 
         // ELF: 0x7f 'E' 'L' 'F'
-        if (
-            header[0] === 0x7f &&
-            header[1] === 0x45 &&
-            header[2] === 0x4c &&
-            header[3] === 0x46
-        ) {
+        if (header[0] === 0x7f && header[1] === 0x45 && header[2] === 0x4c && header[3] === 0x46) {
             return "ELF";
         }
 
@@ -544,10 +470,7 @@ export async function assertThinAgentExtensionTree(root, options = {}) {
                 `Agent Extension payload must not contain private node_modules: ${normalized}`,
             );
         }
-        if (
-            normalized === "bundled-providers" ||
-            normalized.startsWith("bundled-providers/")
-        ) {
+        if (normalized === "bundled-providers" || normalized.startsWith("bundled-providers/")) {
             throw new Error(
                 `Agent Extension payload must not contain bundled Provider artifacts: ${normalized}`,
             );
@@ -586,11 +509,7 @@ export async function assertThinAgentExtensionTree(root, options = {}) {
 
     if (hasWeb) {
         await assertRequiredPath(root, "web/package.json", "file");
-        await assertRequiredPath(
-            root,
-            `web/${PI_WEB_ARCHIVE_FILENAME}`,
-            "file",
-        );
+        await assertRequiredPath(root, `web/${PI_WEB_ARCHIVE_FILENAME}`, "file");
     }
 
     await assertNoNativeBinaries(root);
@@ -607,28 +526,17 @@ async function assertRequiredPath(root, relativePath, expectedType) {
         );
     }
     if (metadata.isSymbolicLink()) {
-        throw new Error(
-            `packaged Agent artifact contains symbolic link: ${relativePath}`,
-        );
+        throw new Error(`packaged Agent artifact contains symbolic link: ${relativePath}`);
     }
     if (expectedType === "file" && !metadata.isFile()) {
-        throw new Error(
-            `Agent Extension payload expected file at: ${relativePath}`,
-        );
+        throw new Error(`Agent Extension payload expected file at: ${relativePath}`);
     }
     if (expectedType === "directory" && !metadata.isDirectory()) {
-        throw new Error(
-            `Agent Extension payload expected directory at: ${relativePath}`,
-        );
+        throw new Error(`Agent Extension payload expected directory at: ${relativePath}`);
     }
 }
 
-async function assertArchiveWithinPolicyLimits(
-    extensionDirectory,
-    archivePath,
-    manifest,
-    limits,
-) {
+async function assertArchiveWithinPolicyLimits(extensionDirectory, archivePath, manifest, limits) {
     if (limits.maxFileBytes !== undefined) {
         await walk(extensionDirectory, async (_path, relativePath, metadata) => {
             if (metadata.isFile() && metadata.size > limits.maxFileBytes) {
@@ -683,8 +591,7 @@ async function walk(root, visit) {
         names.sort();
         for (const name of names) {
             const path = join(directory, name);
-            const relativePath =
-                prefix.length === 0 ? name : `${prefix}/${name}`;
+            const relativePath = prefix.length === 0 ? name : `${prefix}/${name}`;
             const metadata = await lstat(path);
             await visit(path, relativePath, metadata);
             if (metadata.isDirectory() && !metadata.isSymbolicLink()) {
@@ -696,13 +603,7 @@ async function walk(root, visit) {
 }
 
 function buildWorkspacePackage(name) {
-    runPnpm([
-        "-r",
-        "--workspace-concurrency=1",
-        "--filter",
-        `${name}...`,
-        "build",
-    ]);
+    runPnpm(["-r", "--workspace-concurrency=1", "--filter", `${name}...`, "build"]);
 }
 
 function deployWorkspacePackage(name, targetDirectory) {
@@ -768,31 +669,21 @@ function runNpm(args, cwd, extraEnv = {}) {
 async function writeSha256(path) {
     const content = await readFile(path);
     const digest = createHash("sha256").update(content).digest("hex");
-    await writeFile(
-        `${path}.sha256`,
-        `${digest}  ${path.split(/[\\/]/u).at(-1)}\n`,
-        "utf8",
-    );
+    await writeFile(`${path}.sha256`, `${digest}  ${path.split(/[\\/]/u).at(-1)}\n`, "utf8");
 }
 
 function readOption(args, name) {
     const index = args.indexOf(name);
     if (index === -1) return undefined;
     const value = args[index + 1];
-    if (value === undefined || value.startsWith("--"))
-        throw new Error(`${name} requires a value`);
+    if (value === undefined || value.startsWith("--")) throw new Error(`${name} requires a value`);
     return value;
 }
 
-if (
-    process.argv[1] !== undefined &&
-    import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const args = process.argv.slice(2);
     const result = await packageAgentArtifacts({
         outputDirectory: readOption(args, "--output-dir"),
     });
-    process.stdout.write(
-        `${result.extensionAsset}\n${result.extensionAsset}.sha256\n`,
-    );
+    process.stdout.write(`${result.extensionAsset}\n${result.extensionAsset}.sha256\n`);
 }

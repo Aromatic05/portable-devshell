@@ -47,10 +47,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             const reloaded = new McpOAuthApprovalService(storageDir);
             await reloaded.warmup();
             assert.deepEqual(
-                (await reloaded.list()).map((request) => [
-                    request.kind,
-                    request.status,
-                ]),
+                (await reloaded.list()).map((request) => [request.kind, request.status]),
                 [
                     ["authorization", "denied"],
                     ["registration", "approved"],
@@ -62,9 +59,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("one OAuth authorization transaction shares approval across login and consent interactions", async () => {
-        const storageDir = await createTestTempDirectory(
-            "oauth-shared-authorization",
-        );
+        const storageDir = await createTestTempDirectory("oauth-shared-authorization");
         const service = new McpOAuthApprovalService(storageDir);
 
         try {
@@ -76,17 +71,13 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             });
             await service.decide(registration.approvalId, "approve", "tui");
 
-            const login = await service.requestAuthorization(
-                "login-interaction",
-                "pkce-flow-1",
-                {
-                    clientId: "chatgpt",
-                    clientName: "ChatGPT",
-                    redirectUris: ["https://chatgpt.com/callback"],
-                    requestedResources: ["https://example.test/demo/mcp"],
-                    requestedScopes: ["openid", "mcp"],
-                },
-            );
+            const login = await service.requestAuthorization("login-interaction", "pkce-flow-1", {
+                clientId: "chatgpt",
+                clientName: "ChatGPT",
+                redirectUris: ["https://chatgpt.com/callback"],
+                requestedResources: ["https://example.test/demo/mcp"],
+                requestedScopes: ["openid", "mcp"],
+            });
             await service.decide(login.approvalId, "approve", "tui");
             const consent = await service.requestAuthorization(
                 "consent-interaction",
@@ -103,14 +94,11 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             assert.equal(consent.approvalId, login.approvalId);
             assert.equal(consent.status, "approved");
             assert.equal(
-                (await service.getAuthorization("consent-interaction"))
-                    ?.approvalId,
+                (await service.getAuthorization("consent-interaction"))?.approvalId,
                 login.approvalId,
             );
             assert.equal(
-                (await service.list()).filter(
-                    (request) => request.kind === "authorization",
-                ).length,
+                (await service.list()).filter((request) => request.kind === "authorization").length,
                 1,
             );
         } finally {
@@ -119,9 +107,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("OAuth approval reuse is bound to the complete authorization request", async () => {
-        const storageDir = await createTestTempDirectory(
-            "oauth-request-binding",
-        );
+        const storageDir = await createTestTempDirectory("oauth-request-binding");
         const service = new McpOAuthApprovalService(storageDir);
 
         try {
@@ -133,37 +119,27 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             });
             await service.decide(registration.approvalId, "approve", "tui");
 
-            const read = await service.requestAuthorization(
-                "read-login",
-                "shared-pkce",
-                {
-                    clientId: "chatgpt",
-                    clientName: "ChatGPT",
-                    redirectUris: ["https://chatgpt.com/callback"],
-                    requestedResources: ["https://example.test/read/mcp"],
-                    requestedScopes: ["openid", "read"],
-                },
-            );
+            const read = await service.requestAuthorization("read-login", "shared-pkce", {
+                clientId: "chatgpt",
+                clientName: "ChatGPT",
+                redirectUris: ["https://chatgpt.com/callback"],
+                requestedResources: ["https://example.test/read/mcp"],
+                requestedScopes: ["openid", "read"],
+            });
             await service.decide(read.approvalId, "approve", "tui");
 
-            const manage = await service.requestAuthorization(
-                "manage-login",
-                "shared-pkce",
-                {
-                    clientId: "chatgpt",
-                    clientName: "ChatGPT",
-                    redirectUris: ["https://chatgpt.com/other-callback"],
-                    requestedResources: ["https://example.test/admin/mcp"],
-                    requestedScopes: ["openid", "manage"],
-                },
-            );
+            const manage = await service.requestAuthorization("manage-login", "shared-pkce", {
+                clientId: "chatgpt",
+                clientName: "ChatGPT",
+                redirectUris: ["https://chatgpt.com/other-callback"],
+                requestedResources: ["https://example.test/admin/mcp"],
+                requestedScopes: ["openid", "manage"],
+            });
 
             assert.notEqual(manage.approvalId, read.approvalId);
             assert.equal(manage.status, "pending");
             assert.equal(
-                (await service.list()).filter(
-                    (request) => request.kind === "authorization",
-                ).length,
+                (await service.list()).filter((request) => request.kind === "authorization").length,
                 2,
             );
         } finally {
@@ -172,9 +148,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("completed OAuth authorization transactions cannot reuse a prior approval", async () => {
-        const storageDir = await createTestTempDirectory(
-            "oauth-transaction-complete",
-        );
+        const storageDir = await createTestTempDirectory("oauth-transaction-complete");
         const service = new McpOAuthApprovalService(storageDir);
 
         try {
@@ -193,25 +167,13 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 requestedScopes: ["openid", "mcp"],
             };
 
-            const first = await service.requestAuthorization(
-                "login-1",
-                "pkce-flow-1",
-                input,
-            );
+            const first = await service.requestAuthorization("login-1", "pkce-flow-1", input);
             await service.decide(first.approvalId, "approve", "tui");
-            const consent = await service.requestAuthorization(
-                "consent-1",
-                "pkce-flow-1",
-                input,
-            );
+            const consent = await service.requestAuthorization("consent-1", "pkce-flow-1", input);
             assert.equal(consent.approvalId, first.approvalId);
             await service.completeAuthorization("consent-1");
 
-            const replay = await service.requestAuthorization(
-                "login-2",
-                "pkce-flow-1",
-                input,
-            );
+            const replay = await service.requestAuthorization("login-2", "pkce-flow-1", input);
             assert.notEqual(replay.approvalId, first.approvalId);
             assert.equal(replay.status, "pending");
         } finally {
@@ -220,9 +182,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("OAuth approvals expire after five-minute policy is exceeded", async () => {
-        const storageDir = await createTestTempDirectory(
-            "oauth-approval-expiry",
-        );
+        const storageDir = await createTestTempDirectory("oauth-approval-expiry");
         let now = 0;
         const service = new McpOAuthApprovalService(storageDir, {
             now: () => now,
@@ -237,19 +197,14 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 redirectUris: [],
             });
             now = 300_001;
-            assert.equal(
-                (await service.get(request.approvalId))?.status,
-                "expired",
-            );
+            assert.equal((await service.get(request.approvalId))?.status, "expired");
         } finally {
             await rm(storageDir, { force: true, recursive: true });
         }
     });
 
     test("expired OAuth registration can be requested again for the same client", async () => {
-        const storageDir = await createTestTempDirectory(
-            "oauth-registration-retry",
-        );
+        const storageDir = await createTestTempDirectory("oauth-registration-retry");
         let now = 0;
         const service = new McpOAuthApprovalService(storageDir, {
             now: () => now,
@@ -270,10 +225,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 redirectUris: [],
             });
 
-            assert.equal(
-                (await service.get(first.approvalId))?.status,
-                "expired",
-            );
+            assert.equal((await service.get(first.approvalId))?.status, "expired");
             assert.notEqual(second.approvalId, first.approvalId);
             assert.equal(second.kind, "registration");
             assert.equal(second.status, "pending");
@@ -283,9 +235,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("OAuth approvals enforce a pending registration quota", async () => {
-        const storageDir = await createTestTempDirectory(
-            "oauth-registration-limit",
-        );
+        const storageDir = await createTestTempDirectory("oauth-registration-limit");
         const service = new McpOAuthApprovalService(storageDir, {
             maxPendingRegistrations: 2,
         });
@@ -316,9 +266,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("OAuth approvals bound terminal authorization history without removing approved registrations or pending requests", async () => {
-        const storageDir = await createTestTempDirectory(
-            "oauth-terminal-history",
-        );
+        const storageDir = await createTestTempDirectory("oauth-terminal-history");
         const service = new McpOAuthApprovalService(storageDir, {
             maxTerminalEntries: 2,
         });
@@ -346,11 +294,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                     },
                 );
                 terminalIds.push(authorization.approvalId);
-                await service.decide(
-                    authorization.approvalId,
-                    "approve",
-                    "tui",
-                );
+                await service.decide(authorization.approvalId, "approve", "tui");
                 await service.completeAuthorization(interactionId);
             }
 
@@ -367,35 +311,26 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             const approvals = await service.list();
 
             assert.equal(
-                approvals.some(
-                    (request) => request.approvalId === registration.approvalId,
-                ),
+                approvals.some((request) => request.approvalId === registration.approvalId),
                 true,
             );
             assert.equal(
                 approvals.some(
                     (request) =>
-                        request.approvalId === pending.approvalId &&
-                        request.status === "pending",
+                        request.approvalId === pending.approvalId && request.status === "pending",
                 ),
                 true,
             );
             assert.equal(
-                approvals.some(
-                    (request) => request.approvalId === terminalIds[0],
-                ),
+                approvals.some((request) => request.approvalId === terminalIds[0]),
                 false,
             );
             assert.equal(
-                approvals.some(
-                    (request) => request.approvalId === terminalIds[1],
-                ),
+                approvals.some((request) => request.approvalId === terminalIds[1]),
                 true,
             );
             assert.equal(
-                approvals.some(
-                    (request) => request.approvalId === terminalIds[2],
-                ),
+                approvals.some((request) => request.approvalId === terminalIds[2]),
                 true,
             );
         } finally {
@@ -426,9 +361,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("OAuth approval memory rolls back when a decision cannot be persisted", async () => {
-        const storageDir = await createTestTempDirectory(
-            "oauth-decision-rollback",
-        );
+        const storageDir = await createTestTempDirectory("oauth-decision-rollback");
         const service = new McpOAuthApprovalService(storageDir);
 
         try {
@@ -442,13 +375,8 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             await rm(approvalFile, { force: true });
             await mkdir(approvalFile);
 
-            await assert.rejects(
-                service.decide(request.approvalId, "approve", "cli"),
-            );
-            assert.equal(
-                (await service.get(request.approvalId))?.status,
-                "pending",
-            );
+            await assert.rejects(service.decide(request.approvalId, "approve", "cli"));
+            assert.equal((await service.get(request.approvalId))?.status, "pending");
         } finally {
             await rm(storageDir, { force: true, recursive: true });
         }
@@ -500,15 +428,22 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         try {
             const approvals = new McpOAuthApprovalService(storageDir);
             const warmup = t.mock.method(approvals, "warmup");
-            const runtime = new McpOAuthProviderRuntime({ approvals, config, publicBaseUrl: "https://mcp.example.test/", storageDir });
+            const runtime = new McpOAuthProviderRuntime({
+                approvals,
+                config,
+                publicBaseUrl: "https://mcp.example.test/",
+                storageDir,
+            });
             await runtime.prepareApprovals();
             assert.equal(warmup.mock.callCount(), 1);
             assert.throws(() => runtime.provider, /not initialized/u);
             await assert.rejects(access(join(storageDir, "jwks.json")), { code: "ENOENT" });
-            const providers = await Promise.all(Array.from({ length: 4 }, async () => {
-                await runtime.warmup();
-                return runtime.provider;
-            }));
+            const providers = await Promise.all(
+                Array.from({ length: 4 }, async () => {
+                    await runtime.warmup();
+                    return runtime.provider;
+                }),
+            );
             assert.equal(warmup.mock.callCount(), 2);
             assert.ok(providers.every((provider) => provider === providers[0]));
             await access(join(storageDir, "jwks.json"));
@@ -520,9 +455,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("McpOAuthProviderRuntime owns provider lifecycle, resources, metadata, and durable signing keys", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-provider-runtime",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-provider-runtime");
         const approvals = new McpOAuthApprovalService(storageDir);
         const runtime = new McpOAuthProviderRuntime({
             approvals,
@@ -533,22 +466,14 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         });
 
         try {
-            runtime.registerResource(
-                new URL("https://mcp.example.test/devshell/demo/mcp"),
-                config,
-            );
+            runtime.registerResource(new URL("https://mcp.example.test/devshell/demo/mcp"), config);
             await runtime.warmup();
 
             assert.equal(runtime.basePath, "/devshell");
-            assert.equal(
-                runtime.issuerUrl.href,
-                "https://mcp.example.test/devshell/",
-            );
+            assert.equal(runtime.issuerUrl.href, "https://mcp.example.test/devshell/");
             assert.equal(runtime.provider.proxy, true);
             assert.equal(
-                runtime.shouldHandleProviderPath(
-                    "/.well-known/openid-configuration",
-                ),
+                runtime.shouldHandleProviderPath("/.well-known/openid-configuration"),
                 true,
             );
             assert.equal(
@@ -557,36 +482,24 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 ),
                 false,
             );
-            assert.equal(
-                runtime.shouldHandleProviderPath("/devshell/authorize"),
-                true,
-            );
+            assert.equal(runtime.shouldHandleProviderPath("/devshell/authorize"), true);
             assert.equal(runtime.shouldHandleProviderPath("/unrelated"), false);
             assert.deepEqual(
                 runtime.protectedResourceMetadata(
                     new URL("https://mcp.example.test/devshell/demo/mcp"),
                 ),
                 {
-                    authorization_servers: [
-                        "https://mcp.example.test/devshell",
-                    ],
+                    authorization_servers: ["https://mcp.example.test/devshell"],
                     resource: "https://mcp.example.test/devshell/demo/mcp",
-                    resource_documentation:
-                        "https://docs.example.test/aromatic",
+                    resource_documentation: "https://docs.example.test/aromatic",
                     resource_name: "aromatic",
                     scopes_supported: ["mcp"],
                 },
             );
 
-            const firstJwks = await readFile(
-                join(storageDir, "jwks.json"),
-                "utf8",
-            );
+            const firstJwks = await readFile(join(storageDir, "jwks.json"), "utf8");
             if (process.platform !== "win32") {
-                assert.equal(
-                    (await stat(join(storageDir, "jwks.json"))).mode & 0o777,
-                    0o600,
-                );
+                assert.equal((await stat(join(storageDir, "jwks.json"))).mode & 0o777, 0o600);
             }
             const reloaded = new McpOAuthProviderRuntime({
                 approvals: new McpOAuthApprovalService(storageDir),
@@ -600,10 +513,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 config,
             );
             await reloaded.warmup();
-            const secondJwks = await readFile(
-                join(storageDir, "jwks.json"),
-                "utf8",
-            );
+            const secondJwks = await readFile(join(storageDir, "jwks.json"), "utf8");
             assert.equal(secondJwks, firstJwks);
             assert.equal(reloaded.provider.proxy, false);
         } finally {
@@ -612,9 +522,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("McpOAuthProviderRuntime fails closed before creating provider secrets when storage hardening fails", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-storage-security-failure",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-storage-security-failure");
         const runtime = new McpOAuthProviderRuntime({
             approvals: new McpOAuthApprovalService(storageDir),
             config,
@@ -629,15 +537,11 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         });
 
         try {
-            await assert.rejects(
-                runtime.warmup(),
-                /storage hardening failed/iu,
-            );
+            await assert.rejects(runtime.warmup(), /storage hardening failed/iu);
             assert.throws(() => runtime.provider, /not initialized/iu);
             await assert.rejects(
                 access(join(storageDir, "jwks.json")),
-                (error: unknown) =>
-                    (error as NodeJS.ErrnoException).code === "ENOENT",
+                (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT",
             );
         } finally {
             await rm(storageDir, { force: true, recursive: true });
@@ -647,15 +551,10 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     test(
         "MCP OAuth storage uses owner-only Windows ACLs",
         {
-            skip:
-                process.platform === "win32"
-                    ? false
-                    : "requires Windows DACL semantics",
+            skip: process.platform === "win32" ? false : "requires Windows DACL semantics",
         },
         async () => {
-            const storageDir = await createTestTempDirectory(
-                "mcp-oauth-windows-acl",
-            );
+            const storageDir = await createTestTempDirectory("mcp-oauth-windows-acl");
             const runtime = new McpOAuthProviderRuntime({
                 approvals: new McpOAuthApprovalService(storageDir),
                 config,
@@ -689,22 +588,14 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                     3600,
                 );
 
-                assertOwnerOnlyWindowsAcl(
-                    await readWindowsAcl(storageDir),
-                    true,
-                );
+                assertOwnerOnlyWindowsAcl(await readWindowsAcl(storageDir), true);
                 assertOwnerOnlyWindowsAcl(
                     await readWindowsAcl(join(storageDir, "jwks.json")),
                     false,
                 );
+                assertOwnerOnlyWindowsAcl(await readWindowsAcl(join(storageDir, "adapter")), false);
                 assertOwnerOnlyWindowsAcl(
-                    await readWindowsAcl(join(storageDir, "adapter")),
-                    false,
-                );
-                assertOwnerOnlyWindowsAcl(
-                    await readWindowsAcl(
-                        join(storageDir, "adapter", "oidc.sqlite3"),
-                    ),
+                    await readWindowsAcl(join(storageDir, "adapter", "oidc.sqlite3")),
                     false,
                 );
             } finally {
@@ -714,9 +605,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     );
 
     test("McpOAuthProviderRuntime preserves persisted client scopes without dynamic scope inflation", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-legacy-client-scope",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-legacy-client-scope");
         const adapterDir = join(storageDir, "adapter");
         const clientFile = join(adapterDir, "Client.json");
         await mkdir(adapterDir, { recursive: true });
@@ -753,18 +642,20 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 new Set(client!.scope?.split(" ")),
                 new Set(["openid", "offline_access"]),
             );
-            const persisted = await createMcpOAuthOidcAdapterFactory(adapterDir)("Client").find("claude-code");
-            assert.equal(persisted?.scope, "openid offline_access",
-                "persisted client scopes must not be widened to the resource scopes");
+            const persisted =
+                await createMcpOAuthOidcAdapterFactory(adapterDir)("Client").find("claude-code");
+            assert.equal(
+                persisted?.scope,
+                "openid offline_access",
+                "persisted client scopes must not be widened to the resource scopes",
+            );
         } finally {
             await rm(storageDir, { force: true, recursive: true });
         }
     });
 
     test("OAuth provider discovery advertises Client ID Metadata Documents without a registration endpoint", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-cimd-discovery",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-cimd-discovery");
         const runtime = new McpOAuthProviderRuntime({
             approvals: new McpOAuthApprovalService(storageDir),
             config,
@@ -781,15 +672,10 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             );
             assert.equal(runtime.shouldHandleProviderPath("/token"), true);
 
-            const discovery = await fetch(
-                `${server.origin}/.well-known/openid-configuration`,
-            );
+            const discovery = await fetch(`${server.origin}/.well-known/openid-configuration`);
             assert.equal(discovery.status, 200);
             const metadata = (await discovery.json()) as Record<string, unknown>;
-            assert.equal(
-                metadata.client_id_metadata_document_supported,
-                true,
-            );
+            assert.equal(metadata.client_id_metadata_document_supported, true);
             assert.equal("registration_endpoint" in metadata, false);
 
             const register = await fetch(`${server.origin}/register`, {
@@ -800,10 +686,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 method: "POST",
             });
             assert.equal(register.status, 404);
-            assert.equal(
-                (await fetch(`${server.origin}/register/some-client`)).status,
-                404,
-            );
+            assert.equal((await fetch(`${server.origin}/register/some-client`)).status, 404);
         } finally {
             await server.close();
             await rm(storageDir, { force: true, recursive: true });
@@ -811,25 +694,18 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("Client ID Metadata Documents resolve unregistered clients without persisting them", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-cimd-resolve",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-cimd-resolve");
         const clientId = "https://client.example.test/oauth/client-metadata.json";
         const document = {
             client_id: clientId,
             client_name: "ChatGPT",
-            redirect_uris: [
-                "https://chatgpt.com/connector_platform_oauth_redirect",
-            ],
+            redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
             token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
         };
         const runtime = new McpOAuthProviderRuntime({
             approvals: new McpOAuthApprovalService(storageDir),
             config,
-            fetch: cimdFetchFor(
-                clientId,
-                () => jsonDocumentResponse(document),
-            ),
+            fetch: cimdFetchFor(clientId, () => jsonDocumentResponse(document)),
             publicBaseUrl: "https://mcp.example.test/",
             storageDir,
         });
@@ -850,7 +726,9 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 ),
             );
             assert.equal(
-                await createMcpOAuthOidcAdapterFactory(join(storageDir, "adapter"))("Client").find(clientId),
+                await createMcpOAuthOidcAdapterFactory(join(storageDir, "adapter"))("Client").find(
+                    clientId,
+                ),
                 undefined,
             );
         } finally {
@@ -868,14 +746,12 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         });
 
         await assert.rejects(
-            findCimdClient(
-                clientId,
-                () =>
-                    jsonDocumentResponse(
-                        validDocument({
-                            client_id: "https://evil.example.test/metadata.json",
-                        }),
-                    ),
+            findCimdClient(clientId, () =>
+                jsonDocumentResponse(
+                    validDocument({
+                        client_id: "https://evil.example.test/metadata.json",
+                    }),
+                ),
             ),
             /client_id|metadata/iu,
         );
@@ -892,9 +768,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         );
         await assert.rejects(
             findCimdClient(clientId, () =>
-                jsonDocumentResponse(
-                    validDocument({ padding: "x".repeat(6 * 1024) }),
-                ),
+                jsonDocumentResponse(validDocument({ padding: "x".repeat(6 * 1024) })),
             ),
             /invalid_client|metadata|fetch/iu,
         );
@@ -937,9 +811,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         );
         await assert.rejects(
             findCimdClient(`${clientId}?probe=1`, () =>
-                jsonDocumentResponse(
-                    validDocument({ client_id: `${clientId}?probe=1` }),
-                ),
+                jsonDocumentResponse(validDocument({ client_id: `${clientId}?probe=1` })),
             ),
             /allowed|client/iu,
         );
@@ -972,37 +844,26 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             // for HTTPS connections, so the loopback fetch proceeds to TLS and
             // the guard is inert. This assertion is intentionally strict; do not
             // relax it to a bare rejection, which a TLS failure would satisfy.
-            await assert.rejects(
-                runtime.provider.Client.find(clientId),
-                (error: unknown) => {
-                    let cursor: unknown = error;
-                    for (
-                        let depth = 0;
-                        depth < 8 && cursor instanceof Error;
-                        depth += 1
-                    ) {
-                        if (/special-use|SSRF/iu.test(cursor.message)) {
-                            return true;
-                        }
-                        cursor = cursor.cause;
+            await assert.rejects(runtime.provider.Client.find(clientId), (error: unknown) => {
+                let cursor: unknown = error;
+                for (let depth = 0; depth < 8 && cursor instanceof Error; depth += 1) {
+                    if (/special-use|SSRF/iu.test(cursor.message)) {
+                        return true;
                     }
-                    return false;
-                },
-            );
+                    cursor = cursor.cause;
+                }
+                return false;
+            });
         } finally {
             await new Promise<void>((resolve, reject) =>
-                local.close((error) =>
-                    error === undefined ? resolve() : reject(error),
-                ),
+                local.close((error) => (error === undefined ? resolve() : reject(error))),
             );
             await rm(storageDir, { force: true, recursive: true });
         }
     });
 
     test("Client ID Metadata Document scope is enforced strictly at authorization", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-cimd-scope",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-cimd-scope");
         const clientId = "https://client.example.test/scope-metadata.json";
         const redirectUri = "https://client.example.test/callback";
         const runtime = new McpOAuthProviderRuntime({
@@ -1046,9 +907,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("OAuth interaction reports approval capacity exhaustion with 429", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-cimd-capacity",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-cimd-capacity");
         const clientId = "https://client.example.test/capacity-metadata.json";
         const redirectUri = "https://client.example.test/callback";
         const approvals = new McpOAuthApprovalService(storageDir, {
@@ -1067,10 +926,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             publicBaseUrl: "https://mcp.example.test/",
             storageDir,
         });
-        runtime.registerResource(
-            new URL("https://mcp.example.test/capacity/mcp"),
-            config,
-        );
+        runtime.registerResource(new URL("https://mcp.example.test/capacity/mcp"), config);
         await runtime.warmup();
         const interaction = new McpOAuthInteraction({
             accountId: "aromatic",
@@ -1082,10 +938,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         const app = express();
         interaction.install(app);
         app.use((request, response, next) => {
-            const pathname = new URL(
-                request.url ?? "/",
-                "http://127.0.0.1",
-            ).pathname;
+            const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
             if (runtime.shouldHandleProviderPath(pathname)) {
                 runtime.provider.callback()(request, response);
                 return;
@@ -1099,9 +952,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         });
         const address = server.address();
         if (address === null || typeof address === "string") {
-            throw new Error(
-                "OAuth capacity test server did not expose a TCP address.",
-            );
+            throw new Error("OAuth capacity test server did not expose a TCP address.");
         }
         const origin = `http://127.0.0.1:${address.port}`;
 
@@ -1127,26 +978,18 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             }
             const authResponse = await fetch(authorize, { redirect: "manual" });
             assert.equal(authResponse.status, 303);
-            const interactionUrl = new URL(
-                authResponse.headers.get("location") ?? "",
-                origin,
-            );
+            const interactionUrl = new URL(authResponse.headers.get("location") ?? "", origin);
             const interactionCookie = readResponseCookieHeader(authResponse.headers);
 
             const page = await fetch(interactionUrl, {
-                headers:
-                    interactionCookie.length === 0
-                        ? {}
-                        : { cookie: interactionCookie },
+                headers: interactionCookie.length === 0 ? {} : { cookie: interactionCookie },
                 redirect: "manual",
             });
             assert.equal(page.status, 429);
             assert.equal(page.headers.get("retry-after"), "60");
         } finally {
             await new Promise<void>((resolve, reject) =>
-                server.close((error) =>
-                    error === undefined ? resolve() : reject(error),
-                ),
+                server.close((error) => (error === undefined ? resolve() : reject(error))),
             );
             await rm(storageDir, { force: true, recursive: true });
         }
@@ -1181,11 +1024,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 scope: "mcp",
             };
             await adapter.upsert("missing-audience", base, 3600);
-            await adapter.upsert(
-                "malformed-audience",
-                { ...base, aud: "not a URL" },
-                3600,
-            );
+            await adapter.upsert("malformed-audience", { ...base, aud: "not a URL" }, 3600);
 
             await assert.rejects(
                 runtime.verifyAccessToken(resource, "missing-audience"),
@@ -1244,9 +1083,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("OAuth provider reports destroyed access-token identity to long-lived resource listeners", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-revocation-event",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-revocation-event");
         const runtime = new McpOAuthProviderRuntime({
             approvals: new McpOAuthApprovalService(storageDir),
             config,
@@ -1257,9 +1094,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         runtime.registerResource(resource, config);
         await runtime.warmup();
         const revocations: Array<{ grantId: string }> = [];
-        const unsubscribe = runtime.onAccessRevoked((revocation) =>
-            revocations.push(revocation),
-        );
+        const unsubscribe = runtime.onAccessRevoked((revocation) => revocations.push(revocation));
 
         try {
             const adapter = runtime.provider.AccessToken.adapter as {
@@ -1284,15 +1119,12 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 },
                 3600,
             );
-            const token =
-                await runtime.provider.AccessToken.find("revocable-access");
+            const token = await runtime.provider.AccessToken.find("revocable-access");
             assert.notEqual(token, undefined);
 
             await token!.destroy();
 
-            assert.deepEqual(revocations, [
-                { grantId: "grant-revocation-test" },
-            ]);
+            assert.deepEqual(revocations, [{ grantId: "grant-revocation-test" }]);
         } finally {
             unsubscribe();
             await rm(storageDir, { force: true, recursive: true });
@@ -1300,9 +1132,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("McpOAuthInteraction renders escaped approval state with the configured base path", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-interaction",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-interaction");
         const approvals = new McpOAuthApprovalService(storageDir);
         await approvals.warmup();
         const interaction = new McpOAuthInteraction({
@@ -1360,9 +1190,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("McpOAuthInteraction renders approved registration as a reload flow", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-registration-page",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-registration-page");
         const interaction = new McpOAuthInteraction({
             accountId: "aromatic",
             approval: { mode: "tui" },
@@ -1398,9 +1226,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("McpOAuthInteraction renders a static approval token form in token mode", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-token-approval-page",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-token-approval-page");
         const interaction = new McpOAuthInteraction({
             accountId: "aromatic",
             approval: {
@@ -1438,9 +1264,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("McpOAuthInteraction warns when a client only uses localhost redirect URIs", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-localhost-warning",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-localhost-warning");
         const interaction = new McpOAuthInteraction({
             accountId: "aromatic",
             approval: { mode: "tui" },
@@ -1475,8 +1299,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
 
     test("OIDC SQLite adapter serializes concurrent updates without losing records", async () => {
         const storageDir = await createTestTempDirectory("mcp-oauth-adapter");
-        const adapter =
-            createMcpOAuthOidcAdapterFactory(storageDir)("Client");
+        const adapter = createMcpOAuthOidcAdapterFactory(storageDir)("Client");
 
         try {
             await Promise.all(
@@ -1489,16 +1312,10 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 }),
             );
             for (let index = 0; index < 64; index += 1) {
-                assert.equal(
-                    (await adapter.find(`client-${index}`))?.clientId,
-                    `client-${index}`,
-                );
+                assert.equal((await adapter.find(`client-${index}`))?.clientId, `client-${index}`);
             }
             if (process.platform !== "win32") {
-                assert.equal(
-                    (await stat(join(storageDir, "oidc.sqlite3"))).mode & 0o777,
-                    0o600,
-                );
+                assert.equal((await stat(join(storageDir, "oidc.sqlite3"))).mode & 0o777, 0o600);
             }
         } finally {
             await rm(storageDir, { force: true, recursive: true });
@@ -1506,35 +1323,22 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("OIDC SQLite adapters prepare shared storage once before model writes", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-adapter-security",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-adapter-security");
         const prepared: string[] = [];
-        const factory = createMcpOAuthOidcAdapterFactory(
-            storageDir,
-            async (path) => {
-                prepared.push(path);
-            },
-        );
+        const factory = createMcpOAuthOidcAdapterFactory(storageDir, async (path) => {
+            prepared.push(path);
+        });
         const clients = factory("Client");
         const tokens = factory("AccessToken");
 
         try {
-            await clients.upsert(
-                "client",
-                { clientId: "client" } as never,
-                3600,
-            );
+            await clients.upsert("client", { clientId: "client" } as never, 3600);
             await tokens.upsert(
                 "token",
                 { clientId: "client", kind: "AccessToken" } as never,
                 3600,
             );
-            await clients.upsert(
-                "client-2",
-                { clientId: "client-2" } as never,
-                3600,
-            );
+            await clients.upsert("client-2", { clientId: "client-2" } as never, 3600);
 
             assert.deepEqual(prepared, [storageDir]);
         } finally {
@@ -1543,21 +1347,13 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
     });
 
     test("OIDC SQLite adapters share durable model state and preserve it after a failed preparation", async () => {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-adapter-cache",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-adapter-cache");
         let failStorage = false;
         const secureStorage = async () => {
             if (failStorage) throw new Error("secure storage failed");
         };
-        const first = createMcpOAuthOidcAdapterFactory(
-            storageDir,
-            secureStorage,
-        )("AccessToken");
-        const second = createMcpOAuthOidcAdapterFactory(
-            storageDir,
-            secureStorage,
-        )("AccessToken");
+        const first = createMcpOAuthOidcAdapterFactory(storageDir, secureStorage)("AccessToken");
+        const second = createMcpOAuthOidcAdapterFactory(storageDir, secureStorage)("AccessToken");
 
         try {
             await first.upsert(
@@ -1570,8 +1366,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             );
             const shared = await second.find("stable");
             assert.equal(shared?.clientId, "client-stable");
-            (shared as { nested?: { value?: string } }).nested!.value =
-                "mutated";
+            (shared as { nested?: { value?: string } }).nested!.value = "mutated";
             assert.equal(
                 (
                     (await first.find("stable")) as {
@@ -1583,20 +1378,16 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
 
             failStorage = true;
             await assert.rejects(
-                createMcpOAuthOidcAdapterFactory(storageDir, secureStorage)("AccessToken").upsert(
-                    "failed",
-                    { clientId: "client-failed" } as never,
-                    3600,
-                ),
+                createMcpOAuthOidcAdapterFactory(
+                    storageDir,
+                    secureStorage,
+                )("AccessToken").upsert("failed", { clientId: "client-failed" } as never, 3600),
                 /secure storage failed/u,
             );
             failStorage = false;
 
             assert.equal(await first.find("failed"), undefined);
-            assert.equal(
-                (await second.find("stable"))?.clientId,
-                "client-stable",
-            );
+            assert.equal((await second.find("stable"))?.clientId, "client-stable");
 
             await Promise.all(
                 Array.from({ length: 32 }, async (_, index) => {
@@ -1609,36 +1400,24 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
                 }),
             );
             for (let index = 0; index < 32; index += 1) {
-                assert.equal(
-                    (await first.find(`shared-${index}`))?.clientId,
-                    `client-${index}`,
-                );
+                assert.equal((await first.find(`shared-${index}`))?.clientId, `client-${index}`);
             }
         } finally {
             await rm(storageDir, { force: true, recursive: true });
         }
     });
 
-    function jsonDocumentResponse(
-        document: Record<string, unknown>,
-    ): Response {
+    function jsonDocumentResponse(document: Record<string, unknown>): Response {
         return new Response(JSON.stringify(document), {
             headers: { "content-type": "application/json" },
             status: 200,
         });
     }
 
-    function cimdFetchFor(
-        clientId: string,
-        respond: () => Response,
-    ): typeof globalThis.fetch {
+    function cimdFetchFor(clientId: string, respond: () => Response): typeof globalThis.fetch {
         return async (input, init) => {
             const url =
-                typeof input === "string"
-                    ? input
-                    : input instanceof URL
-                      ? input.href
-                      : input.url;
+                typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
             if (url === clientId) {
                 return respond();
             }
@@ -1646,13 +1425,8 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         };
     }
 
-    async function findCimdClient(
-        clientId: string,
-        respond: () => Response,
-    ): Promise<unknown> {
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-cimd-reject",
-        );
+    async function findCimdClient(clientId: string, respond: () => Response): Promise<unknown> {
+        const storageDir = await createTestTempDirectory("mcp-oauth-cimd-reject");
         const runtime = new McpOAuthProviderRuntime({
             approvals: new McpOAuthApprovalService(storageDir),
             config,
@@ -1685,9 +1459,7 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
             origin: `http://127.0.0.1:${address.port}`,
             close: async () => {
                 await new Promise<void>((resolve, reject) =>
-                    server.close((error) =>
-                        error === undefined ? resolve() : reject(error),
-                    ),
+                    server.close((error) => (error === undefined ? resolve() : reject(error))),
                 );
             },
         };

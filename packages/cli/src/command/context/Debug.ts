@@ -30,18 +30,13 @@ export function parseDebugCommand(argv: readonly string[]): CliParsedCommand {
                 ...(argv[6] === undefined
                     ? {}
                     : {
-                          toolName: CliArgs.required(
-                              argv[6],
-                              "debug toolName is required",
-                          ),
+                          toolName: CliArgs.required(argv[6], "debug toolName is required"),
                       }),
             };
         case "release":
         case "unload":
             if (argv.length !== 2)
-                throw CliRenderError.usage(
-                    `debug ${argv[0]} requires <patchId>`,
-                );
+                throw CliRenderError.usage(`debug ${argv[0]} requires <patchId>`);
             return {
                 kind: argv[0] === "release" ? "debug.release" : "debug.unload",
                 patchId: CliArgs.required(argv[1], "debug patchId is required"),
@@ -70,9 +65,7 @@ export async function executeDebugCommand(
                 await context.clients.debug.load({
                     scope: {
                         ctxId: command.ctxId,
-                        ...(command.toolName === undefined
-                            ? {}
-                            : { toolName: command.toolName }),
+                        ...(command.toolName === undefined ? {} : { toolName: command.toolName }),
                     },
                     source: await readFile(command.file, "utf8"),
                     target: command.target,
@@ -80,14 +73,10 @@ export async function executeDebugCommand(
             );
             return true;
         case "debug.release":
-            context.writeJson(
-                await context.clients.debug.release(command.patchId),
-            );
+            context.writeJson(await context.clients.debug.release(command.patchId));
             return true;
         case "debug.unload":
-            context.writeJson(
-                await context.clients.debug.unload(command.patchId),
-            );
+            context.writeJson(await context.clients.debug.unload(command.patchId));
             return true;
         default:
             return false;

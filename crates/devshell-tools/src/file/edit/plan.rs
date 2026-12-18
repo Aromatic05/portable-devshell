@@ -1,7 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use devshell_worker_core::instance::sandbox::path::ResolvedPath;
 use crate::ToolCall;
 use crate::ToolError;
 use crate::file::edit::grammar::ParsedOperation;
@@ -11,6 +10,7 @@ use crate::file::state::{
     ContextFileSnapshot, FULL_SNAPSHOT_LIMIT, SnapshotContent, TextFile, TextFormat, TextMetadata,
 };
 use crate::file::{FileToolState, resolve_create, resolve_create_plan};
+use devshell_worker_core::instance::sandbox::path::ResolvedPath;
 
 #[derive(Clone)]
 pub(super) enum PreparedOperation {

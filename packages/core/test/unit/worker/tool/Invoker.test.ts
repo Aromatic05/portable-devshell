@@ -4,12 +4,7 @@ import test from "node:test";
 
 import { WorkerToolCatalog } from "../../../../src/toolcall/worker/Catalog.ts";
 import { WorkerToolInvoker } from "../../../../src/toolcall/worker/Invoker.ts";
-import {
-    Endpoint,
-    Rpc,
-    StreamChannel,
-    type Channel,
-} from "@portable-devshell/shared";
+import { Endpoint, Rpc, StreamChannel, type Channel } from "@portable-devshell/shared";
 
 function channelPair(): { client: Channel; server: Channel } {
     const leftToRight = new PassThrough();
@@ -110,13 +105,21 @@ test("WorkerToolInvoker treats current schemas as discovery metadata, not a wire
 
 test("process creation keeps its preallocated task ID and receives a late cancellation reply", async (t) => {
     const catalog = new WorkerToolCatalog();
-    catalog.refresh([{
-        requiredCapabilities: ["execute"], description: "Run a command.", group: "bash",
-        name: "bash_run", inputSchema: { type: "object" }, outputSchema: { type: "object" },
-    }]);
+    catalog.refresh([
+        {
+            requiredCapabilities: ["execute"],
+            description: "Run a command.",
+            group: "bash",
+            name: "bash_run",
+            inputSchema: { type: "object" },
+            outputSchema: { type: "object" },
+        },
+    ]);
     const { client, server } = await endpoints();
     let started!: () => void;
-    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const ready = new Promise<void>((resolve) => {
+        started = resolve;
+    });
     let taskId: string | undefined;
     const rpc = new Rpc(server.bind("tool"), {
         bash_run: async (message, request) => {
@@ -124,11 +127,16 @@ test("process creation keeps its preallocated task ID and receives a late cancel
             started();
             if (!request.signal.aborted)
                 await new Promise<void>((resolve) =>
-                    request.signal.addEventListener("abort", () => resolve(), { once: true }));
+                    request.signal.addEventListener("abort", () => resolve(), { once: true }),
+                );
             return { task: { id: taskId, status: "running" } };
         },
     });
-    t.after(() => { rpc.close(); client.close(); server.close(); });
+    t.after(() => {
+        rpc.close();
+        client.close();
+        server.close();
+    });
     const controller = new AbortController();
     const invoker = new WorkerToolInvoker(client, "worker", catalog);
     const pending = invoker.invoke("bash_run", { command: "true" }, undefined, controller.signal);

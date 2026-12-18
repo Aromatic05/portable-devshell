@@ -41,16 +41,13 @@ export interface ContextDocument {
     version: 2;
 }
 
-export function parseContextEnvironments(
-    value: unknown,
-): ContextEnvironment[] | undefined {
+export function parseContextEnvironments(value: unknown): ContextEnvironment[] | undefined {
     if (!Array.isArray(value)) return undefined;
     const environments: ContextEnvironment[] = [];
     const instances = new Set<string>();
     for (const candidate of value) {
         const environment = parseEnvironment(candidate);
-        if (environment === undefined || instances.has(environment.instance))
-            return undefined;
+        if (environment === undefined || instances.has(environment.instance)) return undefined;
         instances.add(environment.instance);
         environments.push(environment);
     }
@@ -58,14 +55,12 @@ export function parseContextEnvironments(
 }
 
 function parseEnvironment(value: unknown): ContextEnvironment | undefined {
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-        return undefined;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
     const environment = value as Partial<ContextEnvironment>;
     if (
         typeof environment.instance !== "string" ||
         environment.instance.length === 0 ||
-        (environment.workspace !== undefined &&
-            typeof environment.workspace !== "string") ||
+        (environment.workspace !== undefined && typeof environment.workspace !== "string") ||
         (environment.workspaceEnvEntry !== undefined &&
             (typeof environment.workspaceEnvEntry !== "string" ||
                 environment.workspaceEnvEntry.length === 0)) ||
@@ -78,9 +73,7 @@ function parseEnvironment(value: unknown): ContextEnvironment | undefined {
         ...(environment.temporaryDirectory === undefined
             ? {}
             : { temporaryDirectory: environment.temporaryDirectory }),
-        ...(environment.workspace === undefined
-            ? {}
-            : { workspace: environment.workspace }),
+        ...(environment.workspace === undefined ? {} : { workspace: environment.workspace }),
         ...(environment.workspaceEnvEntry === undefined
             ? {}
             : { workspaceEnvEntry: environment.workspaceEnvEntry }),

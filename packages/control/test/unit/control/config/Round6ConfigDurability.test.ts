@@ -30,9 +30,22 @@ async function initialGeneration(home: string) {
 
 for (const [label, manifest] of [
     ["invalid JSON", "{"],
-    ["unsafe instance path", JSON.stringify({ existingGlobal: true, existingInstances: ["../escape.toml"], nextInstances: [] })],
-    ["wrong global-presence type", JSON.stringify({ existingGlobal: "yes", existingInstances: [], nextInstances: [] })],
-    ["non-string instance entry", JSON.stringify({ existingGlobal: true, existingInstances: [4], nextInstances: [] })],
+    [
+        "unsafe instance path",
+        JSON.stringify({
+            existingGlobal: true,
+            existingInstances: ["../escape.toml"],
+            nextInstances: [],
+        }),
+    ],
+    [
+        "wrong global-presence type",
+        JSON.stringify({ existingGlobal: "yes", existingInstances: [], nextInstances: [] }),
+    ],
+    [
+        "non-string instance entry",
+        JSON.stringify({ existingGlobal: true, existingInstances: [4], nextInstances: [] }),
+    ],
 ] as const) {
     test(`restart refuses a transaction manifest with ${label} without changing live config`, async (t) => {
         const home = await createTestTempDirectory("round6-manifest");
@@ -63,17 +76,34 @@ test("full multi-instance TOML generation survives a fresh store process", async
     config.web.listenPort = 17931;
     config.web.enabled = true;
     config.instances = [
-        normalizeConfigInstanceDraft({ name: "one-local", provider: "local", enabled: false, mcp: { enabled: false } }),
-        normalizeConfigInstanceDraft({ name: "two-local", provider: "local", enabled: true, workspace: { enabled: false } }),
+        normalizeConfigInstanceDraft({
+            name: "one-local",
+            provider: "local",
+            enabled: false,
+            mcp: { enabled: false },
+        }),
+        normalizeConfigInstanceDraft({
+            name: "two-local",
+            provider: "local",
+            enabled: true,
+            workspace: { enabled: false },
+        }),
     ];
     await new ControlConfigStore().write(config, home);
 
     const restarted = JSON.parse(runPersistenceProcess(independentRead, home));
     assert.equal(restarted.web.listenPort, 17931);
     assert.equal(restarted.web.enabled, true);
-    assert.deepEqual(restarted.instances.map((entry: { name: string; enabled: boolean }) => [entry.name, entry.enabled]), [
-        ["one-local", false], ["two-local", true],
-    ]);
+    assert.deepEqual(
+        restarted.instances.map((entry: { name: string; enabled: boolean }) => [
+            entry.name,
+            entry.enabled,
+        ]),
+        [
+            ["one-local", false],
+            ["two-local", true],
+        ],
+    );
     assert.equal(restarted.instances[0].mcp.enabled, false);
     assert.equal(restarted.instances[1].workspace.enabled, false);
 });
@@ -90,20 +120,36 @@ test("malformed unrelated TOML and non-TOML files remain byte-identical across a
     const warning = t.mock.method(console, "warn", () => undefined);
 
     const loaded = await new ControlConfigStore().readOrCreate(home);
-    assert.deepEqual(loaded.instances.map((entry) => entry.name), ["alpha-local", "beta-local"]);
+    assert.deepEqual(
+        loaded.instances.map((entry) => entry.name),
+        ["alpha-local", "beta-local"],
+    );
     config.web.listenPort = 17932;
-    await new ControlConfigStore().write({ ...config, web: { ...config.web, listenPort: 17932 } }, home);
+    await new ControlConfigStore().write(
+        { ...config, web: { ...config.web, listenPort: 17932 } },
+        home,
+    );
     assert.equal(await readFile(malformed, "utf8"), "this = [not valid TOML\n");
     assert.equal(await readFile(notes, "utf8"), "retained notes\n");
     assert.equal(warning.mock.callCount(), 2);
     assert.equal(JSON.parse(runPersistenceProcess(independentRead, home)).web.listenPort, 17932);
-    assert.deepEqual((await readdir(paths.instancesDir)).sort(), ["alpha-local.toml", "beta-local.toml", "operator-owned.toml", "operator-owned.txt"]);
+    assert.deepEqual((await readdir(paths.instancesDir)).sort(), [
+        "alpha-local.toml",
+        "beta-local.toml",
+        "operator-owned.toml",
+        "operator-owned.txt",
+    ]);
 });
 
 const faultCases = [
     { label: "global rename EIO", target: "global", operation: "rename", code: "EIO" },
     { label: "global file sync EIO", target: "global", operation: "sync", code: "EIO" },
-    { label: "second instance write ENOSPC", target: "beta", operation: "writeFile", code: "ENOSPC" },
+    {
+        label: "second instance write ENOSPC",
+        target: "beta",
+        operation: "writeFile",
+        code: "ENOSPC",
+    },
     { label: "second instance rename ENOSPC", target: "beta", operation: "rename", code: "ENOSPC" },
 ] as const;
 
@@ -113,8 +159,13 @@ for (const fault of faultCases) {
         t.after(() => rm(home, { recursive: true, force: true }));
         const paths = new ControlPathHome(home);
         const original = await initialGeneration(home);
-        const previousPaths = [paths.configFile, ...original.instances.map((entry) => paths.instanceConfigFile(entry.name))];
-        const previousBytes = await Promise.all(previousPaths.map((path) => readFile(path, "utf8")));
+        const previousPaths = [
+            paths.configFile,
+            ...original.instances.map((entry) => paths.instanceConfigFile(entry.name)),
+        ];
+        const previousBytes = await Promise.all(
+            previousPaths.map((path) => readFile(path, "utf8")),
+        );
         const next = structuredClone(original);
         next.web.listenPort = 17939;
         next.instances[0]!.enabled = true;
@@ -163,10 +214,22 @@ process.stdout.write('fault observed');
         assert.equal(runPersistenceProcess(processSource, { home, next, fault }), "fault observed");
         const restarted = JSON.parse(runPersistenceProcess(independentRead, home));
         assert.equal(restarted.web.listenPort, original.web.listenPort);
-        assert.deepEqual(restarted.instances.map((entry: { name: string; enabled: boolean }) => [entry.name, entry.enabled]), [
-            ["alpha-local", true], ["beta-local", false],
-        ]);
-        assert.deepEqual(await Promise.all(previousPaths.map((path) => readFile(path, "utf8"))), previousBytes);
-        await assert.rejects(readFile(join(paths.controlHomeDir, ".config-transaction")), { code: "ENOENT" });
+        assert.deepEqual(
+            restarted.instances.map((entry: { name: string; enabled: boolean }) => [
+                entry.name,
+                entry.enabled,
+            ]),
+            [
+                ["alpha-local", true],
+                ["beta-local", false],
+            ],
+        );
+        assert.deepEqual(
+            await Promise.all(previousPaths.map((path) => readFile(path, "utf8"))),
+            previousBytes,
+        );
+        await assert.rejects(readFile(join(paths.controlHomeDir, ".config-transaction")), {
+            code: "ENOENT",
+        });
     });
 }

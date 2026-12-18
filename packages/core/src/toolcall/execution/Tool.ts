@@ -8,10 +8,7 @@ import {
 } from "@portable-devshell/shared";
 
 import type { LogQuery } from "../../audit/Api.js";
-import type {
-    InstanceLogEntry,
-    AuditLogs,
-} from "../../audit/Api.js";
+import type { InstanceLogEntry, AuditLogs } from "../../audit/Api.js";
 import type { ToolCallHistory } from "./record/History.js";
 import type { WorkerToolInvoker } from "../worker/Invoker.js";
 import type { WorkerToolCallScheduler } from "./Scheduler.js";
@@ -22,10 +19,7 @@ import type { ToolCallTarget } from "@portable-devshell/shared";
 import { WorkerInstanceToolLog } from "./record/Log.js";
 
 export interface WorkerToolOptions {
-    appendEvent(
-        type: ToolCallRecordEventType,
-        data?: JsonValue,
-    ): Promise<unknown>;
+    appendEvent(type: ToolCallRecordEventType, data?: JsonValue): Promise<unknown>;
     assertReady(): void;
     instanceName: InstanceName;
     onExecutionActivity?: (ctxId: string, kind: "execution" | "mutation") => Promise<void>;
@@ -66,9 +60,7 @@ export class WorkerInstanceTool {
         return this.#target;
     }
 
-    setPresentationImagePersister(
-        persister?: ToolCallPresentationImagePersister,
-    ): void {
+    setPresentationImagePersister(persister?: ToolCallPresentationImagePersister): void {
         this.#target.setPresentationImagePersister(persister);
     }
 
@@ -78,12 +70,7 @@ export class WorkerInstanceTool {
         context?: ToolCallContext,
         signal?: AbortSignal,
     ): Promise<JsonValue> {
-        return await this.#toolInvoker.invoke(
-            toolName,
-            input,
-            context,
-            signal,
-        );
+        return await this.#toolInvoker.invoke(toolName, input, context, signal);
     }
 
     async readLogs(query: LogQuery = {}): Promise<InstanceLogEntry[]> {

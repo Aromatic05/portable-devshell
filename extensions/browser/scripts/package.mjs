@@ -1,10 +1,9 @@
 import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { browserCapabilityDescriptor, browserViewerCapabilityDescriptor } from "../dist/BrowserCapability.js";
 import {
-    playwrightCliVersion,
-    playwrightCoreVersion,
-    runtimeHelperFiles,
-} from "./Runtime.mjs";
+    browserCapabilityDescriptor,
+    browserViewerCapabilityDescriptor,
+} from "../dist/BrowserCapability.js";
+import { playwrightCliVersion, playwrightCoreVersion, runtimeHelperFiles } from "./Runtime.mjs";
 
 const source = JSON.parse(
     await readFile(new URL("../devshell-extension.json", import.meta.url), "utf8"),
@@ -21,11 +20,9 @@ await writeFile(
     `${JSON.stringify(distManifest, null, 2)}\n`,
     "utf8",
 );
-await cp(
-    new URL("../skills/", import.meta.url),
-    new URL("../dist/skills/", import.meta.url),
-    { recursive: true },
-);
+await cp(new URL("../skills/", import.meta.url), new URL("../dist/skills/", import.meta.url), {
+    recursive: true,
+});
 const runtimeDir = new URL("../dist/runtime/", import.meta.url);
 await mkdir(runtimeDir, { recursive: true });
 for (const file of runtimeHelperFiles) {

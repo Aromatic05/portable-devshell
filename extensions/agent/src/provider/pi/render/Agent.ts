@@ -18,12 +18,8 @@ export function formatAgentCall(
             return [
                 style(theme, "toolTitle", "agent spawn", true),
                 style(theme, "accent", name),
-                ...(profile === undefined
-                    ? []
-                    : [style(theme, "muted", `[${profile}]`)]),
-                ...(task.length === 0
-                    ? []
-                    : [`\n  ${style(theme, "dim", task)}`]),
+                ...(profile === undefined ? [] : [style(theme, "muted", `[${profile}]`)]),
+                ...(task.length === 0 ? [] : [`\n  ${style(theme, "dim", task)}`]),
             ].join(" ");
         }
         case "agent_poll":
@@ -64,7 +60,13 @@ function renderPoll(
         return agent === undefined ? [] : [renderAgentLine(agent, theme)];
     });
     if (!expanded && agents.length > shown.length)
-        lines.push(style(theme, "muted", `... ${agents.length - shown.length} more agents (Ctrl+O to expand)`));
+        lines.push(
+            style(
+                theme,
+                "muted",
+                `... ${agents.length - shown.length} more agents (Ctrl+O to expand)`,
+            ),
+        );
     const events = Array.isArray(record.events) ? record.events : [];
     if (expanded && events.length > 0) {
         lines.push(style(theme, "muted", "events:"));
@@ -77,8 +79,7 @@ function renderPoll(
             );
         }
     }
-    if (record.timedOut === true)
-        lines.push(style(theme, "muted", "poll timed out"));
+    if (record.timedOut === true) lines.push(style(theme, "muted", "poll timed out"));
     return lines;
 }
 
@@ -100,10 +101,7 @@ function renderSnapshot(
     return lines;
 }
 
-function renderAgentLine(
-    record: Record<string, unknown>,
-    theme?: PiThemeLike,
-): string {
+function renderAgentLine(record: Record<string, unknown>, theme?: PiThemeLike): string {
     const lifecycle = stringField(record, "lifecycle");
     const activity = stringField(record, "activity");
     const lastTurn = asRecord(record.lastTurn);

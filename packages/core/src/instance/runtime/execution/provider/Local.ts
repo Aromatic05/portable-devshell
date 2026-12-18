@@ -1,12 +1,17 @@
 import type { WorkerRuntime } from "../Command.js";
-import { runWorkerCommand, type WorkerChannelOptions, type WorkerCommandName, type WorkerCommandOptions } from "../Command.js";
+import {
+    runWorkerCommand,
+    type WorkerChannelOptions,
+    type WorkerCommandName,
+    type WorkerCommandOptions,
+} from "../Command.js";
 import { WorkerBinary } from "../../Binary.js";
 import { type SpawnFunction } from "../../../transport/endpoint/channel/worker/Command.js";
-import { createCommandContext, createProviderError } from "../../../transport/endpoint/channel/worker/Error.js";
 import {
-    LocalInstall,
-    type LocalInstallOptions,
-} from "../../provision/install/provider/Local.js";
+    createCommandContext,
+    createProviderError,
+} from "../../../transport/endpoint/channel/worker/Error.js";
+import { LocalInstall, type LocalInstallOptions } from "../../provision/install/provider/Local.js";
 import { parseWorkerStatus } from "../../supervision/Status.js";
 
 export interface LocalExecutionOptions extends LocalInstallOptions {
@@ -28,7 +33,11 @@ export class LocalExecution implements WorkerRuntime {
         return await this.#install.connection.openChannel(
             "connectChannel",
             [built.command, ...built.args],
-            { env: options.env, instance: options.instanceName, interactiveSession: options.interactiveSession },
+            {
+                env: options.env,
+                instance: options.instanceName,
+                interactiveSession: options.interactiveSession,
+            },
         );
     }
 
@@ -36,14 +45,8 @@ export class LocalExecution implements WorkerRuntime {
         await this.#install.installWorker();
     }
 
-    async runWorkerCommand(
-        command: WorkerCommandName,
-        options: WorkerCommandOptions,
-    ) {
-        if (
-            command === "retire" &&
-            this.#install.workerBinary.executable === "devshell-worker"
-        ) {
+    async runWorkerCommand(command: WorkerCommandName, options: WorkerCommandOptions) {
+        if (command === "retire" && this.#install.workerBinary.executable === "devshell-worker") {
             const installed = await this.#install.provisionExecutable(options.env);
             return await runWorkerCommand(
                 this.#install.connection,
@@ -53,10 +56,7 @@ export class LocalExecution implements WorkerRuntime {
             );
         }
 
-        if (
-            command === "start" &&
-            this.#install.workerBinary.executable === "devshell-worker"
-        ) {
+        if (command === "start" && this.#install.workerBinary.executable === "devshell-worker") {
             const installed = await this.#install.provisionExecutable(options.env);
             const status = await runWorkerCommand(
                 this.#install.connection,
@@ -64,15 +64,8 @@ export class LocalExecution implements WorkerRuntime {
                 "status",
                 { instanceName: options.instanceName, env: options.env },
             );
-            const daemon = readDaemonIdentity(
-                status.exitCode,
-                status.stdout,
-                options.instanceName,
-            );
-            if (
-                !daemon.known ||
-                (daemon.running && daemon.workerSha256 !== installed.sha256)
-            ) {
+            const daemon = readDaemonIdentity(status.exitCode, status.stdout, options.instanceName);
+            if (!daemon.known || (daemon.running && daemon.workerSha256 !== installed.sha256)) {
                 const stopped = await runWorkerCommand(
                     this.#install.connection,
                     installed.executablePath,

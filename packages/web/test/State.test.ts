@@ -35,9 +35,7 @@ describe("WebStore", () => {
             await new Promise<void>((resolve) => {
                 releaseInitialLoad = resolve;
             });
-            domains.setInstances([
-                { mcpEnabled: true, name: "demo", snapshot },
-            ]);
+            domains.setInstances([{ mcpEnabled: true, name: "demo", snapshot }]);
         });
         const loadToolCalls = vi.spyOn(domains.domains.toolCalls, "load");
         const refreshInstances = vi.spyOn(domains.domains.instances, "refresh");
@@ -51,7 +49,11 @@ describe("WebStore", () => {
         releaseInitialLoad();
         await Promise.all([initialLoad, firstAudit, secondAudit]);
         expect(refreshInstances).toHaveBeenCalledOnce();
-        expect(loadToolCalls).toHaveBeenCalledExactlyOnceWith("demo", undefined, expect.any(AbortSignal));
+        expect(loadToolCalls).toHaveBeenCalledExactlyOnceWith(
+            "demo",
+            undefined,
+            expect.any(AbortSignal),
+        );
     });
 
     it("waits for the domain session before completing its load", async () => {
@@ -89,31 +91,27 @@ describe("WebStore", () => {
             workspaceOrder: ["/work/demo"],
         };
         domains.messagePreferences.patch({ preferences: server });
-        const updatePreferences = vi.spyOn(
-            domains.domains.messagePreferences,
-            "update",
-        );
+        const updatePreferences = vi.spyOn(domains.domains.messagePreferences, "update");
         const store = new WebStore(domains.domains);
 
         await store.load();
-        expect(
-            domains.domains.messagePreferences.state.preferences.titles[
-                "demo\u0000ctx-a"
-            ],
-        ).toBe("Server title");
+        expect(domains.domains.messagePreferences.state.preferences.titles["demo\u0000ctx-a"]).toBe(
+            "Server title",
+        );
         expect(
             await store.updateMessagePreferences({
                 titles: { "demo\u0000ctx-b": "Second browser" },
             }),
         ).toBe(true);
-        expect(updatePreferences).toHaveBeenCalledWith({
-            titles: { "demo\u0000ctx-b": "Second browser" },
-        }, expect.any(AbortSignal));
-        expect(
-            domains.domains.messagePreferences.state.preferences.titles[
-                "demo\u0000ctx-b"
-            ],
-        ).toBe("Second browser");
+        expect(updatePreferences).toHaveBeenCalledWith(
+            {
+                titles: { "demo\u0000ctx-b": "Second browser" },
+            },
+            expect.any(AbortSignal),
+        );
+        expect(domains.domains.messagePreferences.state.preferences.titles["demo\u0000ctx-b"]).toBe(
+            "Second browser",
+        );
     });
 
     it("does not replay queued Message preference mutations after the store generation changes", async () => {
@@ -209,10 +207,7 @@ describe("WebStore", () => {
         );
         domains.domains.toolCalls.load = loadToolCalls;
         domains.domains.messages.queue = queue;
-        const messagesRefresh = vi.spyOn(
-            domains.domains.messages,
-            "refreshInstance",
-        );
+        const messagesRefresh = vi.spyOn(domains.domains.messages, "refreshInstance");
         const contextRefresh = vi.spyOn(domains.domains.context, "refresh");
         const runtimeLoad = vi.spyOn(domains.domains.runtime("demo"), "load");
         const store = new WebStore(domains.domains);
@@ -228,18 +223,19 @@ describe("WebStore", () => {
         expect(messagesRefresh).toHaveBeenCalledWith("demo", expect.any(AbortSignal));
         expect(contextRefresh).toHaveBeenCalledOnce();
 
-        expect(
-            await store.queueContextMessage("demo", "ctx-demo", queued.text),
-        ).toBe(true);
-        expect(queue).toHaveBeenCalledWith("demo", "ctx-demo", queued.text, expect.any(AbortSignal));
+        expect(await store.queueContextMessage("demo", "ctx-demo", queued.text)).toBe(true);
+        expect(queue).toHaveBeenCalledWith(
+            "demo",
+            "ctx-demo",
+            queued.text,
+            expect.any(AbortSignal),
+        );
     });
 
     it("refreshes Messages without materializing Audit logs or Tool Calls", async () => {
         const domains = new WebTestDomains();
         domains.setInstances([{ mcpEnabled: true, name: "demo", snapshot }]);
-        const messagesLoad = vi.fn(
-            async (_instances: readonly string[]) => undefined,
-        );
+        const messagesLoad = vi.fn(async (_instances: readonly string[]) => undefined);
         domains.domains.messages.load = messagesLoad;
         const readLogs = vi.spyOn(domains.domains.runtime("demo"), "readLogs");
         const loadToolCalls = vi.spyOn(domains.domains.toolCalls, "load");
@@ -303,9 +299,7 @@ describe("WebStore", () => {
         await expect(store.revokeArtifactShare("share-1")).resolves.toBe(true);
         expect(revokeShare).toHaveBeenCalledWith("share-1", expect.any(AbortSignal));
 
-        await expect(store.cancelArtifactTransfer("transfer-1")).resolves.toBe(
-            true,
-        );
+        await expect(store.cancelArtifactTransfer("transfer-1")).resolves.toBe(true);
         expect(cancelTransfer).toHaveBeenCalledWith("transfer-1", expect.any(AbortSignal));
     });
 
@@ -318,9 +312,7 @@ describe("WebStore", () => {
         });
         const readLogs = vi.spyOn(domains.domains.runtime("demo"), "readLogs");
 
-        await expect(store.refreshToolCall("demo")).rejects.toThrow(
-            "tool calls refresh failed",
-        );
+        await expect(store.refreshToolCall("demo")).rejects.toThrow("tool calls refresh failed");
         expect(readLogs).toHaveBeenCalled();
     });
 
@@ -329,10 +321,7 @@ describe("WebStore", () => {
         domains.setInstances([{ mcpEnabled: true, name: "demo", snapshot }]);
         const contextRefresh = vi.spyOn(domains.domains.context, "refresh");
         const loadToolCalls = vi.spyOn(domains.domains.toolCalls, "load");
-        const messagesRefresh = vi.spyOn(
-            domains.domains.messages,
-            "refreshInstance",
-        );
+        const messagesRefresh = vi.spyOn(domains.domains.messages, "refreshInstance");
         const runtimeLoad = vi.spyOn(domains.domains.runtime("demo"), "load");
         const readLogs = vi.spyOn(domains.domains.runtime("demo"), "readLogs");
         const approvalLoad = vi.spyOn(domains.domains.approval("demo"), "load");
@@ -359,9 +348,7 @@ describe("WebStore", () => {
         const store = new WebStore(domains.domains);
         await store.load();
 
-        expect(await store.disableContexts(["ctx-a", "ctx-b", "ctx-c"])).toBe(
-            false,
-        );
+        expect(await store.disableContexts(["ctx-a", "ctx-b", "ctx-c"])).toBe(false);
         expect(disable).toHaveBeenCalledTimes(3);
         expect(disable).toHaveBeenNthCalledWith(1, "ctx-a", expect.any(AbortSignal));
         expect(disable).toHaveBeenNthCalledWith(2, "ctx-b", expect.any(AbortSignal));
@@ -454,9 +441,7 @@ describe("WebStore", () => {
         const store = new WebStore(domains.domains);
         await store.load();
 
-        expect(domains.instances.state.instances[0]?.snapshot.status).toBe(
-            "ready",
-        );
+        expect(domains.instances.state.instances[0]?.snapshot.status).toBe("ready");
         await store.stop("demo");
 
         expect(stop).toHaveBeenCalledOnce();
@@ -477,9 +462,7 @@ describe("WebStore", () => {
         await store.load();
 
         expect(await store.deleteInstance("demo")).toBe(true);
-        expect(store.state.notice).toContain(
-            "lifecycle cleanup is still pending",
-        );
+        expect(store.state.notice).toContain("lifecycle cleanup is still pending");
         expect(await store.deleteInstance("demo")).toBe(true);
         expect(store.state.notice).toContain(
             "remote provider resources could not be fully removed",
@@ -669,17 +652,19 @@ describe("WebStore operation and transport boundaries", () => {
         expect(operationSignal?.aborted).toBe(true);
         expect(store.state.error).toContain("Starting the instance timed out");
         expect(store.state.error).toContain("The outcome is unknown");
-        expect(store.state.error).toContain("Inspect the affected conversation, Audit, or instance status");
+        expect(store.state.error).toContain(
+            "Inspect the affected conversation, Audit, or instance status",
+        );
         expect(store.state.error).not.toContain("start:demo");
         expect(runtime.start).toHaveBeenCalledTimes(1);
     });
 });
 
-
 it("preserves uncertain approval outcomes without exposing internal keys or resending", async () => {
     vi.useFakeTimers();
     const domains = new WebTestDomains();
-    const decide = vi.spyOn(domains.approval("alpha"), "decide")
+    const decide = vi
+        .spyOn(domains.approval("alpha"), "decide")
         .mockImplementation(async () => await new Promise<void>(() => undefined));
     const store = new WebStore(domains.domains, { operationTimeoutMs: 100 });
     const request = store.decideTool("alpha", "private-id", "approve");
@@ -690,7 +675,9 @@ it("preserves uncertain approval outcomes without exposing internal keys or rese
     expect(store.state.error).toContain("before trying again to avoid a duplicate action");
     expect(store.state.error).not.toContain("approval:");
     expect(store.state.error).not.toContain("private-id");
-    expect(store.operationFailure(approvalOperationKey("alpha", "private-id"))).toBe(store.state.error);
+    expect(store.operationFailure(approvalOperationKey("alpha", "private-id"))).toBe(
+        store.state.error,
+    );
     await vi.advanceTimersByTimeAsync(10_000);
     expect(decide).toHaveBeenCalledTimes(1);
     store.close();
@@ -717,17 +704,29 @@ function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
 it("aborts every underlying Audit RPC after timeout so retries cannot accumulate live calls", async () => {
     const domains = new WebTestDomains();
     domains.setInstances([{ name: "alpha" }]);
-    let opened = 0, active = 0, aborted = 0;
+    let opened = 0,
+        active = 0,
+        aborted = 0;
     Object.assign(domains.toolCalls, {
         load: async (_instance: string, _query: unknown, signal?: AbortSignal) => {
             opened++;
             active++;
             await new Promise<void>((_resolve, reject) => {
-                if (signal?.aborted) { active--; aborted++; reject(new Error("aborted")); return; }
-                signal?.addEventListener("abort", () => {
-                    active--; aborted++;
+                if (signal?.aborted) {
+                    active--;
+                    aborted++;
                     reject(new Error("aborted"));
-                }, { once: true });
+                    return;
+                }
+                signal?.addEventListener(
+                    "abort",
+                    () => {
+                        active--;
+                        aborted++;
+                        reject(new Error("aborted"));
+                    },
+                    { once: true },
+                );
             });
         },
     });
@@ -740,5 +739,7 @@ it("aborts every underlying Audit RPC after timeout so retries cannot accumulate
         }
         expect(opened).toBe(3);
         expect(aborted).toBe(3);
-    } finally { store.close(); }
+    } finally {
+        store.close();
+    }
 });

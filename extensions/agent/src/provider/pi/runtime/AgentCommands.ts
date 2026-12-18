@@ -11,11 +11,7 @@ export async function deliverPiAgentMessage(
         await session.followUp(message);
         return;
     }
-    await acceptPiPrompt(
-        session,
-        message,
-        session.isStreaming ? "steer" : undefined,
-    );
+    await acceptPiPrompt(session, message, session.isStreaming ? "steer" : undefined);
 }
 
 async function acceptPiPrompt(

@@ -26,13 +26,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
     const schema: InstanceCreateSchema = {
         container: {
             defaultMode: "preset",
-            modes: [
-                "preset",
-                "dockerfile",
-                "compose",
-                "existingImage",
-                "existingStoppedContainer",
-            ],
+            modes: ["preset", "dockerfile", "compose", "existingImage", "existingStoppedContainer"],
             presets: [{ image: "archlinux:latest", preset: "arch" }],
         },
         defaultEnabled: true,
@@ -54,21 +48,11 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             schema,
             step,
         });
-        store.setFormDraft(
-            "create-instance",
-            deepMerge(createDefaultInstanceDraft(), patch),
-            true,
-        );
-        const box = buildInstancesPageBoxes(
-            store.getState(),
-            domains.reader,
-        )[0];
+        store.setFormDraft("create-instance", deepMerge(createDefaultInstanceDraft(), patch), true);
+        const box = buildInstancesPageBoxes(store.getState(), domains.reader)[0];
         assert.ok(box);
         store.toggleExpanded(box.expandedKey);
-        const expanded = buildInstancesPageBoxes(
-            store.getState(),
-            domains.reader,
-        )[0];
+        const expanded = buildInstancesPageBoxes(store.getState(), domains.reader)[0];
         assert.ok(expanded?.expanded);
         return expanded.expandedLines
             .map((line) => line.id)
@@ -91,36 +75,22 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             step,
             summary,
         });
-        store.setFormDraft(
-            "create-instance",
-            deepMerge(createDefaultInstanceDraft(), patch),
-            true,
-        );
-        const box = buildInstancesPageBoxes(
-            store.getState(),
-            domains.reader,
-        )[0];
+        store.setFormDraft("create-instance", deepMerge(createDefaultInstanceDraft(), patch), true);
+        const box = buildInstancesPageBoxes(store.getState(), domains.reader)[0];
         assert.ok(box);
         store.toggleExpanded(box.expandedKey);
-        const expanded = buildInstancesPageBoxes(
-            store.getState(),
-            domains.reader,
-        )[0];
+        const expanded = buildInstancesPageBoxes(store.getState(), domains.reader)[0];
         assert.ok(expanded?.expanded);
         return expanded.expandedLines.map((line) => line.text).join("\n");
     }
 
     test("create provider step exposes only fields relevant to the selected provider and mode", () => {
         assert.equal(
-            wizard(2, { provider: "local" }).some((id) =>
-                id.includes(":field:ssh.command"),
-            ),
+            wizard(2, { provider: "local" }).some((id) => id.includes(":field:ssh.command")),
             false,
         );
         assert.equal(
-            wizard(2, { provider: "local" }).some((id) =>
-                id.includes(":field:container.mode"),
-            ),
+            wizard(2, { provider: "local" }).some((id) => id.includes(":field:container.mode")),
             false,
         );
 
@@ -187,10 +157,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             },
         });
 
-        assert.equal(
-            provider.includes('[{"source":"/host","target":"/container"}]'),
-            true,
-        );
+        assert.equal(provider.includes('[{"source":"/host","target":"/container"}]'), true);
         assert.equal(
             approval.includes(
                 '[{"decision":"ask","match":"exact","source":"mcp","toolName":"bash_run"}]',
@@ -254,20 +221,13 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
         const result = structuredClone(base);
         for (const [key, value] of Object.entries(patch)) {
             const current = result[key];
-            result[key] =
-                isRecord(current) && isRecord(value)
-                    ? deepMerge(current, value)
-                    : value;
+            result[key] = isRecord(current) && isRecord(value) ? deepMerge(current, value) : value;
         }
         return result;
     }
 
-    function isRecord(
-        value: JsonValue | undefined,
-    ): value is Record<string, JsonValue> {
-        return (
-            typeof value === "object" && value !== null && !Array.isArray(value)
-        );
+    function isRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
+        return typeof value === "object" && value !== null && !Array.isArray(value);
     }
 }
 
@@ -286,26 +246,36 @@ for (const name of ["true", "false"]) {
         assert.equal(parsed.mcp?.enabled, true);
         assert.equal(parsed.env?.FLAG, name);
         assert.equal(parseTuiInstancePatch(draft).enabled, false);
-        assert.equal(tuiEditorRecordsEqual(draft, {
-            ...draft,
-            enabled: false,
-            mcp: { auth: "none", enabled: true },
-        }, true), true);
+        assert.equal(
+            tuiEditorRecordsEqual(
+                draft,
+                {
+                    ...draft,
+                    enabled: false,
+                    mcp: { auth: "none", enabled: true },
+                },
+                true,
+            ),
+            true,
+        );
     });
 }
 
 test("editor coerces only known boolean fields and preserves other literal strings", () => {
-    assert.deepEqual(coerceTuiEditorRecord({
-        control: { artifactDirectTransfer: "true" },
-        container: { adoptLifecycle: "false", containerName: "true" },
-        alerts: { enabled: "false", inlineToolCalls: "true" },
-        token: "false",
-    }), {
-        control: { artifactDirectTransfer: true },
-        container: { adoptLifecycle: false, containerName: "true" },
-        alerts: { enabled: false, inlineToolCalls: true },
-        token: "false",
-    });
+    assert.deepEqual(
+        coerceTuiEditorRecord({
+            control: { artifactDirectTransfer: "true" },
+            container: { adoptLifecycle: "false", containerName: "true" },
+            alerts: { enabled: "false", inlineToolCalls: "true" },
+            token: "false",
+        }),
+        {
+            control: { artifactDirectTransfer: true },
+            container: { adoptLifecycle: false, containerName: "true" },
+            alerts: { enabled: false, inlineToolCalls: true },
+            token: "false",
+        },
+    );
 });
 
 test("instance editor coerces, diffs, and patches 1.1.0 description, tags, and security.remote", () => {
@@ -359,10 +329,7 @@ test("instance editor coerces, diffs, and patches 1.1.0 description, tags, and s
         tags: null,
     });
     const clearedConfig = normalizeConfigInstanceDraft(
-        applyConfigInstancePatch(
-            currentConfig,
-            parseTuiInstancePatch(clearFields),
-        ),
+        applyConfigInstancePatch(currentConfig, parseTuiInstancePatch(clearFields)),
     );
     assert.equal(clearedConfig.description, undefined);
     assert.equal(clearedConfig.tags, undefined);
@@ -420,10 +387,7 @@ test("global MCP editor coerces and patches mcp.modelOutput budgets and clears w
             defaultTokens: 4096,
         },
     });
-    const appliedUpdate = applyConfigMcpPatch(
-        baseMcp,
-        parseTuiMcpPatch(updateFields),
-    );
+    const appliedUpdate = applyConfigMcpPatch(baseMcp, parseTuiMcpPatch(updateFields));
     assert.equal(appliedUpdate?.modelOutput?.defaultTokens, 4096);
     assert.equal(appliedUpdate?.modelOutput?.maxTokens, undefined);
     assert.deepEqual(appliedUpdate?.modelOutput?.byTool, { bash_run: 3000 });
@@ -463,10 +427,7 @@ test("changedTuiConfigFields coerces and clears mcp.additionalBaseUrls", () => {
         additionalBaseUrls: ["https://a.example", "http://10.0.0.5:17890"],
     });
     const applied = applyConfigMcpPatch(baseMcp, parseTuiMcpPatch(updateFields));
-    assert.deepEqual(applied?.additionalBaseUrls, [
-        "https://a.example",
-        "http://10.0.0.5:17890",
-    ]);
+    assert.deepEqual(applied?.additionalBaseUrls, ["https://a.example", "http://10.0.0.5:17890"]);
 
     const clearFields = changedTuiConfigFields(
         { ...baseRecord, additionalBaseUrls: ["https://a.example"] },

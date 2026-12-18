@@ -18,19 +18,18 @@ test("config route keeps legacy get while snapshot carries revision", async () =
         {
             getConfigView: () => view as never,
         } as never,
-        { get revision() { return revision; }, subscribe: () => undefined },
+        {
+            get revision() {
+                return revision;
+            },
+            subscribe: () => undefined,
+        },
     );
     const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/config" };
     const ctx = { signal: new AbortController().signal };
 
-    assert.deepEqual(
-        await spec.handler(handle, "get", null, ctx),
-        view,
-    );
-    assert.deepEqual(
-        await spec.handler(handle, "snapshot", null, ctx),
-        { revision: 1, view },
-    );
+    assert.deepEqual(await spec.handler(handle, "get", null, ctx), view);
+    assert.deepEqual(await spec.handler(handle, "snapshot", null, ctx), { revision: 1, view });
 });
 
 test("network config changes mark restartControlRequired and do not hot-apply", async () => {
@@ -92,7 +91,12 @@ test("config mutation routes require Owner authority across all Owner channels",
             updateWebConfig: async () => ({}),
             validateConfigDraft: () => ({}),
         } as never,
-        { get revision() { return core.registry.revision; }, subscribe: () => undefined },
+        {
+            get revision() {
+                return core.registry.revision;
+            },
+            subscribe: () => undefined,
+        },
     );
     const registered = registerControlObjects(core, [spec]);
     t.after(registered.dispose);
@@ -101,7 +105,11 @@ test("config mutation routes require Owner authority across all Owner channels",
 
     for (const kind of ["local-owner", "web-session", "bearer", "oauth2", "pair-code"]) {
         await invokeOp.handle(
-            { id: `u-${kind}`, name: "invoke", payload: { input: {}, method: "update", path: "/config" } },
+            {
+                id: `u-${kind}`,
+                name: "invoke",
+                payload: { input: {}, method: "update", path: "/config" },
+            },
             { subject: { id: `sub-${kind}`, kind } } as never,
         );
     }
@@ -111,7 +119,11 @@ test("config mutation routes require Owner authority across all Owner channels",
         await assert.rejects(
             async () =>
                 await invokeOp.handle(
-                    { id: "deny", name: "invoke", payload: { input: {}, method: "update", path: "/config" } },
+                    {
+                        id: "deny",
+                        name: "invoke",
+                        payload: { input: {}, method: "update", path: "/config" },
+                    },
                     { subject } as never,
                 ),
             (error: unknown) =>

@@ -14,10 +14,7 @@ export const PI_SUBAGENT_TOOL_NAMES = Object.freeze([
     "agent_manage",
 ] as const);
 
-export function attachPiSubagentTools(
-    pi: PiExtensionApiLike,
-    runtime: PiSubagentRuntime,
-): void {
+export function attachPiSubagentTools(pi: PiExtensionApiLike, runtime: PiSubagentRuntime): void {
     for (const tool of createPiSubagentTools(runtime)) pi.registerTool(tool);
 }
 
@@ -43,8 +40,7 @@ export function createPiSubagentTools(runtime: PiSubagentRuntime): PiToolLike[] 
                 }),
             );
         },
-        renderCall: (args, theme, context) =>
-            renderPiToolCall("agent_spawn", args, theme, context),
+        renderCall: (args, theme, context) => renderPiToolCall("agent_spawn", args, theme, context),
         renderResult: (result, options, theme, context) =>
             renderPiToolResult("agent_spawn", result, options, theme, context),
     });
@@ -70,8 +66,7 @@ export function createPiSubagentTools(runtime: PiSubagentRuntime): PiToolLike[] 
                 ),
             );
         },
-        renderCall: (args, theme, context) =>
-            renderPiToolCall("agent_poll", args, theme, context),
+        renderCall: (args, theme, context) => renderPiToolCall("agent_poll", args, theme, context),
         renderResult: (result, options, theme, context) =>
             renderPiToolResult("agent_poll", result, options, theme, context),
     });
@@ -106,10 +101,7 @@ export function createPiSubagentTools(runtime: PiSubagentRuntime): PiToolLike[] 
             "Perform low-frequency child Agent lifecycle actions. interrupt stops the current turn but keeps the Agent context reusable; terminate disposes the child Agent.",
         parameters: Type.Object({
             agent: Type.String({ minLength: 1 }),
-            action: Type.Union([
-                Type.Literal("interrupt"),
-                Type.Literal("terminate"),
-            ]),
+            action: Type.Union([Type.Literal("interrupt"), Type.Literal("terminate")]),
         }),
         async execute(_toolCallId, params) {
             return toolResult(

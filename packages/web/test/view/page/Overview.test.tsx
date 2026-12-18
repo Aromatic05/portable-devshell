@@ -6,10 +6,7 @@ import { WorkerDiagnostics } from "../../../src/view/page/Instances.js";
 import { Overview } from "../../../src/view/page/Overview.js";
 import { overviewAlertRoute } from "../../../src/view/ReadModel.js";
 import { presentWorker } from "../../../src/view/page/Instances.js";
-import {
-    WebTestDomains,
-    withWebDomains,
-} from "../../support/DomainHarness.js";
+import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
 
 function renderOverview(overview?: unknown) {
     const domains = new WebTestDomains();
@@ -103,10 +100,7 @@ it("links an Overview instance directly to its bookmarkable detail route", () =>
         ],
     });
 
-    expect(screen.getByRole("link", { name: "demo" })).toHaveAttribute(
-        "href",
-        "#/instances/demo",
-    );
+    expect(screen.getByRole("link", { name: "demo" })).toHaveAttribute("href", "#/instances/demo");
 });
 
 function overviewState(counts: {
@@ -143,9 +137,7 @@ it("separates the Instances total from attention and critical annotations", () =
 
     const metrics = screen.getByLabelText("Operational summary");
     expect(within(metrics).getByText("5")).toBeInTheDocument();
-    expect(within(metrics).getByText("2 attention")).toHaveClass(
-        "tone-warning",
-    );
+    expect(within(metrics).getByText("2 attention")).toHaveClass("tone-warning");
     expect(within(metrics).getByText("1 critical")).toHaveClass("tone-danger");
 });
 
@@ -172,20 +164,17 @@ it("renders the Alerts heading as plain text instead of a self-referential link"
         }),
     );
 
-    expect(
-        screen.getByRole("heading", { name: "Alerts" }),
-    ).toBeInTheDocument();
-    expect(
-        screen.queryByRole("link", { name: "Alerts" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Alerts" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Alerts" })).not.toBeInTheDocument();
 });
-
 
 it("ends loading when Overview is unsupported and offers working destinations", () => {
     const domains = new WebTestDomains();
     Object.assign(domains.overview.state, { status: "unsupported" });
     render(withWebDomains(domains, <Overview />));
-    expect(screen.getByText("This Control does not support the operational overview.")).toBeInTheDocument();
+    expect(
+        screen.getByText("This Control does not support the operational overview."),
+    ).toBeInTheDocument();
     expect(screen.queryByText("Loading operational overview…")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Instances" })).toHaveAttribute("href", "#/instances");
     expect(screen.getByRole("link", { name: "Audit" })).toHaveAttribute("href", "#/audit");

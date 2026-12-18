@@ -1,7 +1,7 @@
 pub mod glob;
 pub mod grep;
-use std::collections::{HashSet, VecDeque};
 use std::borrow::Cow;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -11,11 +11,11 @@ use std::sync::Arc;
 use globset::{Glob, GlobMatcher};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
+use crate::file::{authorize, requested_path, resolve_existing};
+use crate::{ToolCall, ToolError};
 use devshell_worker_core::instance::sandbox::path::{
     PathNamespace, ResolvedDirectory, ResolvedMetadata, ResolvedPath, normalize_requested_path,
 };
-use crate::file::{authorize, requested_path, resolve_existing};
-use crate::{ToolCall, ToolError};
 
 #[derive(Clone)]
 pub struct DiscoveredEntry {
@@ -203,7 +203,8 @@ fn prepare_glob(
     max_depth: Option<usize>,
 ) -> Result<DiscoverySource, ToolError> {
     let requested = requested_path(call, spec)?;
-    if requested.namespace != devshell_worker_core::instance::sandbox::path::PathNamespace::Absolute {
+    if requested.namespace != devshell_worker_core::instance::sandbox::path::PathNamespace::Absolute
+    {
         authorize(call, requested.namespace, false)?;
     }
     let wildcard = spec
@@ -423,9 +424,9 @@ fn load_ancestor_ignore_rules(
     root_directory: &ResolvedDirectory,
 ) -> Result<Vec<ScopedGitignore>, ToolError> {
     let is_git_root = |directory: &ResolvedDirectory| {
-        directory.metadata(Path::new(".git"), false).is_ok_and(|metadata| {
-            metadata.is_dir() || metadata.is_file()
-        })
+        directory
+            .metadata(Path::new(".git"), false)
+            .is_ok_and(|metadata| metadata.is_dir() || metadata.is_file())
     };
     // The walk loads the search root's own ignore files separately.
     if is_git_root(root_directory) {
@@ -433,18 +434,25 @@ fn load_ancestor_ignore_rules(
     }
     let workspace = if !call.stateless && authorize(call, PathNamespace::Workspace, false).is_ok() {
         let (_, resolved) = resolve_existing(call, "./", false)?;
-        root_canonical.starts_with(&resolved.canonical).then_some(resolved)
+        root_canonical
+            .starts_with(&resolved.canonical)
+            .then_some(resolved)
     } else {
         None
     };
-    let workspace_directory = workspace.as_ref().map(ResolvedPath::open_directory).transpose()
+    let workspace_directory = workspace
+        .as_ref()
+        .map(ResolvedPath::open_directory)
+        .transpose()
         .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
     let allow_absolute = authorize(call, PathNamespace::Absolute, false).is_ok();
     let mut ancestors = Vec::new();
     let mut found_git_root = false;
     for path in root_canonical.ancestors().skip(1) {
         call.check_cancelled()?;
-        let relative = workspace.as_ref().and_then(|root| path.strip_prefix(&root.canonical).ok());
+        let relative = workspace
+            .as_ref()
+            .and_then(|root| path.strip_prefix(&root.canonical).ok());
         let directory = match (workspace_directory.as_ref(), relative) {
             (Some(directory), Some(relative)) => directory.open_directory(relative),
             _ if allow_absolute => ResolvedDirectory::open_authorized_absolute(path),
@@ -471,10 +479,15 @@ fn load_ancestor_ignore_rules(
         };
         for file_name in [".gitignore", ".ignore"] {
             let file_name = Path::new(file_name);
-            if !directory.metadata(file_name, false).is_ok_and(|metadata| metadata.is_file()) {
+            if !directory
+                .metadata(file_name, false)
+                .is_ok_and(|metadata| metadata.is_file())
+            {
                 continue;
             }
-            let Ok(file) = directory.open_file(file_name) else { continue };
+            let Ok(file) = directory.open_file(file_name) else {
+                continue;
+            };
             let matcher = parse_gitignore_file(file, file_name)?;
             ignore_stack.push(ScopedGitignore {
                 matcher,

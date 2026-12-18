@@ -4,8 +4,8 @@ use crate::capability::rpc::bridge::send_request;
 use crate::capability::rpc::request::RpcRequest;
 use crate::daemon::process::{self, DaemonState};
 use crate::host::lifecycle::service::{self, ServiceStatus};
-use crate::instance::{InstanceName, read_config};
 use crate::instance::storage::InstancePaths;
+use crate::instance::{InstanceName, read_config};
 use crate::transport::endpoint::channel::EndpointPaths;
 use crate::transport::reverse::state::{self, ReverseConnectionState};
 
@@ -107,7 +107,8 @@ pub(crate) fn inspect(instance: &InstanceName) -> Result<StatusResponse, String>
         running,
         pid,
         worker_sha256,
-        worker_version: daemon_status.as_ref()
+        worker_version: daemon_status
+            .as_ref()
             .and_then(|result| result.get("workerVersion"))
             .and_then(serde_json::Value::as_str)
             .map(ToString::to_string),

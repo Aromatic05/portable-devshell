@@ -26,30 +26,22 @@ export class WorkerTerminalBackend implements TerminalBackend {
 
     constructor(private readonly options: { worker: WorkerTerminalPort }) {}
 
-    async open(
-        input: TerminalBackendOpenInput,
-    ): Promise<TerminalBackendOpenResult> {
+    async open(input: TerminalBackendOpenInput): Promise<TerminalBackendOpenResult> {
         const descriptor = await this.options.worker.open({
             cols: input.cols,
             ...(input.command === undefined ? {} : { command: input.command }),
             ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
             ...(input.name === undefined ? {} : { name: input.name }),
-            ...(input.persistent === undefined
-                ? {}
-                : { persistent: input.persistent }),
+            ...(input.persistent === undefined ? {} : { persistent: input.persistent }),
             rows: input.rows,
             ...(input.shell === undefined ? {} : { shell: input.shell }),
             workspace: input.workspace,
         });
-        const process = new WorkerTerminalProcess(
-            this.options.worker,
-            descriptor,
-            () => {
-                if (this.#processes.get(descriptor.terminalId) === process) {
-                    this.#processes.delete(descriptor.terminalId);
-                }
-            },
-        );
+        const process = new WorkerTerminalProcess(this.options.worker, descriptor, () => {
+            if (this.#processes.get(descriptor.terminalId) === process) {
+                this.#processes.delete(descriptor.terminalId);
+            }
+        });
         this.#processes.set(descriptor.terminalId, process);
         try {
             await process.initialize();
@@ -64,13 +56,9 @@ export class WorkerTerminalBackend implements TerminalBackend {
         };
     }
 
-    async recover(
-        known?: ReadonlySet<string>,
-    ): Promise<TerminalBackendSession[]> {
+    async recover(known?: ReadonlySet<string>): Promise<TerminalBackendSession[]> {
         const descriptors = (await this.options.worker.list()).filter(
-            (descriptor) =>
-                descriptor.state === "running" &&
-                !known?.has(descriptor.terminalId),
+            (descriptor) => descriptor.state === "running" && !known?.has(descriptor.terminalId),
         );
         const sessions = descriptors.map((descriptor) => ({
             identity: remoteIdentity(descriptor),
@@ -114,30 +102,22 @@ export class WorkerTerminalBackend implements TerminalBackend {
     }
 
     #trackProcess(descriptor: WorkerTerminalDescriptor): WorkerTerminalProcess {
-        const process = new WorkerTerminalProcess(
-            this.options.worker,
-            descriptor,
-            () => {
-                if (this.#processes.get(descriptor.terminalId) === process) {
-                    this.#processes.delete(descriptor.terminalId);
-                }
-            },
-        );
+        const process = new WorkerTerminalProcess(this.options.worker, descriptor, () => {
+            if (this.#processes.get(descriptor.terminalId) === process) {
+                this.#processes.delete(descriptor.terminalId);
+            }
+        });
         this.#processes.set(descriptor.terminalId, process);
         return process;
     }
 }
 
 class WorkerTerminalProcess implements TerminalProcess {
-    readonly #dataListeners = new Set<
-        (data: string, sourceSeq?: number) => void
-    >();
+    readonly #dataListeners = new Set<(data: string, sourceSeq?: number) => void>();
     readonly #errorListeners = new Set<(error: Error) => void>();
     readonly #controlLostListeners = new Set<() => void>();
     readonly #exitListeners = new Set<(exit: TerminalProcessExit) => void>();
-    readonly #metadataListeners = new Set<
-        (update: TerminalProcessMetadataUpdate) => void
-    >();
+    readonly #metadataListeners = new Set<(update: TerminalProcessMetadataUpdate) => void>();
     readonly #decoder = new StringDecoder("utf8");
     readonly #pendingData: Array<{ data: string; seq: number }> = [];
     readonly #unsubscribeConnected: () => void;
@@ -166,11 +146,9 @@ class WorkerTerminalProcess implements TerminalProcess {
         this.#worker = worker;
         this.#descriptor = descriptor;
         this.#onDispose = onDispose;
-        this.#unsubscribeNotification = worker.onNotification(
-            (notification) => {
-                this.#acceptNotification(notification);
-            },
-        );
+        this.#unsubscribeNotification = worker.onNotification((notification) => {
+            this.#acceptNotification(notification);
+        });
         this.#unsubscribeConnected = worker.onConnected(() => {
             if (!this.#closed) this.#scheduleResume();
         });
@@ -206,9 +184,7 @@ class WorkerTerminalProcess implements TerminalProcess {
             if (this.#worker.control === undefined)
                 throw new Error("Worker does not provide terminal control.");
             if (this.#controller !== undefined)
-                throw new Error(
-                    "Terminal already has a controlling attachment.",
-                );
+                throw new Error("Terminal already has a controlling attachment.");
             const epoch = this.#connectionEpoch;
             const result = await this.#worker.control({
                 terminalId: this.#descriptor.terminalId,
@@ -221,9 +197,7 @@ class WorkerTerminalProcess implements TerminalProcess {
                 result.snapshot === undefined ||
                 result.session === undefined
             ) {
-                throw new Error(
-                    "Worker returned incomplete terminal control state.",
-                );
+                throw new Error("Worker returned incomplete terminal control state.");
             }
             this.#controller = result.controller;
             this.#startControlHeartbeat();
@@ -240,8 +214,7 @@ class WorkerTerminalProcess implements TerminalProcess {
                 throw error;
             }
         });
-        if (snapshot === undefined)
-            throw new Error("Terminal control snapshot is missing.");
+        if (snapshot === undefined) throw new Error("Terminal control snapshot is missing.");
         return snapshot;
     }
 
@@ -360,8 +333,7 @@ class WorkerTerminalProcess implements TerminalProcess {
 
     onData(listener: (data: string, sourceSeq?: number) => void): () => void {
         this.#dataListeners.add(listener);
-        for (const frame of this.#pendingData.splice(0))
-            listener(frame.data, frame.seq);
+        for (const frame of this.#pendingData.splice(0)) listener(frame.data, frame.seq);
         return () => this.#dataListeners.delete(listener);
     }
 
@@ -384,9 +356,7 @@ class WorkerTerminalProcess implements TerminalProcess {
         return () => this.#exitListeners.delete(listener);
     }
 
-    onMetadataChange(
-        listener: (update: TerminalProcessMetadataUpdate) => void,
-    ): () => void {
+    onMetadataChange(listener: (update: TerminalProcessMetadataUpdate) => void): () => void {
         this.#metadataListeners.add(listener);
         return () => this.#metadataListeners.delete(listener);
     }
@@ -398,8 +368,7 @@ class WorkerTerminalProcess implements TerminalProcess {
                 cols,
                 rows,
             });
-            if (!result.accepted)
-                throw new Error("Remote terminal resize was not accepted.");
+            if (!result.accepted) throw new Error("Remote terminal resize was not accepted.");
             this.#acceptOperationIdentity(result);
             if (result.version >= this.#descriptor.version) {
                 this.#descriptor = {
@@ -418,8 +387,7 @@ class WorkerTerminalProcess implements TerminalProcess {
                 ...this.#identity(),
                 data: Buffer.from(data, "utf8").toString("base64"),
             });
-            if (!result.accepted)
-                throw new Error("Remote terminal input was not accepted.");
+            if (!result.accepted) throw new Error("Remote terminal input was not accepted.");
             this.#acceptOperationIdentity(result);
             if (result.version >= this.#descriptor.version) {
                 this.#descriptor = {
@@ -436,9 +404,7 @@ class WorkerTerminalProcess implements TerminalProcess {
             generation: this.#descriptor.generation,
             terminalId: this.#descriptor.terminalId,
             version: this.#descriptor.version,
-            ...(this.#controller === undefined
-                ? {}
-                : { controller: this.#controller }),
+            ...(this.#controller === undefined ? {} : { controller: this.#controller }),
         };
     }
 
@@ -466,8 +432,11 @@ class WorkerTerminalProcess implements TerminalProcess {
                 if (this.#closed || epoch !== this.#connectionEpoch) return;
                 const resumed = await this.#resume(true);
                 if (
-                    !resumed && retryFinal && !this.#closed &&
-                    epoch === this.#connectionEpoch && this.#finalResumeRetry === undefined
+                    !resumed &&
+                    retryFinal &&
+                    !this.#closed &&
+                    epoch === this.#connectionEpoch &&
+                    this.#finalResumeRetry === undefined
                 ) {
                     // Exit may be the last notification; give its replay one
                     // more attempt even if the live stream stays quiet.
@@ -499,8 +468,7 @@ class WorkerTerminalProcess implements TerminalProcess {
     }
 
     async #attachForResume(): ReturnType<WorkerTerminalPort["attach"]> {
-        const initialRestore =
-            this.#localSeq === 0 && this.#worker.control !== undefined;
+        const initialRestore = this.#localSeq === 0 && this.#worker.control !== undefined;
         const input = {
             fromSeq: this.#lastSeq,
             generation: this.#descriptor.generation,
@@ -546,10 +514,7 @@ class WorkerTerminalProcess implements TerminalProcess {
             this.#decoder.end();
             const previousOffset = this.#localSeq - this.#lastSeq;
             this.#lastSeq = attached.snapshot.seq;
-            this.#localSeq =
-                this.#localSeq === 0
-                    ? attached.snapshot.seq + 1
-                    : this.#localSeq + 1;
+            this.#localSeq = this.#localSeq === 0 ? attached.snapshot.seq + 1 : this.#localSeq + 1;
             const nextOffset = this.#localSeq - this.#lastSeq;
             if (nextOffset !== previousOffset) {
                 void this.#worker
@@ -567,8 +532,7 @@ class WorkerTerminalProcess implements TerminalProcess {
             this.#decoder.end();
             this.#lastSeq = attached.replay[0]!.seq - 1;
         }
-        for (const frame of attached.replay)
-            this.#acceptOutput(frame.seq, frame.dataBase64);
+        for (const frame of attached.replay) this.#acceptOutput(frame.seq, frame.dataBase64);
         if (attached.exit !== undefined) {
             this.#acceptExit(
                 {
@@ -602,14 +566,14 @@ class WorkerTerminalProcess implements TerminalProcess {
                 // Confirm the current token before clearing it on a delayed event.
                 void this.#serialize(async () => {
                     if (this.#closed || this.#controller !== controller) return;
-                    if (
-                        params.version !== undefined &&
-                        params.version < this.#descriptor.version
-                    ) return;
+                    if (params.version !== undefined && params.version < this.#descriptor.version)
+                        return;
                     if (
                         (await this.#renewControl(controller)) !== false ||
-                        this.#closed || this.#controller !== controller
-                    ) return;
+                        this.#closed ||
+                        this.#controller !== controller
+                    )
+                        return;
                     this.#clearController();
                     this.#scheduleResume();
                 });
@@ -621,10 +585,7 @@ class WorkerTerminalProcess implements TerminalProcess {
                 this.#scheduleResume();
                 return;
             }
-            this.#acceptOutput(
-                notification.params.seq,
-                notification.params.dataBase64,
-            );
+            this.#acceptOutput(notification.params.seq, notification.params.dataBase64);
             return;
         }
         if (notification.params.latestSeq > this.#lastSeq) {
@@ -645,25 +606,13 @@ class WorkerTerminalProcess implements TerminalProcess {
     ): void {
         if (params.version !== undefined && params.version < this.#descriptor.version) return;
         const update: TerminalProcessMetadataUpdate = {
-            ...(params.cols === undefined
-                ? {}
-                : { cols: params.cols }),
-            ...(params.cwd === undefined
-                ? {}
-                : { cwd: params.cwd }),
+            ...(params.cols === undefined ? {} : { cols: params.cols }),
+            ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
             humanControl: params.humanControl,
-            ...(params.name === undefined
-                ? {}
-                : { name: params.name }),
-            ...(params.rows === undefined
-                ? {}
-                : { rows: params.rows }),
-            ...(params.version === undefined
-                ? {}
-                : { version: params.version }),
-            ...(params.workspace === undefined
-                ? {}
-                : { workspace: params.workspace }),
+            ...(params.name === undefined ? {} : { name: params.name }),
+            ...(params.rows === undefined ? {} : { rows: params.rows }),
+            ...(params.version === undefined ? {} : { version: params.version }),
+            ...(params.workspace === undefined ? {} : { workspace: params.workspace }),
         };
         this.#descriptor = { ...this.#descriptor, ...update };
         this.#emitMetadata(update);
@@ -737,32 +686,22 @@ class WorkerTerminalProcess implements TerminalProcess {
     }
 }
 
-function remoteIdentity(
-    descriptor: WorkerTerminalDescriptor,
-): TerminalBackendSessionIdentity {
+function remoteIdentity(descriptor: WorkerTerminalDescriptor): TerminalBackendSessionIdentity {
     return {
         cols: descriptor.cols,
-        ...(descriptor.command === undefined
-            ? {}
-            : { command: descriptor.command }),
+        ...(descriptor.command === undefined ? {} : { command: descriptor.command }),
         createdAt: new Date(descriptor.createdAtMs).toISOString(),
         ...(descriptor.cwd === undefined ? {} : { cwd: descriptor.cwd }),
-        ...(descriptor.humanControl === undefined
-            ? {}
-            : { humanControl: descriptor.humanControl }),
+        ...(descriptor.humanControl === undefined ? {} : { humanControl: descriptor.humanControl }),
         ...(descriptor.name === undefined ? {} : { name: descriptor.name }),
-        ...(descriptor.persistent === undefined
-            ? {}
-            : { persistent: descriptor.persistent }),
+        ...(descriptor.persistent === undefined ? {} : { persistent: descriptor.persistent }),
         ...(descriptor.pty === undefined ? {} : { pty: descriptor.pty }),
         recoverable: true,
         rows: descriptor.rows,
         generation: descriptor.generation,
         terminalId: descriptor.terminalId,
         version: descriptor.version,
-        ...(descriptor.workspace === undefined
-            ? {}
-            : { workspace: descriptor.workspace }),
+        ...(descriptor.workspace === undefined ? {} : { workspace: descriptor.workspace }),
     };
 }
 
@@ -771,23 +710,15 @@ function metadataFromDescriptor(
 ): TerminalProcessMetadataUpdate {
     return {
         cols: descriptor.cols,
-        ...(descriptor.command === undefined
-            ? {}
-            : { command: descriptor.command }),
+        ...(descriptor.command === undefined ? {} : { command: descriptor.command }),
         ...(descriptor.cwd === undefined ? {} : { cwd: descriptor.cwd }),
-        ...(descriptor.humanControl === undefined
-            ? {}
-            : { humanControl: descriptor.humanControl }),
+        ...(descriptor.humanControl === undefined ? {} : { humanControl: descriptor.humanControl }),
         ...(descriptor.name === undefined ? {} : { name: descriptor.name }),
-        ...(descriptor.persistent === undefined
-            ? {}
-            : { persistent: descriptor.persistent }),
+        ...(descriptor.persistent === undefined ? {} : { persistent: descriptor.persistent }),
         ...(descriptor.pty === undefined ? {} : { pty: descriptor.pty }),
         rows: descriptor.rows,
         version: descriptor.version,
-        ...(descriptor.workspace === undefined
-            ? {}
-            : { workspace: descriptor.workspace }),
+        ...(descriptor.workspace === undefined ? {} : { workspace: descriptor.workspace }),
     };
 }
 

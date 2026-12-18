@@ -10,7 +10,11 @@ export type MiddlewareHandler = (
     res: ServerResponse,
     next: () => void,
 ) => void | Promise<void>;
-export type UpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>;
+export type UpgradeHandler = (
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+) => void | Promise<void>;
 
 export interface ControlHttpLease {
     start(): Promise<void>;

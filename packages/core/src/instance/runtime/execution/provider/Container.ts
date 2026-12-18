@@ -1,5 +1,11 @@
 import type { WorkerRuntime } from "../Command.js";
-import { runWorkerCommand, type WorkerChannelOptions, type WorkerCommandName, type WorkerCommandOptions, type WorkerCommandResult } from "../Command.js";
+import {
+    runWorkerCommand,
+    type WorkerChannelOptions,
+    type WorkerCommandName,
+    type WorkerCommandOptions,
+    type WorkerCommandResult,
+} from "../Command.js";
 import { WorkerBinary } from "../../Binary.js";
 import { ContainerInstall } from "../../provision/install/provider/Container.js";
 import { createContainerWorkerEnvironment } from "../../../transport/endpoint/channel/worker/Container.js";
@@ -15,13 +21,18 @@ export class ContainerExecution implements WorkerRuntime {
     async connectChannel(options: WorkerChannelOptions) {
         this.#validateEnvironment(options.env);
         await this.#install.ensureReady("connectChannel");
-        const built = new WorkerBinary(
-            await this.#install.resolveExecutable(),
-        ).buildCommand("transport", options.instanceName);
+        const built = new WorkerBinary(await this.#install.resolveExecutable()).buildCommand(
+            "transport",
+            options.instanceName,
+        );
         return await this.#install.connection.openChannel(
             "connectChannel",
             [built.command, ...built.args],
-            { env: options.env, instance: options.instanceName, interactiveSession: options.interactiveSession },
+            {
+                env: options.env,
+                instance: options.instanceName,
+                interactiveSession: options.interactiveSession,
+            },
         );
     }
 
@@ -64,15 +75,10 @@ export class ContainerExecution implements WorkerRuntime {
                 break;
             case "logs":
                 if (!(await this.#install.isAvailable()))
-                    return this.#syntheticResult(
-                        "logs",
-                        options.instanceName,
-                        "",
-                    );
+                    return this.#syntheticResult("logs", options.instanceName, "");
                 break;
             case "retire":
-                preparedRuntimeRetire =
-                    await this.#install.prepareRuntimeRetire();
+                preparedRuntimeRetire = await this.#install.prepareRuntimeRetire();
                 if (!preparedRuntimeRetire)
                     return this.#syntheticResult(
                         "retire",
@@ -85,18 +91,26 @@ export class ContainerExecution implements WorkerRuntime {
         try {
             const executable = await this.#install.resolveExecutable();
             if (preparedRuntimeRetire && this.#nativeStopPending) {
-                const stopped = await runWorkerCommand(this.#install.connection, executable, "stop", options);
+                const stopped = await runWorkerCommand(
+                    this.#install.connection,
+                    executable,
+                    "stop",
+                    options,
+                );
                 if (stopped.exitCode !== 0) return stopped;
                 this.#nativeStopPending = false;
             }
-            const result = await runWorkerCommand(this.#install.connection, executable, command, options);
+            const result = await runWorkerCommand(
+                this.#install.connection,
+                executable,
+                command,
+                options,
+            );
             if (command === "stop" && result.exitCode === 0) this.#nativeStopPending = false;
-            if (command === "stop" && result.exitCode === 0)
-                await this.#install.afterWorkerStop();
+            if (command === "stop" && result.exitCode === 0) await this.#install.afterWorkerStop();
             return result;
         } finally {
-            if (preparedRuntimeRetire)
-                await this.#install.finishRuntimeRetire();
+            if (preparedRuntimeRetire) await this.#install.finishRuntimeRetire();
         }
     }
 
@@ -109,11 +123,7 @@ export class ContainerExecution implements WorkerRuntime {
         });
     }
 
-    #syntheticResult(
-        operation: string,
-        instance: string,
-        stdout: string,
-    ): WorkerCommandResult {
+    #syntheticResult(operation: string, instance: string, stdout: string): WorkerCommandResult {
         return {
             details: {
                 command: [this.#install.binary],

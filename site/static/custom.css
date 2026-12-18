@@ -1,7 +1,9 @@
 /* Keep the original HarmonyOS font intact. Prefer an installed copy over the 8 MB download. */
 @font-face {
     font-family: "HarmonyOS Sans SC";
-    src: local("HarmonyOS Sans SC"), local("HarmonyOS_Sans_SC"),
+    src:
+        local("HarmonyOS Sans SC"),
+        local("HarmonyOS_Sans_SC"),
         url("fonts/HarmonyOS_Sans_SC_Regular.ttf") format("truetype");
     font-display: swap;
 }
@@ -15,8 +17,9 @@
 
 :root {
     /* Keep CJK comments in the body face before falling back to a generic monospace. */
-    --font-mono-fallback: "GoogleSansCode", "Cascadia Code", Consolas, "HarmonyOS Sans SC",
-        "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", ui-monospace, monospace;
+    --font-mono-fallback:
+        "GoogleSansCode", "Cascadia Code", Consolas, "HarmonyOS Sans SC", "PingFang SC",
+        "Microsoft YaHei UI", "Noto Sans CJK SC", ui-monospace, monospace;
 }
 
 /* Keep the top bar flush while Folio measures it and positions the rails. */
@@ -47,7 +50,7 @@
     .brand {
         padding: 0;
         font: 600 1rem var(--font-mono);
-        letter-spacing: -.04em;
+        letter-spacing: -0.04em;
     }
 
     .brand img {
@@ -61,7 +64,7 @@
 
     .site-navigation a[href^="https://"]::after {
         content: "↗" / "";
-        margin-left: .32em;
+        margin-left: 0.32em;
     }
 
     .desktop-navigation a[aria-current] {
@@ -95,13 +98,17 @@
 
     .search-heading h2::before {
         content: "/" / "";
-        margin-right: .6em;
+        margin-right: 0.6em;
         font: 700 1.05rem var(--font-mono);
         color: var(--md-primary);
     }
 
-    .palette-menu, .mobile-navigation nav, .search-dialog {
-        box-shadow: 0 3px 0 var(--quiet-edge), var(--elev-3);
+    .palette-menu,
+    .mobile-navigation nav,
+    .search-dialog {
+        box-shadow:
+            0 3px 0 var(--quiet-edge),
+            var(--elev-3);
     }
 
     .search-results li:is(:hover, :focus-within) h3 {
@@ -148,8 +155,8 @@
 
     .archive-group > h2 {
         width: auto;
-        padding-bottom: .75rem;
-        margin-bottom: .5rem;
+        padding-bottom: 0.75rem;
+        margin-bottom: 0.5rem;
         border-bottom: 1px solid var(--md-outline-variant);
     }
 }
@@ -160,7 +167,7 @@
     }
 
     .desktop-navigation a {
-        padding-inline: clamp(.45rem, 1.1vw, 1rem);
+        padding-inline: clamp(0.45rem, 1.1vw, 1rem);
     }
 }
 
@@ -173,20 +180,23 @@
 
 @media screen and (width < 960px) {
     .brand {
-        font-size: clamp(.75rem, 3vw, .9rem);
+        font-size: clamp(0.75rem, 3vw, 0.9rem);
     }
 }
 
 @media screen and (width < 450px) {
     .browse-links a {
-        padding-inline: .4rem;
-        font-size: .78rem;
+        padding-inline: 0.4rem;
+        font-size: 0.78rem;
     }
 }
 
 @media screen and (prefers-reduced-motion: no-preference) {
     @keyframes mark-current {
-        from { scale: .35 1; opacity: .3; }
+        from {
+            scale: 0.35 1;
+            opacity: 0.3;
+        }
     }
 
     html:not(.motion-off) .desktop-navigation a[aria-current]::before {

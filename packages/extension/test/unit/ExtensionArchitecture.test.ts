@@ -29,17 +29,14 @@ test("Extension manifest contract does not depend on the composed runtime API", 
 
 test("Extension domain modules never depend on the composed ExtensionApi layer", async () => {
     const domainDirectory = new URL("../../src/domain/", import.meta.url);
-    const files = (await readdir(domainDirectory))
-        .filter((file) => file.endsWith(".ts"))
-        .sort();
+    const files = (await readdir(domainDirectory)).filter((file) => file.endsWith(".ts")).sort();
 
     for (const file of files) {
         const source = await readFile(new URL(file, domainDirectory), "utf8");
         assert.doesNotMatch(
             source,
             /ExtensionApi\.js/u,
-            file +
-                " must depend on ExtensionCore or another leaf domain, not ExtensionApi",
+            file + " must depend on ExtensionCore or another leaf domain, not ExtensionApi",
         );
     }
 });
@@ -68,9 +65,6 @@ test("Extension package publishes every domain as one leaf subpath without root 
         });
     }
 
-    const rootSource = await readFile(
-        new URL("../../src/index.ts", import.meta.url),
-        "utf8",
-    );
+    const rootSource = await readFile(new URL("../../src/index.ts", import.meta.url), "utf8");
     assert.doesNotMatch(rootSource, /\.\/domain\//u);
 });

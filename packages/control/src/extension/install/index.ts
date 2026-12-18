@@ -1,20 +1,9 @@
 import { constants } from "node:fs";
-import {
-    lstat,
-    mkdir,
-    open,
-    readFile,
-    readdir,
-    rename,
-    rm,
-} from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 
-import {
-    parseExtensionManifest,
-    type ExtensionManifest,
-} from "@portable-devshell/extension";
+import { parseExtensionManifest, type ExtensionManifest } from "@portable-devshell/extension";
 import {
     createRemoteError,
     controlErrorCodes,
@@ -28,10 +17,7 @@ import {
     createArtifactDirectoryArchive,
     extractArtifactDirectoryArchive,
 } from "../../artifact/Public.js";
-import {
-    resolveExtensionInstallLimits,
-    type ExtensionInstallLimits,
-} from "./Policy.js";
+import { resolveExtensionInstallLimits, type ExtensionInstallLimits } from "./Policy.js";
 import type { ExtensionPathLayout } from "../state/Layout.js";
 import type { ExtensionRegistrySnapshot } from "../state/Model.js";
 
@@ -69,10 +55,7 @@ export interface ExtensionInstallServiceOptions {
 
 export class ExtensionInstallService {
     // Services using the same Host must retain ID ownership through filesystem cleanup.
-    static readonly #operations = new WeakMap<
-        ExtensionInstallHost,
-        Map<string, Promise<void>>
-    >();
+    static readonly #operations = new WeakMap<ExtensionInstallHost, Map<string, Promise<void>>>();
     readonly #host: ExtensionInstallHost;
     readonly #limits: ExtensionInstallLimits;
     readonly #onPurgeExtension?: (id: string) => void | Promise<void>;
@@ -92,18 +75,12 @@ export class ExtensionInstallService {
         return await this.#install(sourcePath, undefined, options?.expectedExtensionId);
     }
 
-    async installBuiltin(
-        id: string,
-        sourcePath: string,
-    ): Promise<ExtensionRuntimeRecord> {
+    async installBuiltin(id: string, sourcePath: string): Promise<ExtensionRuntimeRecord> {
         if (!BUILTIN_EXTENSION_IDS.has(id)) {
-            throw extensionInstallError(
-                `Extension id ${id} is not a registered builtin.`,
-            );
+            throw extensionInstallError(`Extension id ${id} is not a registered builtin.`);
         }
         const installed = await this.#install(sourcePath, id);
-        if (!REQUIRED_BUILTIN_EXTENSION_IDS.has(id) || installed.enabled)
-            return installed;
+        if (!REQUIRED_BUILTIN_EXTENSION_IDS.has(id) || installed.enabled) return installed;
         await this.#host.enable(id);
         return await requireRuntimeRecord(this.#host, id);
     }
@@ -114,9 +91,7 @@ export class ExtensionInstallService {
         expectedExtensionId?: string,
     ): Promise<ExtensionRuntimeRecord> {
         if (!isAbsolute(sourcePath)) {
-            throw extensionInstallError(
-                "Extension install source must be an absolute local path.",
-            );
+            throw extensionInstallError("Extension install source must be an absolute local path.");
         }
         await mkdir(this.#paths.codeRoot, { mode: 0o700, recursive: true });
         await Fs.assertPlainDirectory(
@@ -126,14 +101,8 @@ export class ExtensionInstallService {
         );
 
         const transactionId = randomUUID();
-        const stagingDirectory = join(
-            this.#paths.codeRoot,
-            `.staging-${transactionId}`,
-        );
-        const canonicalArchive = join(
-            this.#paths.codeRoot,
-            `.staging-${transactionId}.dsext`,
-        );
+        const stagingDirectory = join(this.#paths.codeRoot, `.staging-${transactionId}`);
+        const canonicalArchive = join(this.#paths.codeRoot, `.staging-${transactionId}.dsext`);
         await mkdir(stagingDirectory, { mode: 0o700 });
         let ownsArchive = false;
         let installedDirectory: string | undefined;
@@ -142,10 +111,7 @@ export class ExtensionInstallService {
 
         try {
             const source = await lstat(sourcePath).catch((error: unknown) => {
-                throw extensionInstallError(
-                    "Extension install source is unavailable.",
-                    error,
-                );
+                throw extensionInstallError("Extension install source is unavailable.", error);
             });
             if (source.isSymbolicLink()) {
                 throw extensionInstallError(
@@ -156,10 +122,7 @@ export class ExtensionInstallService {
             let archivePath: string;
             if (source.isDirectory()) {
                 await hashExtensionDirectory(sourcePath, this.#limits);
-                await createArtifactDirectoryArchive(
-                    sourcePath,
-                    canonicalArchive,
-                );
+                await createArtifactDirectoryArchive(sourcePath, canonicalArchive);
                 ownsArchive = true;
                 archivePath = canonicalArchive;
             } else if (source.isFile()) {
@@ -175,33 +138,20 @@ export class ExtensionInstallService {
                 );
             }
 
-            await extractArtifactDirectoryArchive(
-                archivePath,
-                stagingDirectory,
-                this.#limits,
-            );
+            await extractArtifactDirectoryArchive(archivePath, stagingDirectory, this.#limits);
             const manifest = await readStagedManifest(stagingDirectory);
             assertInstallableManifest(manifest, builtinId);
-            if (
-                expectedExtensionId !== undefined &&
-                manifest.id !== expectedExtensionId
-            ) {
+            if (expectedExtensionId !== undefined && manifest.id !== expectedExtensionId) {
                 throw extensionInstallError(
                     `Extension bundle manifest id "${manifest.id}" does not match expected extension "${expectedExtensionId}".`,
                 );
             }
             releaseOperation = await this.#acquireOperation(manifest.id);
             await this.#host.waitForDrain(manifest.id);
-            const digest = await hashExtensionDirectory(
-                stagingDirectory,
-                this.#limits,
-            );
+            const digest = await hashExtensionDirectory(stagingDirectory, this.#limits);
             const generation = generationName(manifest.version, digest);
             const extensionDirectory = join(this.#paths.codeRoot, manifest.id);
-            installedDirectory = this.#paths.generationDirectory(
-                manifest.id,
-                generation,
-            );
+            installedDirectory = this.#paths.generationDirectory(manifest.id, generation);
             await mkdir(extensionDirectory, { mode: 0o700, recursive: true });
             await Fs.assertPlainDirectory(
                 extensionDirectory,
@@ -209,12 +159,10 @@ export class ExtensionInstallService {
                 extensionInstallError,
             );
 
-            const existing = await lstat(installedDirectory).catch(
-                (error: unknown) => {
-                    if (Errors.isEnoent(error)) return undefined;
-                    throw error;
-                },
-            );
+            const existing = await lstat(installedDirectory).catch((error: unknown) => {
+                if (Errors.isEnoent(error)) return undefined;
+                throw error;
+            });
             if (existing === undefined) {
                 await rename(stagingDirectory, installedDirectory);
                 installedDirectoryCreated = true;
@@ -236,9 +184,7 @@ export class ExtensionInstallService {
                 await rm(stagingDirectory, { force: true, recursive: true });
             }
 
-            const current = (await this.#host.list()).find(
-                (record) => record.id === manifest.id,
-            );
+            const current = (await this.#host.list()).find((record) => record.id === manifest.id);
             if (
                 !installedDirectoryCreated &&
                 current !== undefined &&
@@ -268,12 +214,15 @@ export class ExtensionInstallService {
                     if (
                         entry?.selectedGeneration === generation ||
                         entry?.lastKnownGoodGeneration === generation
-                    ) throw error;
+                    )
+                        throw error;
                     try {
                         await this.#host.waitForDrain(manifest.id);
                     } catch (cleanupError) {
-                        throw new AggregateError([error, cleanupError],
-                            `Extension ${manifest.id} selection failed; retaining code until candidate drain succeeds.`);
+                        throw new AggregateError(
+                            [error, cleanupError],
+                            `Extension ${manifest.id} selection failed; retaining code until candidate drain succeeds.`,
+                        );
                     }
                     await rm(installedDirectory, {
                         force: true,
@@ -284,13 +233,9 @@ export class ExtensionInstallService {
             }
             return await requireRuntimeRecord(this.#host, manifest.id);
         } finally {
-            await rm(stagingDirectory, { force: true, recursive: true }).catch(
-                () => undefined,
-            );
+            await rm(stagingDirectory, { force: true, recursive: true }).catch(() => undefined);
             if (ownsArchive) {
-                await rm(canonicalArchive, { force: true }).catch(
-                    () => undefined,
-                );
+                await rm(canonicalArchive, { force: true }).catch(() => undefined);
             }
             releaseOperation?.();
         }
@@ -348,8 +293,8 @@ export class ExtensionInstallService {
                 recursive: true,
             }).catch((error) => failures.push(error));
             if (this.#onPurgeExtension !== undefined) {
-                await Promise.resolve(this.#onPurgeExtension(id)).catch(
-                    (error) => failures.push(error),
+                await Promise.resolve(this.#onPurgeExtension(id)).catch((error) =>
+                    failures.push(error),
                 );
             }
         }
@@ -373,34 +318,22 @@ function builtinRemoveError(id: string): Error {
     });
 }
 
-async function readStagedManifest(
-    directory: string,
-): Promise<ExtensionManifest> {
+async function readStagedManifest(directory: string): Promise<ExtensionManifest> {
     const path = join(directory, "devshell-extension.json");
     const metadata = await lstat(path).catch((error: unknown) => {
-        throw extensionInstallError(
-            "Extension bundle is missing devshell-extension.json.",
-            error,
-        );
+        throw extensionInstallError("Extension bundle is missing devshell-extension.json.", error);
     });
     if (metadata.isSymbolicLink() || !metadata.isFile()) {
-        throw extensionInstallError(
-            "Extension manifest must be a regular file.",
-        );
+        throw extensionInstallError("Extension manifest must be a regular file.");
     }
     try {
-        return parseExtensionManifest(
-            JSON.parse(await readFile(path, "utf8")) as unknown,
-        );
+        return parseExtensionManifest(JSON.parse(await readFile(path, "utf8")) as unknown);
     } catch (error) {
         throw extensionInstallError("Extension manifest is invalid.", error);
     }
 }
 
-function assertInstallableManifest(
-    manifest: ExtensionManifest,
-    builtinId?: string,
-): void {
+function assertInstallableManifest(manifest: ExtensionManifest, builtinId?: string): void {
     if (builtinId === undefined && BUILTIN_EXTENSION_IDS.has(manifest.id)) {
         throw extensionInstallError(
             `Extension id ${manifest.id} is reserved for a builtin Extension.`,
@@ -428,8 +361,7 @@ async function hashExtensionDirectory(
         );
         for (const child of children) {
             const absolute = join(directory, child.name);
-            const relative =
-                prefix.length === 0 ? child.name : `${prefix}/${child.name}`;
+            const relative = prefix.length === 0 ? child.name : `${prefix}/${child.name}`;
             if (relative.split("/").includes("node_modules")) {
                 throw extensionInstallError(
                     `Extension source must use shared host dependencies instead of private node_modules: ${relative}.`,
@@ -442,13 +374,8 @@ async function hashExtensionDirectory(
                 );
             }
             entries += 1;
-            if (
-                limits.maxEntries !== undefined &&
-                entries > limits.maxEntries
-            ) {
-                throw extensionInstallError(
-                    "Extension source exceeds the entry limit.",
-                );
+            if (limits.maxEntries !== undefined && entries > limits.maxEntries) {
+                throw extensionInstallError("Extension source exceeds the entry limit.");
             }
             if (metadata.isDirectory()) {
                 hash.update(`D\0${relative}\0${metadata.mode & 0o777}\0`);
@@ -460,30 +387,15 @@ async function hashExtensionDirectory(
                     `Extension source contains unsupported member: ${relative}.`,
                 );
             }
-            if (
-                limits.maxFileBytes !== undefined &&
-                metadata.size > limits.maxFileBytes
-            ) {
-                throw extensionInstallError(
-                    `Extension file exceeds the byte limit: ${relative}.`,
-                );
+            if (limits.maxFileBytes !== undefined && metadata.size > limits.maxFileBytes) {
+                throw extensionInstallError(`Extension file exceeds the byte limit: ${relative}.`);
             }
             logicalBytes += metadata.size;
-            if (
-                limits.maxLogicalBytes !== undefined &&
-                logicalBytes > limits.maxLogicalBytes
-            ) {
-                throw extensionInstallError(
-                    "Extension source exceeds the logical byte limit.",
-                );
+            if (limits.maxLogicalBytes !== undefined && logicalBytes > limits.maxLogicalBytes) {
+                throw extensionInstallError("Extension source exceeds the logical byte limit.");
             }
-            hash.update(
-                `F\0${relative}\0${metadata.mode & 0o777}\0${metadata.size}\0`,
-            );
-            const handle = await open(
-                absolute,
-                constants.O_RDONLY | constants.O_NOFOLLOW,
-            );
+            hash.update(`F\0${relative}\0${metadata.mode & 0o777}\0${metadata.size}\0`);
+            const handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW);
             try {
                 const current = await handle.stat();
                 if (!current.isFile() || current.size !== metadata.size) {
@@ -494,16 +406,8 @@ async function hashExtensionDirectory(
                 const buffer = Buffer.allocUnsafe(64 * 1024);
                 let position = 0;
                 while (position < current.size) {
-                    const requested = Math.min(
-                        buffer.length,
-                        current.size - position,
-                    );
-                    const { bytesRead } = await handle.read(
-                        buffer,
-                        0,
-                        requested,
-                        position,
-                    );
+                    const requested = Math.min(buffer.length, current.size - position);
+                    const { bytesRead } = await handle.read(buffer, 0, requested, position);
                     if (bytesRead <= 0) {
                         throw extensionInstallError(
                             `Extension source changed while hashing: ${relative}.`,
@@ -546,8 +450,7 @@ function extensionInstallError(message: string, cause?: unknown): Error {
     return createRemoteError({
         code: controlErrorCodes.extensionInvalid,
         cause,
-        message:
-            cause instanceof Error ? `${message} ${cause.message}` : message,
+        message: cause instanceof Error ? `${message} ${cause.message}` : message,
         retryable: false,
     });
 }

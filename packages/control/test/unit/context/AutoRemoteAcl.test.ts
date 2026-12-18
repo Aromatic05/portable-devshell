@@ -16,7 +16,9 @@ import {
 import { createContextControlObject } from "../../../src/context/Route.js";
 import { createContextRuntime } from "../../../src/context/index.js";
 
-function makeProcessTransport(homes: Record<string, string>): (instance: string) => ProcessTransport {
+function makeProcessTransport(
+    homes: Record<string, string>,
+): (instance: string) => ProcessTransport {
     return (instance) => ({
         async readLogs() {
             return [];
@@ -187,10 +189,7 @@ test("Context auto-remote attaches allowed remote instance to homeDirectory and 
         assert.deepEqual(acquired, ["remote-a"]);
 
         // Manual referenceInstance and attachEnvironment both enforce entry ACL.
-        const handleRef = await runtime.api.registry.referenceInstance(
-            session.ctxId,
-            "remote-b",
-        );
+        const handleRef = await runtime.api.registry.referenceInstance(session.ctxId, "remote-b");
         assert.equal(handleRef, undefined);
         await assert.rejects(
             runtime.api.registry.attachEnvironment(session.ctxId, {
@@ -400,10 +399,7 @@ test("Context Scope coordinates attachAutoRemote with maskRemote and rollbackUnd
             instance: "entry-local",
             workspace: "/repo/main",
         });
-        const handleA = await runtime.api.registry.referenceInstance(
-            session.ctxId,
-            "remote-a",
-        );
+        const handleA = await runtime.api.registry.referenceInstance(session.ctxId, "remote-a");
         assert.ok(handleA?.handle);
 
         // Part 1: maskRemote must wait for in-flight attachAutoRemote and block queued attachAutoRemote.

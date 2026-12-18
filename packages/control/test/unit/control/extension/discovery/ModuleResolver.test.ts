@@ -46,36 +46,27 @@ test("Extension host module resolver falls back to shared application dependenci
         "@modelcontextprotocol/client": "^2.0.0",
         "@portable-devshell/control": "*",
     });
-    const loaded = await import(
-        `${pathToFileURL(join(generation, "one.mjs")).href}?registered=1`
-    );
+    const loaded = await import(`${pathToFileURL(join(generation, "one.mjs")).href}?registered=1`);
     assert.equal(loaded.value, "function");
     const loadedCjs = await import(
         `${pathToFileURL(join(generation, "one.cjs")).href}?registered=1`
     );
     assert.equal(loadedCjs.default.value, "function");
     await assert.rejects(
-        import(
-            `${pathToFileURL(join(generation, "undeclared.mjs")).href}?registered=1`
-        ),
-        (error: unknown) =>
-            error instanceof Error && error.message.includes("smol-toml"),
+        import(`${pathToFileURL(join(generation, "undeclared.mjs")).href}?registered=1`),
+        (error: unknown) => error instanceof Error && error.message.includes("smol-toml"),
     );
     await assert.rejects(
-        import(
-            `${pathToFileURL(join(generation, "internal.mjs")).href}?registered=1`
-        ),
+        import(`${pathToFileURL(join(generation, "internal.mjs")).href}?registered=1`),
         (error: unknown) =>
-            error instanceof Error &&
-            error.message.includes("@portable-devshell/control"),
+            error instanceof Error && error.message.includes("@portable-devshell/control"),
     );
 
     lease.release();
     await assert.rejects(
         import(`${pathToFileURL(join(generation, "two.mjs")).href}?released=1`),
         (error: unknown) =>
-            error instanceof Error &&
-            error.message.includes("@modelcontextprotocol/client"),
+            error instanceof Error && error.message.includes("@modelcontextprotocol/client"),
     );
 });
 

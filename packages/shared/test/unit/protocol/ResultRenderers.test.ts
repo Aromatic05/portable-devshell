@@ -10,22 +10,13 @@ test("allocateWaterFillingBudgets gives small files exact budgets and redistribu
     // Total 1000 across 3 files of sizes [100, 150, 700]:
     // flat split would give 333 each and clip the 700-char file;
     // water-filling gives [100, 150, 700] with zero clipping.
-    assert.deepEqual(
-        allocateWaterFillingBudgets([100, 150, 700], 1000, 80),
-        [100, 150, 700],
-    );
+    assert.deepEqual(allocateWaterFillingBudgets([100, 150, 700], 1000, 80), [100, 150, 700]);
 
     // Total 1000 across [100, 800, 800]: small gets 100, remaining 900 splits 450/450.
-    assert.deepEqual(
-        allocateWaterFillingBudgets([100, 800, 800], 1000, 80),
-        [100, 450, 450],
-    );
+    assert.deepEqual(allocateWaterFillingBudgets([100, 800, 800], 1000, 80), [100, 450, 450]);
 
     // Zero-length (error/metadata) entries consume no content budget.
-    assert.deepEqual(
-        allocateWaterFillingBudgets([0, 900], 1000, 80),
-        [0, 900],
-    );
+    assert.deepEqual(allocateWaterFillingBudgets([0, 900], 1000, 80), [0, 900]);
 });
 
 test("file_read projection uses water-filling so a large file alongside small files avoids needless clipping", () => {
@@ -71,9 +62,10 @@ test("file_read projection head-clips numbered lines with an exact nextSelector 
     assert.match(rendered, /1: const line_1 =/u);
     assert.doesNotMatch(rendered, /80: const line_80 =/u);
     assert.doesNotMatch(rendered, /semantic preview clipped/u);
-    const match = /projectionClipped=true; nextSelector=(\d+)-80:raw;next=81:raw; continue with file_read on \/repo\/big\.ts/u.exec(
-        rendered,
-    );
+    const match =
+        /projectionClipped=true; nextSelector=(\d+)-80:raw;next=81:raw; continue with file_read on \/repo\/big\.ts/u.exec(
+            rendered,
+        );
     assert.ok(match, `expected exact nextSelector in:\n${rendered}`);
     const nextLine = Number.parseInt(match[1]!, 10);
     assert.ok(nextLine > 1 && nextLine < 80, `unexpected nextLine=${nextLine}`);

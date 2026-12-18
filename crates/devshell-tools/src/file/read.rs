@@ -2,10 +2,10 @@
 pub mod image;
 #[cfg(not(feature = "multimodal"))]
 pub mod image {
-    use std::fs::File;
-    use std::io::{Read, Seek, SeekFrom};
     use crate::ToolError;
     use crate::file::model::FileReadImageAttachment;
+    use std::fs::File;
+    use std::io::{Read, Seek, SeekFrom};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum RasterImageFormat {
@@ -120,10 +120,10 @@ pub mod notebook;
 pub mod pdf;
 #[cfg(not(feature = "multimodal"))]
 pub mod pdf {
-    use std::fs::File;
     use crate::file::model::{FileReadOutput, FileReadRequest};
     use crate::file::read::image::{BatchImageBudget, PresentedImage};
     use crate::{ToolCall, ToolError};
+    use std::fs::File;
 
     #[derive(Clone, Debug)]
     pub struct PdfMetadataProbe {
@@ -138,7 +138,10 @@ pub mod pdf {
         trimmed.starts_with(b"%PDF-")
     }
 
-    pub fn probe_pdf_file(_file: &mut File, _file_len: u64) -> Result<Option<PdfMetadataProbe>, ToolError> {
+    pub fn probe_pdf_file(
+        _file: &mut File,
+        _file_len: u64,
+    ) -> Result<Option<PdfMetadataProbe>, ToolError> {
         Ok(None)
     }
 
@@ -158,14 +161,10 @@ pub mod pdf {
 pub mod structure;
 mod view;
 
-use std::{fs, sync::Arc};
 use image::{BatchImageBudget, PresentedImage};
+use std::{fs, sync::Arc};
 use view::{ParsedSelector, parse_selector, remaining_selector};
 
-use devshell_worker_core::artifact::result_path::{ToolResultPath, parse_tool_result_path};
-use devshell_worker_core::artifact::store::ArtifactStore;
-use devshell_worker_core::instance::sandbox::path::normalize_requested_path;
-use devshell_worker_core::instance::sandbox::path::{ResolvedEntry, ResolvedMetadata, ResolvedPath};
 use crate::file::model::{
     FileEntryType, FileParseStatus, FileReadBatchEntry, FileReadBatchInput, FileReadBatchOutput,
     FileReadMetadata, FileReadOutput, FileReadRequest, FileReadResolvedView, FileReadView,
@@ -174,6 +173,12 @@ use crate::file::state::{FULL_SNAPSHOT_LIMIT, TextFile, TextMetadata};
 use crate::file::{FileToolState, resolve_existing, resolve_info};
 use crate::unix_time_millis;
 use crate::{ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName};
+use devshell_worker_core::artifact::result_path::{ToolResultPath, parse_tool_result_path};
+use devshell_worker_core::artifact::store::ArtifactStore;
+use devshell_worker_core::instance::sandbox::path::normalize_requested_path;
+use devshell_worker_core::instance::sandbox::path::{
+    ResolvedEntry, ResolvedMetadata, ResolvedPath,
+};
 
 const DEFAULT_LINE_COUNT: usize = 200;
 const AUTO_CONTENT_MAX_LINES: usize = 300;
@@ -335,7 +340,13 @@ impl FileReadTool {
             .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
         let header = image::sniff_file_header(&mut sniff_file)?;
         if image::detect_raster_image_magic(&header).is_some() {
-            return self.read_image_file(call, input, &mut sniff_file, file_meta.len(), image_budget);
+            return self.read_image_file(
+                call,
+                input,
+                &mut sniff_file,
+                file_meta.len(),
+                image_budget,
+            );
         }
         if pdf::is_pdf_magic(&header) {
             return pdf::read_pdf_file(call, input, &mut sniff_file, file_meta.len(), image_budget);
@@ -798,7 +809,8 @@ impl FileReadTool {
                                 }
                             } else if pdf::is_pdf_magic(&header) {
                                 media_type = Some("application/pdf".to_string());
-                                if let Ok(Some(probe)) = pdf::probe_pdf_file(&mut file, metadata.len())
+                                if let Ok(Some(probe)) =
+                                    pdf::probe_pdf_file(&mut file, metadata.len())
                                 {
                                     page_count = Some(probe.page_count);
                                     title = probe.title;

@@ -77,9 +77,7 @@ export function isDoctorSection(value: string): value is DoctorSection {
     return (DOCTOR_SECTIONS as readonly string[]).includes(value);
 }
 
-export function summarizeDoctorChecks(
-    checks: readonly DoctorCheck[],
-): DoctorSummary {
+export function summarizeDoctorChecks(checks: readonly DoctorCheck[]): DoctorSummary {
     let pass = 0;
     let warn = 0;
     let fail = 0;

@@ -16,10 +16,7 @@ import {
     type PrepareAgentModelToolInputOptions,
 } from "@portable-devshell/shared";
 
-import type {
-    AgentModelToolDefinition,
-    AgentToolDefinition,
-} from "./AgentToolSession.js";
+import type { AgentModelToolDefinition, AgentToolDefinition } from "./AgentToolSession.js";
 
 export {
     AgentTaskHandleRegistry,
@@ -40,9 +37,7 @@ export function projectAgentModelTools(
 ): AgentModelToolDefinition[] {
     return projectSharedAgentModelTools(
         tools.map((tool) => ({
-            ...(tool._meta === undefined
-                ? {}
-                : { _meta: tool._meta as JsonValue }),
+            ...(tool._meta === undefined ? {} : { _meta: tool._meta as JsonValue }),
             description: tool.description,
             inputSchema: tool.inputSchema as JsonValue,
             name: tool.name,
@@ -60,11 +55,7 @@ export function prepareAgentModelToolInput(
     params: unknown,
     options?: PrepareAgentModelToolInputOptions,
 ): ExtensionJsonValue {
-    return prepareSharedAgentModelToolInput(
-        toolName,
-        params,
-        options,
-    ) as ExtensionJsonValue;
+    return prepareSharedAgentModelToolInput(toolName, params, options) as ExtensionJsonValue;
 }
 
 export function projectAgentModelToolResult(
@@ -72,9 +63,5 @@ export function projectAgentModelToolResult(
     value: ExtensionJsonValue,
     options?: AgentModelToolResultProjectionOptions,
 ): string {
-    return projectSharedAgentModelToolResult(
-        toolName,
-        value as JsonValue,
-        options,
-    );
+    return projectSharedAgentModelToolResult(toolName, value as JsonValue, options);
 }

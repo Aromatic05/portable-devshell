@@ -5,9 +5,7 @@ import type {
     ReverseMigrationDirective,
 } from "@portable-devshell/shared";
 
-export function renderReverseDeviceCode(
-    result: ReverseDeviceCodeResult,
-): string {
+export function renderReverseDeviceCode(result: ReverseDeviceCodeResult): string {
     return [
         `instance: ${result.instance}`,
         `device code: ${result.deviceCode}`,
@@ -31,10 +29,7 @@ export function renderReverseTokenRotation(result: {
     ].join("\n");
 }
 
-export function renderReverseTokenRevocation(result: {
-    instance: string;
-    revoked: true;
-}): string {
+export function renderReverseTokenRevocation(result: { instance: string; revoked: true }): string {
     return `instance: ${result.instance}\ndevice token revoked\n`;
 }
 
@@ -64,9 +59,7 @@ export function renderReverseInviteList(
     return `${lines.join("\n")}\n`;
 }
 
-export function renderReverseInviteCreate(
-    result: ReverseInviteCreateResult,
-): string {
+export function renderReverseInviteCreate(result: ReverseInviteCreateResult): string {
     const lines = [
         `inviteId: ${result.invite.inviteId}`,
         `inviteCode: ${result.inviteCode}`,
@@ -89,29 +82,18 @@ export function renderReverseInviteCreate(
     return `${lines.join("\n")}\n`;
 }
 
-export function renderReverseInviteRevoke(result: {
-    inviteId: string;
-    revoked: true;
-}): string {
-    return [
-        `inviteId: ${result.inviteId}`,
-        `revoked: ${result.revoked}`,
-        "",
-    ].join("\n");
+export function renderReverseInviteRevoke(result: { inviteId: string; revoked: true }): string {
+    return [`inviteId: ${result.inviteId}`, `revoked: ${result.revoked}`, ""].join("\n");
 }
 
-export function renderReverseMigrationStatus(
-    migration: ReverseMigrationDirective | null,
-): string {
+export function renderReverseMigrationStatus(migration: ReverseMigrationDirective | null): string {
     if (migration === null) {
         return "No active reverse migration.\n";
     }
     return `${renderReverseMigrationLines(migration).join("\n")}\n`;
 }
 
-export function renderReverseMigrationStart(
-    migration: ReverseMigrationDirective,
-): string {
+export function renderReverseMigrationStart(migration: ReverseMigrationDirective): string {
     return [
         "Reverse migration started.",
         ...renderReverseMigrationLines(migration),
@@ -144,12 +126,10 @@ function resolveReverseInviteStatus(
     return "active";
 }
 
-function renderReverseMigrationLines(
-    migration: ReverseMigrationDirective,
-): string[] {
+function renderReverseMigrationLines(migration: ReverseMigrationDirective): string[] {
     const completedSet = new Set(migration.completedInstances);
-    const failedEntries = Object.entries(migration.failedInstances).sort(
-        ([left], [right]) => left.localeCompare(right),
+    const failedEntries = Object.entries(migration.failedInstances).sort(([left], [right]) =>
+        left.localeCompare(right),
     );
     const failedSet = new Set(failedEntries.map(([instance]) => instance));
     const pendingInstances = (migration.targetInstances ?? []).filter(

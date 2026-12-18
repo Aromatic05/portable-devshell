@@ -11,11 +11,16 @@ test("WorkerInstanceToolAudit exposes ephemeral caller-recorded provenance only 
             read: async () => [],
         } as never,
     });
-    const scope = audit.createScope("call-ephemeral-1", "bash_run", { command: "devshell browser open" }, {
-        ctxId: "ctx-pi",
-        source: "mcp",
-        workspace: "/repo",
-    });
+    const scope = audit.createScope(
+        "call-ephemeral-1",
+        "bash_run",
+        { command: "devshell browser open" },
+        {
+            ctxId: "ctx-pi",
+            source: "mcp",
+            workspace: "/repo",
+        },
+    );
 
     audit.trackEphemeralRunning(asInstanceName("local"), scope);
 
@@ -38,11 +43,16 @@ test("WorkerInstanceToolAudit exposes ephemeral caller-recorded provenance only 
     assert.deepEqual(detached[0]?.output, { task: { id: "process-bg-1" } });
 
     // Completing a synchronous call removes it immediately.
-    const syncScope = audit.createScope("call-ephemeral-2", "bash_run", { command: "devshell --help" }, {
-        ctxId: "ctx-pi",
-        source: "mcp",
-        workspace: "/repo",
-    });
+    const syncScope = audit.createScope(
+        "call-ephemeral-2",
+        "bash_run",
+        { command: "devshell --help" },
+        {
+            ctxId: "ctx-pi",
+            source: "mcp",
+            workspace: "/repo",
+        },
+    );
     audit.trackEphemeralRunning(asInstanceName("local"), syncScope);
     audit.completeEphemeral("call-ephemeral-2");
     assert.deepEqual(await audit.read({ callIds: ["call-ephemeral-2"], includeOutput: true }), []);

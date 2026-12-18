@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    controlErrorCodes,
-    runtimeErrorCodes,
-} from "@portable-devshell/shared";
+import { controlErrorCodes, runtimeErrorCodes } from "@portable-devshell/shared";
 
 import {
     readSharePayloadSourceInput,
@@ -19,12 +16,9 @@ import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 import { ReverseCredentials } from "../../../../src/instance/reverse/Credentials.ts";
 
 test("artifact source helpers preserve handle and path variants", () => {
-    assert.deepEqual(
-        readSharePayloadSourceInput({ handle: "artifact:stdout:1" }),
-        {
-            handle: "artifact:stdout:1",
-        },
-    );
+    assert.deepEqual(readSharePayloadSourceInput({ handle: "artifact:stdout:1" }), {
+        handle: "artifact:stdout:1",
+    });
     assert.deepEqual(
         readSharePayloadSourceInput({
             path: "./result.bin",
@@ -122,27 +116,14 @@ test("artifact source instance resolution and descriptors retain authority and s
     };
 
     assert.equal(sourceTypeFromPayload(bytePayload), "artifact");
-    assert.equal(
-        sourceTypeFromPayload({ ...bytePayload, type: "stderr" }),
-        "artifact",
-    );
-    assert.equal(
-        sourceTypeFromPayload({ ...bytePayload, type: "file" }),
-        "file",
-    );
+    assert.equal(sourceTypeFromPayload({ ...bytePayload, type: "stderr" }), "artifact");
+    assert.equal(sourceTypeFromPayload({ ...bytePayload, type: "file" }), "file");
     assert.equal(sourceTypeFromPayload(directoryPayload), "directory");
-    assert.deepEqual(
-        sourceDescriptor(
-            "source-one",
-            { handle: "artifact:stdout:1" },
-            bytePayload,
-        ),
-        {
-            handle: "artifact:stdout:1",
-            instance: "source-one",
-            type: "artifact",
-        },
-    );
+    assert.deepEqual(sourceDescriptor("source-one", { handle: "artifact:stdout:1" }, bytePayload), {
+        handle: "artifact:stdout:1",
+        instance: "source-one",
+        type: "artifact",
+    });
     assert.deepEqual(
         sourceDescriptor(
             "source-one",
@@ -174,32 +155,20 @@ test("reverse credential service validates instance existence and provider befor
         publicBaseUrl: "https://controller.example/base",
     });
 
-    await assert.rejects(
-        service.createDeviceCode("missing-one"),
-        (error: unknown) => {
-            assert.equal(
-                readField(error, "code"),
-                controlErrorCodes.instanceNotFound,
-            );
-            assert.deepEqual(readField(error, "details"), {
-                instance: "missing-one",
-            });
-            return true;
-        },
-    );
-    await assert.rejects(
-        service.rotateDeviceToken("local-one"),
-        (error: unknown) => {
-            assert.equal(
-                readField(error, "code"),
-                runtimeErrorCodes.reverseInstanceNotReverse,
-            );
-            assert.deepEqual(readField(error, "details"), {
-                instance: "local-one",
-            });
-            return true;
-        },
-    );
+    await assert.rejects(service.createDeviceCode("missing-one"), (error: unknown) => {
+        assert.equal(readField(error, "code"), controlErrorCodes.instanceNotFound);
+        assert.deepEqual(readField(error, "details"), {
+            instance: "missing-one",
+        });
+        return true;
+    });
+    await assert.rejects(service.rotateDeviceToken("local-one"), (error: unknown) => {
+        assert.equal(readField(error, "code"), runtimeErrorCodes.reverseInstanceNotReverse);
+        assert.deepEqual(readField(error, "details"), {
+            instance: "local-one",
+        });
+        return true;
+    });
     assert.deepEqual(calls, []);
 });
 
@@ -210,16 +179,12 @@ test("reverse credentials coordinate enrollment, rotation, revocation, and disco
         objectRegistry: createTestObjectRegistry(t),
         instanceRegistry: {
             get(instance: string) {
-                return instance === "reverse-one"
-                    ? { config: { provider: "reverse" } }
-                    : undefined;
+                return instance === "reverse-one" ? { config: { provider: "reverse" } } : undefined;
             },
         } as never,
         publicBaseUrl: "https://controller.example/base",
     });
-    service.setDisconnectHandler((instance) =>
-        calls.push(`disconnect:${instance}`),
-    );
+    service.setDisconnectHandler((instance) => calls.push(`disconnect:${instance}`));
 
     assert.deepEqual(await service.createDeviceCode("reverse-one"), {
         controllerUrl: "https://controller.example/base",

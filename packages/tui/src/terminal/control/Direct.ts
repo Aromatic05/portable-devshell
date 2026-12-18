@@ -56,13 +56,11 @@ export class TuiDirectTerminalClient implements TuiControlTerminalClient {
         this.#dialDirect = options.dialDirect;
         this.#onDirectError = options.onDirectError;
         this.#onLinkModeChange = options.onLinkModeChange;
-        this.#connectTimeoutMs =
-            options.connectTimeoutMs ?? DEFAULT_DIRECT_CONNECT_TIMEOUT_MS;
+        this.#connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_DIRECT_CONNECT_TIMEOUT_MS;
     }
 
     open: TuiControlTerminalClient["open"] = (input) => this.#relay.open(input);
-    kill: TuiControlTerminalClient["kill"] = (identity) =>
-        this.#relay.kill(identity);
+    kill: TuiControlTerminalClient["kill"] = (identity) => this.#relay.kill(identity);
 
     get list(): TuiControlTerminalClient["list"] {
         return this.#relay.list?.bind(this.#relay);
@@ -89,9 +87,7 @@ interface AttachmentOptions {
     readonly initialRelay: TerminalAttachment;
     readonly onDirectError?: (error: Error) => void;
     readonly onLinkModeChange?: (mode: TuiDirectLinkMode) => void;
-    readonly reattachRelay: (
-        input: TerminalAttachInput,
-    ) => Promise<TerminalAttachment>;
+    readonly reattachRelay: (input: TerminalAttachInput) => Promise<TerminalAttachment>;
 }
 
 class TuiDirectTerminalAttachment implements TerminalAttachment {
@@ -100,9 +96,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
     readonly #dialDirect: TuiDirectDialer;
     readonly #onDirectError?: (error: Error) => void;
     readonly #onLinkModeChange?: (mode: TuiDirectLinkMode) => void;
-    readonly #reattachRelay: (
-        input: TerminalAttachInput,
-    ) => Promise<TerminalAttachment>;
+    readonly #reattachRelay: (input: TerminalAttachInput) => Promise<TerminalAttachment>;
     readonly #queue: TerminalStreamMessage[] = [];
     readonly #waiters: Array<(msg: TerminalStreamMessage) => void> = [];
     readonly #dialAbort = new AbortController();
@@ -140,10 +134,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         return this.#mode;
     }
 
-    async ack(
-        identity: TerminalVersionedIdentity,
-        throughSeq: number,
-    ): Promise<void> {
+    async ack(identity: TerminalVersionedIdentity, throughSeq: number): Promise<void> {
         if (this.#closed) return;
         if (this.#transitionPromise !== undefined) {
             await this.#transitionPromise;
@@ -170,10 +161,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         });
     }
 
-    async sendControl(
-        takeover: boolean,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    async sendControl(takeover: boolean, command: TerminalStreamCommandIdentity): Promise<void> {
         if (this.#transitionPromise !== undefined) {
             await this.#transitionPromise;
         }
@@ -200,10 +188,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         this.#takeover = takeover;
     }
 
-    async sendInput(
-        data: string,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    async sendInput(data: string, command: TerminalStreamCommandIdentity): Promise<void> {
         if (this.#transitionPromise !== undefined) {
             await this.#transitionPromise;
         }
@@ -361,11 +346,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                         }
                         return;
                     }
-                } else if (
-                    dialedTakeover &&
-                    !this.#takeover &&
-                    direct.sendControl !== undefined
-                ) {
+                } else if (dialedTakeover && !this.#takeover && direct.sendControl !== undefined) {
                     try {
                         await direct.sendControl(false, {
                             clientSeq: HANDOFF_CONTROL_CLIENT_SEQ,
@@ -396,9 +377,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                 resolveTransition();
             }
         } catch (error) {
-            this.#onDirectError?.(
-                error instanceof Error ? error : new Error(String(error)),
-            );
+            this.#onDirectError?.(error instanceof Error ? error : new Error(String(error)));
             direct?.close();
         } finally {
             clearTimeout(timer);
@@ -421,9 +400,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             while (!this.#closed && !this.#exited) {
                 const remaining = deadline - Date.now();
                 if (remaining <= 0) {
-                    this.#onDirectError?.(
-                        new Error("Direct control handoff timed out."),
-                    );
+                    this.#onDirectError?.(new Error("Direct control handoff timed out."));
                     return false;
                 }
                 const msg = await nextWithTimeout(direct, remaining);
@@ -435,24 +412,17 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                     );
                     return false;
                 }
-                if (
-                    msg.kind === "controlChanged" &&
-                    msg.clientSeq === HANDOFF_CONTROL_CLIENT_SEQ
-                ) {
+                if (msg.kind === "controlChanged" && msg.clientSeq === HANDOFF_CONTROL_CLIENT_SEQ) {
                     if (msg.error !== undefined || !msg.humanControl) {
                         this.#onDirectError?.(
                             new Error(
-                                msg.error ??
-                                    "Direct control lease acquisition was rejected.",
+                                msg.error ?? "Direct control lease acquisition was rejected.",
                             ),
                         );
                         return false;
                     }
                     acquiredSession = msg.session;
-                    this.#latestVersion = Math.max(
-                        this.#latestVersion,
-                        msg.session.version,
-                    );
+                    this.#latestVersion = Math.max(this.#latestVersion, msg.session.version);
                     buffered.push({ ...msg, clientSeq: 0 });
                     break;
                 }
@@ -483,23 +453,15 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                 while (!this.#closed && !this.#exited) {
                     const remaining = resizeDeadline - Date.now();
                     if (remaining <= 0) {
-                        this.#onDirectError?.(
-                            new Error("Direct handoff resize timed out."),
-                        );
+                        this.#onDirectError?.(new Error("Direct handoff resize timed out."));
                         return false;
                     }
                     const msg = await nextWithTimeout(direct, remaining);
                     if (msg === undefined || msg.kind === "closed") {
                         return false;
                     }
-                    if (
-                        msg.kind === "resized" &&
-                        msg.clientSeq === HANDOFF_RESIZE_CLIENT_SEQ
-                    ) {
-                        this.#latestVersion = Math.max(
-                            this.#latestVersion,
-                            msg.identity.version,
-                        );
+                    if (msg.kind === "resized" && msg.clientSeq === HANDOFF_RESIZE_CLIENT_SEQ) {
+                        this.#latestVersion = Math.max(this.#latestVersion, msg.identity.version);
                         buffered.push({
                             clientSeq: 0,
                             humanControl: true,
@@ -518,9 +480,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             }
             return true;
         } catch (error) {
-            this.#onDirectError?.(
-                error instanceof Error ? error : new Error(String(error)),
-            );
+            this.#onDirectError?.(error instanceof Error ? error : new Error(String(error)));
             return false;
         }
     }
@@ -594,13 +554,9 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         if (message.kind === "seed") {
             const alreadySeeded = this.#seeded;
             this.#seeded = true;
-            this.#latestVersion = Math.max(
-                this.#latestVersion,
-                message.session.version,
-            );
+            this.#latestVersion = Math.max(this.#latestVersion, message.session.version);
             const hasNewerSnapshot =
-                message.snapshot !== undefined &&
-                message.snapshot.seq > this.#highestSeq;
+                message.snapshot !== undefined && message.snapshot.seq > this.#highestSeq;
             if (hasNewerSnapshot) {
                 this.#highestSeq = message.snapshot!.seq;
             }
@@ -629,18 +585,12 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             return;
         }
         if (message.kind === "controlChanged") {
-            this.#latestVersion = Math.max(
-                this.#latestVersion,
-                message.session.version,
-            );
+            this.#latestVersion = Math.max(this.#latestVersion, message.session.version);
             if (sourceMode === "relay") {
                 this.#pendingRelayOps.delete(message.clientSeq);
                 this.#notifyRelayDrainWaiters();
             }
-            if (
-                message.snapshot !== undefined &&
-                message.snapshot.seq > this.#highestSeq
-            ) {
+            if (message.snapshot !== undefined && message.snapshot.seq > this.#highestSeq) {
                 this.#highestSeq = message.snapshot.seq;
             }
             this.#takeover = message.humanControl;
@@ -648,10 +598,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             return;
         }
         if (message.kind === "inputAccepted" || message.kind === "resized") {
-            this.#latestVersion = Math.max(
-                this.#latestVersion,
-                message.identity.version,
-            );
+            this.#latestVersion = Math.max(this.#latestVersion, message.identity.version);
             if (sourceMode === "relay") {
                 this.#pendingRelayOps.delete(message.clientSeq);
                 this.#notifyRelayDrainWaiters();
@@ -713,9 +660,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
 function normalizeDialResult(
     result: TerminalAttachment | TuiDirectDialResult,
 ): TuiDirectDialResult {
-    return "attachment" in result
-        ? result
-        : { attachment: result, linkMode: "direct" };
+    return "attachment" in result ? result : { attachment: result, linkMode: "direct" };
 }
 
 async function nextWithTimeout(

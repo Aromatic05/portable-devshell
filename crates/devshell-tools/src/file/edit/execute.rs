@@ -1,7 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use devshell_worker_core::instance::sandbox::path::ResolvedPath;
 use crate::file::edit::output::{
     applied_text_output, base_output, failed_output, limit_detail, not_executed,
 };
@@ -26,6 +25,7 @@ use crate::file::state::{
 };
 use crate::file::{FileToolState, create_parent_directories, resolve_create_plan};
 use crate::{ToolCall, ToolError};
+use devshell_worker_core::instance::sandbox::path::ResolvedPath;
 
 pub(super) struct EditExecutor<'a> {
     state: &'a FileToolState,

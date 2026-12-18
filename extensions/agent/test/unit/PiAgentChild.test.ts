@@ -43,11 +43,7 @@ function waitForExit(
     return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
             child.kill("SIGKILL");
-            reject(
-                new Error(
-                    "Pi provider child did not exit after parent IPC disconnect.",
-                ),
-            );
+            reject(new Error("Pi provider child did not exit after parent IPC disconnect."));
         }, 5_000);
         child.once("exit", (code, signal) => {
             clearTimeout(timeout);
@@ -61,16 +57,11 @@ function waitForExit(
 }
 
 test("Pi provider child exits when its parent IPC channel disconnects", async () => {
-    const stateDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-pi-child-disconnect-"),
-    );
+    const stateDirectory = await mkdtemp(join(tmpdir(), "devshell-pi-child-disconnect-"));
     const childPath = fileURLToPath(
         new URL("../../src/provider/pi/runtime/AgentChild.ts", import.meta.url),
     );
-    const workspaceLoader = new URL(
-        "../RegisterWorkspacePackages.mjs",
-        import.meta.url,
-    ).href;
+    const workspaceLoader = new URL("../RegisterWorkspacePackages.mjs", import.meta.url).href;
     const child = fork(childPath, [], {
         cwd: process.cwd(),
         env: {
@@ -86,9 +77,7 @@ test("Pi provider child exits when its parent IPC channel disconnects", async ()
         const ready = nextMessage(child);
         child.send({
             agentDirectory: stateDirectory,
-            entrypoint: fileURLToPath(
-                import.meta.resolve("@earendil-works/pi-coding-agent"),
-            ),
+            entrypoint: fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")),
             managedInstallRoot: join(stateDirectory, "managed-pi"),
             type: "init",
             webBasePath: "/agent/",
@@ -101,23 +90,17 @@ test("Pi provider child exits when its parent IPC channel disconnects", async ()
         const exit = await waitForExit(child);
         assert.deepEqual(exit, { code: 0, signal: null });
     } finally {
-        if (child.exitCode === null && child.signalCode === null)
-            child.kill("SIGKILL");
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
         await rm(stateDirectory, { force: true, recursive: true });
     }
 });
 
 test("Pi provider child exits when owner heartbeat stops while IPC remains connected", async () => {
-    const stateDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-pi-child-heartbeat-"),
-    );
+    const stateDirectory = await mkdtemp(join(tmpdir(), "devshell-pi-child-heartbeat-"));
     const childPath = fileURLToPath(
         new URL("../../src/provider/pi/runtime/AgentChild.ts", import.meta.url),
     );
-    const workspaceLoader = new URL(
-        "../RegisterWorkspacePackages.mjs",
-        import.meta.url,
-    ).href;
+    const workspaceLoader = new URL("../RegisterWorkspacePackages.mjs", import.meta.url).href;
     const child = fork(childPath, ["150"], {
         cwd: process.cwd(),
         env: {
@@ -134,8 +117,7 @@ test("Pi provider child exits when owner heartbeat stops while IPC remains conne
         assert.deepEqual(exit, { code: 0, signal: null });
         assert.equal(child.connected, false);
     } finally {
-        if (child.exitCode === null && child.signalCode === null)
-            child.kill("SIGKILL");
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
         await rm(stateDirectory, { force: true, recursive: true });
     }
 });

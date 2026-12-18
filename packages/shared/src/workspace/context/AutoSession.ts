@@ -55,9 +55,7 @@ export class AutoContextSession {
     readonly primaryInstance: string;
     readonly primaryWorkspace: string;
     readonly remoteEnabled: boolean;
-    readonly #ensureContextFn?: (
-        signal?: AbortSignal,
-    ) => Promise<string | undefined>;
+    readonly #ensureContextFn?: (signal?: AbortSignal) => Promise<string | undefined>;
     readonly #resolveRemoteWorkspace?: (
         ctxId: string,
         entryInstance: string,
@@ -116,11 +114,7 @@ export class AutoContextSession {
         signal?: AbortSignal,
     ): Promise<T> {
         signal?.throwIfAborted();
-        const extracted = extractAutoSessionTarget(
-            toolName,
-            input,
-            this.primaryInstance,
-        );
+        const extracted = extractAutoSessionTarget(toolName, input, this.primaryInstance);
         if (extracted.isRemote && !this.remoteEnabled) {
             throw new Error(
                 `Remote instance routing is disabled for this session (requested "${extracted.targetInstance}").`,
@@ -132,10 +126,7 @@ export class AutoContextSession {
             let workspace = this.primaryWorkspace;
             try {
                 if (extracted.isRemote) {
-                    if (
-                        ctxId === undefined ||
-                        this.#resolveRemoteWorkspace === undefined
-                    ) {
+                    if (ctxId === undefined || this.#resolveRemoteWorkspace === undefined) {
                         throw new Error(
                             `Remote instance routing to ${extracted.targetInstance} is unavailable in this session.`,
                         );
@@ -210,10 +201,7 @@ export function extractAutoSessionTarget(
 
 export function isRecoverableAutoContextError(error: unknown): boolean {
     const body = toRemoteErrorBody(error);
-    if (
-        body?.code === contextErrorCodes.expired ||
-        body?.code === contextErrorCodes.invalid
-    ) {
+    if (body?.code === contextErrorCodes.expired || body?.code === contextErrorCodes.invalid) {
         return true;
     }
     if (
@@ -223,10 +211,7 @@ export function isRecoverableAutoContextError(error: unknown): boolean {
         typeof (error as { remoteCode?: unknown }).remoteCode === "string"
     ) {
         const remoteCode = (error as { remoteCode: string }).remoteCode;
-        return (
-            remoteCode === contextErrorCodes.expired ||
-            remoteCode === contextErrorCodes.invalid
-        );
+        return remoteCode === contextErrorCodes.expired || remoteCode === contextErrorCodes.invalid;
     }
     return false;
 }
@@ -250,12 +235,8 @@ export function selectDefaultInstanceName(
                 .filter((entry) => entry.provider === "local")
                 .map((entry) => entry.name),
         );
-        const localCandidates = instances.filter((entry) =>
-            localProviderNames.has(entry.name),
-        );
-        const enabledLocal = localCandidates.filter(
-            (entry) => entry.enabled !== false,
-        );
+        const localCandidates = instances.filter((entry) => localProviderNames.has(entry.name));
+        const enabledLocal = localCandidates.filter((entry) => entry.enabled !== false);
         if (enabledLocal.length === 1) return enabledLocal[0]!.name;
         const readyLocal = enabledLocal.filter((entry) => entry.snapshot.ready);
         if (readyLocal.length === 1) return readyLocal[0]!.name;

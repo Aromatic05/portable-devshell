@@ -3,7 +3,10 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { ControlPathHome } from "@portable-devshell/shared";
-import { resolveControlRuntimeDirectory, resolveControlSocketPath } from "@portable-devshell/shared/testing";
+import {
+    resolveControlRuntimeDirectory,
+    resolveControlSocketPath,
+} from "@portable-devshell/shared/testing";
 
 test("Control home honors PORTABLE_DEVSHELL_HOME unless an explicit homeDirectory is supplied", () => {
     const configured = join("custom", "devshell-home");
@@ -36,37 +39,18 @@ test("Windows named pipe identity never contains path separators", () => {
 test("long Unix control paths use one deterministic short runtime directory", () => {
     const longRuntime = `/var/folders/${"x".repeat(160)}/T/runtime`;
     const environment = { USER: "alice" };
-    const runtimeDir = resolveControlRuntimeDirectory(
-        longRuntime,
-        "darwin",
-        environment,
-    );
-    const socketPath = resolveControlSocketPath(
-        longRuntime,
-        "darwin",
-        environment,
-    );
+    const runtimeDir = resolveControlRuntimeDirectory(longRuntime, "darwin", environment);
+    const socketPath = resolveControlSocketPath(longRuntime, "darwin", environment);
 
     assert.equal(dirname(socketPath), runtimeDir);
     assert.ok(Buffer.byteLength(socketPath, "utf8") <= 100, socketPath);
-    assert.equal(
-        resolveControlRuntimeDirectory(longRuntime, "darwin", environment),
-        runtimeDir,
-    );
+    assert.equal(resolveControlRuntimeDirectory(longRuntime, "darwin", environment), runtimeDir);
 });
 
 test("different long Unix runtime roots do not share a control socket", () => {
     const environment = { USER: "alice" };
     assert.notEqual(
-        resolveControlSocketPath(
-            `/var/folders/${"a".repeat(160)}`,
-            "darwin",
-            environment,
-        ),
-        resolveControlSocketPath(
-            `/var/folders/${"b".repeat(160)}`,
-            "darwin",
-            environment,
-        ),
+        resolveControlSocketPath(`/var/folders/${"a".repeat(160)}`, "darwin", environment),
+        resolveControlSocketPath(`/var/folders/${"b".repeat(160)}`, "darwin", environment),
     );
 });

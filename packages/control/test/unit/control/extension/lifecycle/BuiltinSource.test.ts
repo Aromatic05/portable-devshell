@@ -26,10 +26,7 @@ test("builtin Extension source parser accepts unique id-bound absolute paths", (
 
 test("builtin Extension source parser rejects malformed, relative, or duplicate identities", () => {
     const key = CONTROL_BUILTIN_EXTENSION_SOURCES_ENV;
-    assert.throws(
-        () => readBuiltinExtensionSources({ [key]: "{" }),
-        /JSON array/u,
-    );
+    assert.throws(() => readBuiltinExtensionSources({ [key]: "{" }), /JSON array/u);
     assert.throws(
         () =>
             readBuiltinExtensionSources({

@@ -1,8 +1,12 @@
 import { SnapshotProjection } from "../../client/Snapshot.js";
 import type { EventStreamPort, SubscriptionStatus } from "../../client/Stream.js";
 import type {
-    ArtifactShareInput, ArtifactShareResult, ArtifactSnapshot,
-    ArtifactTransferRecord, ArtifactTransferResult, ArtifactTransferStartInput,
+    ArtifactShareInput,
+    ArtifactShareResult,
+    ArtifactSnapshot,
+    ArtifactTransferRecord,
+    ArtifactTransferResult,
+    ArtifactTransferStartInput,
 } from "./Model.js";
 import type { ArtifactTransport } from "./Transport.js";
 
@@ -24,14 +28,22 @@ type RevisionedArtifactSnapshot = ArtifactSnapshot & { readonly revision: number
 type RevisionedArtifactEvent = { readonly revision: number };
 
 export class ArtifactViewModel {
-    readonly #projection: SnapshotProjection<ArtifactViewModelState, RevisionedArtifactSnapshot, RevisionedArtifactEvent>;
+    readonly #projection: SnapshotProjection<
+        ArtifactViewModelState,
+        RevisionedArtifactSnapshot,
+        RevisionedArtifactEvent
+    >;
     readonly #transport: ArtifactTransport;
     #active = false;
     #generation = 0;
 
     constructor(transport: ArtifactTransport, options: ArtifactViewModelOptions = {}) {
         this.#transport = transport;
-        this.#projection = new SnapshotProjection<ArtifactViewModelState, RevisionedArtifactSnapshot, RevisionedArtifactEvent>(
+        this.#projection = new SnapshotProjection<
+            ArtifactViewModelState,
+            RevisionedArtifactSnapshot,
+            RevisionedArtifactEvent
+        >(
             () => ({ lastSeq: 0, shares: [], status: "stopped", transfers: [] }),
             async () => {
                 const snapshot = await transport.snapshot();
@@ -41,8 +53,12 @@ export class ArtifactViewModel {
             (snapshot) => ({
                 failure: undefined,
                 lastSeq: snapshot.lastSeq,
-                shares: [...snapshot.shares].sort((left, right) => right.expiresAtMs - left.expiresAtMs),
-                transfers: [...snapshot.transfers].sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+                shares: [...snapshot.shares].sort(
+                    (left, right) => right.expiresAtMs - left.expiresAtMs,
+                ),
+                transfers: [...snapshot.transfers].sort((left, right) =>
+                    right.createdAt.localeCompare(left.createdAt),
+                ),
             }),
             {
                 debounceMs: options.refreshDelayMs ?? 100,
@@ -53,8 +69,12 @@ export class ArtifactViewModel {
         );
     }
 
-    get state(): Readonly<ArtifactViewModelState> { return this.#projection.state; }
-    subscribe(listener: () => void): () => void { return this.#projection.subscribe(listener); }
+    get state(): Readonly<ArtifactViewModelState> {
+        return this.#projection.state;
+    }
+    subscribe(listener: () => void): () => void {
+        return this.#projection.subscribe(listener);
+    }
 
     async load(): Promise<void> {
         this.#active = true;
@@ -77,14 +97,22 @@ export class ArtifactViewModel {
         if (generation === this.#generation) await this.refresh();
     }
 
-    async createShare(defaultInstance: string, input: ArtifactShareInput, signal?: AbortSignal): Promise<ArtifactShareResult> {
+    async createShare(
+        defaultInstance: string,
+        input: ArtifactShareInput,
+        signal?: AbortSignal,
+    ): Promise<ArtifactShareResult> {
         const generation = this.#generation;
         const share = await this.#transport.createShare(defaultInstance, input, signal);
         if (generation === this.#generation) await this.refresh();
         return share;
     }
 
-    async startTransfer(defaultInstance: string, input: ArtifactTransferStartInput, signal?: AbortSignal): Promise<ArtifactTransferResult> {
+    async startTransfer(
+        defaultInstance: string,
+        input: ArtifactTransferStartInput,
+        signal?: AbortSignal,
+    ): Promise<ArtifactTransferResult> {
         const generation = this.#generation;
         const result = await this.#transport.startTransfer(defaultInstance, input, signal);
         if (generation === this.#generation) await this.refresh();
@@ -98,12 +126,16 @@ export class ArtifactViewModel {
     }
 }
 
-function wrapArtifactStream(stream: EventStreamPort<{ readonly seq: number }>): EventStreamPort<RevisionedArtifactEvent> {
+function wrapArtifactStream(
+    stream: EventStreamPort<{ readonly seq: number }>,
+): EventStreamPort<RevisionedArtifactEvent> {
     return {
         close: () => stream.close(),
         next: async () => {
             const msg = await stream.next();
-            return msg.kind === "event" ? { kind: "event", event: { revision: msg.event.seq } } : msg;
+            return msg.kind === "event"
+                ? { kind: "event", event: { revision: msg.event.seq } }
+                : msg;
         },
     };
 }

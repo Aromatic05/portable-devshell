@@ -58,7 +58,7 @@ export class TransportConnection {
         try {
             if (input !== undefined)
                 for (const listener of this.#attachListeners)
-                    if (await listener(input) === false) ready = false;
+                    if ((await listener(input)) === false) ready = false;
         } catch (error) {
             channel.close(error instanceof Error ? error : new Error(String(error)));
             if (this.#attached === channel) this.#attached = previous;
@@ -80,7 +80,11 @@ export class TransportConnection {
             throw new Error("Worker transport connection is not attached.");
         const channel = await this.#connect(signal);
         if (signal?.aborted) {
-            channel.close(signal.reason instanceof Error ? signal.reason : new Error("Worker transport connection aborted."));
+            channel.close(
+                signal.reason instanceof Error
+                    ? signal.reason
+                    : new Error("Worker transport connection aborted."),
+            );
             signal.throwIfAborted();
         }
         return channel;

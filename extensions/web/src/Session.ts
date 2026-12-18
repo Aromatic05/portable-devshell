@@ -28,9 +28,7 @@ interface Pending {
 function abortError(signal: AbortSignal): Error {
     if (signal.reason instanceof Error) return signal.reason;
     const error = new Error(
-        signal.reason !== undefined
-            ? String(signal.reason)
-            : "Web helper request was aborted.",
+        signal.reason !== undefined ? String(signal.reason) : "Web helper request was aborted.",
     );
     error.name = "AbortError";
     return error;
@@ -147,7 +145,9 @@ export class WebSession {
         if (!this.#closed) {
             try {
                 await Promise.race([
-                    this.request("close", null, { timeoutMs: CLOSE_TIMEOUT_MS }).catch(() => undefined),
+                    this.request("close", null, { timeoutMs: CLOSE_TIMEOUT_MS }).catch(
+                        () => undefined,
+                    ),
                     new Promise<void>((resolve) => setTimeout(resolve, CLOSE_TIMEOUT_MS)),
                 ]);
             } finally {

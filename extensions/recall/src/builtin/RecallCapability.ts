@@ -1,14 +1,27 @@
 import { isAbsolute, resolve } from "node:path";
 
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
-import { Type, defineCapabilityObject, type TSchema } from "@portable-devshell/extension/capability";
-import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
+import {
+    Type,
+    defineCapabilityObject,
+    type TSchema,
+} from "@portable-devshell/extension/capability";
+import type {
+    CodeObjectBinding,
+    CodeObjectInvocationContext,
+} from "@portable-devshell/extension/code";
 import type { ToolCallStatus } from "@portable-devshell/extension/toolcall";
 
 import type { RecallService } from "./RecallService.js";
 
 const TOOL_CALL_STATUSES = [
-    "queued", "running", "completed", "failed", "denied", "queueTimeout", "cancelled",
+    "queued",
+    "running",
+    "completed",
+    "failed",
+    "denied",
+    "queueTimeout",
+    "cancelled",
 ] as const;
 
 const nonEmpty = Type.String({ minLength: 1 });
@@ -34,7 +47,8 @@ export const recallCapability = defineCapabilityObject({
                 optionalInstance: true,
                 positionals: ["workspace"],
             },
-            example: 'await devshell.instance("local").recall.calls({ limit: 20, workspace: "/repo" })',
+            example:
+                'await devshell.instance("local").recall.calls({ limit: 20, workspace: "/repo" })',
             input: obj({
                 ctxId: optStr,
                 full: Type.Optional(Type.Boolean()),
@@ -97,14 +111,20 @@ function resolveScope(
         if (!ctx.instance) throw new TypeError("recall requires a bound instance.");
         return { instance: ctx.instance, workspace: ctx.workspace };
     }
-    const workspace = resolveNativeWorkspace(readOptStr(args.workspace), ctx.workspace ?? ctx.workingDirectory);
+    const workspace = resolveNativeWorkspace(
+        readOptStr(args.workspace),
+        ctx.workspace ?? ctx.workingDirectory,
+    );
     const instance = readOptStr(args.instance) ?? readOptStr(ctx.instance);
     return { ...(instance === undefined ? {} : { instance }), workspace };
 }
 
 function resolveNativeWorkspace(requested: string | undefined, base: string | undefined): string {
     if (requested === undefined) {
-        if (!base) throw new TypeError("recall requires workspace (pass { workspace } or bind an active workspace).");
+        if (!base)
+            throw new TypeError(
+                "recall requires workspace (pass { workspace } or bind an active workspace).",
+            );
         return resolve(base);
     }
     if (isAbsolute(requested)) return resolve(requested);

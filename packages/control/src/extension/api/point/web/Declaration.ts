@@ -1,11 +1,7 @@
 import { lstat } from "node:fs/promises";
 import { Fs } from "@portable-devshell/shared";
 import type { ExtensionPointDeclaration } from "@portable-devshell/extension";
-import {
-    applications,
-    pages,
-    type WebApplicationBinding,
-} from "@portable-devshell/extension/web";
+import { applications, pages, type WebApplicationBinding } from "@portable-devshell/extension/web";
 
 import type {
     ExtensionPointDefinition,
@@ -22,7 +18,8 @@ import {
 export const webApplicationsExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
     createSandboxBinding: createWebApplicationSandboxBinding,
     id: applications.id,
-    parseDeclaration: (declaration: ExtensionPointDeclaration) => parseTitledPointDeclaration(declaration, applications.id),
+    parseDeclaration: (declaration: ExtensionPointDeclaration) =>
+        parseTitledPointDeclaration(declaration, applications.id),
     validateBinding: validateWebApplicationBinding,
     async validateBindingResources(binding: unknown, context: ExtensionPointValidationContext) {
         const source = (binding as WebApplicationBinding).source;
@@ -45,6 +42,7 @@ export const webApplicationsExtensionPointDefinition: ExtensionPointDefinition =
 export const webPagesExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
     createSandboxBinding: createWebPageSandboxBinding,
     id: pages.id,
-    parseDeclaration: (declaration: ExtensionPointDeclaration) => parseTitledPointDeclaration(declaration, pages.id),
+    parseDeclaration: (declaration: ExtensionPointDeclaration) =>
+        parseTitledPointDeclaration(declaration, pages.id),
     validateBinding: validateWebPageBinding,
 });

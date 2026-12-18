@@ -17,12 +17,7 @@ export interface TuiComponentSidebarProps {
 export function TuiComponentSidebar(props: TuiComponentSidebarProps) {
     if (props.compact === true) {
         return (
-            <Box
-                flexDirection="column"
-                height={2}
-                overflow="hidden"
-                width="100%"
-            >
+            <Box flexDirection="column" height={2} overflow="hidden" width="100%">
                 <CompactSidebarLine
                     columns={props.columns}
                     items={props.model.context.items}
@@ -77,18 +72,12 @@ function SidebarViewport(props: {
 }) {
     const viewport = selectTuiSidebarViewport(props.items, props.rows);
     return (
-        <Box
-            flexDirection="column"
-            height={props.rows}
-            overflow="hidden"
-            width="100%"
-        >
+        <Box flexDirection="column" height={props.rows} overflow="hidden" width="100%">
             {viewport.items.map((item, visibleIndex) => {
                 const index = viewport.startIndex + visibleIndex;
                 const shortcut =
                     props.kind === "context"
-                        ? (item as TuiSidebarModel["context"]["items"][number])
-                              .shortcut
+                        ? (item as TuiSidebarModel["context"]["items"][number]).shortcut
                         : index < 9
                           ? `⇧${index + 1}`
                           : undefined;
@@ -112,20 +101,12 @@ function CompactSidebarLine(props: {
     items: TuiSidebarModel["context"]["items"] | TuiSidebarModel["instances"];
     kind: "context" | "instance";
 }) {
-    const line = selectTuiCompactSidebarLine(
-        props.items,
-        props.kind,
-        props.columns,
-    );
+    const line = selectTuiCompactSidebarLine(props.items, props.kind, props.columns);
     return (
         <Box height={1} overflow="hidden" width="100%">
             <Text>
                 {line.map(({ item, text }) => (
-                    <Text
-                        bold={item.selected}
-                        inverse={item.focused}
-                        key={item.id}
-                    >
+                    <Text bold={item.selected} inverse={item.focused} key={item.id}>
                         {text}
                     </Text>
                 ))}

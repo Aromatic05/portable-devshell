@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::host::lifecycle::{start, stop};
 use crate::daemon::log::append_log;
 use crate::daemon::process::lifecycle::shutdown;
 use crate::daemon::process::{self, DaemonState};
+use crate::host::lifecycle::{start, stop};
 use crate::instance::storage::{InstancePaths, ensure_dir};
 use crate::instance::{InstanceLock, InstanceName, build_config, write_config};
 use crate::transport::endpoint::channel::EndpointPaths;
@@ -155,7 +155,8 @@ pub fn run(instance_raw: &str, home_override: Option<&str>) -> Result<String, St
                 let backoff = restart_backoff(consecutive_crashes.max(consecutive_failures));
                 consecutive_crashes = consecutive_crashes.saturating_add(1);
                 if !backoff.is_zero() && sleep_interruptible(backoff) {
-                    let _ = append_log(&paths, "service supervisor stopping during restart backoff");
+                    let _ =
+                        append_log(&paths, "service supervisor stopping during restart backoff");
                     return Ok(String::new());
                 }
 
@@ -295,10 +296,9 @@ fn try_acquire_supervisor_lock(paths: &InstancePaths) -> Result<Option<File>, St
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(error)) => Err(format!(
-            "failed to lock {}: {error}",
-            lock_path.display()
-        )),
+        Err(std::fs::TryLockError::Error(error)) => {
+            Err(format!("failed to lock {}: {error}", lock_path.display()))
+        }
     }
 }
 

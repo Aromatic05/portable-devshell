@@ -10,10 +10,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import {
-    requireTcpPort,
-    startLoopbackHttpProxy,
-} from "../../../../test/TestHttpSupport.ts";
+import { requireTcpPort, startLoopbackHttpProxy } from "../../../../test/TestHttpSupport.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 import { databaseCapability } from "../../../../extensions/comment/test/helpers/Database.ts";
 import {
@@ -48,15 +45,9 @@ import {
     type JsonValue,
     type ControlPortContext,
 } from "@portable-devshell/shared";
-import {
-    createTestInstance,
-    TestMcpHost as McpHost,
-} from "../ContextRuntime.ts";
+import { createTestInstance, TestMcpHost as McpHost } from "../ContextRuntime.ts";
 import type { McpAuthConfig } from "@portable-devshell/mcp";
-import {
-    modernRpcHeaders,
-    modernRpcRequest,
-} from "./ModernProtocol.ts";
+import { modernRpcHeaders, modernRpcRequest } from "./ModernProtocol.ts";
 
 const workerBinaryPath = resolveTestWorkerBinary();
 const clientInfo = { name: "portable-devshell-real-client", version: "0.0.0" };
@@ -69,10 +60,7 @@ const preRegisteredRedirectUri = "http://127.0.0.1:33418/callback";
  * document fetch is real-SSRF-protected against loopback addresses and no
  * fetch seam may be threaded through the Host inside this change.
  */
-async function seedPreRegisteredClient(
-    storageDir: string,
-    scope: string,
-): Promise<void> {
+async function seedPreRegisteredClient(storageDir: string, scope: string): Promise<void> {
     const adapterDir = join(storageDir, "adapter");
     await mkdir(adapterDir, { recursive: true });
     await writeFile(
@@ -135,9 +123,7 @@ test(
             const client = new Client(clientInfo, {
                 versionNegotiation: { mode: "auto" },
             });
-            await client.connect(
-                new StreamableHTTPClientTransport(new URL(endpoint)),
-            );
+            await client.connect(new StreamableHTTPClientTransport(new URL(endpoint)));
 
             assert.equal(client.getServerVersion()?.name !== undefined, true);
             const tools = await client.listTools();
@@ -156,15 +142,10 @@ test(
                 name: "bash_run",
             });
             assert.equal(result.isError, false);
-            assert.match(
-                toolText(result),
-                new RegExp(workspaceMarker.value, "u"),
-            );
+            assert.match(toolText(result), new RegExp(workspaceMarker.value, "u"));
             assert.equal(
                 (await instance.readToolCalls()).some(
-                    (record) =>
-                        record.source === "mcp" &&
-                        record.status === "completed",
+                    (record) => record.source === "mcp" && record.status === "completed",
                 ),
                 true,
             );
@@ -186,16 +167,10 @@ test(
                 list: () => [
                     {
                         appendEvent: async () => undefined,
-                        messageDatabaseFile: join(
-                            contextRoot,
-                            "message.sqlite3",
-                        ),
+                        messageDatabaseFile: join(contextRoot, "message.sqlite3"),
                         enabled: true,
                         key: commentKey,
-                        legacyContextMessagesFile: join(
-                            contextRoot,
-                            "context-messages.json",
-                        ),
+                        legacyContextMessagesFile: join(contextRoot, "context-messages.json"),
                         legacyReports: async () => [],
                         name: "real-comment",
                     },
@@ -217,9 +192,7 @@ test(
         const unsupportedInvocation = {
             signal: new AbortController().signal,
             async requestInterface(): Promise<never> {
-                throw new Error(
-                    "Comment ToolCall hooks must not request a host interface.",
-                );
+                throw new Error("Comment ToolCall hooks must not request a host interface.");
             },
         };
         const { cleanupDirs, host, instance, workspaceMarker, workspacePath } =
@@ -234,15 +207,14 @@ test(
                     }));
                 },
             );
-        reviewHooks = [{
-            hook: "comment.review",
-            id: "comment-gate",
-            review: async (input) =>
-                await commentGate(
-                    input as never,
-                    unsupportedInvocation as never,
-                ),
-        }];
+        reviewHooks = [
+            {
+                hook: "comment.review",
+                id: "comment-gate",
+                review: async (input) =>
+                    await commentGate(input as never, unsupportedInvocation as never),
+            },
+        ];
         rewriteHooks = [
             {
                 hook: "comment.rewrite",
@@ -268,15 +240,11 @@ test(
         try {
             const client = new Client(clientInfo, { versionNegotiation: { mode: "auto" } });
             await client.connect(
-                new StreamableHTTPClientTransport(
-                    new URL(endpointFor(host, "real-comment")),
-                ),
+                new StreamableHTTPClientTransport(new URL(endpointFor(host, "real-comment"))),
             );
             const tools = await client.listTools();
             assert.equal(
-                tools.tools.some(
-                    (tool) => tool.name === "context_message_read",
-                ),
+                tools.tools.some((tool) => tool.name === "context_message_read"),
                 false,
             );
 
@@ -286,11 +254,7 @@ test(
                 ctxId,
                 "Inspect this result before continuing",
             );
-            const followUp = await queueComment(
-                comment,
-                ctxId,
-                "Compare it with the next call",
-            );
+            const followUp = await queueComment(comment, ctxId, "Compare it with the next call");
             const other = await queueComment(
                 comment,
                 "ctx-other",
@@ -316,11 +280,8 @@ test(
                     record.status === "completed",
             );
             assert.deepEqual(
-                (audited?.output as { comment?: string[] } | undefined)
-                    ?.comment,
-                [
-                    "Inspect this result before continuing\n\nCompare it with the next call",
-                ],
+                (audited?.output as { comment?: string[] } | undefined)?.comment,
+                ["Inspect this result before continuing\n\nCompare it with the next call"],
                 "Audit must persist the same rewritten output returned to the MCP consumer",
             );
             assert.ok(audited?.callId);
@@ -357,8 +318,7 @@ test(
             });
             assert.equal(third.isError, false);
             const completedCalls = (await instance.readToolCalls()).filter(
-                (record) =>
-                    record.ctxId === ctxId && record.toolName === "bash_run",
+                (record) => record.ctxId === ctxId && record.toolName === "bash_run",
             );
             assert.equal(completedCalls.length, 3);
             assert.equal(
@@ -408,12 +368,9 @@ test(
 
             const anonymous = new Client(clientInfo, { versionNegotiation: { mode: "auto" } });
             await assert.rejects(
-                anonymous.connect(
-                    new StreamableHTTPClientTransport(new URL(endpoint)),
-                ),
+                anonymous.connect(new StreamableHTTPClientTransport(new URL(endpoint))),
                 (error: unknown) =>
-                    error instanceof UnauthorizedError ||
-                    /401|unauthorized/iu.test(String(error)),
+                    error instanceof UnauthorizedError || /401|unauthorized/iu.test(String(error)),
             );
 
             const client = new Client(clientInfo, { versionNegotiation: { mode: "auto" } });
@@ -441,10 +398,7 @@ test(
                 name: "bash_run",
             });
             assert.equal(result.isError, false);
-            assert.match(
-                toolText(result),
-                new RegExp(workspaceMarker.value, "u"),
-            );
+            assert.match(toolText(result), new RegExp(workspaceMarker.value, "u"));
             await client.close();
         } finally {
             await teardownFrozenWorker(host, instance, cleanupDirs);
@@ -458,18 +412,10 @@ test(
     async () => {
         const proxy = await startLoopbackHttpProxy();
         const origin = proxy.origin;
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-real-client",
-        );
-        const workspacePath = await createTestTempDirectory(
-            "mcp-oauth-real-workspace",
-        );
-        const homeDirectory = await createTestTempDirectory(
-            "mcp-oauth-real-home",
-        );
-        const runtimeDirectory = await createTestTempDirectory(
-            "mcp-oauth-real-runtime",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-real-client");
+        const workspacePath = await createTestTempDirectory("mcp-oauth-real-workspace");
+        const homeDirectory = await createTestTempDirectory("mcp-oauth-real-home");
+        const runtimeDirectory = await createTestTempDirectory("mcp-oauth-real-runtime");
         const markerName = "oauth-real-marker.txt";
         const markerValue = "oauth-real-frozen-worker";
         await writeFile(join(workspacePath, markerName), markerValue, "utf8");
@@ -486,8 +432,7 @@ test(
                     auth: {
                         enabled: true,
                         oauth2: {
-                            documentationUrl:
-                                "https://docs.example.com/aromatic",
+                            documentationUrl: "https://docs.example.com/aromatic",
                             requiredScopes: ["mcp"],
                             resourceName: "aromatic",
                         },
@@ -499,7 +444,7 @@ test(
             ],
             listenHost: "127.0.0.1",
             listenPort: 0,
-        resolveTarget: () => instance.target(),
+            resolveTarget: () => instance.target(),
             publicBaseUrl: origin,
             storageDir,
         });
@@ -508,26 +453,16 @@ test(
             await seedPreRegisteredClient(storageDir, "mcp offline_access");
             await instance.start();
             await host.start();
-            proxy.setTarget(
-                `http://127.0.0.1:${requireTcpPort(host.server.address)}`,
-            );
+            proxy.setTarget(`http://127.0.0.1:${requireTcpPort(host.server.address)}`);
 
             const endpoint = `${origin}/real-oauth/mcp/explicit`;
             const approvals = host.oauthApprovals;
             assert.notEqual(approvals, undefined);
 
-            const asMetadataResponse = await fetch(
-                `${origin}/.well-known/openid-configuration`,
-            );
+            const asMetadataResponse = await fetch(`${origin}/.well-known/openid-configuration`);
             assert.equal(asMetadataResponse.status, 200);
-            const asMetadata = (await asMetadataResponse.json()) as Record<
-                string,
-                unknown
-            >;
-            assert.equal(
-                asMetadata.client_id_metadata_document_supported,
-                true,
-            );
+            const asMetadata = (await asMetadataResponse.json()) as Record<string, unknown>;
+            assert.equal(asMetadata.client_id_metadata_document_supported, true);
             assert.equal("registration_endpoint" in asMetadata, false);
             const registerResponse = await fetch(`${origin}/register`, {
                 body: JSON.stringify({
@@ -539,22 +474,17 @@ test(
             assert.equal(registerResponse.status, 404);
 
             const challenge = await fetch(endpoint, {
-                body: JSON.stringify(
-                    modernRpcRequest("anonymous-discover", "server/discover"),
-                ),
+                body: JSON.stringify(modernRpcRequest("anonymous-discover", "server/discover")),
                 headers: modernRpcHeaders("server/discover"),
                 method: "POST",
             });
             assert.equal(challenge.status, 401);
-            const wwwAuthenticate =
-                challenge.headers.get("www-authenticate") ?? "";
+            const wwwAuthenticate = challenge.headers.get("www-authenticate") ?? "";
             assert.match(wwwAuthenticate, /^Bearer /u);
             assert.match(wwwAuthenticate, /scope="mcp"/u);
             assert.match(wwwAuthenticate, /resource_metadata="https?:\/\//u);
 
-            const provider = new InMemoryOAuthClientProvider(
-                preRegisteredClientId,
-            );
+            const provider = new InMemoryOAuthClientProvider(preRegisteredClientId);
 
             const anonymous = new Client(clientInfo, { versionNegotiation: { mode: "auto" } });
             await assert.rejects(
@@ -564,8 +494,7 @@ test(
                     }),
                 ),
                 (error: unknown) =>
-                    error instanceof UnauthorizedError ||
-                    /unauthorized/iu.test(String(error)),
+                    error instanceof UnauthorizedError || /unauthorized/iu.test(String(error)),
             );
 
             assert.equal(
@@ -580,19 +509,10 @@ test(
             );
 
             const scope = "mcp offline_access";
-            assert.equal(
-                await auth(provider, { scope, serverUrl: endpoint }),
-                "REDIRECT",
-            );
+            assert.equal(await auth(provider, { scope, serverUrl: endpoint }), "REDIRECT");
             const authorizationUrl = provider.lastAuthorizationUrl!;
-            assert.equal(
-                authorizationUrl.searchParams.get("code_challenge_method"),
-                "S256",
-            );
-            assert.notEqual(
-                authorizationUrl.searchParams.get("code_challenge"),
-                null,
-            );
+            assert.equal(authorizationUrl.searchParams.get("code_challenge_method"), "S256");
+            assert.notEqual(authorizationUrl.searchParams.get("code_challenge"), null);
             assert.match(
                 ` ${authorizationUrl.searchParams.get("scope") ?? ""} `,
                 /offline_access/u,
@@ -603,18 +523,12 @@ test(
                 provider.redirectUrl,
                 async () => {
                     const pending = await waitForPendingApproval(approvals!);
-                    await approvals!.decide(
-                        pending.approvalId,
-                        "approve",
-                        "tui",
-                    );
+                    await approvals!.decide(pending.approvalId, "approve", "tui");
                     return pending.kind;
                 },
             );
 
-            const decidedKinds = (await approvals!.list())
-                .map((request) => request.kind)
-                .sort();
+            const decidedKinds = (await approvals!.list()).map((request) => request.kind).sort();
             assert.deepEqual(decidedKinds, ["authorization", "registration"]);
 
             assert.equal(
@@ -638,9 +552,7 @@ test(
             );
             try {
                 const tools = await client.listTools();
-                const bashTool = tools.tools.find(
-                    (tool) => tool.name === "bash_run",
-                );
+                const bashTool = tools.tools.find((tool) => tool.name === "bash_run");
                 assert.notEqual(bashTool, undefined);
                 assert.equal(bashTool?._meta, undefined);
                 const ctxId = await readContextId(client, workspacePath);
@@ -663,15 +575,12 @@ test(
             assert.notEqual(metadata, undefined);
             const clientInformation = provider.clientInformation()!;
 
-            const refreshed = await refreshAuthorization(
-                serverInfo.authorizationServerUrl,
-                {
-                    clientInformation,
-                    metadata,
-                    refreshToken: tokens!.refresh_token!,
-                    resource: new URL(endpoint),
-                },
-            );
+            const refreshed = await refreshAuthorization(serverInfo.authorizationServerUrl, {
+                clientInformation,
+                metadata,
+                refreshToken: tokens!.refresh_token!,
+                resource: new URL(endpoint),
+            });
             assert.equal(typeof refreshed.access_token, "string");
             assert.equal(typeof refreshed.refresh_token, "string");
             assert.notEqual(refreshed.refresh_token, tokens!.refresh_token);
@@ -687,9 +596,8 @@ test(
                 "replaying a rotated refresh token must fail",
             );
 
-            const revocationEndpoint = (
-                metadata as { revocation_endpoint?: string } | undefined
-            )?.revocation_endpoint;
+            const revocationEndpoint = (metadata as { revocation_endpoint?: string } | undefined)
+                ?.revocation_endpoint;
             assert.equal(typeof revocationEndpoint, "string");
             const revoked = await fetch(revocationEndpoint!, {
                 method: "POST",
@@ -715,19 +623,17 @@ test(
                 "refreshing with a revoked refresh token must fail",
             );
 
-            const afterRevocation = new Client(clientInfo, { versionNegotiation: { mode: "auto" } });
+            const afterRevocation = new Client(clientInfo, {
+                versionNegotiation: { mode: "auto" },
+            });
             await assert.rejects(
                 afterRevocation.connect(
                     new StreamableHTTPClientTransport(new URL(endpoint), {
-                        authProvider: new RevokedTokenProvider(
-                            provider,
-                            refreshed.access_token,
-                        ),
+                        authProvider: new RevokedTokenProvider(provider, refreshed.access_token),
                     }),
                 ),
                 (error: unknown) =>
-                    error instanceof UnauthorizedError ||
-                    /unauthorized/iu.test(String(error)),
+                    error instanceof UnauthorizedError || /unauthorized/iu.test(String(error)),
                 "an access token tied to a revoked grant must no longer open a session",
             );
         } finally {
@@ -750,18 +656,10 @@ test(
     async () => {
         const proxy = await startLoopbackHttpProxy();
         const origin = proxy.origin;
-        const storageDir = await createTestTempDirectory(
-            "mcp-oauth-token-approval",
-        );
-        const workspacePath = await createTestTempDirectory(
-            "mcp-oauth-token-workspace",
-        );
-        const homeDirectory = await createTestTempDirectory(
-            "mcp-oauth-token-home",
-        );
-        const runtimeDirectory = await createTestTempDirectory(
-            "mcp-oauth-token-runtime",
-        );
+        const storageDir = await createTestTempDirectory("mcp-oauth-token-approval");
+        const workspacePath = await createTestTempDirectory("mcp-oauth-token-workspace");
+        const homeDirectory = await createTestTempDirectory("mcp-oauth-token-home");
+        const runtimeDirectory = await createTestTempDirectory("mcp-oauth-token-runtime");
         const approvalToken = "approval-" + "x".repeat(40);
         const instance = createFrozenWorker(
             "real-oauth-token",
@@ -786,7 +684,7 @@ test(
             ],
             listenHost: "127.0.0.1",
             listenPort: 0,
-        resolveTarget: () => instance.target(),
+            resolveTarget: () => instance.target(),
             oauthApproval: { mode: "token", token: approvalToken },
             publicBaseUrl: origin,
             storageDir,
@@ -796,14 +694,10 @@ test(
             await seedPreRegisteredClient(storageDir, "mcp offline_access");
             await instance.start();
             await host.start();
-            proxy.setTarget(
-                `http://127.0.0.1:${requireTcpPort(host.server.address)}`,
-            );
+            proxy.setTarget(`http://127.0.0.1:${requireTcpPort(host.server.address)}`);
 
             const endpoint = `${origin}/real-oauth-token/mcp/explicit`;
-            const provider = new InMemoryOAuthClientProvider(
-                preRegisteredClientId,
-            );
+            const provider = new InMemoryOAuthClientProvider(preRegisteredClientId);
             const anonymous = new Client(clientInfo, { versionNegotiation: { mode: "auto" } });
             await assert.rejects(
                 anonymous.connect(
@@ -812,15 +706,11 @@ test(
                     }),
                 ),
                 (error: unknown) =>
-                    error instanceof UnauthorizedError ||
-                    /unauthorized/iu.test(String(error)),
+                    error instanceof UnauthorizedError || /unauthorized/iu.test(String(error)),
             );
 
             const scope = "mcp offline_access";
-            assert.equal(
-                await auth(provider, { scope, serverUrl: endpoint }),
-                "REDIRECT",
-            );
+            assert.equal(await auth(provider, { scope, serverUrl: endpoint }), "REDIRECT");
             const callback = await completeAuthorizationWithToken(
                 provider.lastAuthorizationUrl!,
                 provider.redirectUrl,
@@ -841,24 +731,23 @@ test(
                 versionNegotiation: { mode: "legacy" },
             });
             try {
-                await legacyClient.connect(new StreamableHTTPClientTransport(new URL(endpoint), {
-                    authProvider: provider,
-                }));
+                await legacyClient.connect(
+                    new StreamableHTTPClientTransport(new URL(endpoint), {
+                        authProvider: provider,
+                    }),
+                );
                 const tools = await legacyClient.listTools();
-                assert.equal(tools.tools.some((tool) => tool.name === "bash_run"), true);
+                assert.equal(
+                    tools.tools.some((tool) => tool.name === "bash_run"),
+                    true,
+                );
             } finally {
                 await legacyClient.close();
             }
             assert.deepEqual(
                 (await host.oauthApprovals!.list())
-                    .map((request) => [
-                        request.kind,
-                        request.status,
-                        request.decidedBy,
-                    ])
-                    .sort((left, right) =>
-                        String(left[0]).localeCompare(String(right[0])),
-                    ),
+                    .map((request) => [request.kind, request.status, request.decidedBy])
+                    .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
                 [
                     ["authorization", "approved", "web"],
                     ["registration", "approved", "web"],
@@ -902,9 +791,7 @@ class InMemoryOAuthClientProvider implements OAuthClientProvider {
         return this.#clientInformation;
     }
 
-    saveClientInformation(
-        clientInformation: OAuthClientInformationMixed,
-    ): void {
+    saveClientInformation(clientInformation: OAuthClientInformationMixed): void {
         this.#clientInformation = clientInformation;
     }
 
@@ -939,16 +826,11 @@ class InMemoryOAuthClientProvider implements OAuthClientProvider {
         return this.#discoveryState;
     }
 
-    invalidateCredentials(
-        scope: "all" | "client" | "discovery" | "tokens" | "verifier",
-    ): void {
+    invalidateCredentials(scope: "all" | "client" | "discovery" | "tokens" | "verifier"): void {
         if (scope === "all" || scope === "tokens") this.#tokens = undefined;
-        if (scope === "all" || scope === "client")
-            this.#clientInformation = undefined;
-        if (scope === "all" || scope === "verifier")
-            this.#codeVerifier = undefined;
-        if (scope === "all" || scope === "discovery")
-            this.#discoveryState = undefined;
+        if (scope === "all" || scope === "client") this.#clientInformation = undefined;
+        if (scope === "all" || scope === "verifier") this.#codeVerifier = undefined;
+        if (scope === "all" || scope === "discovery") this.#discoveryState = undefined;
     }
 }
 
@@ -968,10 +850,8 @@ class RevokedTokenProvider implements OAuthClientProvider {
     }
 
     tokens(): OAuthTokens {
-        const issuer = (
-            this.source.tokens() as
-                (OAuthTokens & { issuer?: string }) | undefined
-        )?.issuer;
+        const issuer = (this.source.tokens() as (OAuthTokens & { issuer?: string }) | undefined)
+            ?.issuer;
         return {
             access_token: this.accessToken,
             token_type: "Bearer",
@@ -1007,9 +887,7 @@ interface ApprovalServiceLike {
 
 async function waitForPendingApproval(approvals: ApprovalServiceLike) {
     for (let attempt = 0; attempt < 100; attempt += 1) {
-        const pending = (await approvals.list()).find(
-            (request) => request.status === "pending",
-        );
+        const pending = (await approvals.list()).find((request) => request.status === "pending");
         if (pending !== undefined) {
             return pending;
         }
@@ -1036,10 +914,7 @@ async function completeAuthorizationInBrowser(
                     ? { "content-type": "application/x-www-form-urlencoded" }
                     : {}),
             },
-            body:
-                method === "POST"
-                    ? new URLSearchParams({ submit: "1" }).toString()
-                    : undefined,
+            body: method === "POST" ? new URLSearchParams({ submit: "1" }).toString() : undefined,
             redirect: "manual",
         });
 
@@ -1077,9 +952,7 @@ async function completeAuthorizationInBrowser(
             continue;
         }
 
-        throw new Error(
-            `unexpected authorization interaction status ${response.status}`,
-        );
+        throw new Error(`unexpected authorization interaction status ${response.status}`);
     }
 
     throw new Error("authorization flow did not complete");
@@ -1106,9 +979,7 @@ async function completeAuthorizationWithToken(
             },
             body:
                 method === "POST"
-                    ? new URLSearchParams(
-                          submitToken ? { approvalToken } : {},
-                      ).toString()
+                    ? new URLSearchParams(submitToken ? { approvalToken } : {}).toString()
                     : undefined,
             redirect: "manual",
         });
@@ -1167,9 +1038,7 @@ function mergeCookieHeader(existing: string, response: Response): string {
     }
 
     const cookies = new Map<string, string>();
-    for (const entry of existing
-        .split(/;\s*/u)
-        .filter((part) => part.length > 0)) {
+    for (const entry of existing.split(/;\s*/u).filter((part) => part.length > 0)) {
         const [name, value] = entry.split("=", 2);
         if (name !== undefined && value !== undefined) {
             cookies.set(name, value);
@@ -1182,15 +1051,10 @@ function mergeCookieHeader(existing: string, response: Response): string {
             cookies.set(name, value);
         }
     }
-    return [...cookies.entries()]
-        .map(([name, value]) => `${name}=${value}`)
-        .join("; ");
+    return [...cookies.entries()].map(([name, value]) => `${name}=${value}`).join("; ");
 }
 
-function toolText(result: {
-    content?: unknown;
-    structuredContent?: unknown;
-}): string {
+function toolText(result: { content?: unknown; structuredContent?: unknown }): string {
     const content = Array.isArray(result.content)
         ? (result.content as Array<{ text?: unknown; type?: unknown }>)
         : [];
@@ -1200,17 +1064,12 @@ function toolText(result: {
         .join("\n");
 }
 
-async function readContextId(
-    client: Client,
-    workspace: string,
-): Promise<string> {
+async function readContextId(client: Client, workspace: string): Promise<string> {
     const environment = await client.callTool({
         arguments: { workspace },
         name: "environ_info",
     });
-    const structured = (
-        environment.structuredContent as { ctxId?: string } | undefined
-    )?.ctxId;
+    const structured = (environment.structuredContent as { ctxId?: string } | undefined)?.ctxId;
     const ctxId =
         typeof structured === "string"
             ? structured
@@ -1251,25 +1110,14 @@ async function startFrozenWorkerHost(
         runtime: ReturnType<typeof createToolCallRuntime>,
     ) => void,
 ) {
-    const homeDirectory = await createTestTempDirectory(
-        `mcp-real-${name}-home`,
-    );
-    const runtimeDirectory = await createTestTempDirectory(
-        `mcp-real-${name}-runtime`,
-    );
-    const workspacePath = await createTestTempDirectory(
-        `mcp-real-${name}-workspace`,
-    );
+    const homeDirectory = await createTestTempDirectory(`mcp-real-${name}-home`);
+    const runtimeDirectory = await createTestTempDirectory(`mcp-real-${name}-runtime`);
+    const workspacePath = await createTestTempDirectory(`mcp-real-${name}-workspace`);
     const markerName = `real-${name}-marker.txt`;
     const markerValue = `real-${name}-frozen-worker`;
     await writeFile(join(workspacePath, markerName), markerValue, "utf8");
 
-    const instance = createFrozenWorker(
-        name,
-        homeDirectory,
-        runtimeDirectory,
-        workspacePath,
-    );
+    const instance = createFrozenWorker(name, homeDirectory, runtimeDirectory, workspacePath);
     const host = new McpHost({
         instances: [
             {
@@ -1283,7 +1131,10 @@ async function startFrozenWorkerHost(
         resolveTarget: () => instance.target(),
         ...(configureToolCalls === undefined
             ? {}
-            : { configureToolCalls: (runtime: Parameters<typeof configureToolCalls>[1]) => configureToolCalls(instance, runtime) }),
+            : {
+                  configureToolCalls: (runtime: Parameters<typeof configureToolCalls>[1]) =>
+                      configureToolCalls(instance, runtime),
+              }),
     });
 
     await instance.start();

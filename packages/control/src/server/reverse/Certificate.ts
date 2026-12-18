@@ -84,11 +84,7 @@ export function generateReverseDirectCertificate(
     ]);
 
     const signature = sign("sha256", tbsCertificate, privateKey);
-    const certDer = derSequence([
-        tbsCertificate,
-        algId,
-        derBitString(signature, 0),
-    ]);
+    const certDer = derSequence([tbsCertificate, algId, derBitString(signature, 0)]);
     const certPem = toPem("CERTIFICATE", certDer);
 
     // Sanity check with Node's X509 parser.
@@ -181,9 +177,7 @@ function derInteger(bytes: Buffer): Buffer {
         start += 1;
     }
     const slice = bytes.subarray(start);
-    const content = (slice[0]! & 0x80) !== 0
-        ? Buffer.concat([Buffer.from([0x00]), slice])
-        : slice;
+    const content = (slice[0]! & 0x80) !== 0 ? Buffer.concat([Buffer.from([0x00]), slice]) : slice;
     return derTag(0x02, content);
 }
 

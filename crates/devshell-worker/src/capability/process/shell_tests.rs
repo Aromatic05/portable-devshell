@@ -111,9 +111,17 @@ fn posix_sh_uses_dash_c_while_bash_uses_noprofile_norc() {
         kind: "bash".to_string(),
         version: "5.2".to_string(),
     };
-    let prepared_bash =
-        ShellCommand::prepare(&bash, "echo hi", None, None, None, &BTreeMap::new(), None, false)
-            .expect("prepare bash");
+    let prepared_bash = ShellCommand::prepare(
+        &bash,
+        "echo hi",
+        None,
+        None,
+        None,
+        &BTreeMap::new(),
+        None,
+        false,
+    )
+    .expect("prepare bash");
     assert_eq!(
         prepared_bash.args,
         vec![
@@ -129,9 +137,17 @@ fn posix_sh_uses_dash_c_while_bash_uses_noprofile_norc() {
         kind: "sh".to_string(),
         version: "unknown".to_string(),
     };
-    let prepared_sh =
-        ShellCommand::prepare(&sh, "echo hi", None, None, None, &BTreeMap::new(), None, false)
-            .expect("prepare sh");
+    let prepared_sh = ShellCommand::prepare(
+        &sh,
+        "echo hi",
+        None,
+        None,
+        None,
+        &BTreeMap::new(),
+        None,
+        false,
+    )
+    .expect("prepare sh");
     assert_eq!(
         prepared_sh.args,
         vec![OsString::from("-c"), OsString::from("echo hi")]

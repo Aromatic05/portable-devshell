@@ -6,7 +6,6 @@ export * from "./oauth/Provider.js";
 export * from "./oauth/Route.js";
 export * from "./oauth/interaction/Approval.js";
 
-
 export * from "./protocol/Binding.js";
 export * from "./protocol/Endpoint.js";
 export * from "./protocol/extension/Contract.js";

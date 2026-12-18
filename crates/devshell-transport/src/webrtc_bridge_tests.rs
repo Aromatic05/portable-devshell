@@ -39,8 +39,7 @@ fn read_framed_messages(rx: &mpsc::Receiver<Vec<u8>>, buf: &mut Vec<u8>) -> Vec<
 fn full_duplex_large_payload_over_local_udp_webrtc_bridge() {
     let (out_tx, out_rx) = mpsc::channel();
     let writer = Arc::new(FrameWriter::new(Box::new(PipeWriter(out_tx))));
-    let sessions: Arc<Mutex<HashMap<String, SessionHandle>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let sessions: Arc<Mutex<HashMap<String, SessionHandle>>> = Arc::new(Mutex::new(HashMap::new()));
     let next_gen = Arc::new(AtomicU64::new(1));
 
     // Client dials -> offer SDP
@@ -136,8 +135,7 @@ fn full_duplex_large_payload_over_local_udp_webrtc_bridge() {
                 .unwrap();
         }
 
-        if server_received.len() == c2s_payload.len()
-            && client_received.len() == s2c_payload.len()
+        if server_received.len() == c2s_payload.len() && client_received.len() == s2c_payload.len()
         {
             break;
         }
@@ -173,8 +171,14 @@ fn single_udp_port_serves_both_ice_address_families() {
     .expect("prepare dual-stack ICE on one port");
 
     for (loopback, bind_ip) in [
-        (IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        (IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+        (
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ),
+        (
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        ),
     ] {
         let addr = SocketAddr::new(loopback, port);
         let receiver = bound.iter().find(|entry| entry.local_addr == addr).unwrap();
@@ -237,7 +241,10 @@ fn udp_port_range_and_explicit_ice_candidates_are_applied_to_sdp() {
     change.add_channel(RPC_CHANNEL_LABEL.to_string());
     let (offer, _) = change.apply().expect("apply sdp");
     let sdp = offer.to_sdp_string();
-    assert!(sdp.contains("203.0.113.10"), "missing IP-only explicit candidate in SDP");
+    assert!(
+        sdp.contains("203.0.113.10"),
+        "missing IP-only explicit candidate in SDP"
+    );
     assert!(
         sdp.contains("198.51.100.20 41234"),
         "missing IP:port explicit candidate in SDP"

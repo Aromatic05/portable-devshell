@@ -18,9 +18,7 @@ export const tuiPageEntries: readonly TuiPageEntry[] = [
     { id: "extensions", label: "extensions" },
 ];
 
-export const tuiPageOrder: readonly TuiPageId[] = tuiPageEntries.map(
-    (entry) => entry.id,
-);
+export const tuiPageOrder: readonly TuiPageId[] = tuiPageEntries.map((entry) => entry.id);
 
 export const tuiShortcutPages: readonly TuiPageId[] = [
     "instances",

@@ -1,13 +1,5 @@
 import { execFile } from "node:child_process";
-import {
-    chmod,
-    copyFile,
-    mkdir,
-    mkdtemp,
-    readFile,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -37,13 +29,7 @@ export function resolveInstalledExtensionCodeDirectory(
         (platform === "win32"
             ? (env.LOCALAPPDATA ?? join(home, "AppData", "Local"))
             : join(home, ".local", "share"));
-    return join(
-        dataHome,
-        "portable-devshell",
-        "extensions",
-        extensionId,
-        generation,
-    );
+    return join(dataHome, "portable-devshell", "extensions", extensionId, generation);
 }
 
 export interface PrepareBrowserRuntimeOptions {
@@ -77,9 +63,9 @@ async function normalizePlaywrightScreencast(
     expectedCoreVersion: string,
 ): Promise<void> {
     const core = join(root, "node_modules", "playwright-core");
-    const manifest = JSON.parse(
-        await readFile(join(core, "package.json"), "utf8"),
-    ) as { version?: string };
+    const manifest = JSON.parse(await readFile(join(core, "package.json"), "utf8")) as {
+        version?: string;
+    };
     if (manifest.version !== expectedCoreVersion) {
         throw new Error(
             `Playwright core version mismatch (${String(manifest.version)} !== ${expectedCoreVersion}); review screencast compatibility before preparing runtime.`,
@@ -98,23 +84,15 @@ async function normalizePlaywrightScreencast(
     await writeFile(coreBundlePath, content.replace(before, after), "utf8");
 }
 
-export async function prepareBrowserRuntimeStage(
-    options: PrepareBrowserRuntimeOptions,
-): Promise<{
+export async function prepareBrowserRuntimeStage(options: PrepareBrowserRuntimeOptions): Promise<{
     readonly cleanup: () => Promise<void>;
     readonly playwrightCliVersion: string;
     readonly runtimeDirectory: string;
 }> {
-    const manifestPath = join(
-        options.extensionCodeDirectory,
-        "runtime",
-        "manifest.json",
-    );
+    const manifestPath = join(options.extensionCodeDirectory, "runtime", "manifest.json");
     let manifest: BrowserRuntimeManifest;
     try {
-        manifest = JSON.parse(
-            await readFile(manifestPath, "utf8"),
-        ) as BrowserRuntimeManifest;
+        manifest = JSON.parse(await readFile(manifestPath, "utf8")) as BrowserRuntimeManifest;
     } catch (error) {
         throw new Error(
             `Installed browser extension at ${options.extensionCodeDirectory} does not include runtime helper templates. Update the browser extension first.`,
@@ -127,14 +105,10 @@ export async function prepareBrowserRuntimeStage(
     const nodeExec = options.nodeExecutable ?? process.execPath;
     const runCommand = options.runCommand ?? defaultRunCommand;
 
-    const stagingRoot = await mkdtemp(
-        join(tmpdir(), "devshell-browser-runtime-"),
-    );
+    const stagingRoot = await mkdtemp(join(tmpdir(), "devshell-browser-runtime-"));
     const runtimeDir = join(stagingRoot, "runtime");
     const cleanup = async () => {
-        await rm(stagingRoot, { force: true, recursive: true }).catch(
-            () => undefined,
-        );
+        await rm(stagingRoot, { force: true, recursive: true }).catch(() => undefined);
     };
 
     try {
@@ -160,11 +134,11 @@ export async function prepareBrowserRuntimeStage(
         ];
         try {
             if (platform === "win32") {
-                await runCommand(
-                    env.ComSpec ?? "cmd.exe",
-                    ["/d", "/c", "npm", ...npmArgs],
-                    { cwd: runtimeDir, env, timeout: 240_000 },
-                );
+                await runCommand(env.ComSpec ?? "cmd.exe", ["/d", "/c", "npm", ...npmArgs], {
+                    cwd: runtimeDir,
+                    env,
+                    timeout: 240_000,
+                });
             } else {
                 await runCommand("npm", npmArgs, {
                     cwd: runtimeDir,
@@ -205,10 +179,7 @@ export async function prepareBrowserRuntimeStage(
             },
         );
 
-        await normalizePlaywrightScreencast(
-            runtimeDir,
-            manifest.playwrightCoreVersion,
-        );
+        await normalizePlaywrightScreencast(runtimeDir, manifest.playwrightCoreVersion);
         for (const file of manifest.helperFiles) {
             await copyFile(
                 join(options.extensionCodeDirectory, "runtime", file),

@@ -15,25 +15,46 @@ export function installMcpAppLive(options: {
     presence: McpAppPresenceStore;
     view: ReturnType<typeof createMcpAppViewModel>;
 }): (() => void) & { revokeContext(ctxId: string): void } {
-    const base = `${options.pathPrefix ?? ''}/api/live/${encodeURIComponent(options.instance)}/workspace`;
+    const base = `${options.pathPrefix ?? ""}/api/live/${encodeURIComponent(options.instance)}/workspace`;
     const pending = new Map<AbortController, { ctxId: string; response: ServerResponse }>();
-    const revalidate = async (ctxId: string, token: string, workspace: string | undefined): Promise<number> => {
-        if (!await options.leases.verify(options.instance, ctxId, token)) return 401;
+    const revalidate = async (
+        ctxId: string,
+        token: string,
+        workspace: string | undefined,
+    ): Promise<number> => {
+        if (!(await options.leases.verify(options.instance, ctxId, token))) return 401;
         try {
             const record = await options.contexts.validateForInstance(ctxId, options.instance);
-            const environment = record.environments.find((item) => item.instance === options.instance);
-            if (record.status !== "active" || environment === undefined || environment.workspace !== workspace) return 403;
-        } catch { return 403; }
+            const environment = record.environments.find(
+                (item) => item.instance === options.instance,
+            );
+            if (
+                record.status !== "active" ||
+                environment === undefined ||
+                environment.workspace !== workspace
+            )
+                return 403;
+        } catch {
+            return 403;
+        }
         return 200;
     };
-    const read = async (request: IncomingMessage, response: ServerResponse,
-        operation: "snapshot" | "watch" | "activity" | "timeline" | "image" | "approval-input") => {
+    const read = async (
+        request: IncomingMessage,
+        response: ServerResponse,
+        operation: "snapshot" | "watch" | "activity" | "timeline" | "image" | "approval-input",
+    ) => {
         const watch = operation === "watch";
         setHeaders(response);
         const url = new URL(request.url ?? "/", "http://localhost");
         const ctxId = url.searchParams.get("ctxId") ?? "";
         const token = /^Bearer (\S+)$/u.exec(request.headers.authorization ?? "")?.[1];
-        if (!ctxId || ctxId.length > 256 || !token || !await options.leases.verify(options.instance, ctxId, token)) {
+        if (
+            !ctxId ||
+            ctxId.length > 256 ||
+            !token ||
+            !(await options.leases.verify(options.instance, ctxId, token))
+        ) {
             reply(response, 401, { error: "Unauthorized" });
             return;
         }
@@ -41,7 +62,9 @@ export function installMcpAppLive(options: {
         try {
             const context = await options.contexts.validateForInstance(ctxId, options.instance);
             if (context.status !== "active") throw new Error("Inactive Context");
-            const environment = context.environments.find((item) => item.instance === options.instance);
+            const environment = context.environments.find(
+                (item) => item.instance === options.instance,
+            );
             if (environment === undefined) throw new Error("Context not attached to Instance");
             workspace = environment.workspace;
         } catch {
@@ -50,7 +73,12 @@ export function installMcpAppLive(options: {
         }
         const rawCursor = url.searchParams.get("cursor") ?? "0";
         const cursor = Number(rawCursor);
-        if (watch && (!/^(0|[1-9]\d*)$/u.test(rawCursor) || !Number.isSafeInteger(cursor) || cursor === Number.MAX_SAFE_INTEGER)) {
+        if (
+            watch &&
+            (!/^(0|[1-9]\d*)$/u.test(rawCursor) ||
+                !Number.isSafeInteger(cursor) ||
+                cursor === Number.MAX_SAFE_INTEGER)
+        ) {
             reply(response, 400, { error: "Invalid cursor" });
             return;
         }
@@ -61,7 +89,12 @@ export function installMcpAppLive(options: {
                 reply(response, 400, { error: "Invalid approval query" });
                 return;
             }
-            const input = await options.view.approvalInput(options.instance, ctxId, workspace, approvalId);
+            const input = await options.view.approvalInput(
+                options.instance,
+                ctxId,
+                workspace,
+                approvalId,
+            );
             const access = await revalidate(ctxId, token, workspace);
             if (access !== 200) reply(response, access, { error: "MCP App authorization expired" });
             else if (input === undefined) reply(response, 404, { error: "Approval unavailable" });
@@ -81,13 +114,25 @@ export function installMcpAppLive(options: {
             const fromSeq = Number(rawFromSeq);
             const rawOffset = url.searchParams.get("offset") ?? "0";
             const offset = Number(rawOffset);
-            if (!callId || callId.length > 256 || !/^[1-9]\d*$/u.test(rawFromSeq) ||
-                !Number.isSafeInteger(fromSeq) || !/^(0|[1-9]\d*)$/u.test(rawOffset) ||
-                !Number.isSafeInteger(offset) || offset > 1024 * 1024) {
+            if (
+                !callId ||
+                callId.length > 256 ||
+                !/^[1-9]\d*$/u.test(rawFromSeq) ||
+                !Number.isSafeInteger(fromSeq) ||
+                !/^(0|[1-9]\d*)$/u.test(rawOffset) ||
+                !Number.isSafeInteger(offset) ||
+                offset > 1024 * 1024
+            ) {
                 reply(response, 400, { error: "Invalid ToolCall output query" });
                 return;
             }
-            const output = await options.view.activityOutput(options.instance, ctxId, callId, fromSeq, offset);
+            const output = await options.view.activityOutput(
+                options.instance,
+                ctxId,
+                callId,
+                fromSeq,
+                offset,
+            );
             const access = await revalidate(ctxId, token, workspace);
             if (access !== 200) {
                 reply(response, access, { error: "MCP App authorization expired" });
@@ -100,12 +145,22 @@ export function installMcpAppLive(options: {
         if (operation === "image") {
             const callId = url.searchParams.get("callId") ?? "";
             const imageRefParam = url.searchParams.get("imageRef");
-            if (!callId || callId.length > 256 || (imageRefParam !== null && imageRefParam.length > 512)) {
+            if (
+                !callId ||
+                callId.length > 256 ||
+                (imageRefParam !== null && imageRefParam.length > 512)
+            ) {
                 reply(response, 400, { error: "Invalid image ToolCall query" });
                 return;
             }
-            const imageRef = imageRefParam !== null && imageRefParam.length > 0 ? imageRefParam : undefined;
-            const image = await options.view.activityImage(options.instance, ctxId, callId, imageRef);
+            const imageRef =
+                imageRefParam !== null && imageRefParam.length > 0 ? imageRefParam : undefined;
+            const image = await options.view.activityImage(
+                options.instance,
+                ctxId,
+                callId,
+                imageRef,
+            );
             const access = await revalidate(ctxId, token, workspace);
             if (access !== 200) {
                 reply(response, access, { error: "MCP App authorization expired" });
@@ -131,7 +186,13 @@ export function installMcpAppLive(options: {
         const onClose = () => controller.abort();
         response.once("close", onClose);
         try {
-            const result = await options.view.watch(options.instance, ctxId, workspace, cursor, controller.signal);
+            const result = await options.view.watch(
+                options.instance,
+                ctxId,
+                workspace,
+                cursor,
+                controller.signal,
+            );
             if (controller.signal.aborted || response.destroyed || response.writableEnded) return;
             const access = await revalidate(ctxId, token, workspace);
             if (controller.signal.aborted || response.destroyed || response.writableEnded) return;
@@ -143,10 +204,14 @@ export function installMcpAppLive(options: {
             options.presence.endWatch(options.instance, ctxId);
         }
     };
-    const safe = async (request: IncomingMessage, response: ServerResponse,
-        operation: "snapshot" | "watch" | "activity" | "timeline" | "image" | "approval-input") => {
-        try { await read(request, response, operation); }
-        catch (error) {
+    const safe = async (
+        request: IncomingMessage,
+        response: ServerResponse,
+        operation: "snapshot" | "watch" | "activity" | "timeline" | "image" | "approval-input",
+    ) => {
+        try {
+            await read(request, response, operation);
+        } catch (error) {
             // Never return internal RPC failures or bearer tokens to callers,
             // but retain the reason in the server log for integration triage.
             console.warn(`MCP App ${operation} failed for ${options.instance}:`, error);
@@ -159,26 +224,91 @@ export function installMcpAppLive(options: {
     const releaseRoutes = () => {
         const failures: unknown[] = [];
         for (const release of releases.splice(0).reverse()) {
-            try { release(); } catch (error) { failures.push(error); }
+            try {
+                release();
+            } catch (error) {
+                failures.push(error);
+            }
         }
-        if (failures.length > 0) throw new AggregateError(failures, 'MCP App Live route cleanup failed');
+        if (failures.length > 0)
+            throw new AggregateError(failures, "MCP App Live route cleanup failed");
     };
     try {
-        releases.push(options.host.registerRawRoute("get", `${base}/approval-input`, (req, res) => safe(req, res, "approval-input")));
-        releases.push(options.host.registerRawRoute("options", `${base}/approval-input`, (_req, res) => { setHeaders(res); res.writeHead(204).end(); }));
-        releases.push(options.host.registerRawRoute("get", `${base}/snapshot`, (req, res) => safe(req, res, "snapshot")));
-        releases.push(options.host.registerRawRoute("get", `${base}/watch`, (req, res) => safe(req, res, "watch")));
-        releases.push(options.host.registerRawRoute("get", `${base}/activity`, (req, res) => safe(req, res, "activity")));
-        releases.push(options.host.registerRawRoute("get", `${base}/timeline`, (req, res) => safe(req, res, "timeline")));
-        releases.push(options.host.registerRawRoute("get", `${base}/image`, (req, res) => safe(req, res, "image")));
-        releases.push(options.host.registerRawRoute("options", `${base}/snapshot`, (_req, res) => { setHeaders(res); res.writeHead(204).end(); }));
-        releases.push(options.host.registerRawRoute("options", `${base}/watch`, (_req, res) => { setHeaders(res); res.writeHead(204).end(); }));
-        releases.push(options.host.registerRawRoute("options", `${base}/activity`, (_req, res) => { setHeaders(res); res.writeHead(204).end(); }));
-        releases.push(options.host.registerRawRoute("options", `${base}/timeline`, (_req, res) => { setHeaders(res); res.writeHead(204).end(); }));
-        releases.push(options.host.registerRawRoute("options", `${base}/image`, (_req, res) => { setHeaders(res); res.writeHead(204).end(); }));
+        releases.push(
+            options.host.registerRawRoute("get", `${base}/approval-input`, (req, res) =>
+                safe(req, res, "approval-input"),
+            ),
+        );
+        releases.push(
+            options.host.registerRawRoute("options", `${base}/approval-input`, (_req, res) => {
+                setHeaders(res);
+                res.writeHead(204).end();
+            }),
+        );
+        releases.push(
+            options.host.registerRawRoute("get", `${base}/snapshot`, (req, res) =>
+                safe(req, res, "snapshot"),
+            ),
+        );
+        releases.push(
+            options.host.registerRawRoute("get", `${base}/watch`, (req, res) =>
+                safe(req, res, "watch"),
+            ),
+        );
+        releases.push(
+            options.host.registerRawRoute("get", `${base}/activity`, (req, res) =>
+                safe(req, res, "activity"),
+            ),
+        );
+        releases.push(
+            options.host.registerRawRoute("get", `${base}/timeline`, (req, res) =>
+                safe(req, res, "timeline"),
+            ),
+        );
+        releases.push(
+            options.host.registerRawRoute("get", `${base}/image`, (req, res) =>
+                safe(req, res, "image"),
+            ),
+        );
+        releases.push(
+            options.host.registerRawRoute("options", `${base}/snapshot`, (_req, res) => {
+                setHeaders(res);
+                res.writeHead(204).end();
+            }),
+        );
+        releases.push(
+            options.host.registerRawRoute("options", `${base}/watch`, (_req, res) => {
+                setHeaders(res);
+                res.writeHead(204).end();
+            }),
+        );
+        releases.push(
+            options.host.registerRawRoute("options", `${base}/activity`, (_req, res) => {
+                setHeaders(res);
+                res.writeHead(204).end();
+            }),
+        );
+        releases.push(
+            options.host.registerRawRoute("options", `${base}/timeline`, (_req, res) => {
+                setHeaders(res);
+                res.writeHead(204).end();
+            }),
+        );
+        releases.push(
+            options.host.registerRawRoute("options", `${base}/image`, (_req, res) => {
+                setHeaders(res);
+                res.writeHead(204).end();
+            }),
+        );
     } catch (error) {
-        try { releaseRoutes(); }
-        catch (cleanupError) { throw new AggregateError([error, cleanupError], 'MCP App Live route registration rollback failed'); }
+        try {
+            releaseRoutes();
+        } catch (cleanupError) {
+            throw new AggregateError(
+                [error, cleanupError],
+                "MCP App Live route registration rollback failed",
+            );
+        }
         throw error;
     }
     const abortWatch = (controller: AbortController, response: ServerResponse) => {

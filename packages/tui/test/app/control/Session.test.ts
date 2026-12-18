@@ -32,10 +32,7 @@ import {
     type ToolCallRecord,
     type ToolEvent,
 } from "@portable-devshell/shared";
-import {
-    refreshTuiAudit,
-    refreshTuiInstance,
-} from "../../../src/app/control/Refresh.ts";
+import { refreshTuiAudit, refreshTuiInstance } from "../../../src/app/control/Refresh.ts";
 import { createServerHandshakePort } from "../../../../control/src/server/Route.ts";
 import { ControlSocketServer } from "../../../../control/src/server/transport/endpoint/Socket.ts";
 import {
@@ -52,9 +49,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
 {
     test("TuiControlSession refreshes a visible overview after relevant instance events", async (t) => {
-        const runtimeDir = await createTestTempDirectory(
-            "tui-overview-refresh",
-        );
+        const runtimeDir = await createTestTempDirectory("tui-overview-refresh");
         const socketPath = createTestIpcPath("tui-overview", runtimeDir);
         const worker = new FakeWorker("alpha");
         const server = createServer(socketPath, worker, () => 7);
@@ -69,9 +64,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
 
         await session.start();
-        await waitFor(
-            () => session.store.getState().connection.status === "connected",
-        );
+        await waitFor(() => session.store.getState().connection.status === "connected");
         session.store.setSelectedPage("overview");
 
         const failedAt = new Date().toISOString();
@@ -93,29 +86,18 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
         await session.domains.overview.refresh();
 
-        await waitFor(
-            () =>
-                session.domains.overview.state.overview?.counts
-                    .failedCalls24h === 1,
-        );
+        await waitFor(() => session.domains.overview.state.overview?.counts.failedCalls24h === 1);
         assert.equal(
             session.domains.overview.state.overview?.alerts.some(
-                (alert) =>
-                    alert.kind === "activity.failed" &&
-                    alert.instance === "alpha",
+                (alert) => alert.kind === "activity.failed" && alert.instance === "alpha",
             ),
             true,
         );
     });
 
     test("TuiControlSession does not load details for a stopped instance during startup", async (t) => {
-        const runtimeDir = await createTestTempDirectory(
-            "tui-stopped-instance-startup",
-        );
-        const socketPath = createTestIpcPath(
-            "tui-stopped-instance",
-            runtimeDir,
-        );
+        const runtimeDir = await createTestTempDirectory("tui-stopped-instance-startup");
+        const socketPath = createTestIpcPath("tui-stopped-instance", runtimeDir);
         const worker = new FakeWorker("alpha", {
             connectionState: "disconnected",
             daemonState: "stopped",
@@ -168,29 +150,21 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         await session.start();
         await refreshTuiAudit(session.domains, "alpha");
 
-        assert.deepEqual(
-            session.domains.messages.state.instances.alpha?.entries,
-            [
-                {
-                    callId: "report-call",
-                    createdAt: new Date(20).toISOString(),
-                    ctxId: "ctx-alpha",
-                    id: "report-call",
-                    kind: "report",
-                    text: "report text that must stay exact",
-                },
-            ],
-        );
+        assert.deepEqual(session.domains.messages.state.instances.alpha?.entries, [
+            {
+                callId: "report-call",
+                createdAt: new Date(20).toISOString(),
+                ctxId: "ctx-alpha",
+                id: "report-call",
+                kind: "report",
+                text: "report text that must stay exact",
+            },
+        ]);
     });
 
     test("TuiControlSession refreshAudit refreshes Context registry authority", async (t) => {
-        const runtimeDir = await createTestTempDirectory(
-            "tui-audit-context-refresh",
-        );
-        const socketPath = createTestIpcPath(
-            "tui-audit-context-refresh",
-            runtimeDir,
-        );
+        const runtimeDir = await createTestTempDirectory("tui-audit-context-refresh");
+        const socketPath = createTestIpcPath("tui-audit-context-refresh", runtimeDir);
         const worker = new FakeWorker("alpha");
         let status: ContextRecord["status"] = "active";
         const server = createServer(socketPath, worker, () => 7, {
@@ -207,30 +181,19 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
 
         await session.start();
-        await waitFor(
-            () =>
-                session.domains.context.state.contexts[0]?.status === "active",
-        );
+        await waitFor(() => session.domains.context.state.contexts[0]?.status === "active");
         status = "disabled";
         const readsBefore = server.contextReads();
 
         await refreshTuiAudit(session.domains, "alpha");
 
         assert.equal(server.contextReads() > readsBefore, true);
-        assert.equal(
-            session.domains.context.state.contexts[0]?.status,
-            "disabled",
-        );
+        assert.equal(session.domains.context.state.contexts[0]?.status, "disabled");
     });
 
     test("TuiControlSession becomes connected before slow instance hydration completes", async (t) => {
-        const runtimeDir = await createTestTempDirectory(
-            "tui-fast-control-connect",
-        );
-        const socketPath = createTestIpcPath(
-            "tui-fast-control-connect",
-            runtimeDir,
-        );
+        const runtimeDir = await createTestTempDirectory("tui-fast-control-connect");
+        const socketPath = createTestIpcPath("tui-fast-control-connect", runtimeDir);
         const worker = new FakeWorker("alpha");
         const hydrationGate = deferred<void>();
         const hydrationStarted = deferred<void>();
@@ -272,13 +235,8 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
     });
 
     test("TuiControlSession refreshes worker home metadata after RPC reconnect", async (t) => {
-        const runtimeDir = await createTestTempDirectory(
-            "tui-worker-home-reconnect",
-        );
-        const socketPath = createTestIpcPath(
-            "tui-worker-home-reconnect",
-            runtimeDir,
-        );
+        const runtimeDir = await createTestTempDirectory("tui-worker-home-reconnect");
+        const socketPath = createTestIpcPath("tui-worker-home-reconnect", runtimeDir);
         const worker = new FakeWorker("alpha", {
             connectionState: "disconnected",
             daemonState: "running",
@@ -298,9 +256,8 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
         await session.start();
         assert.equal(
-            session.domains.instances.state.instances.find(
-                (instance) => instance.name === "alpha",
-            )?.homeDirectory,
+            session.domains.instances.state.instances.find((instance) => instance.name === "alpha")
+                ?.homeDirectory,
             undefined,
         );
 
@@ -327,9 +284,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
     });
 
     test("Comment delivery never stalls visible Audit refreshes for the bound call or later calls", async (t) => {
-        const runtimeDir = await createTestTempDirectory(
-            "tui-comment-audit-refresh",
-        );
+        const runtimeDir = await createTestTempDirectory("tui-comment-audit-refresh");
         const socketPath = createTestIpcPath("tui-comment-audit", runtimeDir);
         const worker = new FakeWorker("alpha");
         const server = createServer(socketPath, worker, () => 7);
@@ -344,9 +299,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
 
         await session.start();
-        await waitFor(
-            () => session.store.getState().connection.status === "connected",
-        );
+        await waitFor(() => session.store.getState().connection.status === "connected");
         session.store.setSelectedInstance("alpha");
         session.store.setSelectedPage("audit");
         await refreshTuiAudit(session.domains, "alpha");
@@ -354,7 +307,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             createdAt: new Date(8).toISOString(),
             ctxId: "ctx-alpha",
             id: "message-1",
-                            instance: "alpha",
+            instance: "alpha",
             status: "sent",
             text: "first guidance",
         });
@@ -399,8 +352,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             () =>
                 session.domains.messages.state.instances.alpha?.messages.every(
                     (message) =>
-                        message.status === "delivered" &&
-                        message.callId === "comment-call",
+                        message.status === "delivered" && message.callId === "comment-call",
                 ) === true,
         );
         worker.emit("toolCall.completed", {
@@ -414,13 +366,12 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
 
         await waitFor(() => {
-            const call =
-                session.domains.toolCalls.state.instances.alpha?.calls.find(
-                    (record) => record.callId === "comment-call",
-                );
+            const call = session.domains.toolCalls.state.instances.alpha?.calls.find(
+                (record) => record.callId === "comment-call",
+            );
             return (
-                (call?.output as { comment?: string[] } | undefined)
-                    ?.comment?.[0] === "first guidance\n\nsecond guidance"
+                (call?.output as { comment?: string[] } | undefined)?.comment?.[0] ===
+                "first guidance\n\nsecond guidance"
             );
         });
         const readsAfterComment = worker.toolCallReadCount;
@@ -450,14 +401,10 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
 
         await waitFor(() => {
-            const call =
-                session.domains.toolCalls.state.instances.alpha?.calls.find(
-                    (record) => record.callId === "later-call",
-                );
-            return (
-                (call?.output as { stdout?: string } | undefined)?.stdout ===
-                "later"
+            const call = session.domains.toolCalls.state.instances.alpha?.calls.find(
+                (record) => record.callId === "later-call",
             );
+            return (call?.output as { stdout?: string } | undefined)?.stdout === "later";
         });
         assert.equal(worker.toolCallReadCount > readsAfterComment, true);
     });
@@ -479,9 +426,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
 
         await session.start();
-        await waitFor(
-            () => session.store.getState().connection.status === "connected",
-        );
+        await waitFor(() => session.store.getState().connection.status === "connected");
         const readsBeforeTick = worker.toolCallReadCount;
         t.mock.timers.tick(5_000);
         await waitFor(() => worker.toolCallReadCount > readsBeforeTick);
@@ -495,14 +440,8 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
         try {
             await session.start();
-            assert.equal(
-                session.store.getState().connection.status,
-                "error",
-            );
-            assert.equal(
-                session.store.getState().connection.errorCode,
-                "control.notRunning",
-            );
+            assert.equal(session.store.getState().connection.status, "error");
+            assert.equal(session.store.getState().connection.errorCode, "control.notRunning");
             assert.deepEqual(session.domains.instances.state.instances, []);
         } finally {
             await session.stop();
@@ -527,9 +466,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
 
         await session.start();
-        await waitFor(
-            () => session.store.getState().connection.status === "connected",
-        );
+        await waitFor(() => session.store.getState().connection.status === "connected");
         const readsAfterInitialLoad = server.oauthApprovalReads();
 
         t.mock.timers.tick(1_000);
@@ -552,14 +489,11 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
 
         await session.start();
-        await waitFor(
-            () => session.store.getState().connection.status === "connected",
-        );
+        await waitFor(() => session.store.getState().connection.status === "connected");
         await refreshTuiAudit(session.domains, "alpha");
         await waitFor(() => worker.subscribeFromSeqs.length >= 1);
         const rawEventCount = session.store.getState().rawEvents.length;
-        const toolCallsBefore =
-            session.domains.toolCalls.state.instances.alpha?.calls.length ?? 0;
+        const toolCallsBefore = session.domains.toolCalls.state.instances.alpha?.calls.length ?? 0;
         worker.emit("mcp.sessionOpened", { sessionId: "invisible-session" });
         await new Promise<void>((resolve) => setTimeout(resolve, 80));
         assert.equal(session.store.getState().rawEvents.length, rawEventCount);
@@ -674,16 +608,25 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                     ports: [
                         createServerHandshakePort(),
                         createMockObjectPort({
-                            "/control/server:status": () => ({ instanceCount: 0, ok: true, pid: process.pid }),
+                            "/control/server:status": () => ({
+                                instanceCount: 0,
+                                ok: true,
+                                pid: process.pid,
+                            }),
                             "/control/server:ping": () => ({ pong: true }),
                             "/control/auth:decideApproval": (input, context) => {
                                 const approvalId = readString(input ?? null, "approvalId");
                                 const decision = readString(input ?? null, "decision");
                                 decisions.push({ approvalId, decidedBy: context.peer, decision });
-                                return toJson({ ...pending, decidedBy: context.peer, status: decision === "approve" ? "approved" : "denied" });
+                                return toJson({
+                                    ...pending,
+                                    decidedBy: context.peer,
+                                    status: decision === "approve" ? "approved" : "denied",
+                                });
                             },
                             "/control/auth:listApprovals": () => toJson([pending]),
-                            "/control/auth:status": () => toJson({ authMode: "oauth2", oauthReady: true, running: true }),
+                            "/control/auth:status": () =>
+                                toJson({ authMode: "oauth2", oauthReady: true, running: true }),
                         }),
                     ],
                 },
@@ -711,12 +654,8 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         ]);
     });
 
-    function jsonRecord(
-        value: JsonValue,
-    ): Record<string, JsonValue> | undefined {
-        return typeof value === "object" &&
-            value !== null &&
-            !Array.isArray(value)
+    function jsonRecord(value: JsonValue): Record<string, JsonValue> | undefined {
+        return typeof value === "object" && value !== null && !Array.isArray(value)
             ? value
             : undefined;
     }
@@ -790,10 +729,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                 limit: 20,
                 maxBytes: 128 * 1024,
             });
-            const failure = await worker.readToolCallFailureSummary(
-                now - 24 * 60 * 60 * 1000,
-                now,
-            );
+            const failure = await worker.readToolCallFailureSummary(now - 24 * 60 * 60 * 1000, now);
             const snapshot = worker.snapshot();
             return {
                 activity: activity.map((record) => ({
@@ -829,10 +765,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                     pendingApprovals: 0,
                 },
                 generatedAt: new Date(now).toISOString(),
-                health:
-                    failure.count > 0
-                        ? ("attention" as const)
-                        : ("healthy" as const),
+                health: failure.count > 0 ? ("attention" as const) : ("healthy" as const),
                 instances: [
                     {
                         mcpEnabled: false,
@@ -847,47 +780,92 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
         const controlPorts: ControlPortDefinition[] = [
             createServerHandshakePort(),
-            createMockObjectPort({
-                "/control/server:status": () => ({ instanceCount: 1, ok: true, pid: process.pid }),
-                "/artifacts:snapshot": () => ({ lastSeq: worker.snapshot().lastSeq, shares: [], transfers: [] }),
-                "/control/server:ping": () => ({ pong: true }),
-                "/control/server:restart": (_input, context) => {
-                    if (!options.restartable) throw new Error("restart unsupported");
-                    restartCount += 1;
-                    context.afterReply(async () => {
-                        await server.stop();
-                        server = new ControlSocketServer({ routes, socketPath });
-                        await server.start();
-                    });
-                    return { restarted: true };
+            createMockObjectPort(
+                {
+                    "/control/server:status": () => ({
+                        instanceCount: 1,
+                        ok: true,
+                        pid: process.pid,
+                    }),
+                    "/artifacts:snapshot": () => ({
+                        lastSeq: worker.snapshot().lastSeq,
+                        shares: [],
+                        transfers: [],
+                    }),
+                    "/control/server:ping": () => ({ pong: true }),
+                    "/control/server:restart": (_input, context) => {
+                        if (!options.restartable) throw new Error("restart unsupported");
+                        restartCount += 1;
+                        context.afterReply(async () => {
+                            await server.stop();
+                            server = new ControlSocketServer({ routes, socketPath });
+                            await server.start();
+                        });
+                        return { restarted: true };
+                    },
+                    "/control/server:shutdown": () => ({ shuttingDown: true }),
+                    "/config:snapshot": () =>
+                        toJson({ revision: getConfigVersion(), view: configView }),
+                    "/instances:snapshotInstances": () =>
+                        toJson({
+                            instances: [
+                                {
+                                    enabled: true,
+                                    homeDirectory: worker.handshake?.homeDirectory,
+                                    mcpEnabled: false,
+                                    name: "alpha",
+                                    snapshot: worker.snapshot(),
+                                },
+                            ],
+                            revision: 1,
+                        }),
+                    "/contexts:snapshot": () => {
+                        contextReads += 1;
+                        return toJson({ contexts: options.contextRecords?.() ?? [], revision: 0 });
+                    },
+                    "/control/overview:get": async () => toJson(await overview()),
+                    "/control/auth:listApprovals": () => {
+                        oauthApprovalReads += 1;
+                        return toJson([]);
+                    },
+                    "/control/auth:status": () => toJson({ running: false }),
+                    "/extensions:tuiPage": () => ({}),
+                    "/extensions:tuiPages": () => [],
+                    "/extensions/comment/capabilities/message:preferences": () =>
+                        emptyPreferences(),
+                    "/extensions/comment/capabilities/message:updatePreferences": (input) =>
+                        input ?? emptyPreferences(),
+                    "/extensions/comment/capabilities/message:listContextMessages": () =>
+                        worker.listContextMessages(),
+                    "/extensions/comment/capabilities/message:listMessageEntries": () => ({
+                        entries: options.messageHistoryEntries?.() ?? [],
+                        lastSeq: worker.snapshot().lastSeq,
+                    }),
+                    "/extensions/comment/capabilities/message:queueContextMessage": (input) =>
+                        worker.queueContextMessage(readQueueInput(input)),
                 },
-                "/control/server:shutdown": () => ({ shuttingDown: true }),
-                "/config:snapshot": () => toJson({ revision: getConfigVersion(), view: configView }),
-                "/instances:snapshotInstances": () => toJson({
-                    instances: [{ enabled: true, homeDirectory: worker.handshake?.homeDirectory, mcpEnabled: false, name: "alpha", snapshot: worker.snapshot() }],
-                    revision: 1,
-                }),
-                "/contexts:snapshot": () => { contextReads += 1; return toJson({ contexts: options.contextRecords?.() ?? [], revision: 0 }); },
-                "/control/overview:get": async () => toJson(await overview()),
-                "/control/auth:listApprovals": () => { oauthApprovalReads += 1; return toJson([]); },
-                "/control/auth:status": () => toJson({ running: false }),
-                "/extensions:tuiPage": () => ({}),
-                "/extensions:tuiPages": () => [],
-                "/extensions/comment/capabilities/message:preferences": () => emptyPreferences(),
-                "/extensions/comment/capabilities/message:updatePreferences": (input) => input ?? emptyPreferences(),
-                "/extensions/comment/capabilities/message:listContextMessages": () => worker.listContextMessages(),
-                "/extensions/comment/capabilities/message:listMessageEntries": () => ({
-                    entries: options.messageHistoryEntries?.() ?? [], lastSeq: worker.snapshot().lastSeq,
-                }),
-                "/extensions/comment/capabilities/message:queueContextMessage": (input) => worker.queueContextMessage(readQueueInput(input)),
-            }, {
-                subscribe: async (stream, request, context) => {
-                    const { path, input } = request.payload as { path: string; input?: JsonValue };
-                    if (path !== "/extensions/comment/capabilities/message") return emptySubscription(stream);
-                    await subscriptions.subscribe(stream, context, "alpha", events, readFromSeq(input),
-                        (event) => isMessageEventType(event.type) ? event as MessageEvent : undefined);
+                {
+                    subscribe: async (stream, request, context) => {
+                        const { path, input } = request.payload as {
+                            path: string;
+                            input?: JsonValue;
+                        };
+                        if (path !== "/extensions/comment/capabilities/message")
+                            return emptySubscription(stream);
+                        await subscriptions.subscribe(
+                            stream,
+                            context,
+                            "alpha",
+                            events,
+                            readFromSeq(input),
+                            (event) =>
+                                isMessageEventType(event.type)
+                                    ? (event as MessageEvent)
+                                    : undefined,
+                        );
+                    },
                 },
-            }),
+            ),
         ];
 
         const instancePorts: ControlPortDefinition[] = [
@@ -954,9 +932,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                             events,
                             readFromSeq(request.payload),
                             (event) =>
-                                isTaskEventType(event.type)
-                                    ? (event as TaskEvent)
-                                    : undefined,
+                                isTaskEventType(event.type) ? (event as TaskEvent) : undefined,
                         ),
                 },
             ),
@@ -965,22 +941,12 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                 {
                     decide: async (request) =>
                         toJson(
-                            await worker.decideApproval(
-                                readString(request.payload, "approvalId"),
-                                {
-                                    decision: readString(
-                                        request.payload,
-                                        "decision",
-                                    ),
-                                },
-                            ),
+                            await worker.decideApproval(readString(request.payload, "approvalId"), {
+                                decision: readString(request.payload, "decision"),
+                            }),
                         ),
                     get: async (request) =>
-                        toJson(
-                            await worker.getApproval(
-                                readString(request.payload, "approvalId"),
-                            ),
-                        ),
+                        toJson(await worker.getApproval(readString(request.payload, "approvalId"))),
                     list: async () => toJson(await worker.listApprovals()),
                     snapshot: async () =>
                         toJson({
@@ -1018,9 +984,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                             events,
                             readFromSeq(request.payload),
                             (event) =>
-                                isToolCallEvent(event.type)
-                                    ? (event as ToolEvent)
-                                    : undefined,
+                                isToolCallEvent(event.type) ? (event as ToolEvent) : undefined,
                         ),
                 },
             ),
@@ -1069,12 +1033,8 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         await stream.send({ name: "seed", payload: { events: [] } });
     }
 
-    function isRecord(
-        value: JsonValue | undefined,
-    ): value is Record<string, JsonValue> {
-        return (
-            typeof value === "object" && value !== null && !Array.isArray(value)
-        );
+    function isRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
+        return typeof value === "object" && value !== null && !Array.isArray(value);
     }
 
     function readFromSeq(payload: JsonValue | undefined): number {
@@ -1109,16 +1069,11 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         };
     }
 
-
-    function contextRecord(
-        status: ContextRecord["status"],
-    ): ContextRecord {
+    function contextRecord(status: ContextRecord["status"]): ContextRecord {
         return {
             createdAt: "2026-09-10T10:00:00.000Z",
             ctxId: "ctx-alpha",
-            environments: [
-                { instance: "alpha", workspace: "/workspace/alpha" },
-            ],
+            environments: [{ instance: "alpha", workspace: "/workspace/alpha" }],
             expiresAt: "2099-09-10T10:00:00.000Z",
             lastAccessedAt: "2026-09-10T10:00:01.000Z",
             principal: "test",
@@ -1222,9 +1177,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             } as const;
         }
 
-        subscribe(
-            fromSeq = 1,
-        ): InstanceEventStreamGap | InstanceEventStreamSlice {
+        subscribe(fromSeq = 1): InstanceEventStreamGap | InstanceEventStreamSlice {
             this.subscribeFromSeqs.push(fromSeq);
 
             const nextSeq = this.#events[0]?.seq ?? this.#lastSeq + 1;
@@ -1265,10 +1218,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             };
         }
 
-        queueContextMessage(input: {
-            ctxId: string;
-            text: string;
-        }): ContextMessageRecord {
+        queueContextMessage(input: { ctxId: string; text: string }): ContextMessageRecord {
             const queued: ContextMessageRecord = {
                 createdAt: new Date().toISOString(),
                 ctxId: input.ctxId,
@@ -1284,47 +1234,23 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         async readToolCalls(query: ToolCallQuery = {}) {
             this.toolCallReadCount += 1;
             this.toolCallQueries.push(query);
-            const callIds =
-                query.callIds === undefined
-                    ? undefined
-                    : new Set(query.callIds);
+            const callIds = query.callIds === undefined ? undefined : new Set(query.callIds);
             const filtered = this.#toolCalls.filter((record) => {
-                if (callIds !== undefined && !callIds.has(record.callId))
-                    return false;
-                if (query.ctxId !== undefined && record.ctxId !== query.ctxId)
-                    return false;
-                if (
-                    query.source !== undefined &&
-                    record.source !== query.source
-                )
-                    return false;
-                if (
-                    query.status !== undefined &&
-                    record.status !== query.status
-                )
-                    return false;
-                if (
-                    query.toolName !== undefined &&
-                    record.toolName !== query.toolName
-                )
+                if (callIds !== undefined && !callIds.has(record.callId)) return false;
+                if (query.ctxId !== undefined && record.ctxId !== query.ctxId) return false;
+                if (query.source !== undefined && record.source !== query.source) return false;
+                if (query.status !== undefined && record.status !== query.status) return false;
+                if (query.toolName !== undefined && record.toolName !== query.toolName)
                     return false;
                 return true;
             });
-            return query.limit === undefined
-                ? filtered
-                : filtered.slice(-query.limit);
+            return query.limit === undefined ? filtered : filtered.slice(-query.limit);
         }
 
         async readToolCallFailureSummary(sinceMs: number, untilMs: number) {
             const failures = this.#toolCalls.filter((record) => {
-                if (
-                    record.status !== "failed" &&
-                    record.status !== "queueTimeout"
-                )
-                    return false;
-                const occurredAtMs = Date.parse(
-                    record.completedAt ?? record.startedAt,
-                );
+                if (record.status !== "failed" && record.status !== "queueTimeout") return false;
+                const occurredAtMs = Date.parse(record.completedAt ?? record.startedAt);
                 return occurredAtMs >= sinceMs && occurredAtMs <= untilMs;
             });
             return failures.length === 0
@@ -1337,18 +1263,14 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         }
 
         async listPendingApprovals() {
-            return this.#approvals.filter(
-                (approval) => approval.status === "pending",
-            );
+            return this.#approvals.filter((approval) => approval.status === "pending");
         }
 
         async refreshStatus() {
             return this.snapshot();
         }
 
-        async startInteractive(relay?: {
-            writeOutput(chunk: string): Promise<void>;
-        }) {
+        async startInteractive(relay?: { writeOutput(chunk: string): Promise<void> }) {
             await relay?.writeOutput(`starting ${this.#name}\n`);
             return this.snapshot();
         }
@@ -1365,10 +1287,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             return approval;
         }
 
-        async decideApproval(
-            approvalId: string,
-            decision: { decision: string },
-        ) {
+        async decideApproval(approvalId: string, decision: { decision: string }) {
             this.decisions.push({ approvalId, decision: decision.decision });
             return await this.getApproval(approvalId);
         }
@@ -1399,17 +1318,13 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             this.#events.push(event);
             if (type === "context.message.delivered") {
                 const ids = Array.isArray(data?.ids)
-                    ? data.ids.filter(
-                          (id): id is string => typeof id === "string",
-                      )
+                    ? data.ids.filter((id): id is string => typeof id === "string")
                     : [];
                 for (const [index, message] of this.#messages.entries()) {
                     if (!ids.includes(message.id)) continue;
                     this.#messages[index] = {
                         ...message,
-                        ...(typeof data?.callId === "string"
-                            ? { callId: data.callId }
-                            : {}),
+                        ...(typeof data?.callId === "string" ? { callId: data.callId } : {}),
                         status: "delivered",
                     };
                 }
@@ -1421,10 +1336,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         }
     }
 
-    async function waitFor(
-        factory: () => boolean,
-        timeoutMs = 2_000,
-    ): Promise<void> {
+    async function waitFor(factory: () => boolean, timeoutMs = 2_000): Promise<void> {
         const deadline = Date.now() + timeoutMs;
 
         while (Date.now() < deadline) {
@@ -1452,10 +1364,9 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         const dispatcher = new TuiKeyDispatcher();
         const paste = "echo pasted text";
 
-        assert.deepEqual(
-            dispatcher.dispatch("search", { input: paste, key: {} }),
-            [{ text: paste, type: "search.append" }],
-        );
+        assert.deepEqual(dispatcher.dispatch("search", { input: paste, key: {} }), [
+            { text: paste, type: "search.append" },
+        ]);
         assert.deepEqual(
             dispatcher.dispatch("contextMessage", {
                 input: paste,
@@ -1463,14 +1374,12 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             }),
             [{ text: paste, type: "contextMessage.append" }],
         );
-        assert.deepEqual(
-            dispatcher.dispatch("toolForm", { input: paste, key: {} }),
-            [{ text: paste, type: "toolForm.append" }],
-        );
-        assert.deepEqual(
-            dispatcher.dispatch("form", { input: paste, key: {} }),
-            [{ text: paste, type: "editor.append" }],
-        );
+        assert.deepEqual(dispatcher.dispatch("toolForm", { input: paste, key: {} }), [
+            { text: paste, type: "toolForm.append" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("form", { input: paste, key: {} }), [
+            { text: paste, type: "editor.append" },
+        ]);
     });
 
     test("audit formatting truncates deeply nested values instead of overflowing the stack", () => {
@@ -1500,7 +1409,9 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         };
         const domains = createTuiDomainSession();
         let auditReads = 0;
-        domains.context.refresh = async () => { auditReads++; };
+        domains.context.refresh = async () => {
+            auditReads++;
+        };
         domains.messages.queue = async () => {
             domains.messages.mergeMessage("alpha", queued);
             return queued;
@@ -1514,16 +1425,9 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         });
 
         try {
-            await operations.queueContextMessage(
-                "alpha",
-                "ctx-1",
-                "review this",
-            );
+            await operations.queueContextMessage("alpha", "ctx-1", "review this");
 
-            assert.equal(
-                domains.messages.state.instances.alpha?.messages?.[0]?.id,
-                "message-1",
-            );
+            assert.equal(domains.messages.state.instances.alpha?.messages?.[0]?.id, "message-1");
             assert.equal(auditReads, 0);
         } finally {
             domains.close();

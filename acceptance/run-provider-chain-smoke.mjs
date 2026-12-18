@@ -73,10 +73,10 @@ try {
     assert.match(created.code.deviceCode, /^[A-Z2-9]{5}-[A-Z2-9]{5}$/u);
     stage("Control API created Reverse Instance and issued one-time enrollment code");
 
-    const rejected = runWorker([
-        "enroll", "--controller", created.code.controllerUrl,
-        "--device-code", "INVALID-CODE",
-    ], true);
+    const rejected = runWorker(
+        ["enroll", "--controller", created.code.controllerUrl, "--device-code", "INVALID-CODE"],
+        true,
+    );
     assert.notEqual(rejected.status, 0, `${rejected.stdout}\n${rejected.stderr}`);
     assert.match(`${rejected.stdout}${rejected.stderr}`, /rejected|invalid|expired|consumed/iu);
     const freshCode = await withTestspaceControlConnection(
@@ -88,8 +88,11 @@ try {
 
     workerMayRun = true;
     const enrolled = runWorker([
-        "enroll", "--controller", freshCode.controllerUrl,
-        "--device-code", freshCode.deviceCode,
+        "enroll",
+        "--controller",
+        freshCode.controllerUrl,
+        "--device-code",
+        freshCode.deviceCode,
     ]);
     assert.equal(enrolled.status, 0, `${enrolled.stdout}\n${enrolled.stderr}`);
     assert.match(enrolled.stdout, new RegExp(`"instance":\\s*"${instanceName}"`, "u"));
@@ -97,14 +100,25 @@ try {
     assert.equal(enrollResult.started, true);
     assert.equal(enrollResult.connected, true, enrolled.stdout);
     await waitForReady(fixture.runtime, instanceName);
-    stage("real Rust Worker enrolled, installed in isolated HOME, and connected over Reverse transport");
+    stage(
+        "real Rust Worker enrolled, installed in isolated HOME, and connected over Reverse transport",
+    );
 
     const endpoint = `http://127.0.0.1:${fixture.port}/${instanceName}/mcp/explicit`;
-    client = new Client({ name: "provider-chain-acceptance", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+    client = new Client(
+        { name: "provider-chain-acceptance", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
     await client.connect(new StreamableHTTPClientTransport(new URL(endpoint)));
     const available = await client.listTools();
-    assert.equal(available.tools.some((tool) => tool.name === "environ_info"), true);
-    assert.equal(available.tools.some((tool) => tool.name === "bash_run"), true);
+    assert.equal(
+        available.tools.some((tool) => tool.name === "environ_info"),
+        true,
+    );
+    assert.equal(
+        available.tools.some((tool) => tool.name === "bash_run"),
+        true,
+    );
     const environment = await client.callTool({
         name: "environ_info",
         arguments: { workspace: reverseWorkspace },
@@ -117,24 +131,47 @@ try {
     const write = await callBash(client, ctxId, `printf x >> '${marker}'; wc -c < '${marker}'`);
     assert.equal(write.exitCode, 0, JSON.stringify(write));
     assert.match(write.stdout, /^\s*1\s*$/u);
-    stage("MCP SDK tools/call traversed Control and Reverse transport to Rust Worker; durable side effect count is 1");
+    stage(
+        "MCP SDK tools/call traversed Control and Reverse transport to Rust Worker; durable side effect count is 1",
+    );
 
     const firstSnapshot = await readSnapshot(fixture.runtime, instanceName);
     assert.equal(firstSnapshot.ready, true);
     assert.equal(firstSnapshot.reverse.transport, "wss");
-    const auditPath = join(fixture.home, ".devshell", instanceName, "control-worker", "audit.sqlite3");
+    const auditPath = join(
+        fixture.home,
+        ".devshell",
+        instanceName,
+        "control-worker",
+        "audit.sqlite3",
+    );
     const records = readAuditCollections(auditPath);
-    assert.ok(records.some((row) => row.collection === "toolCalls" && row.payload.includes('"toolName":"bash_run"')));
-    assert.ok(records.some((row) => row.collection === "events" && row.payload.includes('"type":"toolCall.completed"')));
+    assert.ok(
+        records.some(
+            (row) =>
+                row.collection === "toolCalls" && row.payload.includes('"toolName":"bash_run"'),
+        ),
+    );
+    assert.ok(
+        records.some(
+            (row) =>
+                row.collection === "events" && row.payload.includes('"type":"toolCall.completed"'),
+        ),
+    );
     assert.equal(await readFile(marker, "utf8"), "x");
-    stage("independent Control snapshot, SQLite audit/event records, and Worker filesystem state verified");
+    stage(
+        "independent Control snapshot, SQLite audit/event records, and Worker filesystem state verified",
+    );
 
     await client.close();
     client = undefined;
     runWorker(["stop", "--instance", instanceName]);
     workerMayRun = false;
     await waitForOffline(fixture.runtime, instanceName);
-    const offlineCall = new Client({ name: "provider-chain-offline-probe", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+    const offlineCall = new Client(
+        { name: "provider-chain-offline-probe", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
     await offlineCall.connect(new StreamableHTTPClientTransport(new URL(endpoint)));
     let offlineBlocked = false;
     try {
@@ -158,13 +195,18 @@ try {
     runWorker(["start", "--instance", instanceName]);
     workerMayRun = true;
     await waitForReady(fixture.runtime, instanceName);
-    client = new Client({ name: "provider-chain-reconnected", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+    client = new Client(
+        { name: "provider-chain-reconnected", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
     await client.connect(new StreamableHTTPClientTransport(new URL(endpoint)));
     const verify = await callBash(client, ctxId, `wc -c < '${marker}'`);
     assert.equal(verify.exitCode, 0, JSON.stringify(verify));
     assert.match(verify.stdout, /^\s*1\s*$/u);
     await assert.rejects(stat(join(reverseWorkspace, "should-not-run")), { code: "ENOENT" });
-    stage("transport interruption produced an error; Worker restart reconnected without replaying or duplicating the side effect");
+    stage(
+        "transport interruption produced an error; Worker restart reconnected without replaying or duplicating the side effect",
+    );
 
     await client.close();
     client = undefined;
@@ -182,21 +224,43 @@ try {
     let retryFailure;
     if (deletion.cleanupPending) {
         try {
-            await withTestspaceControlConnection(fixture.runtime, async (shared, endpointConnection) =>
-                await shared.createInstanceTransport(endpointConnection).retryCleanupDebt(instanceName));
-        } catch (error) { retryFailure = String(error); }
+            await withTestspaceControlConnection(
+                fixture.runtime,
+                async (shared, endpointConnection) =>
+                    await shared
+                        .createInstanceTransport(endpointConnection)
+                        .retryCleanupDebt(instanceName),
+            );
+        } catch (error) {
+            retryFailure = String(error);
+        }
     }
-    const cleanupDebts = await withTestspaceControlConnection(fixture.runtime, async (shared, endpointConnection) =>
-        await shared.createInstanceTransport(endpointConnection).listCleanupDebts());
-    assert.equal(cleanupDebts.some((entry) => entry.instance === instanceName && entry.state === "pending"), false,
-        "Reverse delete cleanup still pending after public retry: " + JSON.stringify({ deletion, retryFailure, cleanupDebts }));
+    const cleanupDebts = await withTestspaceControlConnection(
+        fixture.runtime,
+        async (shared, endpointConnection) =>
+            await shared.createInstanceTransport(endpointConnection).listCleanupDebts(),
+    );
+    assert.equal(
+        cleanupDebts.some((entry) => entry.instance === instanceName && entry.state === "pending"),
+        false,
+        "Reverse delete cleanup still pending after public retry: " +
+            JSON.stringify({ deletion, retryFailure, cleanupDebts }),
+    );
     await assert.rejects(
-        readFile(join(fixture.home, ".devshell", "control", "instances", `${instanceName}.toml`), "utf8"),
+        readFile(
+            join(fixture.home, ".devshell", "control", "instances", `${instanceName}.toml`),
+            "utf8",
+        ),
         { code: "ENOENT" },
     );
     const listAfterDelete = await listInstances(fixture.runtime);
-    assert.equal(listAfterDelete.some((entry) => entry.name === instanceName), false);
-    stage("Worker stopped, Control deletion settled with cleanupPending=false, and independent instance listing confirms removal");
+    assert.equal(
+        listAfterDelete.some((entry) => entry.name === instanceName),
+        false,
+    );
+    stage(
+        "Worker stopped, Control deletion settled with cleanupPending=false, and independent instance listing confirms removal",
+    );
 
     const replacement = await withTestspaceControlConnection(
         fixture.runtime,
@@ -210,7 +274,9 @@ try {
                 extensions: {},
                 logs: { eventBufferSize: 100 },
             });
-            const code = await shared.createConnectionTransport(endpointConnection).createCode(instanceName);
+            const code = await shared
+                .createConnectionTransport(endpointConnection)
+                .createCode(instanceName);
             return { result, code };
         },
     );
@@ -219,21 +285,29 @@ try {
     assert.notEqual(replacement.code.deviceCode, freshCode.deviceCode);
     workerMayRun = true;
     const reenrolled = runWorker([
-        "enroll", "--controller", replacement.code.controllerUrl,
-        "--device-code", replacement.code.deviceCode,
+        "enroll",
+        "--controller",
+        replacement.code.controllerUrl,
+        "--device-code",
+        replacement.code.deviceCode,
     ]);
     assert.equal(reenrolled.status, 0, `${reenrolled.stdout}\n${reenrolled.stderr}`);
     assert.equal(JSON.parse(reenrolled.stdout).connected, true, reenrolled.stdout);
     workerMayRun = true;
     await waitForReady(fixture.runtime, instanceName);
-    client = new Client({ name: "provider-chain-recreated", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+    client = new Client(
+        { name: "provider-chain-recreated", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
     await client.connect(new StreamableHTTPClientTransport(new URL(endpoint)));
     const recreatedEnv = await client.callTool({
         name: "environ_info",
         arguments: { workspace: reverseWorkspace },
     });
     assert.notEqual(recreatedEnv.isError, true, JSON.stringify(recreatedEnv));
-    stage("same instance name recreated and a newly issued credential reenrolled the real Worker successfully");
+    stage(
+        "same instance name recreated and a newly issued credential reenrolled the real Worker successfully",
+    );
 
     await client.close();
     client = undefined;
@@ -258,12 +332,9 @@ try {
     }
     if (instanceExists && controlStarted) {
         try {
-            await withTestspaceControlConnection(
-                fixture.runtime,
-                async (shared, endpoint) => {
-                    await shared.createInstanceTransport(endpoint).deleteInstance(instanceName);
-                },
-            );
+            await withTestspaceControlConnection(fixture.runtime, async (shared, endpoint) => {
+                await shared.createInstanceTransport(endpoint).deleteInstance(instanceName);
+            });
         } catch (error) {
             cleanupFailures.push(String(error));
         }
@@ -283,9 +354,16 @@ try {
         ]).catch((error) => cleanupFailures.push(String(error)));
     }
     if (cleanupFailures.length > 0) {
-        primaryFailure = primaryFailure === undefined
-            ? new AggregateError(cleanupFailures.map((failure) => new Error(failure)), "Acceptance cleanup failed")
-            : new AggregateError([primaryFailure, ...cleanupFailures.map((failure) => new Error(failure))], "Acceptance and cleanup failed");
+        primaryFailure =
+            primaryFailure === undefined
+                ? new AggregateError(
+                      cleanupFailures.map((failure) => new Error(failure)),
+                      "Acceptance cleanup failed",
+                  )
+                : new AggregateError(
+                      [primaryFailure, ...cleanupFailures.map((failure) => new Error(failure))],
+                      "Acceptance and cleanup failed",
+                  );
     }
 }
 if (primaryFailure !== undefined) throw primaryFailure;
@@ -303,7 +381,9 @@ function runWorker(args, allowFailure = false) {
         windowsHide: true,
     });
     if (!allowFailure && result.status !== 0) {
-        throw new Error(`devshell-worker ${args.join(" ")} exited ${String(result.status)}\n${result.stdout ?? ""}${result.stderr ?? ""}`);
+        throw new Error(
+            `devshell-worker ${args.join(" ")} exited ${String(result.status)}\n${result.stdout ?? ""}${result.stderr ?? ""}`,
+        );
     }
     return result;
 }
@@ -318,26 +398,33 @@ async function callBash(mcpClient, ctxId, command) {
 }
 
 async function readSnapshot(runtimeDirectory, name) {
-    return await withTestspaceControlConnection(runtimeDirectory, async (shared, endpoint) =>
-        (await shared.createProcessTransport(endpoint, name).snapshot()).snapshot,
+    return await withTestspaceControlConnection(
+        runtimeDirectory,
+        async (shared, endpoint) =>
+            (await shared.createProcessTransport(endpoint, name).snapshot()).snapshot,
     );
 }
 
 async function listInstances(runtimeDirectory) {
-    return await withTestspaceControlConnection(runtimeDirectory, async (shared, endpoint) =>
-        await shared.createInstanceTransport(endpoint).listInstances(),
+    return await withTestspaceControlConnection(
+        runtimeDirectory,
+        async (shared, endpoint) => await shared.createInstanceTransport(endpoint).listInstances(),
     );
 }
 
 async function waitForReady(runtimeDirectory, name) {
-    await waitForSnapshot(runtimeDirectory, name, (snapshot) =>
-        snapshot.ready === true && snapshot.reverse?.transport === "wss",
+    await waitForSnapshot(
+        runtimeDirectory,
+        name,
+        (snapshot) => snapshot.ready === true && snapshot.reverse?.transport === "wss",
     );
 }
 
 async function waitForOffline(runtimeDirectory, name) {
-    await waitForSnapshot(runtimeDirectory, name, (snapshot) =>
-        snapshot.reverse?.availability === "offline" || snapshot.ready === false,
+    await waitForSnapshot(
+        runtimeDirectory,
+        name,
+        (snapshot) => snapshot.reverse?.availability === "offline" || snapshot.ready === false,
     );
 }
 

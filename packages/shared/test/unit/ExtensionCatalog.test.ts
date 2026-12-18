@@ -75,24 +75,16 @@ test("official release target and asset URL resolution honor repository, version
     );
 
     const web = findOfficialExtension("web")!;
-    assert.deepEqual(
-        officialExtensionBundleAssetUrl(web, { version: "1.4.0" }),
-        {
-            assetName: "portable-devshell-web.dsext",
-            checksumUrl:
-                `https://github.com/${DEFAULT_OFFICIAL_RELEASE_REPOSITORY}/releases/download/v1.4.0/portable-devshell-web.dsext.sha256`,
-            url: `https://github.com/${DEFAULT_OFFICIAL_RELEASE_REPOSITORY}/releases/download/v1.4.0/portable-devshell-web.dsext`,
-        },
-    );
-    assert.deepEqual(
-        officialExtensionRuntimeAssetUrl(web, "linux-x64", { version: "1.4.0" }),
-        {
-            assetName: "portable-devshell-web-runtime-linux-x64.tar.gz",
-            checksumUrl:
-                `https://github.com/${DEFAULT_OFFICIAL_RELEASE_REPOSITORY}/releases/download/v1.4.0/portable-devshell-web-runtime-linux-x64.tar.gz.sha256`,
-            url: `https://github.com/${DEFAULT_OFFICIAL_RELEASE_REPOSITORY}/releases/download/v1.4.0/portable-devshell-web-runtime-linux-x64.tar.gz`,
-        },
-    );
+    assert.deepEqual(officialExtensionBundleAssetUrl(web, { version: "1.4.0" }), {
+        assetName: "portable-devshell-web.dsext",
+        checksumUrl: `https://github.com/${DEFAULT_OFFICIAL_RELEASE_REPOSITORY}/releases/download/v1.4.0/portable-devshell-web.dsext.sha256`,
+        url: `https://github.com/${DEFAULT_OFFICIAL_RELEASE_REPOSITORY}/releases/download/v1.4.0/portable-devshell-web.dsext`,
+    });
+    assert.deepEqual(officialExtensionRuntimeAssetUrl(web, "linux-x64", { version: "1.4.0" }), {
+        assetName: "portable-devshell-web-runtime-linux-x64.tar.gz",
+        checksumUrl: `https://github.com/${DEFAULT_OFFICIAL_RELEASE_REPOSITORY}/releases/download/v1.4.0/portable-devshell-web-runtime-linux-x64.tar.gz.sha256`,
+        url: `https://github.com/${DEFAULT_OFFICIAL_RELEASE_REPOSITORY}/releases/download/v1.4.0/portable-devshell-web-runtime-linux-x64.tar.gz`,
+    });
 
     const browser = findOfficialExtension("browser")!;
     assert.equal(

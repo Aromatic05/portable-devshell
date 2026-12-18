@@ -37,7 +37,10 @@ export function validateWebPageBinding(
 }
 
 export const webApplicationsSandboxCodec: ExtensionSandboxPointCodec = Object.freeze({
-    describeBinding(binding: unknown, context: ExtensionPointValidationContext): ExtensionJsonValue {
+    describeBinding(
+        binding: unknown,
+        context: ExtensionPointValidationContext,
+    ): ExtensionJsonValue {
         validateWebApplicationBinding(binding, context);
         return binding.source.kind === "files"
             ? Object.freeze({ directory: binding.source.directory, kind: "files" })
@@ -52,14 +55,18 @@ export const webApplicationsSandboxCodec: ExtensionSandboxPointCodec = Object.fr
     ): Promise<unknown> {
         validateWebApplicationBinding(binding, context);
         if (input !== undefined) {
-            throw new TypeError(`Extension ${context.extensionId} web.applications/${context.id} sandbox invocation takes no input.`);
+            throw new TypeError(
+                `Extension ${context.extensionId} web.applications/${context.id} sandbox invocation takes no input.`,
+            );
         }
         if (binding.source.kind !== "endpoint") {
             throw new TypeError(`Extension Web application ${context.id} is not endpoint-backed.`);
         }
         const upstream = await binding.source.resolve();
         if (upstream !== undefined && !(upstream instanceof URL)) {
-            throw new TypeError("Extension Web application endpoint resolve() must return a URL or undefined.");
+            throw new TypeError(
+                "Extension Web application endpoint resolve() must return a URL or undefined.",
+            );
         }
         return upstream?.href;
     },
@@ -79,19 +86,28 @@ export function createWebApplicationSandboxBinding(
         if (typeof value.directory !== "string" || value.directory.length === 0) {
             throw new TypeError(`${label} files descriptor directory is invalid.`);
         }
-        return Object.freeze({ source: Object.freeze({ directory: value.directory, kind: "files" as const }) });
+        return Object.freeze({
+            source: Object.freeze({ directory: value.directory, kind: "files" as const }),
+        });
     }
     if (value.kind === "endpoint" && Object.keys(value).every((key) => key === "kind")) {
         return Object.freeze({
             source: Object.freeze({
                 kind: "endpoint" as const,
                 resolve: async () => {
-                    const resolved = await bridge.invokeBinding(applications.id, context.id, undefined, {
-                        timeoutLabel: "Web application endpoint resolution",
-                    });
+                    const resolved = await bridge.invokeBinding(
+                        applications.id,
+                        context.id,
+                        undefined,
+                        {
+                            timeoutLabel: "Web application endpoint resolution",
+                        },
+                    );
                     if (resolved === undefined) return undefined;
                     if (typeof resolved !== "string") {
-                        throw new TypeError("Extension sandbox Web application endpoint returned a non-string URL.");
+                        throw new TypeError(
+                            "Extension sandbox Web application endpoint returned a non-string URL.",
+                        );
                     }
                     return new URL(resolved);
                 },

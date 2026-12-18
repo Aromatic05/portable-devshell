@@ -53,7 +53,7 @@ class MockWorkerProcess implements ExtensionWorkerProcess {
     async read(): Promise<Uint8Array | undefined> {
         if (this.#incoming.length > 0) return this.#incoming.shift();
         if (this.#closed) return undefined;
-        return new Promise<Uint8Array | undefined>(resolve => {
+        return new Promise<Uint8Array | undefined>((resolve) => {
             this.#readWaiters.push(resolve);
         });
     }
@@ -88,17 +88,17 @@ describe("BrowserSession", () => {
 
         const session = new BrowserSession(
             proc,
-            async event => {
+            async (event) => {
                 if (persisted.length === 0) {
                     started.resolve();
                     await gate.promise;
                 }
                 persisted.push(event);
             },
-            error => failures.push(error),
+            (error) => failures.push(error),
         );
 
-        proc.onWrite = message => {
+        proc.onWrite = (message) => {
             if (message.op === "state") {
                 proc.pushMessage({ id: message.id, result: { ok: true } });
             } else if (message.op === "close") {
@@ -106,8 +106,18 @@ describe("BrowserSession", () => {
             }
         };
 
-        proc.pushMessage({ event: "request", method: "GET", url: "https://example.test/1", status: 200 });
-        proc.pushMessage({ event: "request", method: "GET", url: "https://example.test/2", status: 204 });
+        proc.pushMessage({
+            event: "request",
+            method: "GET",
+            url: "https://example.test/1",
+            status: 200,
+        });
+        proc.pushMessage({
+            event: "request",
+            method: "GET",
+            url: "https://example.test/2",
+            status: 204,
+        });
         await started.promise;
 
         // RPC must resolve immediately even though onRequest #1 is still blocked on gate.
@@ -134,7 +144,7 @@ describe("BrowserSession", () => {
 
         const session = new BrowserSession(
             proc,
-            async event => {
+            async (event) => {
                 if (event.url.endsWith("/1")) {
                     firstEntered.resolve();
                     await gate.promise;
@@ -144,14 +154,19 @@ describe("BrowserSession", () => {
             () => {},
             { maxQueuedRequests: 3 },
         );
-        proc.onWrite = message => {
+        proc.onWrite = (message) => {
             if (message.op === "ping") proc.pushMessage({ id: message.id, result: "pong" });
             else if (message.op === "close") proc.pushMessage({ id: message.id, result: null });
         };
 
         // Event 1 begins draining immediately and blocks; events 2..7 overflow a 3-slot queue -> keep 5, 6, 7.
         for (let i = 1; i <= 7; i++) {
-            proc.pushMessage({ event: "request", method: "GET", url: `https://example.test/${i}`, status: 200 });
+            proc.pushMessage({
+                event: "request",
+                method: "GET",
+                url: `https://example.test/${i}`,
+                status: 200,
+            });
             if (i === 1) await firstEntered.promise;
         }
         // Wait until #read() has consumed all 7 request events while event 1 is still blocked on gate.
@@ -171,8 +186,12 @@ describe("BrowserSession", () => {
 
     it("skips retaining frames when no viewers are attached", async () => {
         const proc = new MockWorkerProcess();
-        const session = new BrowserSession(proc, async () => {}, () => {});
-        proc.onWrite = message => {
+        const session = new BrowserSession(
+            proc,
+            async () => {},
+            () => {},
+        );
+        proc.onWrite = (message) => {
             if (message.op === "cast" || message.op === "close") {
                 proc.pushMessage({ id: message.id, result: null });
             }
@@ -180,14 +199,14 @@ describe("BrowserSession", () => {
 
         // Push a frame with 0 viewers attached.
         proc.pushFrame(100, 100, new Uint8Array([1, 2, 3]));
-        await new Promise(resolve => setTimeout(resolve, 10));
+        await new Promise((resolve) => setTimeout(resolve, 10));
 
         const controller = new AbortController();
         const stream = session.frames(controller.signal);
         const nextPromise = stream.next();
 
         // Push a new frame once the viewer is attached.
-        await new Promise(resolve => setTimeout(resolve, 10));
+        await new Promise((resolve) => setTimeout(resolve, 10));
         proc.pushFrame(320, 240, new Uint8Array([9, 8, 7]));
 
         const next = await nextPromise;
@@ -207,7 +226,7 @@ describe("BrowserSession", () => {
     it("times out hung requests and keeps subsequent requests working", async () => {
         const proc = new MockWorkerProcess();
         let hungId = 0;
-        proc.onWrite = message => {
+        proc.onWrite = (message) => {
             if (message.op === "hung") {
                 hungId = message.id;
             } else if (message.op === "ping") {
@@ -217,7 +236,12 @@ describe("BrowserSession", () => {
             }
         };
 
-        const session = new BrowserSession(proc, async () => {}, () => {}, { requestTimeoutMs: 40 });
+        const session = new BrowserSession(
+            proc,
+            async () => {},
+            () => {},
+            { requestTimeoutMs: 40 },
+        );
         await assert.rejects(
             session.request("hung"),
             /Browser request "hung" timed out after 40ms\./,
@@ -236,7 +260,7 @@ describe("BrowserSession", () => {
         const queuedSent = deferred<void>();
         const activeSent = deferred<void>();
         const activeCancel = deferred<void>();
-        proc.onWrite = message => {
+        proc.onWrite = (message) => {
             if (message.op === "queued") {
                 queuedId = message.id;
                 queuedSent.resolve();
@@ -257,14 +281,21 @@ describe("BrowserSession", () => {
             }
         };
 
-        const session = new BrowserSession(proc, async () => {}, () => {});
+        const session = new BrowserSession(
+            proc,
+            async () => {},
+            () => {},
+        );
         try {
             const local = new AbortController();
             const dropped = session.request("never-sent", null, { signal: local.signal });
             local.abort(new Error("cancelled locally"));
             await assert.rejects(dropped, /cancelled locally/);
             assert.equal(await session.request("ping"), "pong");
-            assert.equal(proc.sent.some(m => m.op === "never-sent"), false);
+            assert.equal(
+                proc.sent.some((m) => m.op === "never-sent"),
+                false,
+            );
 
             const queued = new AbortController();
             const pending = session.request("queued", null, { signal: queued.signal });
@@ -287,7 +318,7 @@ describe("BrowserSession", () => {
     it("preserves original error when cast(true) fails without sending cast(false)", async () => {
         const proc = new MockWorkerProcess();
         const castCalls: unknown[] = [];
-        proc.onWrite = message => {
+        proc.onWrite = (message) => {
             if (message.op === "cast") {
                 castCalls.push(message.args);
                 proc.pushMessage({
@@ -299,7 +330,11 @@ describe("BrowserSession", () => {
             }
         };
 
-        const session = new BrowserSession(proc, async () => {}, () => {});
+        const session = new BrowserSession(
+            proc,
+            async () => {},
+            () => {},
+        );
         const controller = new AbortController();
         const stream = session.frames(controller.signal);
 
@@ -312,7 +347,7 @@ describe("BrowserSession", () => {
     it("guards cast(false) cleanup errors so consumer errors are not masked", async () => {
         const proc = new MockWorkerProcess();
         const castCalls: unknown[] = [];
-        proc.onWrite = message => {
+        proc.onWrite = (message) => {
             if (message.op === "cast") {
                 castCalls.push(message.args);
                 if (message.args === true) {
@@ -326,17 +361,18 @@ describe("BrowserSession", () => {
             }
         };
 
-        const session = new BrowserSession(proc, async () => {}, () => {});
+        const session = new BrowserSession(
+            proc,
+            async () => {},
+            () => {},
+        );
         const controller = new AbortController();
         const stream = session.frames(controller.signal);
 
         const first = await stream.next();
         assert.equal(first.done, false);
 
-        await assert.rejects(
-            stream.throw(new Error("consumer exploded")),
-            /consumer exploded/,
-        );
+        await assert.rejects(stream.throw(new Error("consumer exploded")), /consumer exploded/);
         assert.deepEqual(castCalls, [true, false]);
 
         await session.close();
@@ -344,13 +380,24 @@ describe("BrowserSession", () => {
 
     it("exits frames() immediately on abort during pending cast(true) and sends cast(false) once it settles", async () => {
         const proc = new MockWorkerProcess();
-        const castStart = deferred<number>(), castStop = deferred<void>();
+        const castStart = deferred<number>(),
+            castStop = deferred<void>();
         const castCalls: unknown[] = [];
-        proc.onWrite = m => {
-            if (m.op === "cast") { castCalls.push(m.args); if (m.args === true) castStart.resolve(m.id); else { proc.pushMessage({ id: m.id, result: null }); castStop.resolve(); } }
-            else if (m.op === "close") proc.pushMessage({ id: m.id, result: null });
+        proc.onWrite = (m) => {
+            if (m.op === "cast") {
+                castCalls.push(m.args);
+                if (m.args === true) castStart.resolve(m.id);
+                else {
+                    proc.pushMessage({ id: m.id, result: null });
+                    castStop.resolve();
+                }
+            } else if (m.op === "close") proc.pushMessage({ id: m.id, result: null });
         };
-        const session = new BrowserSession(proc, async () => {}, () => {});
+        const session = new BrowserSession(
+            proc,
+            async () => {},
+            () => {},
+        );
         const ac = new AbortController();
         const pending = session.frames(ac.signal).next();
         const castId = await castStart.promise;
@@ -368,7 +415,7 @@ describe("BrowserSession", () => {
         const castStop = deferred<void>();
         const castCalls: unknown[] = [];
         let failNextCastStart = false;
-        proc.onWrite = m => {
+        proc.onWrite = (m) => {
             if (m.op === "cast") {
                 castCalls.push(m.args);
                 if (m.args === true) {
@@ -385,7 +432,11 @@ describe("BrowserSession", () => {
                 proc.pushMessage({ id: m.id, result: null });
             }
         };
-        const session = new BrowserSession(proc, async () => {}, () => {});
+        const session = new BrowserSession(
+            proc,
+            async () => {},
+            () => {},
+        );
         const ac = new AbortController();
         const stream = session.frames(ac.signal);
         const pending = stream.next();
@@ -403,7 +454,10 @@ describe("BrowserSession", () => {
 
         // Verify #castActive returned to false: a subsequent failing cast(true) must NOT send cast(false).
         failNextCastStart = true;
-        await assert.rejects(session.frames(new AbortController().signal).next(), /cast start failed/);
+        await assert.rejects(
+            session.frames(new AbortController().signal).next(),
+            /cast start failed/,
+        );
         assert.deepEqual(castCalls, [true, false, true]);
         await session.close();
     });
@@ -412,7 +466,7 @@ describe("BrowserSession", () => {
         const proc = new MockWorkerProcess();
         const castCalls: unknown[] = [];
         let failNextCastStart = false;
-        proc.onWrite = m => {
+        proc.onWrite = (m) => {
             if (m.op === "cast") {
                 castCalls.push(m.args);
                 if (m.args === true) {
@@ -429,7 +483,11 @@ describe("BrowserSession", () => {
                 proc.pushMessage({ id: m.id, result: null });
             }
         };
-        const session = new BrowserSession(proc, async () => {}, () => {});
+        const session = new BrowserSession(
+            proc,
+            async () => {},
+            () => {},
+        );
         const ac1 = new AbortController();
         const v1 = session.frames(ac1.signal);
         assert.equal((await v1.next()).done, false);
@@ -447,7 +505,10 @@ describe("BrowserSession", () => {
 
         // Verify #castActive returned to false: a subsequent failing cast(true) must NOT send cast(false).
         failNextCastStart = true;
-        await assert.rejects(session.frames(new AbortController().signal).next(), /cast start failed/);
+        await assert.rejects(
+            session.frames(new AbortController().signal).next(),
+            /cast start failed/,
+        );
         assert.deepEqual(castCalls, [true, false, true]);
         await session.close();
     });

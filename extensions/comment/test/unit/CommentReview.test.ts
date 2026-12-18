@@ -33,11 +33,7 @@ const base = {
     },
 };
 
-type Ports = Pick<
-    CommentPort,
-    | "consumePending"
-    | "reviewToolCall"
->;
+type Ports = Pick<CommentPort, "consumePending" | "reviewToolCall">;
 
 const unusedInvocation = {
     signal: new AbortController().signal,
@@ -128,41 +124,29 @@ test("Context-scoped Extension work leaves queued Comments for the outer MCP res
         },
         unusedInvocation,
     );
-    assert.equal(
-        (await service.list(base.value.context.ctxId))[0]?.status,
-        "sent",
-    );
+    assert.equal((await service.list(base.value.context.ctxId))[0]?.status, "sent");
     const result = {
         ...base.value,
         kind: "result" as const,
         payload: { stdout: "ok" },
     };
     assert.deepEqual(
-        (
-            await delivery(
-                { ...base, direction: "outbound", value: result },
-                unusedInvocation,
-            )
-        ).payload,
+        (await delivery({ ...base, direction: "outbound", value: result }, unusedInvocation))
+            .payload,
         { stdout: "ok", comment: [queued.text] },
     );
     assert.deepEqual(
-        (await service.list(base.value.context.ctxId)).map(
-            ({ id, callId, status }) => ({ id, callId, status }),
-        ),
+        (await service.list(base.value.context.ctxId)).map(({ id, callId, status }) => ({
+            id,
+            callId,
+            status,
+        })),
         [{ id: queued.id, callId: base.callId, status: "delivered" }],
     );
-    assert.equal(
-        events.filter((type) => type === "context.message.delivered").length,
-        1,
-    );
+    assert.equal(events.filter((type) => type === "context.message.delivered").length, 1);
     assert.deepEqual(
-        (
-            await delivery(
-                { ...base, direction: "outbound", value: result },
-                unusedInvocation,
-            )
-        ).payload,
+        (await delivery({ ...base, direction: "outbound", value: result }, unusedInvocation))
+            .payload,
         result.payload,
     );
 });
@@ -182,10 +166,9 @@ test("Comment toolcall gate applies model control only to inbound MCP calls with
         decision: "continue",
     });
     assert.deepEqual(calls, ["review:bash_run"]);
-    assert.deepEqual(
-        await gate({ ...base, direction: "outbound" }, unusedInvocation),
-        { decision: "continue" },
-    );
+    assert.deepEqual(await gate({ ...base, direction: "outbound" }, unusedInvocation), {
+        decision: "continue",
+    });
     assert.deepEqual(
         await gate(
             {
@@ -262,14 +245,20 @@ test("Comment delivery hook writes the queued Comment and the advice hook append
 test("Comment is delivered on failed ToolCalls and retained unchanged when too long", async () => {
     const longComment = "用户后续要求：" + "检查甲乙丙。".repeat(800);
     const retained: Array<{ instance: string; text: string }> = [];
-    const delivery = createCommentDelivery(createPort({
-        async consumePending(_instance, _ctxId, callId) {
-            return { callId, comment: longComment, messages: [] };
-        },
-    }));
+    const delivery = createCommentDelivery(
+        createPort({
+            async consumePending(_instance, _ctxId, callId) {
+                return { callId, comment: longComment, messages: [] };
+            },
+        }),
+    );
     const retention = createCommentRetention(async (instance, text) => {
         retained.push({ instance, text });
-        return { path: "/.devshell/tool-results/retained/stdout", sourceBytes: Buffer.byteLength(text), expiresAtMs: 12345 };
+        return {
+            path: "/.devshell/tool-results/retained/stdout",
+            sourceBytes: Buffer.byteLength(text),
+            expiresAtMs: 12345,
+        };
     });
     const input = {
         ...base,
@@ -277,7 +266,13 @@ test("Comment is delivered on failed ToolCalls and retained unchanged when too l
         value: {
             ...base.value,
             kind: "error" as const,
-            payload: { error: { code: "tool.invalidArguments", message: "Invalid arguments", retryable: false } },
+            payload: {
+                error: {
+                    code: "tool.invalidArguments",
+                    message: "Invalid arguments",
+                    retryable: false,
+                },
+            },
         },
     };
     const delivered = await delivery(input, unusedInvocation);
@@ -293,9 +288,14 @@ test("Comment is delivered on failed ToolCalls and retained unchanged when too l
 
 test("Comment retention failure leaves the full user message in the tool result", async () => {
     const full = "C".repeat(3_000);
-    const hook = createCommentRetention(async () => { throw new Error("artifact unavailable"); });
-    const input = { ...base, direction: "outbound" as const,
-        value: { ...base.value, kind: "result" as const, payload: { comment: [full] } } };
+    const hook = createCommentRetention(async () => {
+        throw new Error("artifact unavailable");
+    });
+    const input = {
+        ...base,
+        direction: "outbound" as const,
+        value: { ...base.value, kind: "result" as const, payload: { comment: [full] } },
+    };
     assert.equal((await hook(input, unusedInvocation)).payload, input.value.payload);
 });
 
@@ -314,19 +314,30 @@ test("MCP native presentations deliver Comment and retained recovery in structur
             },
         },
     };
-    const delivery = createCommentDelivery(createPort({
-        async consumePending(_instance, _ctxId, callId) {
-            return { callId, comment: text, messages: [] };
-        },
-    }));
+    const delivery = createCommentDelivery(
+        createPort({
+            async consumePending(_instance, _ctxId, callId) {
+                return { callId, comment: text, messages: [] };
+            },
+        }),
+    );
     const retention = createCommentRetention(async (_instance, full) => {
         assert.equal(full, text);
-        return { path: "/.devshell/tool-results/comment/stdout", sourceBytes: Buffer.byteLength(full), expiresAtMs: 12345 };
+        return {
+            path: "/.devshell/tool-results/comment/stdout",
+            sourceBytes: Buffer.byteLength(full),
+            expiresAtMs: 12345,
+        };
     });
     const delivered = await delivery(input, unusedInvocation);
     const projected = await retention({ ...input, value: delivered }, unusedInvocation);
     const payload = projected.payload as typeof input.value.payload & {
-        structuredContent: { name: string; comment: string[]; commentPath: string; commentInstance: string };
+        structuredContent: {
+            name: string;
+            comment: string[];
+            commentPath: string;
+            commentInstance: string;
+        };
     };
     assert.deepEqual(payload.content, input.value.payload.content);
     assert.equal("comment" in payload, false);
@@ -339,16 +350,24 @@ test("MCP native presentations deliver Comment and retained recovery in structur
 test("cancelled tool results keep queued Comment for the next deliverable call", async (t) => {
     const root = await createTestTempDirectory("comment-cancel-delivery");
     const filePath = join(root, "message.sqlite3");
-    const store = new MessageStore({ filePath, instanceName: "demo", openDatabase: () => databaseConnection(filePath) });
+    const store = new MessageStore({
+        filePath,
+        instanceName: "demo",
+        openDatabase: () => databaseConnection(filePath),
+    });
     t.after(() => store.close());
     const service = new CommentService({
         store,
         instanceName: "demo",
         appendEvent: async () => undefined,
     });
-    const queued = await service.queue({ ctxId: base.value.context.ctxId, text: "Reply with this constraint" });
+    const queued = await service.queue({
+        ctxId: base.value.context.ctxId,
+        text: "Reply with this constraint",
+    });
     const delivery = createCommentDelivery({
-        consumePending: async (_instance, ctxId, callId) => await service.consumePending(ctxId, callId),
+        consumePending: async (_instance, ctxId, callId) =>
+            await service.consumePending(ctxId, callId),
     });
     const cancelled = {
         ...base,
@@ -362,8 +381,14 @@ test("cancelled tool results keep queued Comment for the next deliverable call",
     assert.deepEqual(await delivery(cancelled, unusedInvocation), cancelled.value);
     const aborted = new AbortController();
     aborted.abort();
-    const ordinary = { ...cancelled, value: { ...cancelled.value, payload: { error: { code: "tool.invalidArguments" } } } };
-    assert.deepEqual(await delivery(ordinary, { ...unusedInvocation, signal: aborted.signal }), ordinary.value);
+    const ordinary = {
+        ...cancelled,
+        value: { ...cancelled.value, payload: { error: { code: "tool.invalidArguments" } } },
+    };
+    assert.deepEqual(
+        await delivery(ordinary, { ...unusedInvocation, signal: aborted.signal }),
+        ordinary.value,
+    );
     assert.equal((await service.list(base.value.context.ctxId))[0]?.status, "sent");
     const result = await delivery(ordinary, unusedInvocation);
     assert.deepEqual((result.payload as { comment: string[] }).comment, [queued.text]);

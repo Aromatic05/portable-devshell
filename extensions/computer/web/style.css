@@ -1,10 +1,16 @@
-* { box-sizing: border-box; }
-html, body {
+* {
+    box-sizing: border-box;
+}
+html,
+body {
     margin: 0;
     height: 100%;
     background: #111318;
     color: #e6ebf5;
-    font-family: system-ui, -apple-system, sans-serif;
+    font-family:
+        system-ui,
+        -apple-system,
+        sans-serif;
     display: flex;
     flex-direction: column;
 }
@@ -23,8 +29,12 @@ html, body {
     align-items: center;
     gap: 8px;
 }
-.brand { font-weight: 600; }
-button, select, input[type="text"] {
+.brand {
+    font-weight: 600;
+}
+button,
+select,
+input[type="text"] {
     background: #252b37;
     color: #e6ebf5;
     border: 1px solid #3a4254;
@@ -32,10 +42,19 @@ button, select, input[type="text"] {
     padding: 4px 10px;
     font-size: 13px;
 }
-button, select { cursor: pointer; }
-input[type="text"] { width: 180px; }
-button:hover:not(:disabled) { background: #31394a; }
-button:disabled, select:disabled, input:disabled {
+button,
+select {
+    cursor: pointer;
+}
+input[type="text"] {
+    width: 180px;
+}
+button:hover:not(:disabled) {
+    background: #31394a;
+}
+button:disabled,
+select:disabled,
+input:disabled {
     opacity: 0.5;
     cursor: not-allowed;
 }

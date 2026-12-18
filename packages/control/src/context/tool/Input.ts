@@ -12,8 +12,7 @@ export function readEnvironmentInfoInput(
     if (
         !Input.isRecord(input) ||
         Object.keys(input).some(
-            (key) =>
-                key !== "workspace" && (!allowContextId || key !== "ctxId"),
+            (key) => key !== "workspace" && (!allowContextId || key !== "ctxId"),
         )
     ) {
         throw invalidArguments(
@@ -22,9 +21,7 @@ export function readEnvironmentInfoInput(
                 : "environ_info accepts only workspace when Context authority is externally bound.",
         );
     }
-    const ctxId = allowContextId
-        ? optionalString(input.ctxId, "ctxId")
-        : undefined;
+    const ctxId = allowContextId ? optionalString(input.ctxId, "ctxId") : undefined;
     const workspace = requiredString(input.workspace, "workspace");
     return {
         ...(ctxId === undefined ? {} : { ctxId }),
@@ -53,9 +50,7 @@ export function readRemoteEnvironmentInput(
         );
     }
     const command = requiredString(input.command, "command");
-    const ctxId = allowContextId
-        ? optionalString(input.ctxId, "ctxId")
-        : undefined;
+    const ctxId = allowContextId ? optionalString(input.ctxId, "ctxId") : undefined;
     const handle = optionalString(input.handle, "handle");
     const workspace = optionalString(input.workspace, "workspace");
     return {
@@ -68,15 +63,11 @@ export function readRemoteEnvironmentInput(
 
 function requiredString(value: JsonValue | undefined, field: string): string {
     const normalized = optionalString(value, field);
-    if (normalized === undefined)
-        throw invalidArguments(`${field} is required.`);
+    if (normalized === undefined) throw invalidArguments(`${field} is required.`);
     return normalized;
 }
 
-function optionalString(
-    value: JsonValue | undefined,
-    field: string,
-): string | undefined {
+function optionalString(value: JsonValue | undefined, field: string): string | undefined {
     if (value === undefined || value === null) return undefined;
     return Input.string(value, field, { trim: true }, invalidArguments);
 }

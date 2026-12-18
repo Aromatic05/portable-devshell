@@ -12,18 +12,20 @@ import { runPersistenceProcess } from "../config/persistence/CrashProcess.ts";
 function writeV2AuditDatabase(filePath: string): void {
     const database = new DatabaseSync(filePath);
     try {
-        database.exec([
-            "CREATE TABLE audit_records (",
-            "id INTEGER PRIMARY KEY AUTOINCREMENT,",
-            "collection TEXT NOT NULL,",
-            "occurred_at_ms INTEGER NOT NULL,",
-            "payload_bytes INTEGER NOT NULL CHECK(payload_bytes >= 0),",
-            "payload TEXT NOT NULL,",
-            "body BLOB, body_codec TEXT",
-            ") STRICT;",
-            "CREATE TABLE audit_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
-            "PRAGMA user_version = 2;",
-        ].join(" "));
+        database.exec(
+            [
+                "CREATE TABLE audit_records (",
+                "id INTEGER PRIMARY KEY AUTOINCREMENT,",
+                "collection TEXT NOT NULL,",
+                "occurred_at_ms INTEGER NOT NULL,",
+                "payload_bytes INTEGER NOT NULL CHECK(payload_bytes >= 0),",
+                "payload TEXT NOT NULL,",
+                "body BLOB, body_codec TEXT",
+                ") STRICT;",
+                "CREATE TABLE audit_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
+                "PRAGMA user_version = 2;",
+            ].join(" "),
+        );
     } finally {
         database.close();
     }
@@ -33,21 +35,29 @@ for (const committed of [false, true]) {
     test(`Audit migration restart after crash ${committed ? "after first database commit resumes remaining Instances" : "inside schema transaction rolls back and retries"}`, async (t) => {
         const home = await createTestTempDirectory("audit-migration-crash");
         t.after(async () => await rm(home, { recursive: true, force: true }));
-        const files = ["alpha-local", "beta-local"].map((name) => join(home, ".devshell", name, "control-worker", "audit.sqlite3"));
+        const files = ["alpha-local", "beta-local"].map((name) =>
+            join(home, ".devshell", name, "control-worker", "audit.sqlite3"),
+        );
         for (const file of files) {
             await mkdir(dirname(file), { recursive: true });
             writeV2AuditDatabase(file);
             const database = new DatabaseSync(file);
             try {
-                database.prepare("INSERT INTO audit_records (collection, occurred_at_ms, payload_bytes, payload, body, body_codec) VALUES (?, ?, ?, ?, ?, ?)")
+                database
+                    .prepare(
+                        "INSERT INTO audit_records (collection, occurred_at_ms, payload_bytes, payload, body, body_codec) VALUES (?, ?, ?, ?, ?, ?)",
+                    )
                     .run("toolcall", 1234, 2, "{}", Buffer.from("audit-body"), "identity");
-                database.prepare("INSERT INTO audit_metadata (key, value) VALUES (?, ?)").run("retained", "metadata");
+                database
+                    .prepare("INSERT INTO audit_metadata (key, value) VALUES (?, ?)")
+                    .run("retained", "metadata");
             } finally {
                 database.close();
             }
         }
         const module = new URL("../../../../src/migration/Audit.ts", import.meta.url).href;
-        runPersistenceProcess(`
+        runPersistenceProcess(
+            `
             import { DatabaseSync } from 'node:sqlite';
             const { home, committed } = JSON.parse(process.argv[1]);
             const exec = DatabaseSync.prototype.exec;
@@ -61,11 +71,24 @@ for (const committed of [false, true]) {
             const { migrateAuditState } = await import(${JSON.stringify(module)});
             await migrateAuditState(home);
             throw new Error('crash stage was not reached');
-        `, { home, committed }, true);
+        `,
+            { home, committed },
+            true,
+        );
         const first = new DatabaseSync(files[0]!);
         try {
-            assert.equal(first.prepare("PRAGMA user_version").get()?.user_version, committed ? 3 : 2);
-            assert.equal(first.prepare("SELECT count(*) AS count FROM sqlite_master WHERE name = 'state_records'").get()?.count, committed ? 1 : 0);
+            assert.equal(
+                first.prepare("PRAGMA user_version").get()?.user_version,
+                committed ? 3 : 2,
+            );
+            assert.equal(
+                first
+                    .prepare(
+                        "SELECT count(*) AS count FROM sqlite_master WHERE name = 'state_records'",
+                    )
+                    .get()?.count,
+                committed ? 1 : 0,
+            );
         } finally {
             first.close();
         }
@@ -75,34 +98,73 @@ for (const committed of [false, true]) {
         } finally {
             second.close();
         }
-        assert.equal(runPersistenceProcess(`
+        assert.equal(
+            runPersistenceProcess(
+                `
             const { migrateAuditState } = await import(${JSON.stringify(module)});
             process.stdout.write(JSON.stringify(await migrateAuditState(JSON.parse(process.argv[1]))));
-        `, home), "true");
+        `,
+                home,
+            ),
+            "true",
+        );
         for (const file of files) {
             const database = new DatabaseSync(file);
             try {
                 assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 3);
                 assert.equal(database.prepare("PRAGMA quick_check").get()?.quick_check, "ok");
-                assert.deepEqual({ ...database.prepare("SELECT * FROM audit_records").get() }, {
-                    id: 1, collection: "toolcall", occurred_at_ms: 1234,
-                    payload_bytes: 2, payload: "{}", body: new Uint8Array(Buffer.from("audit-body")), body_codec: "identity",
-                });
-                assert.equal(database.prepare("SELECT value FROM audit_metadata WHERE key = 'retained'").get()?.value, "metadata");
-                database.prepare("INSERT INTO state_records (namespace, key, payload, payload_bytes) VALUES (?, ?, ?, ?)").run("context", "ctx-first", "{}", 2);
+                assert.deepEqual(
+                    { ...database.prepare("SELECT * FROM audit_records").get() },
+                    {
+                        id: 1,
+                        collection: "toolcall",
+                        occurred_at_ms: 1234,
+                        payload_bytes: 2,
+                        payload: "{}",
+                        body: new Uint8Array(Buffer.from("audit-body")),
+                        body_codec: "identity",
+                    },
+                );
+                assert.equal(
+                    database
+                        .prepare("SELECT value FROM audit_metadata WHERE key = 'retained'")
+                        .get()?.value,
+                    "metadata",
+                );
+                database
+                    .prepare(
+                        "INSERT INTO state_records (namespace, key, payload, payload_bytes) VALUES (?, ?, ?, ?)",
+                    )
+                    .run("context", "ctx-first", "{}", 2);
             } finally {
                 database.close();
             }
         }
-        assert.equal(runPersistenceProcess(`
+        assert.equal(
+            runPersistenceProcess(
+                `
             const { migrateAuditState } = await import(${JSON.stringify(module)});
             process.stdout.write(JSON.stringify(await migrateAuditState(JSON.parse(process.argv[1]))));
-        `, home), "false");
+        `,
+                home,
+            ),
+            "false",
+        );
         for (const file of files) {
             const database = new DatabaseSync(file, { readOnly: true });
             try {
-                assert.equal(database.prepare("SELECT count(*) AS count FROM state_records WHERE namespace = 'context' AND key = 'ctx-first'").get()?.count, 1);
-                assert.equal(database.prepare("SELECT count(*) AS count FROM audit_records").get()?.count, 1);
+                assert.equal(
+                    database
+                        .prepare(
+                            "SELECT count(*) AS count FROM state_records WHERE namespace = 'context' AND key = 'ctx-first'",
+                        )
+                        .get()?.count,
+                    1,
+                );
+                assert.equal(
+                    database.prepare("SELECT count(*) AS count FROM audit_records").get()?.count,
+                    1,
+                );
             } finally {
                 database.close();
             }
@@ -144,7 +206,11 @@ test("a damaged historical Audit database does not block migration of another In
     writeV2AuditDatabase(good);
     await writeFile(bad, "not a SQLite database");
     const warning = t.mock.method(console, "warn", () => undefined);
-    assert.deepEqual(await inspectAuditMigration(home), { deferredFiles: [bad], files: [good], required: true });
+    assert.deepEqual(await inspectAuditMigration(home), {
+        deferredFiles: [bad],
+        files: [good],
+        required: true,
+    });
     assert.equal(await migrateAuditState(home), true);
     const migrated = new DatabaseSync(good, { readOnly: true });
     try {
@@ -165,7 +231,9 @@ test("Audit migration skips symlinked worker directories without following them"
         await mkdir(outside);
         await symlink(outside, join(instance, "control-worker"), "dir");
         assert.deepEqual(await inspectAuditMigration(home), {
-            deferredFiles: [join(instance, "control-worker")], files: [], required: false,
+            deferredFiles: [join(instance, "control-worker")],
+            files: [],
+            required: false,
         });
         assert.equal(await migrateAuditState(home), false);
     } finally {
@@ -180,7 +248,9 @@ test("Audit migration skips symlinked database files without opening them", asyn
         await mkdir(directory, { recursive: true });
         await symlink(join(home, "unrelated.sqlite3"), join(directory, "audit.sqlite3"), "file");
         assert.deepEqual(await inspectAuditMigration(home), {
-            deferredFiles: [join(directory, "audit.sqlite3")], files: [], required: false,
+            deferredFiles: [join(directory, "audit.sqlite3")],
+            files: [],
+            required: false,
         });
     } finally {
         await rm(home, { recursive: true, force: true });

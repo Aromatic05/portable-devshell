@@ -1,11 +1,10 @@
 import type { ResourceLimits } from "node:worker_threads";
 
-export const DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS: Readonly<ResourceLimits> =
-    Object.freeze({
-        maxOldGenerationSizeMb: 128,
-        maxYoungGenerationSizeMb: 16,
-        stackSizeMb: 4,
-    });
+export const DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS: Readonly<ResourceLimits> = Object.freeze({
+    maxOldGenerationSizeMb: 128,
+    maxYoungGenerationSizeMb: 16,
+    stackSizeMb: 4,
+});
 
 export const DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB = 128;
 
@@ -51,13 +50,7 @@ function sandboxInheritedExecArgv(arguments_: readonly string[]): string[] {
             continue;
         }
         if (
-            [
-                "--import",
-                "--loader",
-                "--experimental-loader",
-                "--require",
-                "-r",
-            ].includes(argument)
+            ["--import", "--loader", "--experimental-loader", "--require", "-r"].includes(argument)
         ) {
             const value = arguments_[++index];
             if (value !== undefined) inherited.push(argument, value);

@@ -93,13 +93,9 @@ test("WorkerToolCallScheduler rejects requests that exceed the bounded queue", (
                 toolName: "bash_run",
             }),
         (error: unknown) => {
-            assert.equal(
-                (error as { code?: string }).code,
-                runtimeErrorCodes.toolSchedulerFull,
-            );
+            assert.equal((error as { code?: string }).code, runtimeErrorCodes.toolSchedulerFull);
             assert.deepEqual(
-                (error as { details?: { fullReasons?: string[] } }).details
-                    ?.fullReasons,
+                (error as { details?: { fullReasons?: string[] } }).details?.fullReasons,
                 ["instance", "tool"],
             );
             return true;
@@ -152,10 +148,7 @@ test("WorkerToolCallScheduler cancels a queued request when its abort signal fir
     controller.abort("client cancelled");
 
     await assert.rejects(queued, (error: unknown) => {
-        assert.equal(
-            (error as { code?: string }).code,
-            runtimeErrorCodes.toolCallCancelled,
-        );
+        assert.equal((error as { code?: string }).code, runtimeErrorCodes.toolCallCancelled);
         return true;
     });
     assert.deepEqual(started, ["running"]);
@@ -201,10 +194,7 @@ test("WorkerToolCallScheduler close cancels queued calls and waits for running c
         closed = true;
     });
     await assert.rejects(queued, (error: unknown) => {
-        assert.equal(
-            (error as { code?: string }).code,
-            runtimeErrorCodes.toolCallCancelled,
-        );
+        assert.equal((error as { code?: string }).code, runtimeErrorCodes.toolCallCancelled);
         return true;
     });
     assert.equal(closed, false);
@@ -296,10 +286,12 @@ test("WorkerToolCallScheduler admits urgent process operations independently of 
     urgent2.resolve("closed");
     first.resolve("first");
     second.resolve("second");
-    assert.deepEqual(
-        await Promise.all([firstCall, secondCall, urgentCall1, urgentCall2]),
-        ["first", "second", "interrupted", "closed"],
-    );
+    assert.deepEqual(await Promise.all([firstCall, secondCall, urgentCall1, urgentCall2]), [
+        "first",
+        "second",
+        "interrupted",
+        "closed",
+    ]);
 });
 
 test("WorkerToolCallScheduler prioritizes queued urgent process operations", async () => {
@@ -321,12 +313,10 @@ test("WorkerToolCallScheduler prioritizes queued urgent process operations", asy
         toolName: string,
         deferred: ReturnType<typeof createDeferred<string>>,
     ) =>
-        scheduler
-            .reserve({ callId, instanceName, source: "mcp", toolName })
-            .run(async () => {
-                started.push(callId);
-                return await deferred.promise;
-            });
+        scheduler.reserve({ callId, instanceName, source: "mcp", toolName }).run(async () => {
+            started.push(callId);
+            return await deferred.promise;
+        });
 
     const blockerCall = reserve("blocker", "bash_run", blocker);
     await waitFor(() => started.length === 1);
@@ -340,10 +330,7 @@ test("WorkerToolCallScheduler prioritizes queued urgent process operations", asy
     await blockerCall;
     await waitFor(() => started.includes("normal"));
     normal.resolve("normal");
-    assert.deepEqual(await Promise.all([normalCall, urgentCall]), [
-        "normal",
-        "urgent",
-    ]);
+    assert.deepEqual(await Promise.all([normalCall, urgentCall]), ["normal", "urgent"]);
 });
 
 test("classifyToolCall isolates readonly, orchestration, urgent, and observation classes", () => {
@@ -378,25 +365,29 @@ test("classifyToolCall isolates readonly, orchestration, urgent, and observation
     );
 
     assert.equal(
-        classifyToolCall("task_input", { task: "t-1", input: "hello\n", untilExit: true, waitMs: 60_000 }),
+        classifyToolCall("task_input", {
+            task: "t-1",
+            input: "hello\n",
+            untilExit: true,
+            waitMs: 60_000,
+        }),
         "urgent",
     );
     assert.equal(
-        classifyToolCall("task_input", { task: "t-1", input: ["hello", "Enter"], untilExit: true, waitMs: 60_000 }),
+        classifyToolCall("task_input", {
+            task: "t-1",
+            input: ["hello", "Enter"],
+            untilExit: true,
+            waitMs: 60_000,
+        }),
         "urgent",
     );
     assert.equal(
         classifyToolCall("task_input", { task: "t-1", untilExit: true, waitMs: 0 }),
         "urgent",
     );
-    assert.equal(
-        classifyToolCall("task_input", { task: "t-1", waitMs: 5_000 }),
-        "urgent",
-    );
-    assert.equal(
-        classifyToolCall("task_input", { task: "t-1" }),
-        "urgent",
-    );
+    assert.equal(classifyToolCall("task_input", { task: "t-1", waitMs: 5_000 }), "urgent");
+    assert.equal(classifyToolCall("task_input", { task: "t-1" }), "urgent");
 });
 
 test("WorkerToolCallScheduler observation polls do not starve task_manage(close) or task_input(input)", async () => {
@@ -439,7 +430,12 @@ test("WorkerToolCallScheduler observation polls do not starve task_manage(close)
 
     const pBash1 = launch("bash-1", "bash_run", { command: "a" }, bash1);
     const pBash2 = launch("bash-2", "bash_run", { command: "b" }, bash2);
-    const pObs1 = launch("obs-1", "task_input", { task: "t-1", untilExit: true, waitMs: 120_000 }, obs1);
+    const pObs1 = launch(
+        "obs-1",
+        "task_input",
+        { task: "t-1", untilExit: true, waitMs: 120_000 },
+        obs1,
+    );
     const pObs2 = launch("obs-2", "task_input", { task: "t-2", waitMs: 60_000 }, obs2);
     await waitFor(() => started.length === 4);
 
@@ -451,7 +447,12 @@ test("WorkerToolCallScheduler observation polls do not starve task_manage(close)
     assert.equal(await pClose, "closed");
 
     // Interactive task_input(input) also starts immediately while observations remain active.
-    const pWrite = launch("write-1", "task_input", { task: "t-2", input: "exit\n", waitMs: 60_000 }, writeInput);
+    const pWrite = launch(
+        "write-1",
+        "task_input",
+        { task: "t-2", input: "exit\n", waitMs: 60_000 },
+        writeInput,
+    );
     await waitFor(() => started.includes("write-1"));
     writeInput.resolve("written");
     assert.equal(await pWrite, "written");
@@ -504,10 +505,7 @@ test("WorkerToolCallScheduler caps observation calls separately from standard an
                 toolCallClass: "observation",
             }),
         (error: unknown) => {
-            assert.equal(
-                (error as { code?: string }).code,
-                runtimeErrorCodes.toolSchedulerFull,
-            );
+            assert.equal((error as { code?: string }).code, runtimeErrorCodes.toolSchedulerFull);
             assert.deepEqual(
                 (error as { details?: { fullReasons?: string[] } }).details?.fullReasons,
                 ["observation"],
@@ -560,11 +558,21 @@ test("WorkerToolCallScheduler isolates readonly file tools and orchestration cod
         byTool: { file_grep: { maxRunning: 4, queueDepth: 8 } },
         maxRunning: 2,
         maxRunningPerSession: 1,
-        orchestrationPool: { maxRunning: 2, maxRunningPerSession: 2, queueDepth: 4, queueDepthPerSession: 4 },
+        orchestrationPool: {
+            maxRunning: 2,
+            maxRunningPerSession: 2,
+            queueDepth: 4,
+            queueDepthPerSession: 4,
+        },
         queueDepth: 4,
         queueDepthPerSession: 2,
         queueTimeoutMs: 1_000,
-        readonlyPool: { maxRunning: 8, maxRunningPerSession: 5, queueDepth: 16, queueDepthPerSession: 8 },
+        readonlyPool: {
+            maxRunning: 8,
+            maxRunningPerSession: 5,
+            queueDepth: 16,
+            queueDepthPerSession: 8,
+        },
     });
     const bash = createDeferred<string>();
     const codeEval1 = createDeferred<string>();
@@ -618,10 +626,7 @@ test("WorkerToolCallScheduler isolates readonly file tools and orchestration cod
 });
 
 test("resolveSchedulerFairnessKey decouples top-level stateless calls while bounding per-code_eval child bursts", async () => {
-    assert.equal(
-        resolveSchedulerFairnessKey({ contextMode: "explicit", ctxId: "ctx-1" }),
-        "ctx-1",
-    );
+    assert.equal(resolveSchedulerFairnessKey({ contextMode: "explicit", ctxId: "ctx-1" }), "ctx-1");
     assert.equal(
         resolveSchedulerFairnessKey({ contextMode: "stateless", ctxId: statelessMcpContextId }),
         null,

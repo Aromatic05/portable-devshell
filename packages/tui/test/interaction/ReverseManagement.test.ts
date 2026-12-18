@@ -22,9 +22,7 @@ import { buildHelpPageBoxes } from "../../src/view/page/Help.ts";
 import { buildContextualHelpLines } from "../../src/state/route/Help.ts";
 import { TuiTestDomains } from "../support/DomainHarness.ts";
 
-function makeInvite(
-    overrides: Partial<ReverseInviteRecord> = {},
-): ReverseInviteRecord {
+function makeInvite(overrides: Partial<ReverseInviteRecord> = {}): ReverseInviteRecord {
     return {
         codePrefix: "inv_abc1",
         createdAt: "2026-12-01T00:00:00.000Z",
@@ -56,13 +54,9 @@ function makeMigration(
     };
 }
 
-function createHarness(
-    overrides: Partial<TuiCommandDispatcherOptions> = {},
-) {
+function createHarness(overrides: Partial<TuiCommandDispatcherOptions> = {}) {
     const domains = new TuiTestDomains();
-    domains.setInstances([
-        { enabled: true, mcpEnabled: true, name: "alpha" },
-    ]);
+    domains.setInstances([{ enabled: true, mcpEnabled: true, name: "alpha" }]);
     const store = new TuiAppStore({ domains: domains.reader });
     store.setSelectedPage("instances");
     store.setSelectedInstance("alpha");
@@ -107,10 +101,7 @@ function createHarness(
     const keys = new TuiKeyDispatcher();
 
     async function press(key: TuiKeyPress) {
-        const intents = keys.dispatch(
-            store.getState().interaction.focusScope,
-            key,
-        );
+        const intents = keys.dispatch(store.getState().interaction.focusScope, key);
         await dispatcher.dispatchMany(intents);
         return intents;
     }
@@ -152,8 +143,8 @@ test("Instances keybindings open Reverse Invites (i/I) and Migration (g/G) witho
     assert.ok(shortcuts.includes("i invites"));
     assert.ok(shortcuts.includes("g migrate"));
     assert.ok(
-        buildContextualHelpLines(h.store.getState()).some((line) =>
-            line.includes("Reverse Invites") && line.includes("Migration"),
+        buildContextualHelpLines(h.store.getState()).some(
+            (line) => line.includes("Reverse Invites") && line.includes("Migration"),
         ),
     );
     const helpBox = buildHelpPageBoxes(h.store.getState()).find(
@@ -186,9 +177,7 @@ test("Instances keybindings open Reverse Invites (i/I) and Migration (g/G) witho
     assert.equal(h.top()?.kind, "reverse-invites");
     assert.equal(h.store.getState().interaction.focusScope, "reverseInvites");
     assert.equal(listCalls, 1);
-    assert.ok(
-        selectFooterShortcuts(h.store.getState()).includes("c create"),
-    );
+    assert.ok(selectFooterShortcuts(h.store.getState()).includes("c create"));
 
     await h.press({ input: "", key: { escape: true } });
     assert.equal(h.top(), undefined);
@@ -199,9 +188,7 @@ test("Instances keybindings open Reverse Invites (i/I) and Migration (g/G) witho
     assert.equal(h.top()?.kind, "reverse-migration");
     assert.equal(h.store.getState().interaction.focusScope, "reverseMigration");
     assert.equal(statusCalls, 1);
-    assert.ok(
-        selectFooterShortcuts(h.store.getState()).includes("s start"),
-    );
+    assert.ok(selectFooterShortcuts(h.store.getState()).includes("s start"));
 
     await h.press({ input: "", key: { escape: true } });
     assert.equal(h.top(), undefined);
@@ -269,10 +256,7 @@ test("Reverse Invites: list, refresh, navigate, create with validation, inspect 
 
     // Open create form with c, then Esc closes form back to list (not entire overlay)
     await h.press({ input: "c", key: {} });
-    assert.equal(
-        h.store.getState().interaction.focusScope,
-        "reverseInvitesForm",
-    );
+    assert.equal(h.store.getState().interaction.focusScope, "reverseInvitesForm");
     overlay = h.top();
     assert.ok(overlay?.kind === "reverse-invites" && overlay.form !== undefined);
     await h.press({ input: "", key: { escape: true } });
@@ -309,9 +293,7 @@ test("Reverse Invites: list, refresh, navigate, create with validation, inspect 
 
     // Submit form
     await h.press({ input: "", key: { return: true } });
-    assert.deepEqual(createdInputs, [
-        { label: "gpu-box", maxUses: 3, ttlSeconds: 259200 },
-    ]);
+    assert.deepEqual(createdInputs, [{ label: "gpu-box", maxUses: 3, ttlSeconds: 259200 }]);
 
     // Created invite opens text-detail view with code, shareUrl, and OS commands
     const detail = h.top();
@@ -435,16 +417,12 @@ test("Reverse Invites: RPC errors on load and create surface cleanly without cra
     assert.ok(overlay?.kind === "reverse-invites" && overlay.form !== undefined);
     assert.equal(overlay.form.error, "control rejected invite");
     assert.equal(overlay.form.submitting, false);
-    assert.equal(
-        h.store.getState().interaction.focusScope,
-        "reverseInvitesForm",
-    );
+    assert.equal(h.store.getState().interaction.focusScope, "reverseInvitesForm");
 });
 
 test("Reverse Address Migration: start with confirm cancel/accept, status refresh, and cancel active migration", async () => {
     let activeMigration: ReverseMigrationDirective | null = null;
-    const startedInputs: Array<{ controllerUrl: string; spkiSha256?: string }> =
-        [];
+    const startedInputs: Array<{ controllerUrl: string; spkiSha256?: string }> = [];
     let cancelCalls = 0;
 
     const h = createHarness({
@@ -479,24 +457,17 @@ test("Reverse Address Migration: start with confirm cancel/accept, status refres
 
     // Open start form with s, Esc returns to migration overlay
     await h.press({ input: "s", key: {} });
-    assert.equal(
-        h.store.getState().interaction.focusScope,
-        "reverseMigrationForm",
-    );
+    assert.equal(h.store.getState().interaction.focusScope, "reverseMigrationForm");
     await h.press({ input: "", key: { escape: true } });
     assert.equal(h.store.getState().interaction.focusScope, "reverseMigration");
     overlay = h.top();
-    assert.ok(
-        overlay?.kind === "reverse-migration" && overlay.form === undefined,
-    );
+    assert.ok(overlay?.kind === "reverse-migration" && overlay.form === undefined);
 
     // Re-open with n, blank submit shows validation error
     await h.press({ input: "n", key: {} });
     await h.press({ input: "", key: { return: true } });
     overlay = h.top();
-    assert.ok(
-        overlay?.kind === "reverse-migration" && overlay.form !== undefined,
-    );
+    assert.ok(overlay?.kind === "reverse-migration" && overlay.form !== undefined);
     assert.match(overlay.form.error ?? "", /required/i);
 
     // Type controllerUrl and optional spkiSha256, then Enter -> opens confirmation
@@ -513,14 +484,9 @@ test("Reverse Address Migration: start with confirm cancel/accept, status refres
     // Cancel confirmation -> back to form with inputs preserved
     await h.press({ input: "", key: { return: true } });
     assert.equal(startedInputs.length, 0);
-    assert.equal(
-        h.store.getState().interaction.focusScope,
-        "reverseMigrationForm",
-    );
+    assert.equal(h.store.getState().interaction.focusScope, "reverseMigrationForm");
     overlay = h.top();
-    assert.ok(
-        overlay?.kind === "reverse-migration" && overlay.form !== undefined,
-    );
+    assert.ok(overlay?.kind === "reverse-migration" && overlay.form !== undefined);
     assert.equal(overlay.form.controllerUrl, "https://migrated.example");
     assert.equal(overlay.form.spkiSha256, "pin-sha256-xyz");
 

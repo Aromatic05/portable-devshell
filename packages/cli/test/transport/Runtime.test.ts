@@ -39,11 +39,7 @@ test(
             await deliver(packet);
         };
         endpoint.connect = async () => connection;
-        const adapter = createCliRuntimeAdapter(
-            endpoint,
-            "alpha",
-            {} as ProcessTransport,
-        );
+        const adapter = createCliRuntimeAdapter(endpoint, "alpha", {} as ProcessTransport);
 
         const relayAttached = new Promise<void>((resolve) => {
             input.once("newListener", (event) => {
@@ -89,11 +85,7 @@ async function observedRuntime() {
     };
     endpoint.connect = async () => connection;
     return {
-        adapter: createCliRuntimeAdapter(
-            endpoint,
-            "alpha",
-            {} as ProcessTransport,
-        ),
+        adapter: createCliRuntimeAdapter(endpoint, "alpha", {} as ProcessTransport),
         connection,
         endpoint,
         subscriptions,
@@ -101,8 +93,7 @@ async function observedRuntime() {
 }
 
 test("interactive start detaches protocol listeners when opening the stream fails", async (t) => {
-    const { adapter, connection, endpoint, subscriptions } =
-        await observedRuntime();
+    const { adapter, connection, endpoint, subscriptions } = await observedRuntime();
     t.after(() => endpoint.close());
     const openError = new Error("could not open start stream");
     const relayConnection = connection.retain();
@@ -171,10 +162,7 @@ test("interactive start abort normalizes transport.aborted across pre-abort, ope
         assert.ok(error instanceof Error);
         assert.equal(error.message, "Instance start timed out after 50ms.");
         assert.equal(error.message.startsWith("Error: "), false);
-        assert.equal(
-            (error as { code?: unknown }).code,
-            "transport.aborted",
-        );
+        assert.equal((error as { code?: unknown }).code, "transport.aborted");
         return true;
     });
     assert.equal(getEventListeners(controller.signal, "abort").length, 0);

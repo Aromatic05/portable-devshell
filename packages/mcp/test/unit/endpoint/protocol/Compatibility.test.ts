@@ -12,16 +12,10 @@ import type {
 import { McpEndpointBinding } from "@portable-devshell/mcp/testing";
 
 import { requireTcpPort } from "../../../../../../test/TestHttpSupport.ts";
-import {
-    createTestMcpEndpoint,
-} from "../../../ContextRuntime.ts";
+import { createTestMcpEndpoint } from "../../../ContextRuntime.ts";
 import { TestToolSource } from "../../../support/ToolSource.ts";
-import {
-    McpEndpointCatalog,
-} from "../../../../src/protocol/tool/Catalog.ts";
-import {
-    McpEndpointDispatch,
-} from "../../../../src/protocol/dispatch/Dispatch.ts";
+import { McpEndpointCatalog } from "../../../../src/protocol/tool/Catalog.ts";
+import { McpEndpointDispatch } from "../../../../src/protocol/dispatch/Dispatch.ts";
 
 const workerTool: ToolDefinition = {
     description: "Run a command.",
@@ -68,24 +62,15 @@ async function assertStrictlyRejected(names: readonly string[]): Promise<void> {
     for (const name of names) {
         assert.equal(listed.includes(name), false, name);
         await assert.rejects(
-            dispatch.callTool(
-                name,
-                {},
-                { principal: "user-alpha", requestId: `req-${name}` },
-            ),
-            (error: unknown) =>
-                (error as { code?: string }).code ===
-                "core.toolSchemaUnavailable",
+            dispatch.callTool(name, {}, { principal: "user-alpha", requestId: `req-${name}` }),
+            (error: unknown) => (error as { code?: string }).code === "core.toolSchemaUnavailable",
             name,
         );
     }
 }
 
 test("v0.6.15 MCP App control tools are strictly rejected instead of aliased", async () => {
-    await assertStrictlyRejected([
-        "workspace_goal_continue",
-        "workspace_reentry_control",
-    ]);
+    await assertStrictlyRejected(["workspace_goal_continue", "workspace_reentry_control"]);
 });
 
 test("incompatible legacy MCP schemas are strictly rejected instead of tombstoned", async () => {
@@ -113,9 +98,7 @@ test("legacy instance Context attachment tools are strictly rejected", async () 
 });
 
 test("legacy 2025 protocol negotiation is supported by the dual-era binding", async () => {
-    const binding = new McpEndpointBinding(
-        createTestMcpEndpoint({ instanceName: "demo" }),
-    );
+    const binding = new McpEndpointBinding(createTestMcpEndpoint({ instanceName: "demo" }));
     const server = await createBindingServer(binding);
 
     try {
@@ -201,11 +184,7 @@ async function handleRequest(
     await binding.handleRequest(request, response, body);
 }
 
-async function postJson(
-    url: string,
-    body: JsonValue,
-    extraHeaders?: Record<string, string>,
-) {
+async function postJson(url: string, body: JsonValue, extraHeaders?: Record<string, string>) {
     const response = await fetch(url, {
         body: JSON.stringify(body),
         headers: {

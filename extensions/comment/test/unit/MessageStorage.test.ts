@@ -49,9 +49,13 @@ function snapshot(file: string, version: 1 | 2) {
         const table = version === 1 ? "conversation_entries" : "message_entries";
         const metadata = version === 1 ? "conversation_metadata" : "message_metadata";
         return {
-            rows: db.prepare(`SELECT id, text FROM ${table} ORDER BY id`).all()
+            rows: db
+                .prepare(`SELECT id, text FROM ${table} ORDER BY id`)
+                .all()
                 .map((row) => ({ id: row.id, text: row.text })),
-            metadata: db.prepare(`SELECT key,value FROM ${metadata} ORDER BY key`).all()
+            metadata: db
+                .prepare(`SELECT key,value FROM ${metadata} ORDER BY key`)
+                .all()
                 .map((row) => ({ key: row.key, value: row.value })),
             schema: db.prepare("PRAGMA user_version").get()?.user_version,
         };
@@ -65,7 +69,12 @@ test("Comment migrates the actual 0.7.7 conversation.sqlite3 default filename", 
     const previous = process.env.PORTABLE_DEVSHELL_HOME;
     process.env.PORTABLE_DEVSHELL_HOME = join(root, "legacy-home");
     try {
-        const source = join(process.env.PORTABLE_DEVSHELL_HOME, "legacy", "control-worker", "conversation.sqlite3");
+        const source = join(
+            process.env.PORTABLE_DEVSHELL_HOME,
+            "legacy",
+            "control-worker",
+            "conversation.sqlite3",
+        );
         const target = join(root, "extension-data", "instances", "legacy", "message.sqlite3");
         database(source, 1, [["legacy-comment", "historical-data"]]);
         await migrateMessageDatabase({ instance: "legacy", targetFile: target });
@@ -74,7 +83,10 @@ test("Comment migrates the actual 0.7.7 conversation.sqlite3 default filename", 
             ...original,
             metadata: [
                 { key: "migration.legacy-conversation-imported", value: "conversation.sqlite3" },
-                { key: "migration.legacy-mailing-notifications-imported", value: "conversation.sqlite3" },
+                {
+                    key: "migration.legacy-mailing-notifications-imported",
+                    value: "conversation.sqlite3",
+                },
                 ...original.metadata,
             ],
         });
@@ -92,9 +104,18 @@ test("Comment reconciles an existing empty Host DB without dropping historical c
         const target = join(root, "message.sqlite3");
         database(source, 1, [["legacy-comment", "never-drop"]]);
         database(target, 2, []);
-        await migrateMessageDatabase({ instance: "legacy", sourceFile: source, targetFile: target });
+        await migrateMessageDatabase({
+            instance: "legacy",
+            sourceFile: source,
+            targetFile: target,
+        });
         assert.deepEqual(snapshot(target, 2).rows, [{ id: "legacy-comment", text: "never-drop" }]);
-        assert.equal(snapshot(target, 2).metadata.some(({ key }) => key === "migration.legacy-conversation-imported"), true);
+        assert.equal(
+            snapshot(target, 2).metadata.some(
+                ({ key }) => key === "migration.legacy-conversation-imported",
+            ),
+            true,
+        );
         assert.deepEqual(snapshot(source, 1).rows, [{ id: "legacy-comment", text: "never-drop" }]);
     } finally {
         rmSync(root, { recursive: true, force: true });
@@ -106,9 +127,19 @@ test("Comment merges historical and newer data without overwriting newer edits o
     try {
         const source = join(root, "conversation.sqlite3");
         const target = join(root, "message.sqlite3");
-        database(source, 1, [["same-id", "old-content"], ["legacy-only", "historical"]]);
-        database(target, 2, [["same-id", "current-content"], ["new-only", "modern"]]);
-        await migrateMessageDatabase({ instance: "legacy", sourceFile: source, targetFile: target });
+        database(source, 1, [
+            ["same-id", "old-content"],
+            ["legacy-only", "historical"],
+        ]);
+        database(target, 2, [
+            ["same-id", "current-content"],
+            ["new-only", "modern"],
+        ]);
+        await migrateMessageDatabase({
+            instance: "legacy",
+            sourceFile: source,
+            targetFile: target,
+        });
         assert.deepEqual(snapshot(target, 2).rows, [
             { id: "legacy-only", text: "historical" },
             { id: "new-only", text: "modern" },
@@ -117,8 +148,15 @@ test("Comment merges historical and newer data without overwriting newer edits o
         const db = new DatabaseSync(target);
         db.prepare("DELETE FROM message_entries WHERE id = ?").run("legacy-only");
         db.close();
-        await migrateMessageDatabase({ instance: "legacy", sourceFile: source, targetFile: target });
-        assert.equal(snapshot(target, 2).rows.some(({ id }) => id === "legacy-only"), false);
+        await migrateMessageDatabase({
+            instance: "legacy",
+            sourceFile: source,
+            targetFile: target,
+        });
+        assert.equal(
+            snapshot(target, 2).rows.some(({ id }) => id === "legacy-only"),
+            false,
+        );
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

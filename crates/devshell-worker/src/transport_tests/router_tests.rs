@@ -24,8 +24,8 @@ use crate::transport::endpoint::EndpointContext;
 use crate::transport::endpoint::peer::{
     PEER_AUTH_PORT, PEER_PING_METHOD, PeerGrant, PeerScope, generate_peer_nonce, now_epoch_ms,
 };
-use crate::transport::endpoint::rpc::dispatch_rpc;
 use crate::transport::endpoint::router::{EndpointRouter, RouteTarget, serve_direct_peer_channel};
+use crate::transport::endpoint::rpc::dispatch_rpc;
 
 fn test_context(instance: &str) -> (tempfile::TempDir, EndpointContext) {
     let dir = tempdir().expect("tempdir");
@@ -50,7 +50,13 @@ fn test_context(instance: &str) -> (tempfile::TempDir, EndpointContext) {
         receives,
         Arc::new(ExtensionResourceStore::new(dir.path().join("ext"))),
     ));
-    (dir, EndpointContext::new(instance, rpc_router as Arc<dyn devshell_worker_core::rpc::RpcDispatcher>))
+    (
+        dir,
+        EndpointContext::new(
+            instance,
+            rpc_router as Arc<dyn devshell_worker_core::rpc::RpcDispatcher>,
+        ),
+    )
 }
 
 // Public synthetic test identities, issued through the same management API

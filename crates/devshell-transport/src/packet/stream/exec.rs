@@ -160,10 +160,7 @@ impl ExecService {
             if unsafe { info.si_pid() } == 0 {
                 return Ok(false);
             }
-            devshell_worker_core::platform::terminate_process_group(
-                self.child.id() as i32,
-                true,
-            )?;
+            devshell_worker_core::platform::terminate_process_group(self.child.id() as i32, true)?;
         }
         let Some(status) = self
             .child

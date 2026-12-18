@@ -8,12 +8,22 @@ const filename = fileURLToPath(import.meta.url);
 const root = path.dirname(filename);
 const args = process.argv.slice(2);
 // Real remote login/container environments do not inherit host worker internals.
-for (const key of ["DEVSHELL_WORKER_INTERNAL_INSTANCE", "DEVSHELL_WORKER_INTERNAL_WORKSPACE", "DEVSHELL_WORKER_INTERNAL_SECURITY_MODE"]) delete process.env[key];
+for (const key of [
+    "DEVSHELL_WORKER_INTERNAL_INSTANCE",
+    "DEVSHELL_WORKER_INTERNAL_WORKSPACE",
+    "DEVSHELL_WORKER_INTERNAL_SECURITY_MODE",
+])
+    delete process.env[key];
 const ssh = path.basename(filename).includes("ssh");
-const log = (entry) => fs.appendFileSync(path.join(root, "calls.jsonl"), JSON.stringify(entry) + "\n");
-const read = (file, initial) => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : initial;
+const log = (entry) =>
+    fs.appendFileSync(path.join(root, "calls.jsonl"), JSON.stringify(entry) + "\n");
+const read = (file, initial) =>
+    fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : initial;
 const save = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
-const fail = (message, code) => { fs.writeSync(2, message + "\n"); process.exit(code); };
+const fail = (message, code) => {
+    fs.writeSync(2, message + "\n");
+    process.exit(code);
+};
 
 async function main() {
     let uploadInput;
@@ -22,9 +32,12 @@ async function main() {
     log({ operation, name, args });
     const faultFile = path.join(root, "faults.json");
     const faults = read(faultFile, []);
-    const index = faults.findIndex((fault) => fault.operation === operation &&
-        (fault.name === undefined || fault.name === name) &&
-        (fault.contains === undefined || args.join(" ").includes(fault.contains)));
+    const index = faults.findIndex(
+        (fault) =>
+            fault.operation === operation &&
+            (fault.name === undefined || fault.name === name) &&
+            (fault.contains === undefined || args.join(" ").includes(fault.contains)),
+    );
     if (index !== -1) {
         const fault = faults[index];
         faults.splice(index, 1);
@@ -41,7 +54,8 @@ async function main() {
             process.kill(process.pid, fault.signal);
             return;
         }
-        if (fault.corruptUpload) uploadInput = Buffer.concat([fs.readFileSync(0), Buffer.from("corrupted-in-transit")]);
+        if (fault.corruptUpload)
+            uploadInput = Buffer.concat([fs.readFileSync(0), Buffer.from("corrupted-in-transit")]);
         if (fault.code) fail(fault.message, fault.code);
     }
     if (ssh) {
@@ -50,11 +64,19 @@ async function main() {
             fail("fixture expected SSH remote shell envelope", 97);
         // The fake transport has no login account. Keep HOME isolated instead of
         // allowing the host's login profile to reset it. Inner sh uses the shim.
-        const command = args.at(-1).replaceAll("/tmp/portable-devshell-env-", root + "/remote-tmp/portable-devshell-env-");
-        await execute("/bin/sh", ["-c", "exec sh -c " + command], {
-            ...process.env, HOME: path.join(root, "remote-home"),
-            PATH: path.join(root, "bin") + ":" + process.env.PATH,
-        }, uploadInput);
+        const command = args
+            .at(-1)
+            .replaceAll("/tmp/portable-devshell-env-", root + "/remote-tmp/portable-devshell-env-");
+        await execute(
+            "/bin/sh",
+            ["-c", "exec sh -c " + command],
+            {
+                ...process.env,
+                HOME: path.join(root, "remote-home"),
+                PATH: path.join(root, "bin") + ":" + process.env.PATH,
+            },
+            uploadInput,
+        );
         return;
     }
     const stateFile = path.join(root, "containers.json");
@@ -101,7 +123,10 @@ async function main() {
 }
 
 async function execute(command, commandArgs, env, input) {
-    const child = spawn(command, commandArgs, { env, stdio: input === undefined ? "inherit" : ["pipe", "inherit", "inherit"] });
+    const child = spawn(command, commandArgs, {
+        env,
+        stdio: input === undefined ? "inherit" : ["pipe", "inherit", "inherit"],
+    });
     if (input !== undefined) child.stdin.end(input);
     child.once("error", (error) => fail(error.message, 127));
     const code = await new Promise((resolve) => child.once("close", resolve));

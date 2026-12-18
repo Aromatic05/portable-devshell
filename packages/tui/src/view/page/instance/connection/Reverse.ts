@@ -18,19 +18,14 @@ export function buildReverseConnectionBoxes(
               .find((value) => value?.name === routeInstance)
         : undefined;
     const provider =
-        typeof instanceConfig?.provider === "string"
-            ? instanceConfig.provider
-            : "unknown";
+        typeof instanceConfig?.provider === "string" ? instanceConfig.provider : "unknown";
     const snapshot = reader.runtime(routeInstance).snapshot;
     return [
         makeBox(state, "connections", selectedInstance, {
             detailLines: [
                 formatField("Instance", routeInstance),
                 formatField("Provider", provider),
-                formatField(
-                    "Connection",
-                    snapshot?.connectionState ?? "unknown",
-                ),
+                formatField("Connection", snapshot?.connectionState ?? "unknown"),
                 formatField("Daemon", snapshot?.daemonState ?? "unknown"),
                 formatField("Status", snapshot?.status ?? "unknown"),
                 formatField("Last sequence", String(snapshot?.lastSeq ?? 0)),
@@ -49,8 +44,7 @@ export function buildReverseConnectionBoxes(
                 ),
             ],
             id: `reverse-connection:${routeInstance}`,
-            status:
-                snapshot?.connectionState === "connected" ? "ready" : "warning",
+            status: snapshot?.connectionState === "connected" ? "ready" : "warning",
             summaryLines: [
                 `${snapshot?.connectionState ?? "unknown"} · ${snapshot?.daemonState ?? "unknown"}`,
             ],

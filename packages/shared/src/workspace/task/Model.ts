@@ -3,11 +3,7 @@ import type { InstanceName } from "../../types/Instance.js";
 import type { JsonValue } from "../../types/Json.js";
 import type { ToolCallContext } from "../../execution/toolcall/Type.js";
 
-export type TaskEventType =
-    | "goal.updated"
-    | "wait.detached"
-    | "wait.resolved"
-    | "wait.failed";
+export type TaskEventType = "goal.updated" | "wait.detached" | "wait.resolved" | "wait.failed";
 export type TaskEvent = InstanceEventRecord<TaskEventType>;
 export function isTaskEventType(type: string): type is TaskEventType {
     return isGoalEvent(type) || isWaitEvent(type);
@@ -17,27 +13,12 @@ export function isTaskEventType(type: string): type is TaskEventType {
 // instance event sequence at read time, so a reader can subscribe from the
 // cursor without a list-then-subscribe race.
 
-export type GoalStatus =
-    "active" | "blocked" | "paused" | "completed" | "stopped";
+export type GoalStatus = "active" | "blocked" | "paused" | "completed" | "stopped";
 export type GoalAction =
-    | "start"
-    | "get"
-    | "update"
-    | "block"
-    | "pause"
-    | "resume"
-    | "finish"
-    | "stop";
-export type GoalActivityKind =
-    "observation" | "execution" | "mutation" | "wait";
+    "start" | "get" | "update" | "block" | "pause" | "resume" | "finish" | "stop";
+export type GoalActivityKind = "observation" | "execution" | "mutation" | "wait";
 export type GoalContinuationAction =
-    | "claim"
-    | "validate"
-    | "attempt"
-    | "report"
-    | "release"
-    | "reset"
-    | "retire";
+    "claim" | "validate" | "attempt" | "report" | "release" | "reset" | "retire";
 export interface GoalManageInput {
     action: GoalAction;
     expectedGoalId?: string;
@@ -120,14 +101,10 @@ export interface GoalSnapshotEnvelope {
     lastSeq: number;
 }
 /** Instance activity events that change the goal projection. */
-export function isGoalEvent(
-    type: string,
-): type is Extract<TaskEventType, `goal.${string}`> {
+export function isGoalEvent(type: string): type is Extract<TaskEventType, `goal.${string}`> {
     return type.startsWith("goal.");
 }
-export function isWaitEvent(
-    type: string,
-): type is Extract<TaskEventType, `wait.${string}`> {
+export function isWaitEvent(type: string): type is Extract<TaskEventType, `wait.${string}`> {
     return type.startsWith("wait.");
 }
 

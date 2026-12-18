@@ -1,9 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import type {
-    WebApplicationDescriptor,
-    WebPageDescriptor,
-} from "@portable-devshell/shared";
+import type { WebApplicationDescriptor, WebPageDescriptor } from "@portable-devshell/shared";
 
 import { pageRoute, type WebPage, type WebRoute } from "../../app/Route.js";
 import { isAndroidHost } from "../../app/android/Bridge.js";
@@ -49,10 +46,7 @@ export function PageSwitcher({
     useEffect(() => {
         if (!open) return;
         const onPointerDown = (event: PointerEvent) => {
-            if (
-                event.target instanceof Node &&
-                root.current?.contains(event.target) !== true
-            ) {
+            if (event.target instanceof Node && root.current?.contains(event.target) !== true) {
                 setOpen(false);
             }
         };
@@ -78,12 +72,8 @@ export function PageSwitcher({
                     return (
                         <button
                             aria-label={item.label}
-                            aria-current={
-                                active.page === item.page ? "page" : undefined
-                            }
-                            className={
-                                active.page === item.page ? "selected" : ""
-                            }
+                            aria-current={active.page === item.page ? "page" : undefined}
+                            className={active.page === item.page ? "selected" : ""}
                             data-page={item.page}
                             key={item.page}
                             onClick={() => navigate(pageRoute(item.page))}
@@ -139,26 +129,14 @@ export function PageSwitcher({
                 )}
             </div>
             {open ? (
-                <div
-                    aria-label="Pages"
-                    className="page-switcher-menu"
-                    id="page-switcher-popover"
-                >
+                <div aria-label="Pages" className="page-switcher-menu" id="page-switcher-popover">
                     <div className="mobile-page-menu">
                         {pages.map((item) => {
                             const badge = pageBadge(item.page, counts);
                             return (
                                 <button
-                                    aria-current={
-                                        active.page === item.page
-                                            ? "page"
-                                            : undefined
-                                    }
-                                    className={
-                                        active.page === item.page
-                                            ? "selected"
-                                            : ""
-                                    }
+                                    aria-current={active.page === item.page ? "page" : undefined}
+                                    className={active.page === item.page ? "selected" : ""}
                                     key={item.page}
                                     onClick={() => {
                                         setOpen(false);
@@ -170,8 +148,7 @@ export function PageSwitcher({
                                         <PageIcon page={item.page} size={17} />
                                         <span>{item.label}</span>
                                     </span>
-                                    {badge === undefined ||
-                                    badge === 0 ? null : (
+                                    {badge === undefined || badge === 0 ? null : (
                                         <span className="badge">{badge}</span>
                                     )}
                                 </button>
@@ -180,13 +157,8 @@ export function PageSwitcher({
                     </div>
                     {extensionPages.length === 0 && standaloneApplications.length === 0 ? null : (
                         <>
-                            <div
-                                className="page-switcher-separator"
-                                role="separator"
-                            />
-                            <span className="page-switcher-section">
-                                Extensions
-                            </span>
+                            <div className="page-switcher-separator" role="separator" />
+                            <span className="page-switcher-section">Extensions</span>
                             {extensionPages.map((page) => (
                                 <button
                                     aria-current={
@@ -211,17 +183,13 @@ export function PageSwitcher({
                             ))}
                             {standaloneApplications.map((application) => (
                                 <a
-                                    href={extensionApplicationHref(
-                                        application.id,
-                                    )}
+                                    href={extensionApplicationHref(application.id)}
                                     key={`extension-app:${application.extensionId}:${application.id}`}
                                     onClick={() => setOpen(false)}
                                     rel="noreferrer"
                                     target="_blank"
                                 >
-                                    {extensionPages.some(
-                                        (page) => page.id === application.id,
-                                    )
+                                    {extensionPages.some((page) => page.id === application.id)
                                         ? `${application.title} Web UI`
                                         : application.title}
                                 </a>

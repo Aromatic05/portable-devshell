@@ -16,7 +16,10 @@ const statusText = document.getElementById("status-text") as HTMLSpanElement;
 const revBadge = document.getElementById("rev-badge") as HTMLSpanElement;
 const shortcutsBar = document.getElementById("shortcuts-bar") as HTMLDivElement;
 
-const SHORTCUT_PRESETS: Record<"default" | "macos", ReadonlyArray<{ combo: string; label: string }>> = {
+const SHORTCUT_PRESETS: Record<
+    "default" | "macos",
+    ReadonlyArray<{ combo: string; label: string }>
+> = {
     default: [
         { combo: "Super", label: "Super" },
         { combo: "Alt+Tab", label: "Alt+Tab" },
@@ -45,9 +48,14 @@ function renderShortcuts(preset: "default" | "macos"): void {
         btn.addEventListener("click", () => {
             if (!activeInstance) return;
             void remote
-                .request("input", { args: { combo: item.combo, type: "combo" }, instance: activeInstance })
+                .request("input", {
+                    args: { combo: item.combo, type: "combo" },
+                    instance: activeInstance,
+                })
                 .catch((error) => {
-                    report(`Shortcut error: ${error instanceof Error ? error.message : String(error)}`);
+                    report(
+                        `Shortcut error: ${error instanceof Error ? error.message : String(error)}`,
+                    );
                 });
         });
         shortcutsBar.appendChild(btn);
@@ -129,9 +137,10 @@ const desktopInput = new DesktopInput(
 
 async function refreshInstances(): Promise<void> {
     try {
-        const list = await remote.request<
-            Array<{ instance: string; ready: boolean; installed: boolean }>
-        >("runtimes");
+        const list =
+            await remote.request<Array<{ instance: string; ready: boolean; installed: boolean }>>(
+                "runtimes",
+            );
         instanceSelect.innerHTML = "";
         for (const item of list) {
             const option = document.createElement("option");
@@ -143,7 +152,9 @@ async function refreshInstances(): Promise<void> {
             activeInstance = list[0]!.instance;
         }
     } catch (error) {
-        report(`Failed to list instances: ${error instanceof Error ? error.message : String(error)}`);
+        report(
+            `Failed to list instances: ${error instanceof Error ? error.message : String(error)}`,
+        );
     }
 }
 
@@ -231,7 +242,9 @@ refreshBtn.addEventListener("click", () => {
     });
 });
 
-typeInput.addEventListener("input", () => { draftRevision++; });
+typeInput.addEventListener("input", () => {
+    draftRevision++;
+});
 
 typeForm.addEventListener("submit", (event) => {
     event.preventDefault();

@@ -1,9 +1,5 @@
 import headless from "@xterm/headless";
-import type {
-    IBufferCell,
-    IBufferLine,
-    Terminal as HeadlessTerminal,
-} from "@xterm/headless";
+import type { IBufferCell, IBufferLine, Terminal as HeadlessTerminal } from "@xterm/headless";
 
 import type {
     TuiTerminalBufferSnapshot,
@@ -67,20 +63,14 @@ export class TuiTerminalBuffer {
         this.#terminal.onTitleChange((title) => {
             this.#title = title.length === 0 ? undefined : title;
         });
-        this.#terminal.parser.registerCsiHandler(
-            { final: "h", prefix: "?" },
-            (params) => {
-                this.#updatePrivateModes(params, true);
-                return false;
-            },
-        );
-        this.#terminal.parser.registerCsiHandler(
-            { final: "l", prefix: "?" },
-            (params) => {
-                this.#updatePrivateModes(params, false);
-                return false;
-            },
-        );
+        this.#terminal.parser.registerCsiHandler({ final: "h", prefix: "?" }, (params) => {
+            this.#updatePrivateModes(params, true);
+            return false;
+        });
+        this.#terminal.parser.registerCsiHandler({ final: "l", prefix: "?" }, (params) => {
+            this.#updatePrivateModes(params, false);
+            return false;
+        });
         this.#terminal.parser.registerEscHandler({ final: "c" }, () => {
             this.#mouseSgr = false;
             this.#mouseUnsupported = false;
@@ -106,28 +96,17 @@ export class TuiTerminalBuffer {
             return "";
         }
         const buffer = this.#terminal.buffer.active;
-        const [start, end] = orderedSelection(
-            this.#selection.anchor,
-            this.#selection.focus,
-        );
+        const [start, end] = orderedSelection(this.#selection.anchor, this.#selection.focus);
         let output = "";
-        for (
-            let lineIndex = start.line;
-            lineIndex <= end.line;
-            lineIndex += 1
-        ) {
+        for (let lineIndex = start.line; lineIndex <= end.line; lineIndex += 1) {
             const line = buffer.getLine(lineIndex);
             if (line === undefined) {
                 continue;
             }
             const startColumn = lineIndex === start.line ? start.column : 0;
-            const endColumn =
-                lineIndex === end.line ? end.column + 1 : this.#terminal.cols;
+            const endColumn = lineIndex === end.line ? end.column + 1 : this.#terminal.cols;
             output += line.translateToString(true, startColumn, endColumn);
-            if (
-                lineIndex < end.line &&
-                buffer.getLine(lineIndex + 1)?.isWrapped !== true
-            ) {
+            if (lineIndex < end.line && buffer.getLine(lineIndex + 1)?.isWrapped !== true) {
                 output += "\n";
             }
         }
@@ -138,10 +117,7 @@ export class TuiTerminalBuffer {
         const buffer = this.#terminal.buffer.active;
         const endLine = buffer.viewportY + this.#terminal.rows;
         return this.#persistentGraphics
-            .filter(
-                (graphic) =>
-                    graphic.line >= buffer.viewportY && graphic.line < endLine,
-            )
+            .filter((graphic) => graphic.line >= buffer.viewportY && graphic.line < endLine)
             .map((graphic) => ({
                 ...graphic,
                 x: graphic.column,
@@ -178,18 +154,13 @@ export class TuiTerminalBuffer {
             graphics: {
                 count: this.#persistentGraphics.length,
                 protocols: [
-                    ...new Set(
-                        this.#persistentGraphics.map(
-                            (graphic) => graphic.protocol,
-                        ),
-                    ),
+                    ...new Set(this.#persistentGraphics.map((graphic) => graphic.protocol)),
                 ],
                 revision: this.#graphicsRevision,
             },
             lines,
             modes: {
-                applicationCursorKeys:
-                    this.#terminal.modes.applicationCursorKeysMode,
+                applicationCursorKeys: this.#terminal.modes.applicationCursorKeysMode,
                 applicationKeypad: this.#terminal.modes.applicationKeypadMode,
                 bracketedPaste: this.#terminal.modes.bracketedPasteMode,
                 mouseEncoding: this.#mouseSgr
@@ -208,9 +179,7 @@ export class TuiTerminalBuffer {
                 viewportLine: buffer.viewportY,
             },
             selection:
-                selectionText.length === 0
-                    ? undefined
-                    : { characters: [...selectionText].length },
+                selectionText.length === 0 ? undefined : { characters: [...selectionText].length },
             title: this.#title,
         };
     }
@@ -219,8 +188,7 @@ export class TuiTerminalBuffer {
         this.clearSelection();
         this.#terminal.input(
             encodeInput(data, {
-                applicationCursorKeys:
-                    this.#terminal.modes.applicationCursorKeysMode,
+                applicationCursorKeys: this.#terminal.modes.applicationCursorKeysMode,
                 applicationKeypad: this.#terminal.modes.applicationKeypadMode,
             }),
             true,
@@ -239,17 +207,12 @@ export class TuiTerminalBuffer {
     paste(data: string): void {
         this.clearSelection();
         this.#terminal.input(
-            this.#terminal.modes.bracketedPasteMode
-                ? `\u001B[200~${data}\u001B[201~`
-                : data,
+            this.#terminal.modes.bracketedPasteMode ? `\u001B[200~${data}\u001B[201~` : data,
             true,
         );
     }
 
-    recordGraphic(
-        protocol: TuiTerminalGraphicProtocol,
-        sequence: string,
-    ): void {
+    recordGraphic(protocol: TuiTerminalGraphicProtocol, sequence: string): void {
         const buffer = this.#terminal.buffer.active;
         const classification = classifyGraphic(protocol, sequence);
         if (classification.clearPersistent) {
@@ -345,10 +308,7 @@ export class TuiTerminalBuffer {
     #selectionPoint(x: number, y: number): TuiTerminalSelectionPoint {
         const buffer = this.#terminal.buffer.active;
         return {
-            column: Math.min(
-                Math.max(0, Math.floor(x) - 1),
-                Math.max(0, this.#terminal.cols - 1),
-            ),
+            column: Math.min(Math.max(0, Math.floor(x) - 1), Math.max(0, this.#terminal.cols - 1)),
             line: Math.min(
                 Math.max(0, buffer.viewportY + Math.floor(y) - 1),
                 Math.max(0, buffer.length - 1),
@@ -360,10 +320,7 @@ export class TuiTerminalBuffer {
         if (this.#selection === undefined) {
             return undefined;
         }
-        const [start, end] = orderedSelection(
-            this.#selection.anchor,
-            this.#selection.focus,
-        );
+        const [start, end] = orderedSelection(this.#selection.anchor, this.#selection.focus);
         if (line < start.line || line > end.line) {
             return undefined;
         }
@@ -383,8 +340,7 @@ export class TuiTerminalBuffer {
 
     #trimPersistentGraphics(): void {
         let bytes = this.#persistentGraphics.reduce(
-            (total, graphic) =>
-                total + Buffer.byteLength(graphic.sequence, "utf8"),
+            (total, graphic) => total + Buffer.byteLength(graphic.sequence, "utf8"),
             0,
         );
         while (
@@ -461,9 +417,7 @@ function encodeInput(
         output = output.split(`${source}${final}`).join(`${target}${final}`);
     }
     if (!modes.applicationKeypad) {
-        for (const [final, replacement] of Object.entries(
-            KEYPAD_NORMAL_VALUES,
-        )) {
+        for (const [final, replacement] of Object.entries(KEYPAD_NORMAL_VALUES)) {
             output = output.split(`\u001BO${final}`).join(replacement);
         }
     }
@@ -495,10 +449,7 @@ function orderedSelection(
     left: TuiTerminalSelectionPoint,
     right: TuiTerminalSelectionPoint,
 ): readonly [TuiTerminalSelectionPoint, TuiTerminalSelectionPoint] {
-    if (
-        left.line < right.line ||
-        (left.line === right.line && left.column <= right.column)
-    ) {
+    if (left.line < right.line || (left.line === right.line && left.column <= right.column)) {
         return [left, right];
     }
     return [right, left];
@@ -526,11 +477,7 @@ function shouldSendMouse(
     return tracking === "drag" && (event.button & 3) !== 3;
 }
 
-function encodeLegacyMouse(
-    event: TuiTerminalMouseEvent,
-    x: number,
-    y: number,
-): string {
+function encodeLegacyMouse(event: TuiTerminalMouseEvent, x: number, y: number): string {
     const modifiers = event.button & ~3;
     const button = event.kind === "release" ? modifiers | 3 : event.button;
     return `\u001B[M${String.fromCharCode(
@@ -558,14 +505,8 @@ function buildSegments(
             continue;
         }
 
-        const selected =
-            selection !== undefined &&
-            column >= selection[0] &&
-            column < selection[1];
-        const segment = segmentForCell(
-            cell,
-            column === cursorColumn || selected,
-        );
+        const selected = selection !== undefined && column >= selection[0] && column < selection[1];
+        const segment = segmentForCell(cell, column === cursorColumn || selected);
         const previous = segments.at(-1);
         if (previous !== undefined && sameStyle(previous, segment)) {
             previous.text += segment.text;
@@ -577,10 +518,7 @@ function buildSegments(
     return segments.length === 0 ? [{ text: " ".repeat(columns) }] : segments;
 }
 
-function segmentForCell(
-    cell: IBufferCell | undefined,
-    cursor: boolean,
-): TuiTerminalSegment {
+function segmentForCell(cell: IBufferCell | undefined, cursor: boolean): TuiTerminalSegment {
     if (cell === undefined) {
         return { inverse: cursor || undefined, text: " " };
     }
@@ -600,10 +538,7 @@ function segmentForCell(
     };
 }
 
-function colorForCell(
-    cell: IBufferCell,
-    foreground: boolean,
-): string | undefined {
+function colorForCell(cell: IBufferCell, foreground: boolean): string | undefined {
     const isDefault = foreground ? cell.isFgDefault() : cell.isBgDefault();
     if (isDefault) {
         return undefined;
@@ -642,10 +577,7 @@ function rgb(red: number, green: number, blue: number): string {
     return `#${[red, green, blue].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
-function sameStyle(
-    left: TuiTerminalSegment,
-    right: TuiTerminalSegment,
-): boolean {
+function sameStyle(left: TuiTerminalSegment, right: TuiTerminalSegment): boolean {
     return (
         left.backgroundColor === right.backgroundColor &&
         left.bold === right.bold &&

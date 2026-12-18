@@ -95,9 +95,7 @@ export interface ExtensionSandboxHostOptions {
     memoryWatchIntervalMs?: number;
     onFault?(error: Error): void;
     processes: ExtensionProcessCapability;
-    resolveInstancePolicy?: (
-        entryInstance: string,
-    ) => SandboxInstanceControlPolicy | undefined;
+    resolveInstancePolicy?: (entryInstance: string) => SandboxInstanceControlPolicy | undefined;
     resourceLimits?: ResourceLimits;
     secrets?: ExtensionSecretCapability;
     objects?: ExtensionObjectCapability;
@@ -108,10 +106,7 @@ export interface ExtensionSandboxHostOptions {
     workerFactory?: ExtensionSandboxWorkerFactory;
 }
 
-export type ExtensionSandboxWorkerFactory = (
-    filename: URL,
-    options: WorkerOptions,
-) => Worker;
+export type ExtensionSandboxWorkerFactory = (filename: URL, options: WorkerOptions) => Worker;
 
 const DEFAULT_INITIALIZATION_TIMEOUT_MS = 30_000;
 const DEFAULT_INVOCATION_ABORT_GRACE_MS = 1_000;
@@ -157,15 +152,13 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
         this.#hostCallbackTimeoutMs =
             options.hostCallbackTimeoutMs ?? DEFAULT_HOST_CALLBACK_TIMEOUT_MS;
         this.#initializationTimeoutMs =
-            options.initializationTimeoutMs ??
-            DEFAULT_INITIALIZATION_TIMEOUT_MS;
+            options.initializationTimeoutMs ?? DEFAULT_INITIALIZATION_TIMEOUT_MS;
         this.#logger = options.logger;
         this.#onFault = options.onFault;
 
         const externalMemoryLimitBytes =
             positiveMegabytes(
-                options.externalMemoryLimitMb ??
-                    DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB,
+                options.externalMemoryLimitMb ?? DEFAULT_EXTENSION_SANDBOX_EXTERNAL_MEMORY_LIMIT_MB,
                 "Extension sandbox external memory limit",
             ) *
             1024 *
@@ -187,9 +180,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             acceptanceError: () =>
                 this.#faulted ??
                 (this.#closing
-                    ? new Error(
-                          "Extension sandbox stopped accepting processes.",
-                      )
+                    ? new Error("Extension sandbox stopped accepting processes.")
                     : undefined),
             capability: options.processes,
             send: (message) => this.#send(message),
@@ -198,9 +189,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             acceptanceError: () =>
                 this.#faulted ??
                 (this.#closing
-                    ? new Error(
-                          "Extension sandbox stopped accepting Worker processes.",
-                      )
+                    ? new Error("Extension sandbox stopped accepting Worker processes.")
                     : undefined),
             capability: options.workerProcesses,
         });
@@ -208,9 +197,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             acceptanceError: () =>
                 this.#faulted ??
                 (this.#closing
-                    ? new Error(
-                          "Extension sandbox stopped accepting Worker sessions.",
-                      )
+                    ? new Error("Extension sandbox stopped accepting Worker sessions.")
                     : undefined),
             delegate: options.workerDelegate,
             execute: options.workerExecute,
@@ -220,13 +207,9 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             artifacts: options.artifacts,
             assets: options.assets,
             ...(options.config === undefined ? {} : { config: options.config }),
-            ...(options.configCore === undefined
-                ? {}
-                : { configCore: options.configCore }),
+            ...(options.configCore === undefined ? {} : { configCore: options.configCore }),
             contextObserve: options.contextObserve,
-            ...(options.database === undefined
-                ? {}
-                : { database: options.database }),
+            ...(options.database === undefined ? {} : { database: options.database }),
             instanceEventPublish: options.instanceEventPublish,
             instanceManage: options.instanceManage,
             instanceObserve: options.instanceObserve,
@@ -237,23 +220,17 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             ...(options.resolveInstancePolicy === undefined
                 ? {}
                 : { resolveInstancePolicy: options.resolveInstancePolicy }),
-            resolveInvocationToken: (token) =>
-                this.#invocations.resolveToken(token),
-            ...(options.secrets === undefined
-                ? {}
-                : { secrets: options.secrets }),
+            resolveInvocationToken: (token) => this.#invocations.resolveToken(token),
+            ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
             send: (message) => this.#send(message),
-            ...(options.objects === undefined
-                ? {}
-                : { objects: options.objects }),
+            ...(options.objects === undefined ? {} : { objects: options.objects }),
             sessions: this.#sessions,
             toolCallHistory: options.toolCallHistory,
             workerProcesses: this.#workerProcesses,
         });
         this.#invocations = new SandboxInvocationTracker({
             invocationAbortGraceMs:
-                options.invocationAbortGraceMs ??
-                DEFAULT_INVOCATION_ABORT_GRACE_MS,
+                options.invocationAbortGraceMs ?? DEFAULT_INVOCATION_ABORT_GRACE_MS,
             onActivity: () => this.#watchdog.wakeMemoryWatch(),
             onFault: (error) => this.#fault(error),
             send: (message) => this.#send(message),
@@ -285,9 +262,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
         return await this.#ready;
     }
 
-    async instanceGenerationRetired(event: {
-        instance: string;
-    }): Promise<void> {
+    async instanceGenerationRetired(event: { instance: string }): Promise<void> {
         await this.#invoke({
             instance: event.instance,
             kind: "instanceGenerationRetired",
@@ -315,11 +290,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             pointId,
         };
         if (options.timeoutLabel !== undefined) {
-            return await this.#invokeHostCallback(
-                operation,
-                options.timeoutLabel,
-                options,
-            );
+            return await this.#invokeHostCallback(operation, options.timeoutLabel, options);
         }
         return await this.#invoke(operation, options);
     }
@@ -399,57 +370,49 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             worker = factory(sandboxWorkerModuleUrl(), {
                 env: { ...process.env, ESBUILD_WORKER_THREADS: "0" },
                 execArgv: extensionSandboxExecArgv(),
-                resourceLimits:
-                    options.resourceLimits ??
-                    DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
+                resourceLimits: options.resourceLimits ?? DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS,
                 workerData,
             });
-            ready = new Promise<ExtensionSandboxReadyDescriptor>(
-                (resolve, reject) => {
-                    this.#readyReject = reject;
-                    this.#readyTimer = setTimeout(() => {
-                        if (this.#readySettled) return;
-                        const error = new Error(
-                            `Extension sandbox initialization timed out after ${this.#initializationTimeoutMs}ms.`,
-                        );
+            ready = new Promise<ExtensionSandboxReadyDescriptor>((resolve, reject) => {
+                this.#readyReject = reject;
+                this.#readyTimer = setTimeout(() => {
+                    if (this.#readySettled) return;
+                    const error = new Error(
+                        `Extension sandbox initialization timed out after ${this.#initializationTimeoutMs}ms.`,
+                    );
+                    this.#readySettled = true;
+                    this.#readyReject = undefined;
+                    reject(error);
+                    this.#fault(error);
+                }, this.#initializationTimeoutMs);
+                const onReady = (message: ExtensionSandboxToHostMessage) => {
+                    if (message.type === "ready") {
+                        if (this.#readyTimer !== undefined) {
+                            clearTimeout(this.#readyTimer);
+                        }
+                        this.#readyTimer = undefined;
+                        port.off("message", onReady);
                         this.#readySettled = true;
+                        this.#readyReject = undefined;
+                        this.#watchdog.scheduleHealthCheck();
+                        resolve(message.descriptor);
+                        return;
+                    }
+                    if (message.type === "initError") {
+                        if (this.#readyTimer !== undefined) {
+                            clearTimeout(this.#readyTimer);
+                        }
+                        this.#readyTimer = undefined;
+                        port.off("message", onReady);
+                        this.#readySettled = true;
+                        const error = deserializeSandboxError(message.error);
                         this.#readyReject = undefined;
                         reject(error);
                         this.#fault(error);
-                    }, this.#initializationTimeoutMs);
-                    const onReady = (
-                        message: ExtensionSandboxToHostMessage,
-                    ) => {
-                        if (message.type === "ready") {
-                            if (this.#readyTimer !== undefined) {
-                                clearTimeout(this.#readyTimer);
-                            }
-                            this.#readyTimer = undefined;
-                            port.off("message", onReady);
-                            this.#readySettled = true;
-                            this.#readyReject = undefined;
-                            this.#watchdog.scheduleHealthCheck();
-                            resolve(message.descriptor);
-                            return;
-                        }
-                        if (message.type === "initError") {
-                            if (this.#readyTimer !== undefined) {
-                                clearTimeout(this.#readyTimer);
-                            }
-                            this.#readyTimer = undefined;
-                            port.off("message", onReady);
-                            this.#readySettled = true;
-                            const error = deserializeSandboxError(
-                                message.error,
-                            );
-                            this.#readyReject = undefined;
-                            reject(error);
-                            this.#fault(error);
-                        }
-                    };
-                    port.on("message", onReady);
-                },
-            );
+                    }
+                };
+                port.on("message", onReady);
+            });
             port.on("message", (message: ExtensionSandboxToHostMessage) => {
                 void this.#accept(message).catch((error: unknown) =>
                     this.#fault(Errors.toError(error)),
@@ -469,10 +432,9 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                     );
                 }
             });
-            worker.postMessage(
-                { port: channel.port2, type: "extensionSandboxBootstrap" },
-                [channel.port2],
-            );
+            worker.postMessage({ port: channel.port2, type: "extensionSandboxBootstrap" }, [
+                channel.port2,
+            ]);
             return { port, ready, worker };
         } catch (error) {
             const failures: unknown[] = [error];
@@ -481,10 +443,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             this.#watchdog.stop();
             this.#readyReject?.(Errors.toError(error));
             void ready?.catch(() => undefined);
-            for (const unsubscribe of [
-                this.#configUnsubscribe,
-                this.#configCoreUnsubscribe,
-            ]) {
+            for (const unsubscribe of [this.#configUnsubscribe, this.#configCoreUnsubscribe]) {
                 try {
                     unsubscribe?.();
                 } catch (cleanupError) {
@@ -494,12 +453,9 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             port.close();
             channel.port2.close();
             void worker?.terminate().catch((cleanupError) => {
-                this.#logger.error(
-                    "Extension sandbox construction cleanup failed.",
-                    {
-                        message: Errors.toError(cleanupError).message,
-                    },
-                );
+                this.#logger.error("Extension sandbox construction cleanup failed.", {
+                    message: Errors.toError(cleanupError).message,
+                });
             });
             if (failures.length > 1) {
                 throw new AggregateError(
@@ -523,10 +479,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                 this.#invocations.resolve(message.id, message.value);
                 return;
             case "invokeError":
-                this.#invocations.reject(
-                    message.id,
-                    deserializeSandboxError(message.error),
-                );
+                this.#invocations.reject(message.id, deserializeSandboxError(message.error));
                 return;
             case "healthPong":
                 this.#watchdog.handleHealthPong(message.id);
@@ -553,15 +506,11 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                     ?.abort(deserializeSandboxError(message.error));
                 return;
             case "interfaceRequest": {
-                const interfacePort = this.#invocations.interfacePort(
-                    message.invocationId,
-                );
+                const interfacePort = this.#invocations.interfacePort(message.invocationId);
                 if (interfacePort === undefined) {
                     this.#send({
                         error: serializeSandboxError(
-                            new Error(
-                                "Extension sandbox interface invocation is unavailable.",
-                            ),
+                            new Error("Extension sandbox interface invocation is unavailable."),
                         ),
                         id: message.id,
                         type: "interfaceError",
@@ -569,10 +518,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                     return;
                 }
                 try {
-                    const value = await interfacePort.request(
-                        message.operation,
-                        message.input,
-                    );
+                    const value = await interfacePort.request(message.operation, message.input);
                     this.#send({
                         id: message.id,
                         type: "interfaceResult",
@@ -662,10 +608,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
 
     #send(message: ExtensionHostToSandboxMessage): void {
         if (this.#closing || this.#faulted !== undefined) return;
-        assertExtensionSandboxMessage(
-            message,
-            "Extension sandbox inbound message",
-        );
+        assertExtensionSandboxMessage(message, "Extension sandbox inbound message");
         this.#port.postMessage(message);
     }
 
@@ -692,25 +635,19 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                 "Extension sandbox Worker sessions did not close cleanly after a fault.",
                 {
                     error:
-                        cleanupError instanceof Error
-                            ? cleanupError.message
-                            : String(cleanupError),
+                        cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
                 },
             );
         });
-        void this.#workerProcesses
-            .closeAll()
-            .catch((cleanupError: unknown) => {
-                this.#logger.warn(
-                    "Extension sandbox Worker processes did not close cleanly after a fault.",
-                    {
-                        error:
-                            cleanupError instanceof Error
-                                ? cleanupError.message
-                                : String(cleanupError),
-                    },
-                );
-            });
+        void this.#workerProcesses.closeAll().catch((cleanupError: unknown) => {
+            this.#logger.warn(
+                "Extension sandbox Worker processes did not close cleanly after a fault.",
+                {
+                    error:
+                        cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+                },
+            );
+        });
         this.#onFault?.(error);
         void this.#terminate();
     }

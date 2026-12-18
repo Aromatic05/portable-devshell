@@ -10,8 +10,7 @@ import type { TuiExpandableBoxStatus } from "../Ui.js";
 import type { TuiDomainReader } from "../../app/control/Reader.js";
 
 export type TuiAuditContextKey =
-    | { readonly kind: "unscoped" }
-    | { readonly ctxId: string; readonly kind: "context" };
+    { readonly kind: "unscoped" } | { readonly ctxId: string; readonly kind: "context" };
 
 export interface TuiAuditContextSummary {
     readonly approvals: readonly ApprovalRequest[];
@@ -65,8 +64,7 @@ export function projectAuditContexts(
             ctxId === undefined || ctxId.length === 0
                 ? { kind: "unscoped" }
                 : { ctxId, kind: "context" };
-        const mapKey =
-            key.kind === "unscoped" ? "unscoped:" : `context:${key.ctxId}`;
+        const mapKey = key.kind === "unscoped" ? "unscoped:" : `context:${key.ctxId}`;
         const existing = contextMap.get(mapKey);
         if (existing !== undefined) return existing;
         const created: MutableAuditContext = {
@@ -107,9 +105,7 @@ export function projectAuditContexts(
     }
     const result = [...contextMap.values()]
         .map((context) => toSummary(context, reader, instance))
-        .sort((left, right) =>
-            right.latestActivityAt.localeCompare(left.latestActivityAt),
-        );
+        .sort((left, right) => right.latestActivityAt.localeCompare(left.latestActivityAt));
     auditProjectionCache = {
         approvals,
         contexts,
@@ -149,8 +145,7 @@ function toSummary(
         ]
             .sort()
             .at(-1) ?? "-";
-    const ctxId =
-        context.key.kind === "context" ? context.key.ctxId : undefined;
+    const ctxId = context.key.kind === "context" ? context.key.ctxId : undefined;
     const registryRecord =
         ctxId === undefined
             ? undefined
@@ -158,9 +153,7 @@ function toSummary(
     const environment =
         registryRecord === undefined
             ? undefined
-            : (
-                  registryRecord.environments
-              ).find((candidate) => candidate.instance === instance);
+            : registryRecord.environments.find((candidate) => candidate.instance === instance);
     const latestApproval = [...context.approvals].sort((left, right) =>
         right.createdAt.localeCompare(left.createdAt),
     )[0];
@@ -170,17 +163,13 @@ function toSummary(
             left.createdAt.localeCompare(right.createdAt),
         ),
         calls: sortedCalls,
-        contextStatus:
-            environment === undefined ? undefined : registryRecord?.status,
+        contextStatus: environment === undefined ? undefined : registryRecord?.status,
         key: context.key,
         label: context.label,
         latestActivityAt,
         latestCall,
         status: contextStatus(sortedCalls, context.approvals),
-        workspace:
-            environment?.workspace ??
-            latestCall?.workspace ??
-            latestApproval?.workspace,
+        workspace: environment?.workspace ?? latestCall?.workspace ?? latestApproval?.workspace,
     };
 }
 
@@ -188,11 +177,8 @@ function contextStatus(
     calls: readonly ToolCallRecord[],
     approvals: readonly ApprovalRequest[],
 ): TuiExpandableBoxStatus {
-    if (calls.some((call) => toolCallOutcome(call.status) === "failure"))
-        return "failed";
-    if (approvals.some((approval) => approval.status === "pending"))
-        return "pending";
-    if (calls.some((call) => toolCallOutcome(call.status) === "pending"))
-        return "running";
+    if (calls.some((call) => toolCallOutcome(call.status) === "failure")) return "failed";
+    if (approvals.some((approval) => approval.status === "pending")) return "pending";
+    if (calls.some((call) => toolCallOutcome(call.status) === "pending")) return "running";
     return calls.length === 0 ? "normal" : "ready";
 }

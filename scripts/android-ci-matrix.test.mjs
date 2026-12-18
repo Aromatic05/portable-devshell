@@ -7,9 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { ELF_MACHINES, verifyElf16KbAlignment } from "./android-ndk.mjs";
 
-const ciWorkflowPath = fileURLToPath(
-    new URL("../.github/workflows/ci.yml", import.meta.url),
-);
+const ciWorkflowPath = fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url));
 
 function buildMinimalElf64({ machine, pAlign }) {
     const buf = Buffer.alloc(64 + 56, 0);
@@ -35,29 +33,17 @@ test("verifyElf16KbAlignment accepts 16KB-aligned arm64/x64 ELF64 and rejects 4K
     const dir = mkdtempSync(join(tmpdir(), "devshell-elf-test-"));
     try {
         const arm64Ok = join(dir, "arm64-16k");
-        writeFileSync(
-            arm64Ok,
-            buildMinimalElf64({ machine: ELF_MACHINES.arm64, pAlign: 16384 }),
-        );
+        writeFileSync(arm64Ok, buildMinimalElf64({ machine: ELF_MACHINES.arm64, pAlign: 16384 }));
         const res = verifyElf16KbAlignment(arm64Ok, "arm64");
         assert.equal(res.machine, ELF_MACHINES.arm64);
         assert.equal(res.minAlign, 16384);
         assert.equal(res.loadCount, 1);
 
-        assert.throws(
-            () => verifyElf16KbAlignment(arm64Ok, "x64"),
-            /ELF machine mismatch/u,
-        );
+        assert.throws(() => verifyElf16KbAlignment(arm64Ok, "x64"), /ELF machine mismatch/u);
 
         const x64Bad = join(dir, "x64-4k");
-        writeFileSync(
-            x64Bad,
-            buildMinimalElf64({ machine: ELF_MACHINES.x64, pAlign: 4096 }),
-        );
-        assert.throws(
-            () => verifyElf16KbAlignment(x64Bad, "x64"),
-            /below required 16384/u,
-        );
+        writeFileSync(x64Bad, buildMinimalElf64({ machine: ELF_MACHINES.x64, pAlign: 4096 }));
+        assert.throws(() => verifyElf16KbAlignment(x64Bad, "x64"), /below required 16384/u);
     } finally {
         rmSync(dir, { force: true, recursive: true });
     }
@@ -74,22 +60,10 @@ test("development CI includes Android native cross-compile, 16KB ELF check, Grad
     assert.match(androidJob, /pnpm build:worker linux-x64 --output-dir \.\/ci-artifacts/u);
     assert.match(androidJob, /pnpm build:worker android-arm64 --verify-elf/u);
     assert.match(androidJob, /pnpm build:worker android-x64 --verify-elf/u);
-    assert.match(
-        androidJob,
-        /pnpm build:android-container android-arm64 --verify-elf/u,
-    );
-    assert.match(
-        androidJob,
-        /pnpm build:android-container android-x64 --verify-elf/u,
-    );
-    assert.match(
-        androidJob,
-        /pnpm build:android-proot android-arm64 --verify-elf/u,
-    );
-    assert.match(
-        androidJob,
-        /pnpm build:android-proot android-x64 --verify-elf/u,
-    );
+    assert.match(androidJob, /pnpm build:android-container android-arm64 --verify-elf/u);
+    assert.match(androidJob, /pnpm build:android-container android-x64 --verify-elf/u);
+    assert.match(androidJob, /pnpm build:android-proot android-arm64 --verify-elf/u);
+    assert.match(androidJob, /pnpm build:android-proot android-x64 --verify-elf/u);
     assert.match(
         androidJob,
         /\.\/android\/gradlew -p android testArm64DebugUnitTest testX64DebugUnitTest lintArm64Debug lintX64Debug assembleDebug/u,

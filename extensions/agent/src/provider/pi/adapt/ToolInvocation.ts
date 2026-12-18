@@ -10,14 +10,8 @@ import {
 } from "@portable-devshell/shared";
 import type { TSchema } from "typebox";
 
-import {
-    encodePiToolError,
-    type PiToolErrorPayload,
-} from "../protocol/Process.js";
-import {
-    renderPiToolCall,
-    renderPiToolResult,
-} from "../render/ToolRenderer.js";
+import { encodePiToolError, type PiToolErrorPayload } from "../protocol/Process.js";
+import { renderPiToolCall, renderPiToolResult } from "../render/ToolRenderer.js";
 import {
     PI_CODE_EVAL_DESCRIPTION,
     PI_CODE_EVAL_PARAMETERS,
@@ -31,11 +25,7 @@ import {
     resolveFileEditFreeformMode,
 } from "./FreeformTools.js";
 
-export type PiToolLike = ToolDefinition<
-    TSchema,
-    JsonValue,
-    Record<string, unknown>
->;
+export type PiToolLike = ToolDefinition<TSchema, JsonValue, Record<string, unknown>>;
 
 export interface ProjectedStructuredToolError {
     readonly content: Array<{ text: string; type: "text" }>;
@@ -75,9 +65,7 @@ export function projectPiToolResultText(
             ? undefined
             : {
                   defaultInstance: options.defaultInstance,
-                  ...(options.callInstance === undefined
-                      ? {}
-                      : { instance: options.callInstance }),
+                  ...(options.callInstance === undefined ? {} : { instance: options.callInstance }),
                   taskHandles: options.taskHandles,
                   updateCursor: options.updateCursor,
               },
@@ -91,9 +79,7 @@ export function createPiToolDefinition(
     taskHandles?: AgentTaskHandleRegistry,
 ): PiToolLike {
     const codeEval = definition.name === "code_eval";
-    const dynamicCodeGrammar = codeEval
-        ? readDynamicCodeLarkGrammar(definition._meta)
-        : undefined;
+    const dynamicCodeGrammar = codeEval ? readDynamicCodeLarkGrammar(definition._meta) : undefined;
     const fileEditMode = resolveFileEditFreeformMode(
         definition,
         session.capabilities?.remoteManagement,
@@ -120,10 +106,7 @@ export function createPiToolDefinition(
                 : definition.description,
         async execute(toolCallId, params, signal, onUpdate, ctx) {
             signal?.throwIfAborted();
-            const updateCursor = !hasExplicitAgentTaskCursor(
-                definition.name,
-                params,
-            );
+            const updateCursor = !hasExplicitAgentTaskCursor(definition.name, params);
             const prepared = prepareAgentModelToolInput(
                 definition.name,
                 params,
@@ -136,10 +119,7 @@ export function createPiToolDefinition(
             );
             const input =
                 definition.name === "file_edit"
-                    ? extractFreeformFileEditInput(
-                          prepared,
-                          fileEditMode === "remote",
-                      )
+                    ? extractFreeformFileEditInput(prepared, fileEditMode === "remote")
                     : prepared;
             const callInstance = extractCallInstance(input);
             let result: JsonValue;
@@ -155,11 +135,7 @@ export function createPiToolDefinition(
                               onUpdate({
                                   content: [
                                       {
-                                          text: projectText(
-                                              progress,
-                                              callInstance,
-                                              false,
-                                          ),
+                                          text: projectText(progress, callInstance, false),
                                           type: "text",
                                       },
                                   ],
@@ -191,14 +167,9 @@ export function createPiToolDefinition(
             const structured = extracted.structured;
             const projected = projectText(structured, callInstance, updateCursor);
             const structuredJson =
-                extracted.texts.length === 0
-                    ? undefined
-                    : JSON.stringify(structured);
+                extracted.texts.length === 0 ? undefined : JSON.stringify(structured);
             const extraTexts = extracted.texts.filter(
-                (entry) =>
-                    entry.length > 0 &&
-                    entry !== projected &&
-                    entry !== structuredJson,
+                (entry) => entry.length > 0 && entry !== projected && entry !== structuredJson,
             );
             const allowImages = modelSupportsImageInput(ctx);
             const textParts = [projected, ...extraTexts];
@@ -209,8 +180,7 @@ export function createPiToolDefinition(
             }
             const combinedText = textParts.filter(Boolean).join("\n");
             const content: Array<
-                | { text: string; type: "text" }
-                | { data: string; mimeType: string; type: "image" }
+                { text: string; type: "text" } | { data: string; mimeType: string; type: "image" }
             > = [{ text: combinedText, type: "text" }];
             if (allowImages) {
                 for (const image of extracted.images) {
@@ -248,20 +218,12 @@ export function createPiToolDefinition(
               : fileEditMode === "local"
                 ? { constrainedSampling: PI_FILE_EDIT_SAMPLING }
                 : {}),
-        ...(definition.name === "file_edit"
-            ? { renderShell: "self" as const }
-            : {}),
+        ...(definition.name === "file_edit" ? { renderShell: "self" as const } : {}),
         renderCall(args, theme, context) {
             return renderPiToolCall(definition.name, args, theme, context);
         },
         renderResult(result, options, theme, context) {
-            return renderPiToolResult(
-                definition.name,
-                result,
-                options,
-                theme,
-                context,
-            );
+            return renderPiToolResult(definition.name, result, options, theme, context);
         },
     };
 }
@@ -275,14 +237,9 @@ function modelSupportsImageInput(ctx: unknown): boolean {
     return input.includes("image");
 }
 
-function readDynamicCodeLarkGrammar(
-    meta: JsonValue | undefined,
-): string | undefined {
+function readDynamicCodeLarkGrammar(meta: JsonValue | undefined): string | undefined {
     const root =
-        meta !== undefined &&
-        meta !== null &&
-        typeof meta === "object" &&
-        !Array.isArray(meta)
+        meta !== undefined && meta !== null && typeof meta === "object" && !Array.isArray(meta)
             ? (meta as Record<string, JsonValue>)
             : undefined;
     const devshell =
@@ -301,8 +258,7 @@ function readDynamicCodeLarkGrammar(
         !Array.isArray(devshell.code)
             ? (devshell.code as Record<string, JsonValue>)
             : undefined;
-    return typeof code?.openaiLarkGrammar === "string" &&
-        code.openaiLarkGrammar.trim().length > 0
+    return typeof code?.openaiLarkGrammar === "string" && code.openaiLarkGrammar.trim().length > 0
         ? code.openaiLarkGrammar
         : undefined;
 }
@@ -335,15 +291,9 @@ function structuredPiToolErrorResult(error: PiToolErrorPayload): JsonValue {
     return {
         error: structured,
         ...(error.comment === undefined ? {} : { comment: error.comment }),
-        ...(error.commentPath === undefined
-            ? {}
-            : { commentPath: error.commentPath }),
-        ...(error.commentInstance === undefined
-            ? {}
-            : { commentInstance: error.commentInstance }),
-        ...(error.commentBytes === undefined
-            ? {}
-            : { commentBytes: error.commentBytes }),
+        ...(error.commentPath === undefined ? {} : { commentPath: error.commentPath }),
+        ...(error.commentInstance === undefined ? {} : { commentInstance: error.commentInstance }),
+        ...(error.commentBytes === undefined ? {} : { commentBytes: error.commentBytes }),
         ...(error.commentExpiresAtMs === undefined
             ? {}
             : { commentExpiresAtMs: error.commentExpiresAtMs }),

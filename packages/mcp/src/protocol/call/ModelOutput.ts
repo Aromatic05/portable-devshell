@@ -65,10 +65,8 @@ export function resolveToolOutputBudget(
 type RecordValue = Record<string, JsonValue>;
 
 export function validateMcpModelOutputBudget(policy: McpModelOutputBudget): void {
-    if (policy.maxTokens !== undefined)
-        validateTokens(policy.maxTokens, "maxTokens");
-    if (policy.defaultTokens !== undefined)
-        validateTokens(policy.defaultTokens, "defaultTokens");
+    if (policy.maxTokens !== undefined) validateTokens(policy.maxTokens, "maxTokens");
+    if (policy.defaultTokens !== undefined) validateTokens(policy.defaultTokens, "defaultTokens");
     for (const [name, tokens] of Object.entries(policy.byTool ?? {}))
         validateTokens(tokens, `byTool.${name}`);
 }
@@ -88,20 +86,25 @@ export function projectMcpModelOutput(
     if (toolName.startsWith("mcpapp_")) return original;
     // Text-oriented MCP routes mirror structuredContent when no
     // presentation text exists. Both copies share the same model budget.
-    const mirrored = mirrorStructuredText &&
+    const mirrored =
+        mirrorStructuredText &&
         (!(original instanceof McpNativeToolResult) ||
             !original.content.some((entry) => entry.type === "text"));
     const { maxBytes } = resolveToolOutputBudget(toolName, policy);
     const budget = Math.floor(maxBytes / (mirrored ? 2 : 1));
     const native = original instanceof McpNativeToolResult;
     const originalValue = native ? original.structuredContent : original;
-    const processOutput = (toolName === "bash_run" || toolName === "task_input") &&
-        Input.isRecord(originalValue) && !Input.isRecord(originalValue.error) && (!native || !original.isError);
-    let result = processOutput ? compactProcessModelOutput(originalValue as RecordValue) : originalValue;
+    const processOutput =
+        (toolName === "bash_run" || toolName === "task_input") &&
+        Input.isRecord(originalValue) &&
+        !Input.isRecord(originalValue.error) &&
+        (!native || !original.isError);
+    let result = processOutput
+        ? compactProcessModelOutput(originalValue as RecordValue)
+        : originalValue;
     const completeProjection = result;
     let content: CallToolResult["content"] = native ? original.content : [];
-    if (toolName !== "progress_report" && !processOutput &&
-        resultBytes(result, content) <= budget)
+    if (toolName !== "progress_report" && !processOutput && resultBytes(result, content) <= budget)
         return original;
 
     // The success message is the input the model just sent, not new evidence.
@@ -110,9 +113,13 @@ export function projectMcpModelOutput(
 
     if (resultBytes(result, content) > budget) {
         if (processOutput)
-            result = compactProcessModelOutput(projectBash(
-                compactProcessModelOutput(originalValue as RecordValue, true), budget, content,
-            ));
+            result = compactProcessModelOutput(
+                projectBash(
+                    compactProcessModelOutput(originalValue as RecordValue, true),
+                    budget,
+                    content,
+                ),
+            );
         else if ((toolName === "bash_run" || toolName === "task_input") && Input.isRecord(result))
             result = projectBash(result, budget, content);
         else if (toolName === "code_eval" && Input.isRecord(result))
@@ -139,7 +146,10 @@ export function projectMcpModelOutput(
             const existing = Array.isArray(result.comment)
                 ? result.comment.filter((entry): entry is string => typeof entry === "string")
                 : [];
-            const annotated = { ...result, comment: existing.includes(hint) ? existing : [...existing, hint] };
+            const annotated = {
+                ...result,
+                comment: existing.includes(hint) ? existing : [...existing, hint],
+            };
             if (resultBytes(annotated, content) <= budget) result = annotated;
         }
     }
@@ -152,9 +162,9 @@ export function projectMcpModelOutput(
         if (textEntries.length > 0) {
             const remaining = Math.max(0, budget - jsonBytes(result) - 128);
             const each = Math.floor(remaining / textEntries.length);
-            content = content.map((item) => item.type === "text"
-                ? { ...item, text: shorten(item.text, each, "head") }
-                : item);
+            content = content.map((item) =>
+                item.type === "text" ? { ...item, text: shorten(item.text, each, "head") } : item,
+            );
         }
     }
     if (resultBytes(result, content) > budget) {
@@ -163,7 +173,11 @@ export function projectMcpModelOutput(
         if (processOutput) {
             result = completeProjection;
             content = native ? original.content : [];
-        } else if (!(toolName === "file_glob" && Input.isRecord(result) && typeof result.nextCursor === "string")) {
+        } else if (!(
+            toolName === "file_glob" &&
+            Input.isRecord(result) &&
+            typeof result.nextCursor === "string"
+        )) {
             return original;
         }
     }
@@ -177,42 +191,75 @@ export function projectMcpModelOutput(
 }
 
 function modelRecoveryHint(toolName: string, output: RecordValue): string | undefined {
-    if ((toolName === "bash_run" || toolName === "task_input") &&
+    if (
+        (toolName === "bash_run" || toolName === "task_input") &&
         (typeof output.stdoutPath === "string" || typeof output.stderrPath === "string") &&
-        (output.stdoutTruncated === true || output.stderrTruncated === true))
+        (output.stdoutTruncated === true || output.stderrTruncated === true)
+    )
         return "Output truncated: use file_read with stdoutPath or stderrPath to retrieve omitted content.";
-    if (toolName === "file_read" && Array.isArray(output.files) &&
-        output.files.some((file) => Input.isRecord(file) && typeof file.nextSelector === "string"))
+    if (
+        toolName === "file_read" &&
+        Array.isArray(output.files) &&
+        output.files.some((file) => Input.isRecord(file) && typeof file.nextSelector === "string")
+    )
         return "Continue file_read with the file path and its nextSelector as selector.";
-    if (toolName === "file_glob" && output.truncated === true && typeof output.omittedEntries === "number")
+    if (
+        toolName === "file_glob" &&
+        output.truncated === true &&
+        typeof output.omittedEntries === "number"
+    )
         return "Result truncated: rerun file_glob with narrower patterns or maxDepth to inspect omitted entries.";
-    if (toolName === "file_grep" && output.truncated === true && typeof output.omittedFiles === "number")
+    if (
+        toolName === "file_grep" &&
+        output.truncated === true &&
+        typeof output.omittedFiles === "number"
+    )
         return "Result truncated: rerun file_grep with narrower paths to inspect omitted files.";
-    if (toolName === "file_grep" && Array.isArray(output.files) &&
-        output.files.some((file) => Input.isRecord(file) && typeof file.nextLine === "number"))
+    if (
+        toolName === "file_grep" &&
+        Array.isArray(output.files) &&
+        output.files.some((file) => Input.isRecord(file) && typeof file.nextLine === "number")
+    )
         return "Continue file_grep for that exact file using its nextLine as startLine; use nextCursor alone for more files.";
     if (toolName === "code_eval") {
         if (output.mode === "describe" && output.truncated === true)
             return "Output truncated: pass a narrower describe target or filter to code_eval.";
         const meta = Input.isRecord(output.meta) ? output.meta : undefined;
-        if (output.mode === "eval" && (meta?.truncatedValue === true || meta?.truncatedLogs === true))
+        if (
+            output.mode === "eval" &&
+            (meta?.truncatedValue === true || meta?.truncatedLogs === true)
+        )
             return "Output truncated: filter or summarize the result inside code_eval before returning.";
     }
     return undefined;
 }
 
-function projectBash(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+function projectBash(
+    value: RecordValue,
+    budget: number,
+    content: CallToolResult["content"],
+): RecordValue {
     const stdout = typeof value.stdout === "string" ? value.stdout : "";
     const stderr = typeof value.stderr === "string" ? value.stderr : "";
-    let capacity = Math.max(0, budget - resultBytes({ ...value, stdout: "", stderr: "" }, content) - 256);
+    let capacity = Math.max(
+        0,
+        budget - resultBytes({ ...value, stdout: "", stderr: "" }, content) - 256,
+    );
     for (let attempt = 0; attempt < 8; attempt++) {
         const stdoutBytes = Buffer.byteLength(stdout, "utf8");
         const stderrBytes = Buffer.byteLength(stderr, "utf8");
-        const stderrShare = Math.min(stderrBytes, Math.floor(capacity * (stderrBytes > 0 ? 0.4 : 0)));
+        const stderrShare = Math.min(
+            stderrBytes,
+            Math.floor(capacity * (stderrBytes > 0 ? 0.4 : 0)),
+        );
         const stdoutShare = Math.min(stdoutBytes, capacity - stderrShare);
         const result: RecordValue = {
             ...value,
-            stdout: shorten(stdout, stdoutShare + Math.max(0, capacity - stderrShare - stdoutShare), "middle"),
+            stdout: shorten(
+                stdout,
+                stdoutShare + Math.max(0, capacity - stderrShare - stdoutShare),
+                "middle",
+            ),
             stderr: shorten(stderr, capacity - stdoutShare, "middle"),
         };
         if (result.stdout !== stdout) result.stdoutTruncated = true;
@@ -220,14 +267,26 @@ function projectBash(value: RecordValue, budget: number, content: CallToolResult
         if (resultBytes(result, content) <= budget) return result;
         capacity = Math.floor(capacity * 0.7);
     }
-    return { ...value, stdout: "", stderr: "", stdoutTruncated: !!stdout || value.stdoutTruncated === true,
-        stderrTruncated: !!stderr || value.stderrTruncated === true };
+    return {
+        ...value,
+        stdout: "",
+        stderr: "",
+        stdoutTruncated: !!stdout || value.stdoutTruncated === true,
+        stderrTruncated: !!stderr || value.stderrTruncated === true,
+    };
 }
 
-function projectTaskInspect(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+function projectTaskInspect(
+    value: RecordValue,
+    budget: number,
+    content: CallToolResult["content"],
+): RecordValue {
     const text = typeof value.text === "string" ? value.text : "";
     if (text.length === 0) return value;
-    let capacity = Math.max(0, budget - resultBytes({ ...value, text: "", truncated: true }, content) - 128);
+    let capacity = Math.max(
+        0,
+        budget - resultBytes({ ...value, text: "", truncated: true }, content) - 128,
+    );
     for (let attempt = 0; attempt < 8; attempt++) {
         const nextText = shorten(text, capacity, "middle");
         const result: RecordValue = {
@@ -241,10 +300,16 @@ function projectTaskInspect(value: RecordValue, budget: number, content: CallToo
     return { ...value, text: "", truncated: true };
 }
 
-function projectTaskManage(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+function projectTaskManage(
+    value: RecordValue,
+    budget: number,
+    content: CallToolResult["content"],
+): RecordValue {
     if (!Array.isArray(value.tasks)) return value;
     const originalCount = value.tasks.length;
-    const tasks = value.tasks.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry)).map((entry) => ({ ...entry }));
+    const tasks = value.tasks
+        .filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
+        .map((entry) => ({ ...entry }));
     for (const entry of tasks) {
         if (typeof entry.command === "string" && Buffer.byteLength(entry.command, "utf8") > 128)
             entry.command = shorten(entry.command, 128, "head");
@@ -274,14 +339,25 @@ function projectTaskManage(value: RecordValue, budget: number, content: CallTool
     return projected;
 }
 
-function projectFileRead(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+function projectFileRead(
+    value: RecordValue,
+    budget: number,
+    content: CallToolResult["content"],
+): RecordValue {
     if (!Array.isArray(value.files)) return value;
-    const files = value.files.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry));
+    const files = value.files.filter((entry): entry is Record<string, JsonValue> =>
+        Input.isRecord(entry),
+    );
     const demands = files.map((file) =>
         typeof file.content === "string" ? Buffer.byteLength(file.content, "utf8") : 0,
     );
     const shellBytes = resultBytes(
-        { ...value, files: files.map((file) => (typeof file.content === "string" ? { ...file, content: "" } : file)) },
+        {
+            ...value,
+            files: files.map((file) =>
+                typeof file.content === "string" ? { ...file, content: "" } : file,
+            ),
+        },
         content,
     );
     let capacity = Math.max(16 * Math.max(1, files.length), budget - shellBytes - 256);
@@ -292,17 +368,28 @@ function projectFileRead(value: RecordValue, budget: number, content: CallToolRe
             const fileBudget = budgets[index] ?? 0;
             // The worker supplies the exact expanded ranges for numbered text
             // too. A bare next line would lose disjoint ranges and add context.
-            if (file.view === "raw" || (
-                file.view === "content" && typeof file.rawWindowSelector === "string" &&
-                file.mediaType !== "application/pdf"
-            )) {
+            if (
+                file.view === "raw" ||
+                (file.view === "content" &&
+                    typeof file.rawWindowSelector === "string" &&
+                    file.mediaType !== "application/pdf")
+            ) {
                 if ((demands[index] ?? 0) <= fileBudget) return file;
-                const clip = clipRawFileRead(file.content, file.rawWindowSelector, fileBudget,
-                    (line) => Buffer.byteLength(line, "utf8"));
+                const clip = clipRawFileRead(
+                    file.content,
+                    file.rawWindowSelector,
+                    fileBudget,
+                    (line) => Buffer.byteLength(line, "utf8"),
+                );
                 // An indivisible first line is retained rather than emitting a self-continuation.
-                return clip === undefined ? file : {
-                    ...file, content: clip.text, nextSelector: clip.nextSelector, truncated: true,
-                };
+                return clip === undefined
+                    ? file
+                    : {
+                          ...file,
+                          content: clip.text,
+                          nextSelector: clip.nextSelector,
+                          truncated: true,
+                      };
             }
             if (
                 file.view === "outline" ||
@@ -311,20 +398,25 @@ function projectFileRead(value: RecordValue, budget: number, content: CallToolRe
                 file.mediaType === "application/pdf"
             ) {
                 const preview = shorten(file.content, fileBudget, "head");
-                return preview === file.content ? file : {
-                    ...file,
-                    content: preview,
-                    truncated: true,
-                };
+                return preview === file.content
+                    ? file
+                    : {
+                          ...file,
+                          content: preview,
+                          truncated: true,
+                      };
             }
             const read = shortenNumberedLines(file.content, fileBudget, /^\d+:/u);
             // Numbered lines are indivisible: an empty preview would offer
             // the same selector forever. Let the existing soft-budget fallback
             // retain this file when even its first line cannot fit.
             if (!read.omitted || read.text.length === 0) return file;
-            const nextSelector = read.nextLine === undefined
-                ? (typeof file.nextSelector === "string" ? file.nextSelector : undefined)
-                : continuationSelector(file.content, read.nextLine, file.nextSelector);
+            const nextSelector =
+                read.nextLine === undefined
+                    ? typeof file.nextSelector === "string"
+                        ? file.nextSelector
+                        : undefined
+                    : continuationSelector(file.content, read.nextLine, file.nextSelector);
             return {
                 ...file,
                 content: read.text,
@@ -344,9 +436,15 @@ function projectFileRead(value: RecordValue, budget: number, content: CallToolRe
     return value;
 }
 
-function projectFileGrep(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+function projectFileGrep(
+    value: RecordValue,
+    budget: number,
+    content: CallToolResult["content"],
+): RecordValue {
     if (!Array.isArray(value.files)) return value;
-    const files = value.files.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry));
+    const files = value.files.filter((entry): entry is Record<string, JsonValue> =>
+        Input.isRecord(entry),
+    );
     const summaryMode =
         value.outputMode === "files" ||
         value.outputMode === "count" ||
@@ -377,7 +475,12 @@ function projectFileGrep(value: RecordValue, budget: number, content: CallToolRe
         typeof file.content === "string" ? Buffer.byteLength(file.content, "utf8") : 0,
     );
     const shellBytes = resultBytes(
-        { ...value, files: files.map((file) => (typeof file.content === "string" ? { ...file, content: "" } : file)) },
+        {
+            ...value,
+            files: files.map((file) =>
+                typeof file.content === "string" ? { ...file, content: "" } : file,
+            ),
+        },
         content,
     );
     let capacity = Math.max(16 * Math.max(1, files.length), budget - shellBytes - 256);
@@ -387,7 +490,8 @@ function projectFileGrep(value: RecordValue, budget: number, content: CallToolRe
             if (typeof file.content !== "string") return file;
             const read = shortenNumberedLines(file.content, budgets[index] ?? 0, /^[ *]\d+:/u);
             if (!read.omitted) return file;
-            const nextLine = read.nextLine ?? (typeof file.nextLine === "number" ? file.nextLine : undefined);
+            const nextLine =
+                read.nextLine ?? (typeof file.nextLine === "number" ? file.nextLine : undefined);
             return {
                 ...file,
                 content: read.text,
@@ -403,15 +507,22 @@ function projectFileGrep(value: RecordValue, budget: number, content: CallToolRe
             Math.min(Math.floor(capacity * 0.85), capacity - (currentBytes - budget) - 64),
         );
     }
-    return { ...value, files: files.map((file) => ({
-        ...file,
-        content: "",
-        truncated: true,
-        nextLine: 1,
-    })) };
+    return {
+        ...value,
+        files: files.map((file) => ({
+            ...file,
+            content: "",
+            truncated: true,
+            nextLine: 1,
+        })),
+    };
 }
 
-function projectFileGlob(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+function projectFileGlob(
+    value: RecordValue,
+    budget: number,
+    content: CallToolResult["content"],
+): RecordValue {
     if (!Array.isArray(value.entries)) return value;
     if (typeof value.nextCursor === "string") {
         // The cursor has consumed every entry in this page. Only hints are optional.
@@ -419,11 +530,12 @@ function projectFileGlob(value: RecordValue, budget: number, content: CallToolRe
             return value;
         const projected = { ...value };
         const patterns = [...value.unreachedPatterns];
-        const previouslyOmitted = typeof value.omittedUnreachedPatterns === "number"
-            ? value.omittedUnreachedPatterns : 0;
+        const previouslyOmitted =
+            typeof value.omittedUnreachedPatterns === "number" ? value.omittedUnreachedPatterns : 0;
         do {
             patterns.pop();
-            projected.omittedUnreachedPatterns = previouslyOmitted + value.unreachedPatterns.length - patterns.length;
+            projected.omittedUnreachedPatterns =
+                previouslyOmitted + value.unreachedPatterns.length - patterns.length;
             if (patterns.length > 0) projected.unreachedPatterns = patterns;
             else delete projected.unreachedPatterns;
         } while (patterns.length > 0 && resultBytes(projected, content) > budget);
@@ -467,11 +579,18 @@ function shortenCodeText(text: string, budget: number, mode: "head" | "middle"):
     return best;
 }
 
-function projectCodeEval(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+function projectCodeEval(
+    value: RecordValue,
+    budget: number,
+    content: CallToolResult["content"],
+): RecordValue {
     if (value.mode === "describe") {
         const dts = typeof value.dts === "string" ? value.dts : "";
         if (dts.length === 0) return value;
-        let capacity = Math.max(0, budget - resultBytes({ ...value, dts: "", truncated: true }, content) - 128);
+        let capacity = Math.max(
+            0,
+            budget - resultBytes({ ...value, dts: "", truncated: true }, content) - 128,
+        );
         for (let attempt = 0; attempt < 8; attempt++) {
             const nextDts = shorten(dts, capacity, "head");
             const result: RecordValue = {
@@ -487,7 +606,9 @@ function projectCodeEval(value: RecordValue, budget: number, content: CallToolRe
 
     if (value.mode !== "eval") return value;
 
-    const rawLogs = Array.isArray(value.logs) ? value.logs.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry)) : [];
+    const rawLogs = Array.isArray(value.logs)
+        ? value.logs.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
+        : [];
     const hasValue = value.hasValue === true && value.value !== undefined;
     const baseMeta = Input.isRecord(value.meta) ? value.meta : {};
     const serializedValue = !hasValue
@@ -559,30 +680,40 @@ function projectCodeEval(value: RecordValue, budget: number, content: CallToolRe
     };
 }
 
-function projectFileEdit(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+function projectFileEdit(
+    value: RecordValue,
+    budget: number,
+    content: CallToolResult["content"],
+): RecordValue {
     if (!Array.isArray(value.operations)) return value;
     const originalCount = value.operations.length;
-    const operations = value.operations.filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry)).map((operation) => ({ ...operation }));
+    const operations = value.operations
+        .filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
+        .map((operation) => ({ ...operation }));
     for (let index = operations.length - 1; index >= 0; index--) {
         if (typeof operations[index]?.diff === "string") {
             delete operations[index].diff;
             operations[index].truncated = true;
         }
     }
-    const originalOmitted = typeof value.omittedOperations === "number"
-        ? value.omittedOperations : 0;
+    const originalOmitted =
+        typeof value.omittedOperations === "number" ? value.omittedOperations : 0;
     // Compute outcomes from the entire batch before dropping any details.
     const summary = summarizeFileEditOperations(value.operations);
     const failures = summary.failures.map((failure) =>
-        shorten(failure, Math.min(600, Math.floor(budget / 12)), "middle"));
+        shorten(failure, Math.min(600, Math.floor(budget / 12)), "middle"),
+    );
     const project = (): RecordValue => {
         const omitted = originalOmitted + originalCount - operations.length;
         return {
-            ...value, operations,
+            ...value,
+            operations,
             ...(omitted > 0 ? { omittedOperations: omitted } : {}),
             editSummary: {
-                ...summary, failures,
-                partial: summary.failedOperations > 0 &&
+                ...summary,
+                failures,
+                partial:
+                    summary.failedOperations > 0 &&
                     summary.failedOperations < summary.totalOperations,
                 omittedOperations: omitted,
                 omittedFailures: summary.failedOperations - failures.length,
@@ -594,7 +725,10 @@ function projectFileEdit(value: RecordValue, budget: number, content: CallToolRe
         // Prefer retaining a failed operation over a successful one.
         let remove = operations.length - 1;
         for (let index = operations.length - 1; index >= 0; index--) {
-            if (operations[index]!.status !== "failed") { remove = index; break; }
+            if (operations[index]!.status !== "failed") {
+                remove = index;
+                break;
+            }
         }
         operations.splice(remove, 1);
         projected = project();
@@ -603,7 +737,9 @@ function projectFileEdit(value: RecordValue, budget: number, content: CallToolRe
 }
 
 function shortenNumberedLines(
-    source: string, budget: number, pattern: RegExp,
+    source: string,
+    budget: number,
+    pattern: RegExp,
 ): { text: string; omitted: boolean; nextLine?: number } {
     if (Buffer.byteLength(source, "utf8") <= budget) return { text: source, omitted: false };
     const lines = source.split("\n");
@@ -613,12 +749,16 @@ function shortenNumberedLines(
     for (let index = 0; index < lines.length; index++) {
         const line = lines[index]!;
         const next = Buffer.byteLength(line, "utf8") + (kept.length > 0 ? 1 : 0);
-        if (used + next > budget) { omitted = index; break; }
+        if (used + next > budget) {
+            omitted = index;
+            break;
+        }
         kept.push(line);
         used += next;
     }
     const first = lines.slice(omitted).find((line) => pattern.test(line));
-    const nextLine = first === undefined ? undefined : Number.parseInt(first.match(/\d+/u)?.[0] ?? "", 10);
+    const nextLine =
+        first === undefined ? undefined : Number.parseInt(first.match(/\d+/u)?.[0] ?? "", 10);
     return {
         text: kept.join("\n"),
         omitted: true,
@@ -640,13 +780,13 @@ function continuationSelector(
 function shorten(text: string, maxBytes: number, mode: "head" | "middle"): string {
     const data = Buffer.from(text, "utf8");
     if (data.length <= maxBytes) return text;
-    const marker = "\n... [MCP model output truncated; read a narrower range or retained artifact] ...\n";
+    const marker =
+        "\n... [MCP model output truncated; read a narrower range or retained artifact] ...\n";
     const mark = Buffer.byteLength(marker, "utf8");
     if (maxBytes <= mark) return utf8Edge(data, Math.max(0, maxBytes), false);
     const left = mode === "middle" ? Math.ceil((maxBytes - mark) / 2) : maxBytes - mark;
     const right = mode === "middle" ? maxBytes - mark - left : 0;
-    return utf8Edge(data, left, false) + marker +
-        (right === 0 ? "" : utf8Edge(data, right, true));
+    return utf8Edge(data, left, false) + marker + (right === 0 ? "" : utf8Edge(data, right, true));
 }
 
 function allocateByteBudgets(demands: readonly number[], totalBudget: number): number[] {
@@ -699,10 +839,12 @@ function utf8Edge(data: Buffer, bytes: number, tail: boolean): string {
     const decoder = new TextDecoder("utf-8", { fatal: true });
     for (let removed = 0; removed <= 4 && removed <= bytes; removed++) {
         const length = bytes - removed;
-        const segment = tail
-            ? data.subarray(data.length - length)
-            : data.subarray(0, length);
-        try { return decoder.decode(segment); } catch { /* partial code point */ }
+        const segment = tail ? data.subarray(data.length - length) : data.subarray(0, length);
+        try {
+            return decoder.decode(segment);
+        } catch {
+            /* partial code point */
+        }
     }
     return "";
 }
@@ -712,6 +854,12 @@ function jsonBytes(value: JsonValue): number {
 }
 
 function resultBytes(value: JsonValue, content: CallToolResult["content"]): number {
-    return jsonBytes(value) + content.reduce((bytes, entry) =>
-        bytes + (entry.type === "text" ? Buffer.byteLength(entry.text, "utf8") : 0), 0);
+    return (
+        jsonBytes(value) +
+        content.reduce(
+            (bytes, entry) =>
+                bytes + (entry.type === "text" ? Buffer.byteLength(entry.text, "utf8") : 0),
+            0,
+        )
+    );
 }

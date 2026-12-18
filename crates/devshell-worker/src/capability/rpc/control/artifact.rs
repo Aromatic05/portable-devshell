@@ -22,7 +22,9 @@ use crate::instance::sandbox::SecurityPolicy;
 use crate::tool::ToolError;
 
 pub type ReceiveLeaseBindings = ResourceLeaseBindings;
-pub fn new_receive_lease_bindings() -> ReceiveLeaseBindings { new_resource_lease_bindings() }
+pub fn new_receive_lease_bindings() -> ReceiveLeaseBindings {
+    new_resource_lease_bindings()
+}
 
 macro_rules! id_param {
     ($($name:ident => $field:ident),+ $(,)?) => {$(
@@ -92,7 +94,9 @@ pub fn bundle_commit(payloads: Arc<ArtifactPayloadStore>) -> Arc<dyn ControlHand
 pub fn bundle_inspect(payloads: Arc<ArtifactPayloadStore>) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
         let input: BundleInspectInput = parse_params(request)?;
-        serialize(json!({ "bundle": payloads.inspect_directory(&input.artifact_id).map_err(RpcError::from)? }))
+        serialize(
+            json!({ "bundle": payloads.inspect_directory(&input.artifact_id).map_err(RpcError::from)? }),
+        )
     })
 }
 
@@ -102,17 +106,36 @@ pub fn bundle_list(payloads: Arc<ArtifactPayloadStore>) -> Arc<dyn ControlHandle
     })
 }
 
-pub fn payload_open(payloads: Arc<ArtifactPayloadStore>, policy: Arc<dyn SecurityPolicy>) -> Arc<dyn ControlHandler> {
+pub fn payload_open(
+    payloads: Arc<ArtifactPayloadStore>,
+    policy: Arc<dyn SecurityPolicy>,
+) -> Arc<dyn ControlHandler> {
     cancellable_control_handler(move |request, cancellation| {
         cancellation.check().map_err(RpcError::from)?;
         let input: ArtifactPayloadOpenInput = parse_params(request)?;
-        let result = match (input.handle.as_deref(), input.path.as_deref(), input.workspace.as_deref()) {
+        let result = match (
+            input.handle.as_deref(),
+            input.path.as_deref(),
+            input.workspace.as_deref(),
+        ) {
             (Some(handle), None, None) => payloads.open_handle(handle, input.expires_at_ms),
             (None, Some(path), Some(workspace)) if PathBuf::from(workspace).is_absolute() => {
-                payloads.open_path_cancellable(PathBuf::from(workspace).as_path(), path, policy.as_ref(), input.expires_at_ms, cancellation)
+                payloads.open_path_cancellable(
+                    PathBuf::from(workspace).as_path(),
+                    path,
+                    policy.as_ref(),
+                    input.expires_at_ms,
+                    cancellation,
+                )
             }
-            (None, Some(_), Some(_)) => Err(ToolError::new("rpc.invalidContext", "artifact workspace must be an absolute path")),
-            _ => Err(ToolError::new("rpc.invalidParams", "handle requires no workspace; path requires an absolute workspace")),
+            (None, Some(_), Some(_)) => Err(ToolError::new(
+                "rpc.invalidContext",
+                "artifact workspace must be an absolute path",
+            )),
+            _ => Err(ToolError::new(
+                "rpc.invalidParams",
+                "handle requires no workspace; path requires an absolute workspace",
+            )),
         }
         .map_err(RpcError::from)?;
         serialize(result)
@@ -127,43 +150,82 @@ pub fn payload_close(payloads: Arc<ArtifactPayloadStore>) -> Arc<dyn ControlHand
     })
 }
 
-pub fn receive_begin(receives: Arc<ArtifactReceiveStore>, policy: Arc<dyn SecurityPolicy>, leases: Arc<OperationLeaseRegistry>, bindings: ReceiveLeaseBindings) -> Arc<dyn ControlHandler> {
+pub fn receive_begin(
+    receives: Arc<ArtifactReceiveStore>,
+    policy: Arc<dyn SecurityPolicy>,
+    leases: Arc<OperationLeaseRegistry>,
+    bindings: ReceiveLeaseBindings,
+) -> Arc<dyn ControlHandler> {
     cancellable_control_handler(move |request, cancellation| {
         cancellation.check().map_err(RpcError::from)?;
         let input: ArtifactReceiveBeginRpcInput = parse_params(request)?;
         if !PathBuf::from(&input.workspace).is_absolute() {
-            return Err(RpcError::new("rpc.invalidContext", "artifact workspace must be an absolute path"));
+            return Err(RpcError::new(
+                "rpc.invalidContext",
+                "artifact workspace must be an absolute path",
+            ));
         }
-        let (lease_id, ttl_ms) = resolve_lease_params(input.operation_lease_id, input.lease_ttl_ms, request.context.as_ref());
+        let (lease_id, ttl_ms) = resolve_lease_params(
+            input.operation_lease_id,
+            input.lease_ttl_ms,
+            request.context.as_ref(),
+        );
         if let Some(id) = lease_id.as_deref() {
             leases.ensure_registerable(id, ttl_ms, request.owner.as_ref())?;
         }
         let result = receives
-            .begin(cancellation, PathBuf::from(&input.workspace).as_path(), policy.as_ref(), ArtifactReceiveBeginInput {
-                descriptor: input.descriptor, overwrite: input.overwrite, target_path: input.target_path,
-            })
+            .begin(
+                cancellation,
+                PathBuf::from(&input.workspace).as_path(),
+                policy.as_ref(),
+                ArtifactReceiveBeginInput {
+                    descriptor: input.descriptor,
+                    overwrite: input.overwrite,
+                    target_path: input.target_path,
+                },
+            )
             .map_err(RpcError::from)?;
         if let Some(id) = lease_id {
-            let (abort_store, abort_id, rollback_id) = (Arc::clone(&receives), result.receive_id.clone(), result.receive_id.clone());
+            let (abort_store, abort_id, rollback_id) = (
+                Arc::clone(&receives),
+                result.receive_id.clone(),
+                result.receive_id.clone(),
+            );
             leases.bind_resource(
-                &bindings, result.receive_id.clone(), &id, ttl_ms, request.owner.as_ref(),
-                move || { let _ = abort_store.abort(&abort_id); },
-                || { let _ = receives.abort(&rollback_id); },
+                &bindings,
+                result.receive_id.clone(),
+                &id,
+                ttl_ms,
+                request.owner.as_ref(),
+                move || {
+                    let _ = abort_store.abort(&abort_id);
+                },
+                || {
+                    let _ = receives.abort(&rollback_id);
+                },
             )?;
         }
         serialize(result)
     })
 }
 
-pub fn receive_finish(receives: Arc<ArtifactReceiveStore>, leases: Arc<OperationLeaseRegistry>, bindings: ReceiveLeaseBindings) -> Arc<dyn ControlHandler> {
+pub fn receive_finish(
+    receives: Arc<ArtifactReceiveStore>,
+    leases: Arc<OperationLeaseRegistry>,
+    bindings: ReceiveLeaseBindings,
+) -> Arc<dyn ControlHandler> {
     cancellable_control_handler(move |request, cancellation| {
         let input: ArtifactReceiveFinishRpcInput = parse_params(request)?;
-        let (supplied_lease_id, _) = resolve_lease_params(input.operation_lease_id, None, request.context.as_ref());
+        let (supplied_lease_id, _) =
+            resolve_lease_params(input.operation_lease_id, None, request.context.as_ref());
         let bound = lookup_owned_binding(&bindings, &input.receive_id, request.owner.as_ref())?;
         let effective_lease = match (&bound, supplied_lease_id) {
             (Some(binding), supplied) => {
                 if supplied.as_deref().is_some_and(|s| s != binding.lease_id) {
-                    return Err(RpcError::new("rpc.invalidParams", "operationLeaseId does not match the lease bound to this receive."));
+                    return Err(RpcError::new(
+                        "rpc.invalidParams",
+                        "operationLeaseId does not match the lease bound to this receive.",
+                    ));
                 }
                 Some((binding.lease_id.clone(), binding.owner.clone()))
             }
@@ -172,14 +234,28 @@ pub fn receive_finish(receives: Arc<ArtifactReceiveStore>, leases: Arc<Operation
         };
         let validator = effective_lease.map(|(id, owner)| {
             let leases = Arc::clone(&leases);
-            move || if leases.is_valid(&id, owner.as_ref()) { Ok(()) } else {
-                Err(ToolError::new("artifact.leaseExpired", "Operation lease has expired or been revoked."))
+            move || {
+                if leases.is_valid(&id, owner.as_ref()) {
+                    Ok(())
+                } else {
+                    Err(ToolError::new(
+                        "artifact.leaseExpired",
+                        "Operation lease has expired or been revoked.",
+                    ))
+                }
             }
         });
-        let lease_check = validator.as_ref().map(|c| c as &dyn Fn() -> Result<(), ToolError>);
-        let finished = receives.finish_cancellable(&input.receive_id, cancellation, lease_check).map_err(RpcError::from);
+        let lease_check = validator
+            .as_ref()
+            .map(|c| c as &dyn Fn() -> Result<(), ToolError>);
+        let finished = receives
+            .finish_cancellable(&input.receive_id, cancellation, lease_check)
+            .map_err(RpcError::from);
         let should_unbind = finished.is_ok()
-            || matches!(finished.as_ref().err().map(|e| e.code.as_str()), Some("tool.cancelled" | "artifact.leaseExpired"));
+            || matches!(
+                finished.as_ref().err().map(|e| e.code.as_str()),
+                Some("tool.cancelled" | "artifact.leaseExpired")
+            );
         if should_unbind && let Some(binding) = bound {
             leases.unbind_resource(&bindings, &input.receive_id, &binding);
         }
@@ -187,12 +263,18 @@ pub fn receive_finish(receives: Arc<ArtifactReceiveStore>, leases: Arc<Operation
     })
 }
 
-pub fn receive_abort(receives: Arc<ArtifactReceiveStore>, leases: Arc<OperationLeaseRegistry>, bindings: ReceiveLeaseBindings) -> Arc<dyn ControlHandler> {
+pub fn receive_abort(
+    receives: Arc<ArtifactReceiveStore>,
+    leases: Arc<OperationLeaseRegistry>,
+    bindings: ReceiveLeaseBindings,
+) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
         let input: ReceiveIdInput = parse_params(request)?;
         let bound = lookup_owned_binding(&bindings, &input.receive_id, request.owner.as_ref())?;
         receives.abort(&input.receive_id).map_err(RpcError::from)?;
-        if let Some(binding) = bound { leases.unbind_resource(&bindings, &input.receive_id, &binding); }
+        if let Some(binding) = bound {
+            leases.unbind_resource(&bindings, &input.receive_id, &binding);
+        }
         Ok(json!({ "aborted": true, "receiveId": input.receive_id }))
     })
 }
@@ -201,14 +283,20 @@ pub fn direct_receive_open(direct: Arc<ArtifactDirectTransfer>) -> Arc<dyn Contr
     cancellable_control_handler(move |request, cancellation| {
         cancellation.check().map_err(RpcError::from)?;
         let input: ArtifactDirectReceiveOpenInput = parse_params(request)?;
-        serialize(direct.open_receiver(cancellation, input).map_err(RpcError::from)?)
+        serialize(
+            direct
+                .open_receiver(cancellation, input)
+                .map_err(RpcError::from)?,
+        )
     })
 }
 
 pub fn direct_receive_close(direct: Arc<ArtifactDirectTransfer>) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
         let input: DirectReceiverIdInput = parse_params(request)?;
-        direct.close_receiver(&input.receiver_id).map_err(RpcError::from)?;
+        direct
+            .close_receiver(&input.receiver_id)
+            .map_err(RpcError::from)?;
         Ok(json!({ "closed": true, "receiverId": input.receiver_id }))
     })
 }

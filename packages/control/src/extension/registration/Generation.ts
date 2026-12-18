@@ -8,14 +8,10 @@ export type ExtensionGenerationState =
     "active" | "disposed" | "dispose-failed" | "draining" | "faulted" | "ready";
 
 export interface ExtensionGenerationOptions {
-    contextEnvironmentRetired?: (
-        event: ExtensionContextEnvironmentRetiredEvent,
-    ) => Promise<void>;
+    contextEnvironmentRetired?: (event: ExtensionContextEnvironmentRetiredEvent) => Promise<void>;
     dispose: () => Promise<void>;
     generation: string;
-    instanceGenerationRetired?: (
-        event: ExtensionInstanceGenerationRetiredEvent,
-    ) => Promise<void>;
+    instanceGenerationRetired?: (event: ExtensionInstanceGenerationRetiredEvent) => Promise<void>;
     manifest: ExtensionManifest;
     registrations: ExtensionRegistrationSet;
     retireInstanceHostResources?: (instance: string) => Promise<void>;
@@ -100,9 +96,7 @@ export class ExtensionGeneration {
 
     acquire(): ExtensionGenerationLease {
         if (this.#state !== "active") {
-            throw new Error(
-                `Extension generation ${this.generation} is not active.`,
-            );
+            throw new Error(`Extension generation ${this.generation} is not active.`);
         }
         return this.#acquireLease();
     }
@@ -150,26 +144,31 @@ export class ExtensionGeneration {
     }
 
     #scheduleIdleTimer(): void {
-        if (this.#state !== "active" || this.#inFlight !== 0 ||
-            this.#onIdle === undefined || this.#idleTimer !== undefined) return;
+        if (
+            this.#state !== "active" ||
+            this.#inFlight !== 0 ||
+            this.#onIdle === undefined ||
+            this.#idleTimer !== undefined
+        )
+            return;
         const revision = ++this.#idleRevision;
         this.#idleTimer = setTimeout(() => {
             this.#idleTimer = undefined;
-            this.#onIdle?.(() => this.#idleRevision === revision &&
-                this.#state === "active" && this.#inFlight === 0);
+            this.#onIdle?.(
+                () =>
+                    this.#idleRevision === revision &&
+                    this.#state === "active" &&
+                    this.#inFlight === 0,
+            );
         }, this.manifest.idleTimeoutMs);
         this.#idleTimer.unref?.();
     }
 
-    async contextEnvironmentRetired(
-        event: ExtensionContextEnvironmentRetiredEvent,
-    ): Promise<void> {
+    async contextEnvironmentRetired(event: ExtensionContextEnvironmentRetiredEvent): Promise<void> {
         await this.#contextEnvironmentRetired?.(event);
     }
 
-    async instanceGenerationRetired(
-        event: ExtensionInstanceGenerationRetiredEvent,
-    ): Promise<void> {
+    async instanceGenerationRetired(event: ExtensionInstanceGenerationRetiredEvent): Promise<void> {
         await this.#instanceGenerationRetired?.(event);
     }
 
@@ -200,11 +199,7 @@ export class ExtensionGeneration {
             this.#state = "draining";
             this.#maybeDispose();
         }
-        if (
-            this.#state === "ready" ||
-            this.#state === "active" ||
-            this.#state === "faulted"
-        ) {
+        if (this.#state === "ready" || this.#state === "active" || this.#state === "faulted") {
             this.#state = "draining";
             this.#retirementController.abort(new Error("Extension generation retired."));
             this.#maybeDispose();
@@ -213,24 +208,21 @@ export class ExtensionGeneration {
     }
 
     #maybeDispose(): void {
-        if (
-            this.#state !== "draining" ||
-            this.#inFlight !== 0 ||
-            this.#disposeStarted
-        )
-            return;
+        if (this.#state !== "draining" || this.#inFlight !== 0 || this.#disposeStarted) return;
         this.#disposeStarted = true;
-        void Promise.resolve().then(() => this.#dispose()).then(
-            () => {
-                this.#disposeError = undefined;
-                this.#state = "disposed";
-                this.#resolveRetirement();
-            },
-            (error: unknown) => {
-                this.#disposeError = error;
-                this.#state = "dispose-failed";
-                this.#rejectRetirement(error);
-            },
-        );
+        void Promise.resolve()
+            .then(() => this.#dispose())
+            .then(
+                () => {
+                    this.#disposeError = undefined;
+                    this.#state = "disposed";
+                    this.#resolveRetirement();
+                },
+                (error: unknown) => {
+                    this.#disposeError = error;
+                    this.#state = "dispose-failed";
+                    this.#rejectRetirement(error);
+                },
+            );
     }
 }

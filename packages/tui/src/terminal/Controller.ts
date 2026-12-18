@@ -14,10 +14,7 @@ import {
     type TuiTerminalGraphicsSupport,
 } from "./graphics/Renderer.js";
 import type { TuiTerminalSession } from "./emulation/Session.js";
-import type {
-    SharedTerminalMode,
-    TuiSharedTerminalList,
-} from "./SharedList.js";
+import type { SharedTerminalMode, TuiSharedTerminalList } from "./SharedList.js";
 
 export interface TuiTerminalMouseEvent {
     button: number;
@@ -34,11 +31,7 @@ export interface TuiTerminalControllerOptions {
     handleAppMouse(event: TuiTerminalMouseEvent): Promise<void>;
     rows(): number;
     domains: TuiDomainSession;
-    setSharedControl?(
-        instance: string,
-        terminalId: string,
-        takeover: boolean,
-    ): Promise<void>;
+    setSharedControl?(instance: string, terminalId: string, takeover: boolean): Promise<void>;
     stdout: WriteStream;
     store: TuiAppStore;
     terminal: TuiTerminalSession;
@@ -65,17 +58,10 @@ export class TuiTerminalController {
 
     ownsInput(): boolean {
         const state = this.#options.store.getState();
-        return (
-            state.ui.selectedPage === "terminal" &&
-            state.interaction.focusScope === "terminal"
-        );
+        return state.ui.selectedPage === "terminal" && state.interaction.focusScope === "terminal";
     }
 
-    async open(
-        instance: string | undefined,
-        columns: number,
-        rows: number,
-    ): Promise<void> {
+    async open(instance: string | undefined, columns: number, rows: number): Promise<void> {
         this.#columns = Math.max(1, Math.floor(columns));
         this.#rows = Math.max(1, Math.floor(rows));
 
@@ -123,21 +109,13 @@ export class TuiTerminalController {
             });
         } catch (error) {
             this.#instance = instance;
-            this.#options.terminal.setError(
-                Errors.message(error),
-                this.#columns,
-                this.#rows,
-            );
+            this.#options.terminal.setError(Errors.message(error), this.#columns, this.#rows);
         }
     }
 
     selectTab(tab: TuiTerminalTab): void {
         const state = this.#options.store.getState();
-        if (
-            state.ui.selectedPage !== "terminal" ||
-            selectTerminalTab(state) === tab
-        )
-            return;
+        if (state.ui.selectedPage !== "terminal" || selectTerminalTab(state) === tab) return;
         const keepTerminalFocus = state.interaction.focusScope === "terminal";
         if (tab === "instances") this.#leaveShared();
         this.#options.store.replaceRoute({
@@ -158,9 +136,7 @@ export class TuiTerminalController {
         this.#columns = region.width;
         this.#rows = region.height;
         if (selectTerminalTab(state) === "sessions") {
-            if (
-                this.#options.sharedTerminals.getSnapshot().active !== undefined
-            )
+            if (this.#options.sharedTerminals.getSnapshot().active !== undefined)
                 this.#options.terminal.resize(region.width, region.height);
             return;
         }
@@ -173,21 +149,17 @@ export class TuiTerminalController {
             state.ui.selectedPage === "terminal" &&
             state.interaction.focusScope === "terminal" &&
             (selectTerminalTab(state) === "instances" ||
-                this.#options.sharedTerminals.getSnapshot().active !==
-                    undefined);
+                this.#options.sharedTerminals.getSnapshot().active !== undefined);
         if (focused === this.#focused) return;
         this.#focused = focused;
         this.#options.terminal.setFocused(focused);
-        this.#options.stdout.write(
-            focused ? "\u001B[?1h\u001B=" : "\u001B[?1l\u001B>",
-        );
+        this.#options.stdout.write(focused ? "\u001B[?1h\u001B=" : "\u001B[?1l\u001B>");
     }
 
     syncSharedTerminals(): void {
         const state = this.#options.store.getState();
         const instance =
-            state.ui.selectedPage === "terminal" &&
-            selectTerminalTab(state) === "sessions"
+            state.ui.selectedPage === "terminal" && selectTerminalTab(state) === "sessions"
                 ? state.ui.selectedInstance
                 : undefined;
         if (instance === this.#sharedInstance) return;
@@ -210,8 +182,7 @@ export class TuiTerminalController {
     async #attachShared(mode: SharedTerminalMode): Promise<void> {
         const session = this.#options.sharedTerminals.enter(mode);
         if (session === undefined) return;
-        const effectiveMode =
-            this.#options.sharedTerminals.getSnapshot().mode ?? mode;
+        const effectiveMode = this.#options.sharedTerminals.getSnapshot().mode ?? mode;
         await this.#options.terminal.start({
             columns: this.#columns,
             rows: this.#rows,
@@ -225,11 +196,7 @@ export class TuiTerminalController {
     }
 
     async #createShared(name?: string): Promise<void> {
-        const created = await this.#options.sharedTerminals.create(
-            this.#columns,
-            this.#rows,
-            name,
-        );
+        const created = await this.#options.sharedTerminals.create(this.#columns, this.#rows, name);
         if (created === undefined) return;
         await this.#options.terminal.start({
             columns: this.#columns,
@@ -257,11 +224,7 @@ export class TuiTerminalController {
         )
             return;
         try {
-            await this.#options.setSharedControl(
-                active.instance,
-                active.terminalId,
-                false,
-            );
+            await this.#options.setSharedControl(active.instance, active.terminalId, false);
             this.#options.sharedTerminals.setMode("observe");
         } catch (error) {
             this.#options.sharedTerminals.setError(Errors.message(error));
@@ -278,11 +241,7 @@ export class TuiTerminalController {
         )
             return;
         try {
-            await this.#options.setSharedControl(
-                active.instance,
-                active.terminalId,
-                true,
-            );
+            await this.#options.setSharedControl(active.instance, active.terminalId, true);
             this.#options.sharedTerminals.setMode("control");
             this.#options.terminal.resize(this.#columns, this.#rows);
         } catch (error) {
@@ -317,23 +276,15 @@ export class TuiTerminalController {
     }
 
     renderGraphics(visible: boolean): void {
-        if (
-            !visible ||
-            this.#options.store.getState().ui.selectedPage !== "terminal"
-        ) {
-            const clear = terminalGraphicsClearSequence(
-                this.#options.graphicsSupport,
-            );
+        if (!visible || this.#options.store.getState().ui.selectedPage !== "terminal") {
+            const clear = terminalGraphicsClearSequence(this.#options.graphicsSupport);
             if (clear.length > 0) this.#options.stdout.write(clear);
             return;
         }
-        const region = buildTuiTerminalViewportRegion(
-            this.#options.store.getState(),
-            {
-                columns: this.#options.columns(),
-                rows: this.#options.rows(),
-            },
-        );
+        const region = buildTuiTerminalViewportRegion(this.#options.store.getState(), {
+            columns: this.#options.columns(),
+            rows: this.#options.rows(),
+        });
         if (region === undefined) return;
         const snapshot = this.#options.terminal.getSnapshot();
         const transient = this.#options.terminal
@@ -346,10 +297,7 @@ export class TuiTerminalController {
             }));
         const frame = renderTerminalGraphicsFrame({
             clear: true,
-            graphics: [
-                ...transient,
-                ...this.#options.terminal.getVisibleGraphics(),
-            ],
+            graphics: [...transient, ...this.#options.terminal.getVisibleGraphics()],
             region,
             support: this.#options.graphicsSupport,
         });
@@ -367,12 +315,9 @@ export class TuiTerminalController {
             if (action.type === "focus.leave") {
                 focused = false;
                 if (tab === "sessions") this.#leaveShared();
-                const cursor =
-                    this.#options.store.getState().interaction.sidebarCursor;
+                const cursor = this.#options.store.getState().interaction.sidebarCursor;
                 this.#options.store.setFocusScope(
-                    cursor?.kind === "instance"
-                        ? "sidebarInstances"
-                        : "sidebarContext",
+                    cursor?.kind === "instance" ? "sidebarInstances" : "sidebarContext",
                 );
                 continue;
             }
@@ -398,30 +343,21 @@ export class TuiTerminalController {
                     if (action.type === "data") {
                         if (action.data === "\r" || action.data === "\n") {
                             this.#options.enqueueInput(() =>
-                                this.#createShared(
-                                    list.getSnapshot().creating?.name,
-                                ),
+                                this.#createShared(list.getSnapshot().creating?.name),
                             );
                         } else if (action.data === "\u001B") {
                             list.cancelCreate();
-                        } else if (
-                            action.data === "\x7f" ||
-                            action.data === "\b"
-                        ) {
+                        } else if (action.data === "\x7f" || action.data === "\b") {
                             list.updateCreateName(creating.name.slice(0, -1));
                         } else if (/^[A-Za-z0-9._-]+$/u.test(action.data)) {
-                            list.updateCreateName(
-                                (creating.name + action.data).slice(0, 64),
-                            );
+                            list.updateCreateName((creating.name + action.data).slice(0, 64));
                         } else if (!action.data.startsWith("\u001B")) {
                             let currentName = creating.name;
                             for (const ch of action.data) {
                                 if (ch === "\r" || ch === "\n") {
                                     list.updateCreateName(currentName);
                                     this.#options.enqueueInput(() =>
-                                        this.#createShared(
-                                            list.getSnapshot().creating?.name,
-                                        ),
+                                        this.#createShared(list.getSnapshot().creating?.name),
                                     );
                                     break;
                                 }
@@ -429,10 +365,7 @@ export class TuiTerminalController {
                                     currentName = currentName.slice(0, -1);
                                     list.updateCreateName(currentName);
                                 } else if (/^[A-Za-z0-9._-]$/u.test(ch)) {
-                                    currentName = (currentName + ch).slice(
-                                        0,
-                                        64,
-                                    );
+                                    currentName = (currentName + ch).slice(0, 64);
                                     list.updateCreateName(currentName);
                                 }
                             }
@@ -441,53 +374,33 @@ export class TuiTerminalController {
                     continue;
                 }
                 if (action.type === "data") {
-                    if (action.data === "\u001B[A" || action.data === "k")
-                        list.move(-1);
-                    else if (action.data === "\u001B[B" || action.data === "j")
-                        list.move(1);
+                    if (action.data === "\u001B[A" || action.data === "k") list.move(-1);
+                    else if (action.data === "\u001B[B" || action.data === "j") list.move(1);
                     else if (action.data === "r") void list.refresh();
                     else if (action.data === "n") list.beginCreate();
                     else if (action.data === "x")
                         this.#options.enqueueInput(() => this.#closeShared());
                     else if (action.data === "o")
-                        this.#options.enqueueInput(() =>
-                            this.#attachShared("observe"),
-                        );
+                        this.#options.enqueueInput(() => this.#attachShared("observe"));
                     else if (action.data === "\r" || action.data === "\n")
-                        this.#options.enqueueInput(() =>
-                            this.#attachShared("control"),
-                        );
+                        this.#options.enqueueInput(() => this.#attachShared("control"));
                 } else if (action.type === "scroll")
-                    listScroll(
-                        this.#options.sharedTerminals,
-                        action.direction,
-                        this.#rows,
-                    );
+                    listScroll(this.#options.sharedTerminals, action.direction, this.#rows);
                 else if (action.type === "mouse")
-                    this.#options.enqueueInput(() =>
-                        this.#options.handleAppMouse(action),
-                    );
+                    this.#options.enqueueInput(() => this.#options.handleAppMouse(action));
                 continue;
             }
             if (
                 tab === "sessions" &&
-                this.#options.sharedTerminals.getSnapshot().active !==
-                    undefined &&
+                this.#options.sharedTerminals.getSnapshot().active !== undefined &&
                 this.#options.sharedTerminals.getSnapshot().mode === "observe"
             ) {
                 if (action.type === "data") {
                     if (action.data === "t") {
-                        if (
-                            this.#options.sharedTerminals.getSnapshot().active
-                                ?.pty === false
-                        ) {
-                            this.#options.sharedTerminals.setError(
-                                "Pipe tasks are read-only",
-                            );
+                        if (this.#options.sharedTerminals.getSnapshot().active?.pty === false) {
+                            this.#options.sharedTerminals.setError("Pipe tasks are read-only");
                         } else {
-                            this.#options.enqueueInput(() =>
-                                this.#takeSharedControl(),
-                            );
+                            this.#options.enqueueInput(() => this.#takeSharedControl());
                         }
                     } else if (action.data === "q" || action.data === "\u001B") {
                         this.#leaveShared();
@@ -497,9 +410,7 @@ export class TuiTerminalController {
                 } else if (action.type === "scroll") {
                     this.scroll(action.direction);
                 } else if (action.type === "mouse") {
-                    this.#options.enqueueInput(
-                        async () => await this.handleMouse(action),
-                    );
+                    this.#options.enqueueInput(async () => await this.handleMouse(action));
                 }
                 continue;
             }
@@ -510,34 +421,25 @@ export class TuiTerminalController {
                     shared.active !== undefined &&
                     shared.mode === "control"
                 ) {
-                    this.#options.enqueueInput(() =>
-                        this.#releaseSharedControl(),
-                    );
+                    this.#options.enqueueInput(() => this.#releaseSharedControl());
                     continue;
                 }
                 this.#options.terminal.writeInput("\u001Bo");
                 continue;
             }
-            if (action.type === "data")
-                this.#options.terminal.writeInput(action.data);
-            else if (action.type === "paste")
-                this.#options.terminal.paste(action.data);
+            if (action.type === "data") this.#options.terminal.writeInput(action.data);
+            else if (action.type === "paste") this.#options.terminal.paste(action.data);
             else if (action.type === "scroll") this.scroll(action.direction);
             else if (action.type === "mouse")
-                this.#options.enqueueInput(
-                    async () => await this.handleMouse(action),
-                );
+                this.#options.enqueueInput(async () => await this.handleMouse(action));
         }
     }
 
     async handleMouse(event: TuiTerminalMouseEvent): Promise<void> {
-        const region = buildTuiTerminalViewportRegion(
-            this.#options.store.getState(),
-            {
-                columns: this.#options.columns(),
-                rows: this.#options.rows(),
-            },
-        );
+        const region = buildTuiTerminalViewportRegion(this.#options.store.getState(), {
+            columns: this.#options.columns(),
+            rows: this.#options.rows(),
+        });
         if (region === undefined) {
             await this.#options.handleAppMouse(event);
             return;
@@ -554,9 +456,7 @@ export class TuiTerminalController {
             );
             if (event.kind === "release") {
                 this.#selecting = false;
-                this.#options.copyText(
-                    this.#options.terminal.getSelectionText(),
-                );
+                this.#options.copyText(this.#options.terminal.getSelectionText());
             }
             return;
         }
@@ -570,8 +470,7 @@ export class TuiTerminalController {
             x: event.x - region.x + 1,
             y: event.y - region.y + 1,
         } as const;
-        const tracking =
-            this.#options.terminal.getSnapshot().modes.mouseTracking;
+        const tracking = this.#options.terminal.getSnapshot().modes.mouseTracking;
         const selectionModifier = (event.button & 4) !== 0;
         const leftButton = (event.button & 3) === 0;
         const motion = (event.button & 32) !== 0;
@@ -587,14 +486,8 @@ export class TuiTerminalController {
             return;
         }
         if (this.#options.terminal.sendMouse(relative)) return;
-        if (
-            event.kind === "press" &&
-            (event.button & 64) !== 0 &&
-            tracking === "none"
-        ) {
-            this.#options.terminal.scrollLines(
-                (event.button & 1) === 0 ? -3 : 3,
-            );
+        if (event.kind === "press" && (event.button & 64) !== 0 && tracking === "none") {
+            this.#options.terminal.scrollLines((event.button & 1) === 0 ? -3 : 3);
         }
     }
 }

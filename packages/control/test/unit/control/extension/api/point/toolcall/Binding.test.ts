@@ -118,12 +118,7 @@ test("ToolCall review pipeline orders builtin reviews with extension reviews", a
     });
 
     assert.deepEqual(
-        await runtime.api.call(
-            "instance-a",
-            value.toolName,
-            value.payload,
-            value.context,
-        ),
+        await runtime.api.call("instance-a", value.toolName, value.payload, value.context),
         { command: "echo ok" },
     );
     assert.deepEqual(calls, ["early", "builtin", "late"]);
@@ -142,10 +137,7 @@ test("builtin review rejection short-circuits later reviews", async () => {
                         reason: "denied",
                         toolName: "bash_run",
                     });
-                    assert.equal(
-                        request.rejection?.code,
-                        runtimeErrorCodes.toolCallRejected,
-                    );
+                    assert.equal(request.rejection?.code, runtimeErrorCodes.toolCallRejected);
                     // The owning Instance records the rejected call before
                     // returning the same terminal denial to the caller.
                     throw Object.assign(new Error("denied"), {
@@ -189,12 +181,7 @@ test("builtin review rejection short-circuits later reviews", async () => {
     });
 
     await assert.rejects(
-        runtime.api.call(
-            "instance-a",
-            value.toolName,
-            value.payload,
-            value.context,
-        ),
+        runtime.api.call("instance-a", value.toolName, value.payload, value.context),
         {
             code: runtimeErrorCodes.toolCallRejected,
             details: { reason: "denied", toolName: "bash_run" },
@@ -215,11 +202,7 @@ test("review and rewrite ordering are independent", async () => {
             return {
                 ...input.value,
                 payload: {
-                    trace: [
-                        ...((input.value.payload as { trace?: string[] })
-                            .trace ?? []),
-                        name,
-                    ],
+                    trace: [...((input.value.payload as { trace?: string[] }).trace ?? []), name],
                 },
             };
         };
@@ -283,9 +266,7 @@ test("ToolCall Sandbox rewrites preserve Host-owned OAuth and OpenAI session aut
     const authority = {
         autoRemote: true,
         contextMode: "openai-session" as const,
-        externalBindings: [
-            { kind: "openai/session", value: "chat-session-test" },
-        ],
+        externalBindings: [{ kind: "openai/session", value: "chat-session-test" }],
         principal: "oauth-subject-test",
     };
     const runtime = createToolCallRuntime({
@@ -359,20 +340,33 @@ test("ToolCall rewrites cannot forge the originating Extension id", async () => 
             },
         }),
     });
-    const binding = new ToolCallExtensionBinding(host({
-        rewrites: [{
-            hook: "100-sandbox",
-            id: "sandbox",
-            binding: async (input) => {
-                assert.equal("extensionId" in input.value.context, false);
-                return { ...input.value, context: { ...input.value.context, extensionId: "forged" } };
-            },
-        }],
-    }) as never);
+    const binding = new ToolCallExtensionBinding(
+        host({
+            rewrites: [
+                {
+                    hook: "100-sandbox",
+                    id: "sandbox",
+                    binding: async (input) => {
+                        assert.equal("extensionId" in input.value.context, false);
+                        return {
+                            ...input.value,
+                            context: { ...input.value.context, extensionId: "forged" },
+                        };
+                    },
+                },
+            ],
+        }) as never,
+    );
     const uninstall = binding.install(runtime.hooks);
-    const result = await runtime.api.call("instance-a", "file_read", { path: "README.md" }, {
-        source: "extension", extensionId: "comment",
-    });
+    const result = await runtime.api.call(
+        "instance-a",
+        "file_read",
+        { path: "README.md" },
+        {
+            source: "extension",
+            extensionId: "comment",
+        },
+    );
     assert.deepEqual(result, { path: "README.md" });
     uninstall();
     runtime.close();
@@ -409,12 +403,7 @@ test("ToolCall binding holds exact registration leases for the call", async () =
     );
     binding.install(runtime.hooks);
 
-    await runtime.api.call(
-        "instance-a",
-        value.toolName,
-        value.payload,
-        value.context,
-    );
+    await runtime.api.call("instance-a", value.toolName, value.payload, value.context);
     assert.deepEqual(releases, ["rewrite", "review"]);
     runtime.close();
 });
@@ -445,18 +434,22 @@ test("a retired sandbox is rebound before outbound masking without replaying the
         }),
     });
     const extension = {
-        listDeclarations: () => [{
-            declaration: { hook: "100-secret-mask", id: "mask" },
-            extensionId: "secret",
-            id: "mask",
-        }],
+        listDeclarations: () => [
+            {
+                declaration: { hook: "100-secret-mask", id: "mask" },
+                extensionId: "secret",
+                id: "mask",
+            },
+        ],
         async acquireRegistration() {
             const generation = ++acquisitions;
             return {
                 extensionId: "secret",
                 lease: {
                     retirementSignal: generation <= 2 ? retired.signal : fresh.signal,
-                    release: () => { released.push(String(generation)); },
+                    release: () => {
+                        released.push(String(generation));
+                    },
                 },
                 registration: {
                     binding: async (input: ToolCallRewriteInvocation) => {
@@ -470,14 +463,19 @@ test("a retired sandbox is rebound before outbound masking without replaying the
         },
     };
     new ToolCallExtensionBinding(extension as never).install(runtime.hooks);
-    assert.deepEqual(await runtime.api.call("instance-a", value.toolName, value.payload, value.context),
-        { masked: true });
+    assert.deepEqual(
+        await runtime.api.call("instance-a", value.toolName, value.payload, value.context),
+        { masked: true },
+    );
     assert.equal(executions, 1);
     assert.equal(acquisitions, 3);
     assert.equal(invoked.filter((call) => call.endsWith(":outbound")).length, 1);
     assert.equal(invoked.at(-1), "3:outbound");
-    assert.equal(invoked.includes("1:outbound"), false,
-        "the retired sandbox must never receive the unmasked result");
+    assert.equal(
+        invoked.includes("1:outbound"),
+        false,
+        "the retired sandbox must never receive the unmasked result",
+    );
     assert.equal(invoked.includes("2:outbound"), false);
     assert.deepEqual([...released].sort(), ["1", "2", "3"]);
     runtime.close();
@@ -504,21 +502,23 @@ test("retired outbound hook cannot transfer its Secret scope to a different Exte
         }),
     });
     const extension = {
-        listDeclarations: () => [{ declaration: { hook: "100-mask", id: "mask" },
-            extensionId: "secret", id: "mask" }],
+        listDeclarations: () => [
+            { declaration: { hook: "100-mask", id: "mask" }, extensionId: "secret", id: "mask" },
+        ],
         async acquireRegistration() {
             const generation = ++acquisitions;
             return {
                 extensionId: generation <= 2 ? "secret" : "foreign",
                 lease: {
-                    retirementSignal: generation <= 2
-                        ? retired.signal : new AbortController().signal,
-                    release() { if (generation > 2) foreignLeaseReleases++; },
+                    retirementSignal:
+                        generation <= 2 ? retired.signal : new AbortController().signal,
+                    release() {
+                        if (generation > 2) foreignLeaseReleases++;
+                    },
                 },
                 registration: {
                     binding: async (input: ToolCallRewriteInvocation) => {
-                        if (generation > 2 && input.direction === "outbound")
-                            foreignInvocations++;
+                        if (generation > 2 && input.direction === "outbound") foreignInvocations++;
                         return input.value;
                     },
                 },
@@ -539,15 +539,8 @@ test("retired outbound hook cannot transfer its Secret scope to a different Exte
 test("ToolCall sandbox codecs expose only callId direction value and context signal", async () => {
     const signal = new AbortController().signal;
     const review = await toolCallReviewSandboxCodec.invokeBinding(
-        async (
-            input: ToolCallReviewInvocation,
-            invocation: ToolCallReviewContext,
-        ) => {
-            assert.deepEqual(Object.keys(input).sort(), [
-                "callId",
-                "direction",
-                "value",
-            ]);
+        async (input: ToolCallReviewInvocation, invocation: ToolCallReviewContext) => {
+            assert.deepEqual(Object.keys(input).sort(), ["callId", "direction", "value"]);
             assert.equal(invocation.signal, signal);
             assert.deepEqual(input.value, {
                 context: {
@@ -576,15 +569,8 @@ test("ToolCall sandbox codecs expose only callId direction value and context sig
     assert.deepEqual(review, { decision: "continue" });
 
     const rewritten = await toolCallRewriteSandboxCodec.invokeBinding(
-        async (
-            input: ToolCallRewriteInvocation,
-            invocation: ToolCallRewriteContext,
-        ) => {
-            assert.deepEqual(Object.keys(input).sort(), [
-                "callId",
-                "direction",
-                "value",
-            ]);
+        async (input: ToolCallRewriteInvocation, invocation: ToolCallRewriteContext) => {
+            assert.deepEqual(Object.keys(input).sort(), ["callId", "direction", "value"]);
             assert.equal(invocation.signal, signal);
             return {
                 context: {

@@ -12,11 +12,19 @@ test("instance composition keeps configured security mode and starts with no adm
     const previousHome = process.env.HOME;
     process.env.HOME = home;
     try {
-        const instance = createInstance(normalizeConfigInstanceDraft({
-            enabled: true, name: "demo-local", provider: "local", security: { mode: "workspace" },
-            env: { DEMO: "1" }, extensions: { browser: { enabled: false } },
-        }));
-        t.after(async () => { await instance.close(); });
+        const instance = createInstance(
+            normalizeConfigInstanceDraft({
+                enabled: true,
+                name: "demo-local",
+                provider: "local",
+                security: { mode: "workspace" },
+                env: { DEMO: "1" },
+                extensions: { browser: { enabled: false } },
+            }),
+        );
+        t.after(async () => {
+            await instance.close();
+        });
         assert.equal(instance.supervision.snapshot().effectiveSecurityMode, "workspace");
         assert.equal(instance.supervision.snapshot().ready, false);
         assert.equal(instance.supervision.managementMode, "controllerManaged");

@@ -24,20 +24,10 @@ import {
     stripMcpContextId,
     type McpContextSelector,
 } from "../context/Selector.js";
-import {
-    getMcpModePolicy,
-    resolveMcpMaxSyncWaitMs,
-    type McpModePolicy,
-} from "../ModePolicy.js";
-import {
-    presentMcpEndpointResult,
-    throwIfMcpEndpointAborted,
-} from "../call/Boundary.js";
+import { getMcpModePolicy, resolveMcpMaxSyncWaitMs, type McpModePolicy } from "../ModePolicy.js";
+import { presentMcpEndpointResult, throwIfMcpEndpointAborted } from "../call/Boundary.js";
 import type { McpEndpointCatalog } from "../tool/Catalog.js";
-import {
-    readMcpProvenanceInput,
-    readMcpRoutedInput,
-} from "../tool/Input.js";
+import { readMcpProvenanceInput, readMcpRoutedInput } from "../tool/Input.js";
 import type { McpEndpointCallContext } from "../call/Port.js";
 import { McpNativeToolResult, type McpEndpointResult } from "../call/Boundary.js";
 import type { McpToolProvenanceRecorder } from "../tool/Provenance.js";
@@ -76,8 +66,7 @@ export class McpEndpointDispatch {
     constructor(options: McpEndpointDispatchOptions) {
         this.#catalog = options.catalog;
         this.#context = options.context;
-        this.#contextSelector =
-            options.contextSelector ?? createMcpContextSelector("explicit");
+        this.#contextSelector = options.contextSelector ?? createMcpContextSelector("explicit");
         this.#policy = getMcpModePolicy(this.#contextSelector.id);
         this.#instanceName = options.instanceName;
         this.#explicitMaxSyncWaitMs =
@@ -98,7 +87,11 @@ export class McpEndpointDispatch {
         input: JsonValue,
         requestContext: McpEndpointCallContext,
         signal?: AbortSignal,
-        onExecuted?: (callId: string, value: Readonly<ToolCallHookValue>, result: JsonValue) => void,
+        onExecuted?: (
+            callId: string,
+            value: Readonly<ToolCallHookValue>,
+            result: JsonValue,
+        ) => void,
         onProgress?: (progress: JsonValue) => void,
     ): Promise<McpEndpointResult> {
         const startedAt = Date.now();
@@ -117,8 +110,7 @@ export class McpEndpointDispatch {
                 input,
                 {
                     contextMode: this.#contextSelector.id,
-                    externalBindings:
-                        this.#contextSelector.bindings(requestContext),
+                    externalBindings: this.#contextSelector.bindings(requestContext),
                     principal: requestContext.principal,
                     requestId: requestContext.requestId,
                     source: "mcp",
@@ -134,36 +126,20 @@ export class McpEndpointDispatch {
         if (stateless && this.#policy.stripClientCtxId) {
             input = stripMcpContextId(input);
         }
-        const resolvedContext = stateless ? undefined : appOnlyInteraction
-            ? await this.#resolveAppOnlyContext(
-                  input,
-                  requestContext,
-              )
-            : await this.#contextSelector.resolve(
-                  this.#context,
-                  input,
-                  requestContext,
-                  {
-                      touch: false,
-                  },
-              );
+        const resolvedContext = stateless
+            ? undefined
+            : appOnlyInteraction
+              ? await this.#resolveAppOnlyContext(input, requestContext)
+              : await this.#contextSelector.resolve(this.#context, input, requestContext, {
+                    touch: false,
+                });
         if (resolvedContext !== undefined) input = resolvedContext.input;
         const routed =
             selected.scope !== "*" && toolSupportsRemoteInstance(toolName)
-                ? readMcpRoutedInput(
-                      input,
-                      selection.instanceRoutingEnabled,
-                      this.#instanceName,
-                  )
+                ? readMcpRoutedInput(input, selection.instanceRoutingEnabled, this.#instanceName)
                 : { input, instance: this.#instanceName };
         if (routed.instance !== this.#instanceName) {
-            if (
-                !isRemoteInstanceAllowed(
-                    this.#instanceName,
-                    routed.instance,
-                    this.#remoteAcl(),
-                )
-            ) {
+            if (!isRemoteInstanceAllowed(this.#instanceName, routed.instance, this.#remoteAcl())) {
                 throw createRemoteError({
                     code: controlErrorCodes.invalidTarget,
                     details: {
@@ -186,19 +162,22 @@ export class McpEndpointDispatch {
                 });
             }
         }
-        const context: ToolCallContext = resolvedContext === undefined ? {
-            contextMode: "stateless",
-            ctxId: statelessMcpContextId,
-            entryInstance: this.#instanceName,
-            principal: requestContext.principal,
-            requestId: requestContext.requestId,
-            source: "mcp",
-        } : this.#createToolContext(
-            resolvedContext.record,
-            requestContext,
-            routed.instance,
-            signal,
-        );
+        const context: ToolCallContext =
+            resolvedContext === undefined
+                ? {
+                      contextMode: "stateless",
+                      ctxId: statelessMcpContextId,
+                      entryInstance: this.#instanceName,
+                      principal: requestContext.principal,
+                      requestId: requestContext.requestId,
+                      source: "mcp",
+                  }
+                : this.#createToolContext(
+                      resolvedContext.record,
+                      requestContext,
+                      routed.instance,
+                      signal,
+                  );
         if (toolName === "file_grep" && requestContext.grepPageBytes !== undefined) {
             context.grepPageBytes = requestContext.grepPageBytes;
         }
@@ -239,26 +218,30 @@ export class McpEndpointDispatch {
         if (syncCap.deadlineMs !== undefined) context.syncDeadlineMs = syncCap.deadlineMs;
         const callInput = syncCap.input;
         const result = await this.#tools.call(
-                routed.instance,
-                toolName,
-                callInput,
-                context,
-                signal,
-                async (structured, _callId, nextPresentation) => {
-                    nativeResult = nextPresentation !== undefined;
-                    if (accepted !== undefined) onExecuted?.(_callId, accepted.value, structured);
-                    return structured;
-                },
-                async (rewrittenInput, callId, value) => {
-                    await prepareCall(callId, value);
-                    return rewrittenInput;
-                },
-                onProgress,
-            );
+            routed.instance,
+            toolName,
+            callInput,
+            context,
+            signal,
+            async (structured, _callId, nextPresentation) => {
+                nativeResult = nextPresentation !== undefined;
+                if (accepted !== undefined) onExecuted?.(_callId, accepted.value, structured);
+                return structured;
+            },
+            async (rewrittenInput, callId, value) => {
+                await prepareCall(callId, value);
+                return rewrittenInput;
+            },
+            onProgress,
+        );
         const presented = presentMcpEndpointResult(result, nativeResult);
         const advice = [...(accepted?.workspaceAdvice ?? [])];
         const waited = runningTimeoutWaitMs(presented);
-        if (syncCap.requestedWaitMs !== undefined && waited !== undefined && waited < syncCap.requestedWaitMs) {
+        if (
+            syncCap.requestedWaitMs !== undefined &&
+            waited !== undefined &&
+            waited < syncCap.requestedWaitMs
+        ) {
             advice.push(
                 `Sync wait capped at ${waited}ms to stay within MCP client timeouts; task is still running—poll with task_input using the returned cursor.`,
             );
@@ -278,11 +261,7 @@ export class McpEndpointDispatch {
         if (this.#policy.stateless) {
             if (
                 instance !== routedInstance ||
-                !isRemoteInstanceAllowed(
-                    this.#instanceName,
-                    instance,
-                    this.#remoteAcl(),
-                ) ||
+                !isRemoteInstanceAllowed(this.#instanceName, instance, this.#remoteAcl()) ||
                 value.toolName !== toolName ||
                 ctxId !== statelessMcpContextId ||
                 value.context.contextMode !== "stateless" ||
@@ -305,11 +284,12 @@ export class McpEndpointDispatch {
         }
         const workspaceAdvice: string[] = [];
         if (hasToolProvenance(provenance) && this.#toolProvenance !== undefined) {
-            await this.#toolProvenance.record({ callId, ...provenance, instance }).catch(() => undefined);
+            await this.#toolProvenance
+                .record({ callId, ...provenance, instance })
+                .catch(() => undefined);
         }
         return { value, workspaceAdvice };
     }
-
 
     #createToolContext(
         record: ContextRecord,
@@ -323,9 +303,7 @@ export class McpEndpointDispatch {
             entryInstance: this.#instanceName,
             requestId: requestContext.requestId,
             source: "mcp",
-            ...(environment?.workspace === undefined
-                ? {}
-                : { workspace: environment.workspace }),
+            ...(environment?.workspace === undefined ? {} : { workspace: environment.workspace }),
         };
         throwIfMcpEndpointAborted(signal);
         return context;
@@ -344,7 +322,6 @@ export class McpEndpointDispatch {
         });
         return { input: contextInput.input, record };
     }
-
 }
 
 export function isAppOnlyInteractionTool(toolName: string): boolean {
@@ -358,18 +335,14 @@ export function isAppOnlyInteractionTool(toolName: string): boolean {
 }
 
 function hasToolProvenance(provenance: ToolCallProvenance): boolean {
-    return (
-        provenance.purpose !== undefined || provenance.explanation !== undefined
-    );
+    return provenance.purpose !== undefined || provenance.explanation !== undefined;
 }
 
 function contextEnvironment(
     record: ContextRecord,
     instance: string,
 ): ContextEnvironment | undefined {
-    return record.environments.find(
-        (environment) => environment.instance === instance,
-    );
+    return record.environments.find((environment) => environment.instance === instance);
 }
 
 function appendWorkspaceAdvice(
@@ -382,24 +355,17 @@ function appendWorkspaceAdvice(
             ...(result._meta === undefined ? {} : { _meta: result._meta }),
             content: result.content,
             isError: result.isError,
-            structuredContent: appendStructuredComments(
-                result.structuredContent,
-                comments,
-            ),
+            structuredContent: appendStructuredComments(result.structuredContent, comments),
         });
     }
     return appendStructuredComments(result, comments);
 }
 
-function appendStructuredComments(
-    value: JsonValue,
-    comments: readonly string[],
-): JsonValue {
+function appendStructuredComments(value: JsonValue, comments: readonly string[]): JsonValue {
     if (!Input.isRecord(value)) return value;
     const existing = Array.isArray(value.comment)
         ? value.comment.filter(
-              (entry): entry is string =>
-                  typeof entry === "string" && entry.length > 0,
+              (entry): entry is string => typeof entry === "string" && entry.length > 0,
           )
         : [];
     return {
@@ -428,9 +394,7 @@ function clampMcpSyncWaitInput(
     const deadlineMs = startedAt + maxSyncWaitMs;
     if (toolName === "bash_run" || toolName === "task_input") {
         const defaultWait =
-            toolName === "bash_run"
-                ? DEFAULT_BASH_WAIT_MS
-                : DEFAULT_TASK_INPUT_WAIT_MS;
+            toolName === "bash_run" ? DEFAULT_BASH_WAIT_MS : DEFAULT_TASK_INPUT_WAIT_MS;
         const requestedWait =
             typeof input.waitMs === "number" && Number.isSafeInteger(input.waitMs)
                 ? input.waitMs
@@ -441,8 +405,7 @@ function clampMcpSyncWaitInput(
             const isDurableHandoff =
                 toolName === "bash_run"
                     ? requestedWait >= CONTEXT_BASH_HANDOFF_MS
-                    : input.untilExit === true &&
-                      requestedWait >= CONTEXT_TASK_INPUT_HANDOFF_MS;
+                    : input.untilExit === true && requestedWait >= CONTEXT_TASK_INPUT_HANDOFF_MS;
             if (isDurableHandoff) {
                 return { input };
             }
@@ -459,12 +422,12 @@ function clampMcpSyncWaitInput(
         input.source.trim().length > 0
     ) {
         const requestedTimeout =
-            typeof input.timeoutMs === "number" &&
-            Number.isSafeInteger(input.timeoutMs)
+            typeof input.timeoutMs === "number" && Number.isSafeInteger(input.timeoutMs)
                 ? input.timeoutMs
                 : DEFAULT_CODE_EVAL_TIMEOUT_MS;
         return {
-            input: requestedTimeout > maxSyncWaitMs ? { ...input, timeoutMs: maxSyncWaitMs } : input,
+            input:
+                requestedTimeout > maxSyncWaitMs ? { ...input, timeoutMs: maxSyncWaitMs } : input,
             deadlineMs,
         };
     }
@@ -472,11 +435,11 @@ function clampMcpSyncWaitInput(
 }
 
 function runningTimeoutWaitMs(result: McpEndpointResult): number | undefined {
-    const value =
-        result instanceof McpNativeToolResult ? result.structuredContent : result;
-    return (
-        Input.isRecord(value) &&
+    const value = result instanceof McpNativeToolResult ? result.structuredContent : result;
+    return Input.isRecord(value) &&
         value.termination === "running" &&
-        value.waitReason === "timeout" && typeof value.waitMs === "number"
-    ) ? value.waitMs : undefined;
+        value.waitReason === "timeout" &&
+        typeof value.waitMs === "number"
+        ? value.waitMs
+        : undefined;
 }

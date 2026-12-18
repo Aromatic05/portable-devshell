@@ -2,10 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstat, mkdir, readdir, rm, symlink } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import {
-    assertPackageBinFile,
-    readPackageBinPath,
-} from "./application-layout.mjs";
+import { assertPackageBinFile, readPackageBinPath } from "./application-layout.mjs";
 import { resolveApplicationSmokeArchive } from "./smoke-artifact-arguments.mjs";
 import { createTestTempDirectory } from "../test/TestTempDirectory.mjs";
 
@@ -35,9 +32,7 @@ try {
     stage("verify packaged files");
     await assertNoSymlinks(app);
 
-    const cli = await assertPackageBinFile(
-        await readPackageBinPath(app, "devshell"),
-    );
+    const cli = await assertPackageBinFile(await readPackageBinPath(app, "devshell"));
     command = await createInstalledCommand(root, cli.absolutePath);
 
     stage("check initial Control state");
@@ -79,7 +74,6 @@ try {
         "control: stopped",
         "stopped packaged status",
     );
-
 } catch (error) {
     primaryFailure = error;
 }
@@ -88,9 +82,9 @@ if (controlMayBeRunning && command !== undefined) {
     try {
         const stopped = runInstalled(command, ["stop"], environment, true);
         if (stopped.status !== 0) {
-            cleanupFailures.push(new Error(
-                `packaged Control cleanup stop failed (${stopped.status ?? "unknown"})`,
-            ));
+            cleanupFailures.push(
+                new Error(`packaged Control cleanup stop failed (${stopped.status ?? "unknown"})`),
+            );
         }
     } catch (error) {
         cleanupFailures.push(error);
@@ -143,9 +137,7 @@ async function assertNoSymlinks(directory) {
         const path = resolve(directory, entry.name);
         const metadata = await lstat(path);
         if (metadata.isSymbolicLink()) {
-            throw new Error(
-                `portable app archive contains a symbolic link: ${path}`,
-            );
+            throw new Error(`portable app archive contains a symbolic link: ${path}`);
         }
         if (metadata.isDirectory()) {
             await assertNoSymlinks(path);

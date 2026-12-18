@@ -9,7 +9,9 @@ export function createOperationalOverviewControlObject(
     return ControlObject.define({
         objectId: "/control/overview",
         methods: {
-            get: ControlObject.ownerRead(async () => (await overview.read()) as unknown as JsonValue),
+            get: ControlObject.ownerRead(
+                async () => (await overview.read()) as unknown as JsonValue,
+            ),
         },
     });
 }

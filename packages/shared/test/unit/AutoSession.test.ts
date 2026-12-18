@@ -34,10 +34,7 @@ test("AutoContextSession coalesces concurrent Context init, routes remote calls,
     });
 
     // Concurrent ensureContext calls coalesce into one backend request
-    const [a, b] = await Promise.all([
-        session.ensureContext(),
-        session.ensureContext(),
-    ]);
+    const [a, b] = await Promise.all([session.ensureContext(), session.ensureContext()]);
     assert.equal(a, "ctx-1");
     assert.equal(b, "ctx-1");
     assert.equal(contextCalls, 1);
@@ -59,11 +56,7 @@ test("AutoContextSession coalesces concurrent Context init, routes remote calls,
 
     // code_eval never extracts outer instance parameter
     assert.deepEqual(
-        extractAutoSessionTarget(
-            "code_eval",
-            { instance: "prod-b", source: "1+1" },
-            "local",
-        ),
+        extractAutoSessionTarget("code_eval", { instance: "prod-b", source: "1+1" }, "local"),
         {
             isRemote: false,
             payload: { instance: "prod-b", source: "1+1" },
@@ -80,11 +73,7 @@ test("AutoContextSession rejects remote calls when remoteEnabled is false and se
     });
     await assert.rejects(
         () =>
-            session.execute(
-                "bash_run",
-                { command: "uname", instance: "prod-a" },
-                async () => ({}),
-            ),
+            session.execute("bash_run", { command: "uname", instance: "prod-a" }, async () => ({})),
         /Remote instance routing is disabled/u,
     );
 

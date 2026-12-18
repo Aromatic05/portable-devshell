@@ -60,22 +60,17 @@ test("ControlSocketServer routes canonical control and instance operations over 
         assert.equal((await stat(harness.socketPath)).mode & 0o777, 0o600);
     }
 
-    assert.deepEqual(
-        (await request(harness.socketPath, "@control", "server.ping")).payload,
-        { pong: true },
-    );
-    assert.deepEqual(
-        (await request(harness.socketPath, "@control", "server.status"))
-            .payload,
-        {
-            degraded: false,
-            degradedServices: [],
-            instanceCount: 1,
-            ok: true,
-            pid: process.pid,
-            ready: true,
-        },
-    );
+    assert.deepEqual((await request(harness.socketPath, "@control", "server.ping")).payload, {
+        pong: true,
+    });
+    assert.deepEqual((await request(harness.socketPath, "@control", "server.status")).payload, {
+        degraded: false,
+        degradedServices: [],
+        instanceCount: 1,
+        ok: true,
+        pid: process.pid,
+        ready: true,
+    });
     assert.deepEqual(
         (
             await request(
@@ -125,41 +120,27 @@ test("ControlSocketServer routes canonical control and instance operations over 
         "control.clientIdentityInvalid",
     );
 
-    const listed = (
-        await request(harness.socketPath, "@control", "instance.listInstances")
-    ).payload as Array<{
+    const listed = (await request(harness.socketPath, "@control", "instance.listInstances"))
+        .payload as Array<{
         name: string;
     }>;
     assert.equal(listed[0]?.name, "alpha");
 
-    const overview = (
-        await request(harness.socketPath, "@control", "overview.get")
-    ).payload as {
+    const overview = (await request(harness.socketPath, "@control", "overview.get")).payload as {
         counts: { instancesAttention: number; instancesTotal: number };
     };
     assert.equal(overview.counts.instancesTotal, 1);
     assert.equal(overview.counts.instancesAttention, 0);
 
-    const snapshot = await request(
-        harness.socketPath,
-        asInstanceName("alpha"),
-        "process.snapshot",
-    );
+    const snapshot = await request(harness.socketPath, asInstanceName("alpha"), "process.snapshot");
     assert.equal((snapshot.payload as { lastSeq: number }).lastSeq, 0);
 
-    const goals = await request(
-        harness.socketPath,
-        asInstanceName("alpha"),
-        "task.getGoals",
-    );
+    const goals = await request(harness.socketPath, asInstanceName("alpha"), "task.getGoals");
     assert.deepEqual(goals.payload, { goals: [], lastSeq: 0 });
 
-    await request(
-        harness.socketPath,
-        asInstanceName("alpha"),
-        "process.readLogs",
-        { limit: 1_000 },
-    );
+    await request(harness.socketPath, asInstanceName("alpha"), "process.readLogs", {
+        limit: 1_000,
+    });
     assert.deepEqual(harness.worker.lastReadLogsQuery, {
         limit: 100,
         maxDecodedBytes: 1024 * 1024,
@@ -169,22 +150,33 @@ test("ControlSocketServer routes canonical control and instance operations over 
     // The fixture deliberately does not shorten the Worker response.
     harness.worker.logMessage = "\u0000".repeat(17 * 1024 * 1024);
     const hugeLogs = await request(
-        harness.socketPath, asInstanceName("alpha"), "process.readLogs",
-        undefined, "tui",
+        harness.socketPath,
+        asInstanceName("alpha"),
+        "process.readLogs",
+        undefined,
+        "tui",
     );
     assert.equal(hugeLogs.error, undefined);
-    assert.deepEqual(harness.worker.lastReadLogsQuery,
-        { limit: 100, maxDecodedBytes: 1024 * 1024 });
+    assert.deepEqual(harness.worker.lastReadLogsQuery, {
+        limit: 100,
+        maxDecodedBytes: 1024 * 1024,
+    });
     const projectedLog = (hugeLogs.payload as Array<{ message: string; truncated?: boolean }>)[0]!;
     assert.equal(projectedLog.truncated, true);
     assert.match(projectedLog.message, /log entry truncated for transport/u);
     assert.ok(Buffer.byteLength(projectedLog.message, "utf8") <= 1024 * 1024);
     harness.worker.logMessage = "ready\n";
 
-    await request(harness.socketPath, asInstanceName("alpha"), "process.readLogs",
-        { fromSeq: 42, limit: 1_000, maxDecodedBytes: 2048 });
-    assert.deepEqual(harness.worker.lastReadLogsQuery,
-        { fromSeq: 42, limit: 100, maxDecodedBytes: 2048 });
+    await request(harness.socketPath, asInstanceName("alpha"), "process.readLogs", {
+        fromSeq: 42,
+        limit: 1_000,
+        maxDecodedBytes: 2048,
+    });
+    assert.deepEqual(harness.worker.lastReadLogsQuery, {
+        fromSeq: 42,
+        limit: 100,
+        maxDecodedBytes: 2048,
+    });
 
     harness.worker.toolCalls = [1, 2, 3].map((index): ToolCallRecord => ({
         callId: `large-call-${index}`,
@@ -208,8 +200,7 @@ test("ControlSocketServer routes canonical control and instance operations over 
         : [];
     assert.deepEqual(boundedToolCallIds, ["large-call-2", "large-call-3"]);
     assert.equal(
-        Buffer.byteLength(JSON.stringify(boundedToolCalls.payload), "utf8") <=
-            8 * 1024 * 1024,
+        Buffer.byteLength(JSON.stringify(boundedToolCalls.payload), "utf8") <= 8 * 1024 * 1024,
         true,
     );
 
@@ -226,10 +217,7 @@ test("ControlSocketServer routes canonical control and instance operations over 
         "tool.listCalls",
         { callIds: ["oversized-call"], limit: 1 },
     );
-    assert.equal(
-        oversizedToolCall.error?.code,
-        controlErrorCodes.invalidTarget,
-    );
+    assert.equal(oversizedToolCall.error?.code, controlErrorCodes.invalidTarget);
     assert.match(oversizedToolCall.error?.message ?? "", /safe response size/u);
 
     const toolReply = await request(
@@ -294,24 +282,33 @@ test("shared Control ToolCall history restores MCP purpose and explanation over 
     };
     const harness = await createHarness(provenance);
     t.after(() => harness.cleanup());
-    harness.worker.toolCalls = [{
-        callId: "audit-provenance",
-        inputSummary: "Inspect logs",
-        instance: asInstanceName("alpha"),
-        source: "mcp",
-        startedAt: "2026-10-15T08:00:00.000Z",
-        status: "completed",
-        toolName: "bash_run",
-    }];
+    harness.worker.toolCalls = [
+        {
+            callId: "audit-provenance",
+            inputSummary: "Inspect logs",
+            instance: asInstanceName("alpha"),
+            source: "mcp",
+            startedAt: "2026-10-15T08:00:00.000Z",
+            status: "completed",
+            toolName: "bash_run",
+        },
+    ];
     for (const peer of ["tui", "cli"] as const) {
-        const result = await request(harness.socketPath, asInstanceName("alpha"),
-            "tool.listCalls", { includeInput: false, includeOutput: false }, peer);
+        const result = await request(
+            harness.socketPath,
+            asInstanceName("alpha"),
+            "tool.listCalls",
+            { includeInput: false, includeOutput: false },
+            peer,
+        );
         assert.equal(result.error, undefined);
         assert.ok(Array.isArray(result.payload));
         const [record] = result.payload as unknown as ToolCallRecord[];
         assert.equal(record?.purpose, "Diagnose process logs");
-        assert.equal(record?.explanation,
-            "Check transport message sizes without changing runtime state");
+        assert.equal(
+            record?.explanation,
+            "Check transport message sizes without changing runtime state",
+        );
     }
 });
 
@@ -324,7 +321,10 @@ test("local Control socket loads and rolls back a protected debug patch on a liv
     debug.registerTarget("worker:alpha", worker, {
         callTool: {
             project: (args) => ({ toolName: String(args[0]), input: args[1] as JsonValue }),
-            scope: (args) => ({ ctxId: (args[2] as { ctxId?: string })?.ctxId ?? "", toolName: String(args[0]) }),
+            scope: (args) => ({
+                ctxId: (args[2] as { ctxId?: string })?.ctxId ?? "",
+                toolName: String(args[0]),
+            }),
         },
     });
     const routes = new ControlRouteRegistry({
@@ -344,10 +344,9 @@ test("local Control socket loads and rolls back a protected debug patch on a liv
         );
     });
 
-    assert.deepEqual(
-        (await request(socketPath, "@control", "debug.targets")).payload,
-        [{ methods: ["callTool"], target: "worker:alpha" }],
-    );
+    assert.deepEqual((await request(socketPath, "@control", "debug.targets")).payload, [
+        { methods: ["callTool"], target: "worker:alpha" },
+    ]);
     const loaded = (
         await request(socketPath, "@control", "debug.load", {
             scope: { ctxId: "ctx-own", toolName: "file_read" },
@@ -357,26 +356,16 @@ test("local Control socket loads and rolls back a protected debug patch on a liv
     ).payload as { patchId: string; state: string };
     assert.equal(loaded.state, "active");
 
+    assert.deepEqual(await worker.callTool("file_read", {}, { ctxId: "ctx-own", source: "mcp" }), {
+        patched: true,
+    });
     assert.deepEqual(
-        await worker.callTool(
-            "file_read",
-            {},
-            { ctxId: "ctx-own", source: "mcp" },
-        ),
-        { patched: true },
-    );
-    assert.deepEqual(
-        await worker.callTool(
-            "file_read",
-            {},
-            { ctxId: "ctx-other", source: "mcp" },
-        ),
+        await worker.callTool("file_read", {}, { ctxId: "ctx-other", source: "mcp" }),
         { exitCode: 0 },
     );
     assert.equal(worker.lastToolCall?.ctxId, "ctx-other");
 
-    const listed = (await request(socketPath, "@control", "debug.list"))
-        .payload as Array<{
+    const listed = (await request(socketPath, "@control", "debug.list")).payload as Array<{
         patchId: string;
         state: string;
     }>;
@@ -389,14 +378,9 @@ test("local Control socket loads and rolls back a protected debug patch on a liv
         })
     ).payload as { state: string };
     assert.equal(unloaded.state, "unloaded");
-    assert.deepEqual(
-        await worker.callTool(
-            "file_read",
-            {},
-            { ctxId: "ctx-own", source: "mcp" },
-        ),
-        { exitCode: 0 },
-    );
+    assert.deepEqual(await worker.callTool("file_read", {}, { ctxId: "ctx-own", source: "mcp" }), {
+        exitCode: 0,
+    });
     assert.equal(worker.lastToolCall?.ctxId, "ctx-own");
 });
 
@@ -440,50 +424,30 @@ test("config RPC masks the Web token across get, validate, and update responses"
     const getReply = await request(socketPath, "@control", "config.get");
     assert.equal(getReply.error, undefined);
     const getPayload = getReply.payload as Record<string, JsonValue>;
-    assert.equal(
-        (getPayload.web as Record<string, JsonValue>).token,
-        MASKED_CONFIG_TOKEN,
-    );
+    assert.equal((getPayload.web as Record<string, JsonValue>).token, MASKED_CONFIG_TOKEN);
     assert.equal(JSON.stringify(getPayload).includes(strongToken), false);
 
-    const instances = (
-        getPayload.instances as Array<Record<string, JsonValue>>
-    ).map((instance) => {
+    const instances = (getPayload.instances as Array<Record<string, JsonValue>>).map((instance) => {
         const security = instance.security as Record<string, JsonValue>;
         return { ...instance, security: { mode: security.mode } };
     });
-    const validateReply = await request(
-        socketPath,
-        "@control",
-        "config.validate",
-        {
-            ...getPayload,
-            instances,
-        },
-    );
+    const validateReply = await request(socketPath, "@control", "config.validate", {
+        ...getPayload,
+        instances,
+    });
     assert.equal(validateReply.error, undefined);
     assert.equal(
-        (
-            (validateReply.payload as Record<string, JsonValue>).web as Record<
-                string,
-                JsonValue
-            >
-        ).token,
+        ((validateReply.payload as Record<string, JsonValue>).web as Record<string, JsonValue>)
+            .token,
         MASKED_CONFIG_TOKEN,
     );
-    assert.equal(
-        JSON.stringify(validateReply.payload).includes(strongToken),
-        false,
-    );
+    assert.equal(JSON.stringify(validateReply.payload).includes(strongToken), false);
 
     const updateReply = await request(socketPath, "@control", "config.update", {
         web: { auth: "token", token: MASKED_CONFIG_TOKEN },
     });
     assert.equal(updateReply.error, undefined);
-    assert.equal(
-        JSON.stringify(updateReply.payload).includes(strongToken),
-        false,
-    );
+    assert.equal(JSON.stringify(updateReply.payload).includes(strongToken), false);
     assert.deepEqual(config.web.auth, { mode: "token", token: strongToken });
     assert.deepEqual((await configStore.readOrCreate(homeDirectory)).web.auth, {
         mode: "token",
@@ -513,27 +477,16 @@ test("ControlSocketServer rebuilds route bindings after registry changes", async
         );
     });
 
-    const missingRoute = await request(
-        socketPath,
-        asInstanceName("alpha"),
-        "process.snapshot",
-    );
+    const missingRoute = await request(socketPath, asInstanceName("alpha"), "process.snapshot");
     assert.equal(missingRoute.error?.code, "route_not_found");
     assert.match(missingRoute.error?.message ?? "", /No route for alpha:process/u);
 
     registry.add(createDescriptor(new FakeWorker("alpha")));
     objectCore.registry.notify("instance", "registry");
 
-    const after = await request(
-        socketPath,
-        asInstanceName("alpha"),
-        "process.snapshot",
-    );
+    const after = await request(socketPath, asInstanceName("alpha"), "process.snapshot");
     assert.equal(after.error, undefined);
-    assert.equal(
-        (after.payload as { snapshot: { name: string } }).snapshot.name,
-        "alpha",
-    );
+    assert.equal((after.payload as { snapshot: { name: string } }).snapshot.name, "alpha");
 });
 
 test("interactive runtime receives stream input while the root handler is still running", async (t) => {
@@ -541,12 +494,7 @@ test("interactive runtime receives stream input while the root handler is still 
     t.after(() => harness.cleanup());
     const client = createClient(harness.socketPath, "cli");
     await negotiateClient(client, "cli");
-    const stream = await client.open(
-        asInstanceName("alpha"),
-        "process",
-        "start",
-        {},
-    );
+    const stream = await client.open(asInstanceName("alpha"), "process", "start", {});
     t.after(() => void stream.close());
 
     await stream.send({
@@ -563,11 +511,7 @@ test("interactive runtime receives stream input while the root handler is still 
     assert.equal((completed.message as { ready: boolean }).ready, true);
     assert.equal((completed.message as { daemonState: string }).daemonState, "running");
 
-    const stopped = await request(
-        harness.socketPath,
-        asInstanceName("alpha"),
-        "process.stop",
-    );
+    const stopped = await request(harness.socketPath, asInstanceName("alpha"), "process.stop");
     assert.equal((stopped.payload as { ready: boolean }).ready, false);
     assert.equal((stopped.payload as { daemonState: string }).daemonState, "stopped");
 });
@@ -610,22 +554,16 @@ test("terminal RPC streams real session input, resize, detach, and sequence resu
     });
     process.emit("before-attach");
 
-    const attached = await client.open(
-        asInstanceName("alpha"),
-        "terminal",
-        "attach",
-        {
-            fromSeq: 0,
-            generation: opened.generation,
-            terminalId: opened.terminalId,
-        },
-    );
+    const attached = await client.open(asInstanceName("alpha"), "terminal", "attach", {
+        fromSeq: 0,
+        generation: opened.generation,
+        terminalId: opened.terminalId,
+    });
     t.after(() => void attached.close());
     const seed = await readStreamData(attached);
     assert.equal(seed.name, "seed");
     assert.equal(
-        (seed.payload as { session: { terminalId: string } }).session
-            .terminalId,
+        (seed.payload as { session: { terminalId: string } }).session.terminalId,
         opened.terminalId,
     );
     const replay = await readStreamData(attached);
@@ -693,16 +631,11 @@ test("terminal RPC streams real session input, resize, detach, and sequence resu
     process.emit("detached");
     assert.equal(process.killed, false);
 
-    const resumed = await client.open(
-        asInstanceName("alpha"),
-        "terminal",
-        "attach",
-        {
-            fromSeq: 2,
-            generation: opened.generation,
-            terminalId: opened.terminalId,
-        },
-    );
+    const resumed = await client.open(asInstanceName("alpha"), "terminal", "attach", {
+        fromSeq: 2,
+        generation: opened.generation,
+        terminalId: opened.terminalId,
+    });
     t.after(() => void resumed.close());
     assert.equal((await readStreamData(resumed)).name, "seed");
     assert.deepEqual((await readStreamData(resumed)).payload, {
@@ -751,16 +684,11 @@ test("terminal stream cancels a slow attachment at the unacknowledged window wit
         rows: 24,
         workspace: "/tmp/ws",
     });
-    const attached = await client.open(
-        asInstanceName("alpha"),
-        "terminal",
-        "attach",
-        {
-            fromSeq: 0,
-            generation: opened.generation,
-            terminalId: opened.terminalId,
-        },
-    );
+    const attached = await client.open(asInstanceName("alpha"), "terminal", "attach", {
+        fromSeq: 0,
+        generation: opened.generation,
+        terminalId: opened.terminalId,
+    });
     assert.equal((await readStreamData(attached)).name, "seed");
     // The production terminal route has a 1 MiB unacknowledged-output window;
     // exercise cumulative backpressure rather than the retired tiny fixture.
@@ -780,16 +708,11 @@ test("terminal stream cancels a slow attachment at the unacknowledged window wit
     );
     assert.equal(process.killed, false);
 
-    const resumed = await client.open(
-        asInstanceName("alpha"),
-        "terminal",
-        "attach",
-        {
-            fromSeq: 0,
-            generation: opened.generation,
-            terminalId: opened.terminalId,
-        },
-    );
+    const resumed = await client.open(asInstanceName("alpha"), "terminal", "attach", {
+        fromSeq: 0,
+        generation: opened.generation,
+        terminalId: opened.terminalId,
+    });
     assert.equal((await readStreamData(resumed)).name, "seed");
     assert.deepEqual((await readStreamData(resumed)).payload, {
         data: firstBurst,
@@ -798,44 +721,62 @@ test("terminal stream cancels a slow attachment at the unacknowledged window wit
     await resumed.close();
 });
 
-test("a lost tool RPC reply reports uncertainty and reconnect does not repeat its completed side effect", { timeout: 5_000 }, async (t) => {
-    const harness = await createHarness();
-    t.after(() => harness.cleanup());
-    const directory = await createTestTempDirectory("lost-tool-reply");
-    t.after(() => rm(directory, { force: true, recursive: true }));
-    const marker = join(directory, "completed.json");
-    const endpoint = new Endpoint({
-        connectChannel: (signal) => LocalChannel.connect(harness.socketPath, { signal }),
-    });
-    t.after(() => endpoint.close());
-    const service = new Rpc(await endpoint.connect("@control", "server"));
-    t.after(() => service.close());
-    await service.request("hello", { clientKind: "cli", protocolRange: CONTROL_PROTOCOL_RANGE });
-    const tool = new Rpc(await endpoint.connect("alpha", "tool"));
-    t.after(() => tool.close());
-    let executions = 0;
-    harness.worker.callTool = async () => {
-        executions += 1;
-        await writeFile(marker, JSON.stringify({ executions, status: "completed" }));
-        // Disconnect only after the durable effect, before the handler returns
-        // and Control can send its success reply. Keep the Rpc open so this
-        // exercises physical transport loss rather than Rpc.close().
-        endpoint.close();
-        return { exitCode: 0 };
-    };
-    await assert.rejects(tool.request("call", {
-        toolName: "bash_run", input: { command: "fixture-side-effect" }, workspace: directory,
-    }), { code: "rpc.resultUncertain", retryable: false });
-    assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), { executions: 1, status: "completed" });
+test(
+    "a lost tool RPC reply reports uncertainty and reconnect does not repeat its completed side effect",
+    { timeout: 5_000 },
+    async (t) => {
+        const harness = await createHarness();
+        t.after(() => harness.cleanup());
+        const directory = await createTestTempDirectory("lost-tool-reply");
+        t.after(() => rm(directory, { force: true, recursive: true }));
+        const marker = join(directory, "completed.json");
+        const endpoint = new Endpoint({
+            connectChannel: (signal) => LocalChannel.connect(harness.socketPath, { signal }),
+        });
+        t.after(() => endpoint.close());
+        const service = new Rpc(await endpoint.connect("@control", "server"));
+        t.after(() => service.close());
+        await service.request("hello", {
+            clientKind: "cli",
+            protocolRange: CONTROL_PROTOCOL_RANGE,
+        });
+        const tool = new Rpc(await endpoint.connect("alpha", "tool"));
+        t.after(() => tool.close());
+        let executions = 0;
+        harness.worker.callTool = async () => {
+            executions += 1;
+            await writeFile(marker, JSON.stringify({ executions, status: "completed" }));
+            // Disconnect only after the durable effect, before the handler returns
+            // and Control can send its success reply. Keep the Rpc open so this
+            // exercises physical transport loss rather than Rpc.close().
+            endpoint.close();
+            return { exitCode: 0 };
+        };
+        await assert.rejects(
+            tool.request("call", {
+                toolName: "bash_run",
+                input: { command: "fixture-side-effect" },
+                workspace: directory,
+            }),
+            { code: "rpc.resultUncertain", retryable: false },
+        );
+        assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), {
+            executions: 1,
+            status: "completed",
+        });
 
-    const reconnected = createClient(harness.socketPath, "cli");
-    t.after(() => reconnected.close());
-    await negotiateClient(reconnected, "cli");
-    await reconnected.request("alpha", "tool", "listCalls", {});
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(executions, 1);
-    assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), { executions: 1, status: "completed" });
-});
+        const reconnected = createClient(harness.socketPath, "cli");
+        t.after(() => reconnected.close());
+        await negotiateClient(reconnected, "cli");
+        await reconnected.request("alpha", "tool", "listCalls", {});
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(executions, 1);
+        assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), {
+            executions: 1,
+            status: "completed",
+        });
+    },
+);
 
 test("server.shutdown replies before invoking the shutdown action", async (t) => {
     const directory = await createTestTempDirectory("shutdown-reply");
@@ -900,12 +841,7 @@ function createDescriptor(worker: FakeWorker) {
 
 interface TestClient {
     close(): void;
-    open(
-        host: string,
-        port: string,
-        name: string,
-        payload?: JsonValue,
-    ): Promise<MessageStream>;
+    open(host: string, port: string, name: string, payload?: JsonValue): Promise<MessageStream>;
     request<T = JsonValue>(
         host: string,
         port: string,
@@ -932,33 +868,31 @@ function createTestOverview(): OperationalOverviewApi {
                 },
                 generatedAt: new Date().toISOString(),
                 health: "healthy" as const,
-                instances: [{
-                    mcpEnabled: false,
-                    name: asInstanceName("alpha"),
-                    pendingApprovals: 0,
-                    provider: "local" as const,
-                    snapshot: {
-                        connectionState: "disconnected" as const,
-                        daemonState: "stopped" as const,
-                        lastSeq: 0,
+                instances: [
+                    {
+                        mcpEnabled: false,
                         name: asInstanceName("alpha"),
-                        ready: false,
-                        status: "stopped" as const,
+                        pendingApprovals: 0,
+                        provider: "local" as const,
+                        snapshot: {
+                            connectionState: "disconnected" as const,
+                            daemonState: "stopped" as const,
+                            lastSeq: 0,
+                            name: asInstanceName("alpha"),
+                            ready: false,
+                            status: "stopped" as const,
+                        },
                     },
-                }],
+                ],
                 todos: [],
             };
         },
     };
 }
 
-function createClient(
-    socketPath: string,
-    _peer: "cli" | "tui" | "web",
-): TestClient {
+function createClient(socketPath: string, _peer: "cli" | "tui" | "web"): TestClient {
     const endpoint = new Endpoint({
-        connectChannel: (signal) =>
-            LocalChannel.connect(socketPath, { signal }),
+        connectChannel: (signal) => LocalChannel.connect(socketPath, { signal }),
     });
     const protocols: Array<Rpc | Stream> = [];
     const rpcs = new Map<string, Rpc>();
@@ -990,10 +924,7 @@ function createClient(
     };
 }
 
-async function negotiateClient(
-    connection: TestClient,
-    peer: "cli" | "tui" | "web",
-): Promise<void> {
+async function negotiateClient(connection: TestClient, peer: "cli" | "tui" | "web"): Promise<void> {
     await connection.request("@control", "server", "hello", {
         clientKind: peer,
         protocolRange: CONTROL_PROTOCOL_RANGE,
@@ -1045,16 +976,11 @@ async function request(
                 : undefined;
         if (objectPath !== undefined) {
             return {
-                payload: (await connection.request(
-                    destination,
-                    "object",
-                    "invoke",
-                    {
-                        ...(payload === undefined ? {} : { input: payload }),
-                        method: operation!,
-                        path: objectPath,
-                    },
-                )) as JsonValue,
+                payload: (await connection.request(destination, "object", "invoke", {
+                    ...(payload === undefined ? {} : { input: payload }),
+                    method: operation!,
+                    path: objectPath,
+                })) as JsonValue,
             };
         }
         return {
@@ -1074,9 +1000,7 @@ async function request(
     }
 }
 
-async function readStreamData(
-    stream: MessageStream,
-): Promise<ControlStreamMessage> {
+async function readStreamData(stream: MessageStream): Promise<ControlStreamMessage> {
     const next = await stream.readMessage();
     assert.equal(next.type, "data");
     return next.message as ControlStreamMessage;
@@ -1220,10 +1144,7 @@ class FakeWorker {
     }
 }
 
-async function waitFor(
-    predicate: () => boolean,
-    timeoutMs = 1_000,
-): Promise<void> {
+async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
     const startedAt = Date.now();
     while (!predicate()) {
         if (Date.now() - startedAt > timeoutMs) {

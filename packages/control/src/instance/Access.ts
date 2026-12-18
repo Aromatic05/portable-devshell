@@ -78,15 +78,19 @@ export function createInstanceAccessors(
     instances: RemoteInstanceAclLookup,
     config?: () => ControlConfig,
 ) {
-    const findConfigured = (name: string) => config?.().instances.find((item) => item.name === name);
+    const findConfigured = (name: string) =>
+        config?.().instances.find((item) => item.name === name);
     return {
         findConfigured,
-        isExtensionEnabled: config === undefined
-            ? undefined
-            : (instanceName: string, extensionId: string): boolean => {
-                const configured = findConfigured(instanceName);
-                return configured === undefined ? true : isInstanceExtensionEnabled(configured.extensions, extensionId);
-            },
+        isExtensionEnabled:
+            config === undefined
+                ? undefined
+                : (instanceName: string, extensionId: string): boolean => {
+                      const configured = findConfigured(instanceName);
+                      return configured === undefined
+                          ? true
+                          : isInstanceExtensionEnabled(configured.extensions, extensionId);
+                  },
         resolveInstanceId: (instanceName: string): string | undefined => {
             const runtime = instances.get(instanceName);
             if (runtime?.config?.id !== undefined) return runtime.config.id;
@@ -117,7 +121,10 @@ export function validateDelegatedInstanceSecurity(
         return {
             code: "invalidTarget",
             field: "security",
-            message: err instanceof Error ? err.message : "Invalid delegated instance security configuration.",
+            message:
+                err instanceof Error
+                    ? err.message
+                    : "Invalid delegated instance security configuration.",
         };
     }
     const label = entryInstance ?? "entry";
@@ -129,7 +136,9 @@ export function validateDelegatedInstanceSecurity(
         };
     }
     const child = {
-        ...(parsed.controlInstances === undefined ? {} : { control: { instances: parsed.controlInstances } }),
+        ...(parsed.controlInstances === undefined
+            ? {}
+            : { control: { instances: parsed.controlInstances } }),
         ...(parsed.remote === undefined ? {} : { remote: parsed.remote }),
     };
     const parent = {

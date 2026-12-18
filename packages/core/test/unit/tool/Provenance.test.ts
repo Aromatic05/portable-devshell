@@ -1,13 +1,5 @@
 import assert from "node:assert/strict";
-import {
-    appendFile,
-    mkdir,
-    readFile,
-    readdir,
-    rm,
-    stat,
-    writeFile,
-} from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -27,8 +19,7 @@ test("tool call provenance persists in Control and decorates matching Worker aud
         const store = createToolCallProvenanceRuntime(filePath);
         await store.record({
             callId: "call-1",
-            explanation:
-                "The previous test isolated the failure to Workspace reconnect handling.",
+            explanation: "The previous test isolated the failure to Workspace reconnect handling.",
             instance: "alpha",
             purpose: "Verify the reconnect fix",
         });
@@ -46,21 +37,16 @@ test("tool call provenance persists in Control and decorates matching Worker aud
         };
         const otherCall = { ...workerRecord, callId: "call-2" };
 
-        assert.deepEqual(
-            await store.decorate("alpha", [workerRecord, otherCall]),
-            [
-                {
-                    ...workerRecord,
-                    explanation:
-                        "The previous test isolated the failure to Workspace reconnect handling.",
-                    purpose: "Verify the reconnect fix",
-                },
-                otherCall,
-            ],
-        );
-        assert.deepEqual(await store.decorate("beta", [workerRecord]), [
-            workerRecord,
+        assert.deepEqual(await store.decorate("alpha", [workerRecord, otherCall]), [
+            {
+                ...workerRecord,
+                explanation:
+                    "The previous test isolated the failure to Workspace reconnect handling.",
+                purpose: "Verify the reconnect fix",
+            },
+            otherCall,
         ]);
+        assert.deepEqual(await store.decorate("beta", [workerRecord]), [workerRecord]);
 
         const reloaded = createToolCallProvenanceRuntime(filePath);
         assert.deepEqual(await reloaded.decorate("alpha", [workerRecord]), [
@@ -77,9 +63,7 @@ test("tool call provenance persists in Control and decorates matching Worker aud
 });
 
 test("tool call provenance recovers a truncated hot JSONL tail after a crash", async () => {
-    const root = await createTestTempDirectory(
-        "tool-call-provenance-truncated-tail",
-    );
+    const root = await createTestTempDirectory("tool-call-provenance-truncated-tail");
     const filePath = join(root, "tool-call-provenance.jsonl");
     try {
         const store = createToolCallProvenanceRuntime(filePath);
@@ -96,34 +80,26 @@ test("tool call provenance recovers a truncated hot JSONL tail after a crash", a
             instance: "alpha",
             purpose: "still writable",
         });
-        assert.deepEqual(
-            await recovered.decorate("alpha", [toolCall("call-1")]),
-            [
-                {
-                    ...toolCall("call-1"),
-                    purpose: "keep me",
-                },
-            ],
-        );
+        assert.deepEqual(await recovered.decorate("alpha", [toolCall("call-1")]), [
+            {
+                ...toolCall("call-1"),
+                purpose: "keep me",
+            },
+        ]);
         assert.doesNotMatch(await readFile(filePath, "utf8"), /partial/u);
-        assert.deepEqual(
-            await recovered.decorate("alpha", [toolCall("call-2")]),
-            [
-                {
-                    ...toolCall("call-2"),
-                    purpose: "still writable",
-                },
-            ],
-        );
+        assert.deepEqual(await recovered.decorate("alpha", [toolCall("call-2")]), [
+            {
+                ...toolCall("call-2"),
+                purpose: "still writable",
+            },
+        ]);
     } finally {
         await rm(root, { force: true, recursive: true });
     }
 });
 
 test("tool call provenance record does not initialize cold archives", async () => {
-    const root = await createTestTempDirectory(
-        "tool-call-provenance-lazy-cold",
-    );
+    const root = await createTestTempDirectory("tool-call-provenance-lazy-cold");
     const filePath = join(root, "tool-call-provenance.jsonl");
     const archiveDirectory = `${filePath}.archive`;
     try {
@@ -142,9 +118,7 @@ test("tool call provenance record does not initialize cold archives", async () =
                 purpose: "write without touching cold history",
             }),
         );
-        await assert.rejects(
-            store.decorate("alpha", [toolCall("call-cold-miss")]),
-        );
+        await assert.rejects(store.decorate("alpha", [toolCall("call-cold-miss")]));
     } finally {
         await rm(root, { force: true, recursive: true });
     }
@@ -153,9 +127,7 @@ test("tool call provenance record does not initialize cold archives", async () =
 test("tool.listCalls merges Control provenance without changing Worker records", async () => {
     const root = await createTestTempDirectory("tool-call-provenance-route");
     try {
-        const store = createToolCallProvenanceRuntime(
-            join(root, "tool-call-provenance.jsonl"),
-        );
+        const store = createToolCallProvenanceRuntime(join(root, "tool-call-provenance.jsonl"));
         await store.record({
             callId: "call-1",
             instance: "alpha",
@@ -184,18 +156,13 @@ test("tool.listCalls merges Control provenance without changing Worker records",
             } as never,
             store,
         );
-        const operation = module.operations.find(
-            (entry) => entry.name === "listCalls",
-        );
-        if (operation === undefined)
-            throw new Error("tool.listCalls operation is missing");
+        const operation = module.operations.find((entry) => entry.name === "listCalls");
+        if (operation === undefined) throw new Error("tool.listCalls operation is missing");
         const result = await operation.handle(
             { id: "1", name: "listCalls", payload: {} },
             {} as never,
         );
-        assert.deepEqual(result, [
-            { ...workerRecord, purpose: "Review the failed command" },
-        ]);
+        assert.deepEqual(result, [{ ...workerRecord, purpose: "Review the failed command" }]);
         assert.equal(workerRecord.purpose, undefined);
     } finally {
         await rm(root, { force: true, recursive: true });
@@ -250,9 +217,7 @@ test("tool call provenance rotates hot JSONL into compressed cold archives and r
 });
 
 test("tool call provenance retention removes expired hot and cold records", async () => {
-    const root = await createTestTempDirectory(
-        "tool-call-provenance-retention",
-    );
+    const root = await createTestTempDirectory("tool-call-provenance-retention");
     const coldPath = join(root, "cold.jsonl");
     const hotPath = join(root, "hot.jsonl");
     let now = Date.parse("2026-09-01T00:00:00.000Z");
@@ -284,9 +249,7 @@ test("tool call provenance retention removes expired hot and cold records", asyn
         assert.deepEqual(await cold.decorate("alpha", [toolCall("cold-old")]), [
             toolCall("cold-old"),
         ]);
-        assert.deepEqual(await hot.decorate("alpha", [toolCall("hot-old")]), [
-            toolCall("hot-old"),
-        ]);
+        assert.deepEqual(await hot.decorate("alpha", [toolCall("hot-old")]), [toolCall("hot-old")]);
 
         const coldReloaded = createToolCallProvenanceRuntime(coldPath, {
             coldMaxBytes: 1024 * 1024,
@@ -300,18 +263,15 @@ test("tool call provenance retention removes expired hot and cold records", asyn
             now: () => now,
             retentionDays: 7,
         });
-        assert.deepEqual(
-            await coldReloaded.decorate("alpha", [toolCall("cold-old")]),
-            [toolCall("cold-old")],
-        );
-        assert.deepEqual(
-            await hotReloaded.decorate("alpha", [toolCall("hot-old")]),
-            [toolCall("hot-old")],
-        );
+        assert.deepEqual(await coldReloaded.decorate("alpha", [toolCall("cold-old")]), [
+            toolCall("cold-old"),
+        ]);
+        assert.deepEqual(await hotReloaded.decorate("alpha", [toolCall("hot-old")]), [
+            toolCall("hot-old"),
+        ]);
         assert.equal(
-            (await readdir(`${coldPath}.archive`)).filter((name) =>
-                name.endsWith(".jsonl.zst"),
-            ).length,
+            (await readdir(`${coldPath}.archive`)).filter((name) => name.endsWith(".jsonl.zst"))
+                .length,
             0,
         );
         assert.equal((await stat(hotPath)).size, 0);
@@ -329,7 +289,8 @@ test("initialized hot provenance prunes only expired records at the retention bo
     try {
         const store = createToolCallProvenanceRuntime(path, { now: () => now, retentionDays: 7 });
         await store.warmup();
-        const record = (callId: string) => store.record({ callId, instance: "alpha", purpose: callId });
+        const record = (callId: string) =>
+            store.record({ callId, instance: "alpha", purpose: callId });
         await record("old");
         now += day;
         await record("newer");
@@ -377,8 +338,7 @@ test("tool call provenance cold budget evicts oldest archives", async () => {
             .filter((name) => name.endsWith(".jsonl.zst"))
             .sort();
         assert.equal(names.length, 2);
-        const newestBytes = (await stat(join(archiveDirectory, names[1]!)))
-            .size;
+        const newestBytes = (await stat(join(archiveDirectory, names[1]!))).size;
 
         const bounded = createToolCallProvenanceRuntime(filePath, {
             coldMaxBytes: newestBytes,
@@ -386,23 +346,17 @@ test("tool call provenance cold budget evicts oldest archives", async () => {
             now: () => now,
             retentionDays: 7,
         });
-        assert.deepEqual(
-            await bounded.decorate("alpha", [toolCall("call-old")]),
-            [toolCall("call-old")],
-        );
-        assert.deepEqual(
-            await bounded.decorate("alpha", [toolCall("call-new")]),
-            [
-                {
-                    ...toolCall("call-new"),
-                    purpose: "new archive",
-                },
-            ],
-        );
+        assert.deepEqual(await bounded.decorate("alpha", [toolCall("call-old")]), [
+            toolCall("call-old"),
+        ]);
+        assert.deepEqual(await bounded.decorate("alpha", [toolCall("call-new")]), [
+            {
+                ...toolCall("call-new"),
+                purpose: "new archive",
+            },
+        ]);
         assert.equal(
-            (await readdir(archiveDirectory)).filter((name) =>
-                name.endsWith(".jsonl.zst"),
-            ).length,
+            (await readdir(archiveDirectory)).filter((name) => name.endsWith(".jsonl.zst")).length,
             1,
         );
     } finally {

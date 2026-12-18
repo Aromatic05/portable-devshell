@@ -41,9 +41,16 @@ const encodeInstance = (instance: ReturnType<typeof createInstanceConfig>) =>
 const stampedToml = (name: string, id: string, comment?: string) =>
     [
         ...(comment ? [`# ${comment}`] : []),
-        "version = 4", `id = "${id}"`, `name = "${name}"`,
-        'createdAt = "2026-04-01T00:00:00.000Z"', 'provider = "local"',
-        "enabled = true", "", "[security]", 'mode = "workspace"', "",
+        "version = 4",
+        `id = "${id}"`,
+        `name = "${name}"`,
+        'createdAt = "2026-04-01T00:00:00.000Z"',
+        'provider = "local"',
+        "enabled = true",
+        "",
+        "[security]",
+        'mode = "workspace"',
+        "",
     ].join("\n");
 
 function createInstanceConfig() {
@@ -68,29 +75,45 @@ async function assertRetiredConfigRejected(options: {
 }): Promise<void> {
     await withTempDir("control-legacy", async (homeDirectory) => {
         const paths = new ControlPathHome(homeDirectory);
-        const configFile = options.instanceName === undefined
-            ? paths.configFile
-            : paths.instanceConfigFile(options.instanceName);
+        const configFile =
+            options.instanceName === undefined
+                ? paths.configFile
+                : paths.instanceConfigFile(options.instanceName);
         const source = options.globalSource ?? options.instanceSource;
         if (source === undefined) throw new Error("missing Config rejection fixture");
         if (options.instanceName !== undefined) {
             await writeTomlFile(paths.configFile, await readFixture("config-valid.toml"));
-            const valid = normalizeConfigInstanceDraft({ enabled: true, name: "current-instance", provider: "local" });
+            const valid = normalizeConfigInstanceDraft({
+                enabled: true,
+                name: "current-instance",
+                provider: "local",
+            });
             await writeTomlFile(paths.instanceConfigFile(valid.name), encodeInstance(valid));
         }
         await writeTomlFile(configFile, source);
         if (options.instanceName !== undefined) {
             const config = await new ControlConfigStore().readOrCreate(homeDirectory);
-            assert.equal(config.instances.some((e) => e.name === options.instanceName), false,
-                "retired Instance must not silently inherit current authority");
-            assert.ok(config.instances.some((e) => e.name === "current-instance"),
-                "unrelated valid Instance must remain available");
+            assert.equal(
+                config.instances.some((e) => e.name === options.instanceName),
+                false,
+                "retired Instance must not silently inherit current authority",
+            );
+            assert.ok(
+                config.instances.some((e) => e.name === "current-instance"),
+                "unrelated valid Instance must remain available",
+            );
         } else {
-            await assert.rejects(new ControlConfigStore().readOrCreate(homeDirectory), (error: unknown) => {
-                assert.equal((error as { code?: string }).code, "control.configParseFailed");
-                assert.equal((error as { details?: { fieldPath?: string } }).details?.fieldPath, "version");
-                return true;
-            });
+            await assert.rejects(
+                new ControlConfigStore().readOrCreate(homeDirectory),
+                (error: unknown) => {
+                    assert.equal((error as { code?: string }).code, "control.configParseFailed");
+                    assert.equal(
+                        (error as { details?: { fieldPath?: string } }).details?.fieldPath,
+                        "version",
+                    );
+                    return true;
+                },
+            );
         }
         assert.equal(await readFile(configFile, "utf8"), source);
     });
@@ -112,7 +135,10 @@ test("valid global and instance documents are assembled into canonical config", 
     await withTempDir("control-home", async (homeDirectory) => {
         const paths = new ControlPathHome(homeDirectory);
         await writeTomlFile(paths.configFile, await readFixture("config-valid.toml"));
-        await writeTomlFile(paths.instanceConfigFile("demo-local"), encodeInstance(createInstanceConfig()));
+        await writeTomlFile(
+            paths.instanceConfigFile("demo-local"),
+            encodeInstance(createInstanceConfig()),
+        );
         const instance = (await new ControlConfigStore().readOrCreate(homeDirectory)).instances[0];
         assert.equal(instance?.name, "demo-local");
         assert.equal(instance?.mcp.path, "/demo-local/mcp");
@@ -134,7 +160,10 @@ model = ["artifact", "instance"]
 path = "/legacy-ext/mcp"
 `);
     assert.equal(draft.extensions, undefined);
-    assert.equal("extensions" in instanceDocument.encode(normalizeConfigInstanceDraft(draft)), false);
+    assert.equal(
+        "extensions" in instanceDocument.encode(normalizeConfigInstanceDraft(draft)),
+        false,
+    );
 });
 
 test("instance TOML v4 round-trips per-instance [extensions.<id>] toggles while retiring legacy model array", () => {
@@ -163,7 +192,8 @@ path = "/toggle-ext/mcp"
 });
 
 test("instance TOML retires the old selector without changing the existing MCP URL or auth", () => {
-    const instance = normalizeConfigInstanceDraft(decodeInstance(`
+    const instance = normalizeConfigInstanceDraft(
+        decodeInstance(`
 version = 4
 name = "chatgpt-local"
 provider = "local"
@@ -173,24 +203,34 @@ path = "/chatgpt-local/mcp"
 auth = "oauth2"
 [mcp.oauth2]
 resourceName = "existing-mcp"
-`));
+`),
+    );
     assert.equal(instance.mcp.path, "/chatgpt-local/mcp");
     assert.equal(instance.mcp.auth.mode, "oauth2");
     assert.doesNotMatch(encodeInstance(instance), /contextMode/u);
 });
 
 test("instance TOML preserves Workspace feature enablement", () => {
-    const encoded = encodeInstance(normalizeConfigInstanceDraft({
-        name: "workspace-local", provider: "local", workspace: { enabled: false },
-    }));
+    const encoded = encodeInstance(
+        normalizeConfigInstanceDraft({
+            name: "workspace-local",
+            provider: "local",
+            workspace: { enabled: false },
+        }),
+    );
     assert.match(encoded, /\[workspace\][\s\S]*enabled = false/u);
     assert.equal(decodeInstance(encoded).workspace?.enabled, false);
 });
 
 test("instance TOML preserves inventory description and tags without version migration", () => {
-    const encoded = encodeInstance(normalizeConfigInstanceDraft({
-        description: "Primary production worker", name: "prod-web", provider: "local", tags: ["prod", "web", "prod"],
-    }));
+    const encoded = encodeInstance(
+        normalizeConfigInstanceDraft({
+            description: "Primary production worker",
+            name: "prod-web",
+            provider: "local",
+            tags: ["prod", "web", "prod"],
+        }),
+    );
     assert.match(encoded, /description = "Primary production worker"/u);
     assert.match(encoded, /tags = \[ "prod", "web" \]/u);
     const restored = normalizeConfigInstanceDraft(decodeInstance(encoded));
@@ -199,7 +239,11 @@ test("instance TOML preserves inventory description and tags without version mig
 });
 
 test("global MCP model output budgets round-trip through TOML without a version migration", () => {
-    const modelOutput = { defaultTokens: 8_000, maxTokens: 12_000, byTool: { bash_run: 4_000, file_read: 6_000 } };
+    const modelOutput = {
+        defaultTokens: 8_000,
+        maxTokens: 12_000,
+        byTool: { bash_run: 4_000, file_read: 6_000 },
+    };
     const encoded = encodeGlobal({ mcp: { modelOutput } });
     assert.match(encoded, /\[mcp\.modelOutput\.byTool\]/u);
     assert.deepEqual(decodeGlobal(encoded).mcp?.modelOutput, modelOutput);
@@ -208,22 +252,55 @@ test("global MCP model output budgets round-trip through TOML without a version 
 for (const [title, options] of [
     [
         "global v1 MCP auth cannot be loaded or silently upgraded",
-        { globalSource: 'version = 1\n[mcp]\nenabled = true\n[mcp.auth]\nmode = "token"\ntoken = "0123456789abcdef0123456789abcdef"' },
+        {
+            globalSource:
+                'version = 1\n[mcp]\nenabled = true\n[mcp.auth]\nmode = "token"\ntoken = "0123456789abcdef0123456789abcdef"',
+        },
     ],
     [
         "retired instance v3 cannot regain default context authority or disable valid Instances",
-        { instanceName: "legacy-no-auth", instanceSource: toml.encode({ enabled: true, mcp: { enabled: true }, name: "legacy-no-auth", provider: "local", version: 3 }) },
+        {
+            instanceName: "legacy-no-auth",
+            instanceSource: toml.encode({
+                enabled: true,
+                mcp: { enabled: true },
+                name: "legacy-no-auth",
+                provider: "local",
+                version: 3,
+            }),
+        },
     ],
     [
         "retired instance v2 with workspace and MCP group policy is preserved but inactive",
-        { instanceName: "legacy-default", instanceSource: toml.encode({ enabled: true, mcp: { enabled: true, tools: { capabilities: ["read"], groups: ["file", "todo"] } }, name: "legacy-default", provider: "local", version: 2, workspace: "/tmp/legacy-default" }) },
+        {
+            instanceName: "legacy-default",
+            instanceSource: toml.encode({
+                enabled: true,
+                mcp: { enabled: true, tools: { capabilities: ["read"], groups: ["file", "todo"] } },
+                name: "legacy-default",
+                provider: "local",
+                version: 2,
+                workspace: "/tmp/legacy-default",
+            }),
+        },
     ],
     [
         "retired instance v3 tool policy cannot silently gain current permissions",
-        { instanceName: "canonical-groups", instanceSource: toml.encode({ enabled: true, mcp: { enabled: true, tools: { capabilities: ["read"], groups: ["file"] } }, name: "canonical-groups", provider: "local", version: 3 }) },
+        {
+            instanceName: "canonical-groups",
+            instanceSource: toml.encode({
+                enabled: true,
+                mcp: { enabled: true, tools: { capabilities: ["read"], groups: ["file"] } },
+                name: "canonical-groups",
+                provider: "local",
+                version: 3,
+            }),
+        },
     ],
 ] as const) {
-    test(title, async () => { await assertRetiredConfigRejected(options); });
+    test(title, async () => {
+        await assertRetiredConfigRejected(options);
+    });
 }
 
 test("global TOML round-trips the independent WebUI enable switch", () => {
@@ -240,7 +317,10 @@ test("fresh defaults use token approval while legacy global config keeps TUI app
     assert.match(encoded, /\[mcp\.oauth2\]/u);
     assert.match(encoded, /approval = "token"/u);
     assert.match(encoded, new RegExp(`token = "${token}"`, "u"));
-    assert.deepEqual(normalizeConfigGlobalDraft(decodeGlobal(encoded)).mcp.oauth2, { approval: "token", token });
+    assert.deepEqual(normalizeConfigGlobalDraft(decodeGlobal(encoded)).mcp.oauth2, {
+        approval: "token",
+        token,
+    });
 });
 
 test("global MCP OAuth2 TUI approval never persists an approval token", () => {
@@ -254,7 +334,10 @@ test("global TOML keeps direct artifact transfer opt-in", () => {
     assert.equal(normalizeConfigGlobalDraft({}).control.artifactDirectTransfer, false);
     const encoded = encodeGlobal({ control: { artifactDirectTransfer: true } });
     assert.match(encoded, /\[control\]\nartifactDirectTransfer = true/u);
-    assert.equal(normalizeConfigGlobalDraft(decodeGlobal(encoded)).control.artifactDirectTransfer, true);
+    assert.equal(
+        normalizeConfigGlobalDraft(decodeGlobal(encoded)).control.artifactDirectTransfer,
+        true,
+    );
 });
 
 test("global TOML round-trips web token auth without leaking other modes", () => {
@@ -263,17 +346,27 @@ test("global TOML round-trips web token auth without leaking other modes", () =>
     assert.match(encoded, /auth = "token"/u);
     assert.match(encoded, new RegExp(`token = "${token}"`, "u"));
     assert.doesNotMatch(encoded, /\[web\.oauth2\]/u);
-    assert.deepEqual(normalizeConfigGlobalDraft(decodeGlobal(encoded)).web.auth, { mode: "token", token });
+    assert.deepEqual(normalizeConfigGlobalDraft(decodeGlobal(encoded)).web.auth, {
+        mode: "token",
+        token,
+    });
 });
 
 test("global TOML round-trips web oauth2 auth with a flat web.oauth2 table", () => {
-    const oauth2 = { documentationUrl: "https://docs.example.com/web", requiredScopes: ["web", "admin"], resourceName: "aromatic-web" };
+    const oauth2 = {
+        documentationUrl: "https://docs.example.com/web",
+        requiredScopes: ["web", "admin"],
+        resourceName: "aromatic-web",
+    };
     const encoded = encodeGlobal({ web: { auth: "oauth2", enabled: true, oauth2 } });
     assert.match(encoded, /auth = "oauth2"/u);
     assert.match(encoded, /\[web\.oauth2\]/u);
     assert.match(encoded, /resourceName = "aromatic-web"/u);
     assert.doesNotMatch(encoded, /token = /u);
-    assert.deepEqual(normalizeConfigGlobalDraft(decodeGlobal(encoded)).web.auth, { mode: "oauth2", oauth2 });
+    assert.deepEqual(normalizeConfigGlobalDraft(decodeGlobal(encoded)).web.auth, {
+        mode: "oauth2",
+        oauth2,
+    });
 });
 
 test("instance alerts survive Control config persistence", async () => {
@@ -281,10 +374,15 @@ test("instance alerts survive Control config persistence", async () => {
         const alerts = {
             intervalMs: 2_000,
             maxUncommittedChanges: 7,
-            scripts: [{ command: ["check-workspace", "--json"], id: "workspace", timeoutMs: 3_000 }],
+            scripts: [
+                { command: ["check-workspace", "--json"], id: "workspace", timeoutMs: 3_000 },
+            ],
             workerMemoryBytes: 536_870_912,
         };
-        const config = { ...createDefaultControlConfig(), instances: [{ ...createInstanceConfig(), alerts }] };
+        const config = {
+            ...createDefaultControlConfig(),
+            instances: [{ ...createInstanceConfig(), alerts }],
+        };
         const store = new ControlConfigStore();
         await store.write(config, homeDirectory);
         assert.deepEqual((await store.readOrCreate(homeDirectory)).instances[0]?.alerts, alerts);
@@ -292,20 +390,28 @@ test("instance alerts survive Control config persistence", async () => {
 });
 
 test("global TOML decode rejects web token residual alongside auth=none", () => {
-    assert.throws(() => decodeGlobal(`version = 2\n[web]\nauth = "none"\ntoken = "${"a".repeat(48)}"`));
+    assert.throws(() =>
+        decodeGlobal(`version = 2\n[web]\nauth = "none"\ntoken = "${"a".repeat(48)}"`),
+    );
 });
 
 test("invalid TOML field type is reported with file and structural path", async () => {
     await withTempDir("control-home", async (homeDirectory) => {
         const paths = new ControlPathHome(homeDirectory);
         await writeTomlFile(paths.configFile, await readFixture("config-invalid.toml"));
-        await assert.rejects(new ControlConfigStore().readOrCreate(homeDirectory), (error: unknown) => {
-            const err = error as { code?: string; details?: { configFile?: string; fieldPath?: string } };
-            assert.equal(err.code, "control.configParseFailed");
-            assert.equal(err.details?.configFile, paths.configFile);
-            assert.equal(err.details?.fieldPath, "mcp.listenPort");
-            return true;
-        });
+        await assert.rejects(
+            new ControlConfigStore().readOrCreate(homeDirectory),
+            (error: unknown) => {
+                const err = error as {
+                    code?: string;
+                    details?: { configFile?: string; fieldPath?: string };
+                };
+                assert.equal(err.code, "control.configParseFailed");
+                assert.equal(err.details?.configFile, paths.configFile);
+                assert.equal(err.details?.fieldPath, "mcp.listenPort");
+                return true;
+            },
+        );
     });
 });
 
@@ -318,18 +424,27 @@ test("explicitly exposed MCP without auth remains a valid user choice", async ()
 });
 
 test("OAuth2 document structure rejects unsupported external-provider fields", () => {
-    const base = 'version = 1\n[control]\nlogLevel = "info"\n[mcp]\nenabled = true\nlistenHost = "127.0.0.1"\nlistenPort = 17890\n[mcp.auth]\nmode = "oauth2"';
+    const base =
+        'version = 1\n[control]\nlogLevel = "info"\n[mcp]\nenabled = true\nlistenHost = "127.0.0.1"\nlistenPort = 17890\n[mcp.auth]\nmode = "oauth2"';
     assert.throws(() => decodeGlobal(base));
-    assert.throws(() => decodeGlobal(`${base}\n[mcp.auth.oauth2]\nissuer = "http://127.0.0.1:9000"\nresourceName = "aromatic"`));
+    assert.throws(() =>
+        decodeGlobal(
+            `${base}\n[mcp.auth.oauth2]\nissuer = "http://127.0.0.1:9000"\nresourceName = "aromatic"`,
+        ),
+    );
 });
 
 test("instance name and audit limits are semantic validation rules", () => {
     const validator = new ControlConfigValidator();
     const invalidName = normalizeConfigInstanceDraft({ name: "invalidname", provider: "local" });
-    assert.throws(() => validator.validate({ ...createDefaultControlConfig(), instances: [invalidName] }));
+    assert.throws(() =>
+        validator.validate({ ...createDefaultControlConfig(), instances: [invalidName] }),
+    );
     const invalidLogs = createInstanceConfig();
     invalidLogs.logs!.maxBytes = 0;
-    assert.throws(() => validator.validate({ ...createDefaultControlConfig(), instances: [invalidLogs] }));
+    assert.throws(() =>
+        validator.validate({ ...createDefaultControlConfig(), instances: [invalidLogs] }),
+    );
 });
 
 test("instance alert limits are rejected by Control before reaching a worker", () => {
@@ -340,10 +455,12 @@ test("instance alert limits are rejected by Control before reaching a worker", (
         { maxUncommittedChanges: -1 },
         { workerMemoryBytes: -1 },
     ]) {
-        assert.throws(() => validator.validate({
-            ...createDefaultControlConfig(),
-            instances: [{ ...createInstanceConfig(), alerts }],
-        }));
+        assert.throws(() =>
+            validator.validate({
+                ...createDefaultControlConfig(),
+                instances: [{ ...createInstanceConfig(), alerts }],
+            }),
+        );
     }
 });
 
@@ -357,24 +474,42 @@ test("unknown and legacy instance fields are rejected instead of silently ignore
 });
 
 test("version 3 instance documents reject persistent workspace authority", () => {
-    assert.throws(() => decodeInstance('version = 3\nname = "demo-local"\nenabled = true\nprovider = "local"\nworkspace = "/tmp/demo"'));
+    assert.throws(() =>
+        decodeInstance(
+            'version = 3\nname = "demo-local"\nenabled = true\nprovider = "local"\nworkspace = "/tmp/demo"',
+        ),
+    );
 });
 
 test("SSH instance normalization requires ssh.command", () => {
-    assert.throws(() => normalizeConfigInstanceDraft(parseConfigInstanceDraft({ name: "demo-ssh", provider: "ssh" })));
+    assert.throws(() =>
+        normalizeConfigInstanceDraft(
+            parseConfigInstanceDraft({ name: "demo-ssh", provider: "ssh" }),
+        ),
+    );
 });
 
 test("instance createdAt and control.defaultInstance round-trip, validate, reject forged create timestamps, and update via batch config", async () => {
     const validator = new ControlConfigValidator();
     const created = normalizeInstanceCreateDraft({ name: "fresh-local", provider: "local" });
-    assert.ok(typeof created.createdAt === "string" && !Number.isNaN(Date.parse(created.createdAt)));
+    assert.ok(
+        typeof created.createdAt === "string" && !Number.isNaN(Date.parse(created.createdAt)),
+    );
     assert.throws(
-        () => normalizeInstanceCreateDraft({ createdAt: "2020-01-01T00:00:00.000Z", name: "forged-local", provider: "local" }),
+        () =>
+            normalizeInstanceCreateDraft({
+                createdAt: "2020-01-01T00:00:00.000Z",
+                name: "forged-local",
+                provider: "local",
+            }),
         /managed by Control/u,
     );
 
     const stamped = normalizeConfigInstanceDraft({
-        createdAt: "2026-01-02T03:04:05.000Z", mcp: { enabled: true }, name: "demo-local", provider: "local",
+        createdAt: "2026-01-02T03:04:05.000Z",
+        mcp: { enabled: true },
+        name: "demo-local",
+        provider: "local",
     });
     const decodedInstance = normalizeConfigInstanceDraft(decodeInstance(encodeInstance(stamped)));
     assert.equal(decodedInstance.createdAt, "2026-01-02T03:04:05.000Z");
@@ -383,13 +518,22 @@ test("instance createdAt and control.defaultInstance round-trip, validate, rejec
     globalConfig.control.defaultInstance = "demo-local";
     const decodedGlobal = decodeGlobal(toml.encode(globalDocument.encode(globalConfig)));
     assert.equal(decodedGlobal.control?.defaultInstance, "demo-local");
-    assert.doesNotThrow(() => validator.validate({ ...globalConfig, instances: [decodedInstance] }));
-    assert.throws(() => validator.validate({ ...createDefaultControlConfig(), instances: [{ ...decodedInstance, createdAt: "not-a-timestamp" }] }));
-    assert.throws(() => validator.validate({
-        ...createDefaultControlConfig(),
-        control: { ...createDefaultControlConfig().control, defaultInstance: "invalid" },
-        instances: [decodedInstance],
-    }));
+    assert.doesNotThrow(() =>
+        validator.validate({ ...globalConfig, instances: [decodedInstance] }),
+    );
+    assert.throws(() =>
+        validator.validate({
+            ...createDefaultControlConfig(),
+            instances: [{ ...decodedInstance, createdAt: "not-a-timestamp" }],
+        }),
+    );
+    assert.throws(() =>
+        validator.validate({
+            ...createDefaultControlConfig(),
+            control: { ...createDefaultControlConfig().control, defaultInstance: "invalid" },
+            instances: [decodedInstance],
+        }),
+    );
 
     const harness = createEditorHarness({
         config: { ...createDefaultControlConfig(), instances: [decodedInstance] },
@@ -408,10 +552,18 @@ test("corrupted instance TOML reports sanitized location without leaking adjacen
         const store = new ControlConfigStore();
         await store.readOrCreate(homeDirectory);
 
-        await writeTomlFile(paths.instanceConfigFile("broken-secret"), [
-            "version = 2", 'name = "broken-secret"', 'provider = "local"',
-            "# secret nearby", "[env]", `MCP_TOKEN = "${secretMarker}"`, "BROKEN = [1, 2",
-        ].join("\n"));
+        await writeTomlFile(
+            paths.instanceConfigFile("broken-secret"),
+            [
+                "version = 2",
+                'name = "broken-secret"',
+                'provider = "local"',
+                "# secret nearby",
+                "[env]",
+                `MCP_TOKEN = "${secretMarker}"`,
+                "BROKEN = [1, 2",
+            ].join("\n"),
+        );
 
         await store.readOrCreate(homeDirectory);
         assert.equal(store.instanceLoadFailures.length, 1);
@@ -438,8 +590,14 @@ test("corrupted instance TOML reports sanitized location without leaking adjacen
             await store.write(loaded, homeDirectory);
         });
         const byInstance = new Map(store.instanceLoadFailures.map((e) => [e.instance, e.message]));
-        assert.equal(byInstance.get("broken-dynamic-key"), "config parse failed (config.type.string) at env.<key>");
-        assert.equal(byInstance.get("broken-newline-key"), "config parse failed (config.field.unknown) at <key>");
+        assert.equal(
+            byInstance.get("broken-dynamic-key"),
+            "config parse failed (config.type.string) at env.<key>",
+        );
+        assert.equal(
+            byInstance.get("broken-newline-key"),
+            "config parse failed (config.field.unknown) at <key>",
+        );
         for (const entry of store.instanceLoadFailures) {
             assert.equal(entry.message.includes(secretMarker), false);
             assert.equal(entry.message.includes("\n"), false);
@@ -472,10 +630,25 @@ test("instance UUID persists through TOML, preserves unstamped legacy files unto
 
         // 1. Legacy TOML without `id` is not rewritten on load and resolves deterministic fallback.
         const legacySource = [
-            "# user comment must stay intact", "version = 4", 'name = "legacy-box"', 'provider = "local"',
-            "enabled = true", "", "[mcp]", "enabled = true", 'path = "/legacy-box/mcp"', 'auth = "none"',
-            "", "[security]", 'mode = "workspace"', 'remote = ["*"]', "", "[workspace]", "enabled = false",
-            "inlineToolCalls = false", "",
+            "# user comment must stay intact",
+            "version = 4",
+            'name = "legacy-box"',
+            'provider = "local"',
+            "enabled = true",
+            "",
+            "[mcp]",
+            "enabled = true",
+            'path = "/legacy-box/mcp"',
+            'auth = "none"',
+            "",
+            "[security]",
+            'mode = "workspace"',
+            'remote = ["*"]',
+            "",
+            "[workspace]",
+            "enabled = false",
+            "inlineToolCalls = false",
+            "",
         ].join("\n");
         const legacyFile = paths.instanceConfigFile("legacy-box");
         await writeTomlFile(legacyFile, legacySource);
@@ -484,7 +657,10 @@ test("instance UUID persists through TOML, preserves unstamped legacy files unto
         assert.equal(await readFile(legacyFile, "utf8"), legacySource);
         const legacyEntry = loadedLegacy.instances.find((i) => i.name === "legacy-box")!;
         assert.equal(legacyEntry.id, undefined);
-        assert.equal(resolveEffectiveInstanceId(legacyEntry), deriveLegacyInstanceUuid("legacy-box"));
+        assert.equal(
+            resolveEffectiveInstanceId(legacyEntry),
+            deriveLegacyInstanceUuid("legacy-box"),
+        );
 
         // 2. Copied template TOML sharing the same UUID rejects ALL conflicting files regardless of order.
         const sharedUuid = "22222222-3333-4444-8555-666666666666";
@@ -496,20 +672,33 @@ test("instance UUID persists through TOML, preserves unstamped legacy files unto
         const loadedWithDup = await store.readOrCreate(homeDirectory);
         assert.deepEqual(loadedWithDup.instances.map((i) => i.name).sort(), ["legacy-box"]);
         assert.deepEqual(store.instanceLoadFailures, [
-            { instance: "copy-a", message: "config validation failed (config.instance.duplicateId) at id" },
-            { instance: "copy-z", message: "config validation failed (config.instance.duplicateId) at id" },
+            {
+                instance: "copy-a",
+                message: "config validation failed (config.instance.duplicateId) at id",
+            },
+            {
+                instance: "copy-z",
+                message: "config validation failed (config.instance.duplicateId) at id",
+            },
         ]);
 
         // Writing a new same-named instance must NOT silently overwrite a protected conflicting file on disk.
         const copyABefore = await readFile(paths.instanceConfigFile("copy-a"), "utf8");
         await assert.rejects(
-            store.write({
-                ...loadedWithDup,
-                instances: [
-                    ...loadedWithDup.instances,
-                    normalizeConfigInstanceDraft({ id: "99999999-8888-4777-8666-555555555555", name: "copy-a", provider: "local" }),
-                ],
-            }, homeDirectory),
+            store.write(
+                {
+                    ...loadedWithDup,
+                    instances: [
+                        ...loadedWithDup.instances,
+                        normalizeConfigInstanceDraft({
+                            id: "99999999-8888-4777-8666-555555555555",
+                            name: "copy-a",
+                            provider: "local",
+                        }),
+                    ],
+                },
+                homeDirectory,
+            ),
             /Cannot overwrite conflicting instance configuration copy-a\.toml/u,
         );
         assert.equal(await readFile(paths.instanceConfigFile("copy-a"), "utf8"), copyABefore);
@@ -517,7 +706,10 @@ test("instance UUID persists through TOML, preserves unstamped legacy files unto
         // 3. Removing the duplicate copy restores the original file cleanly; renaming preserves its UUID.
         await rm(paths.instanceConfigFile("copy-a"), { force: true });
         await rm(paths.instanceConfigFile("copy-z"), { force: true });
-        await writeTomlFile(paths.instanceConfigFile("renamed-a"), makeEncoded("renamed-a", sharedUuid));
+        await writeTomlFile(
+            paths.instanceConfigFile("renamed-a"),
+            makeEncoded("renamed-a", sharedUuid),
+        );
         const loadedRenamed = await store.readOrCreate(homeDirectory);
         assert.equal(store.instanceLoadFailures.length, 0);
         assert.equal(loadedRenamed.instances.find((i) => i.name === "renamed-a")!.id, sharedUuid);
@@ -533,7 +725,10 @@ test("store.write detects and protects duplicate-UUID conflict files created on 
         const healthyUuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
         await writeTomlFile(paths.instanceConfigFile("copy-a"), stampedToml("copy-a", sharedUuid));
-        await writeTomlFile(paths.instanceConfigFile("healthy-box"), stampedToml("healthy-box", healthyUuid));
+        await writeTomlFile(
+            paths.instanceConfigFile("healthy-box"),
+            stampedToml("healthy-box", healthyUuid),
+        );
 
         // Initial clean read succeeds before copy-z.toml exists on disk.
         const loaded = await store.readOrCreate(homeDirectory);
@@ -545,15 +740,27 @@ test("store.write detects and protects duplicate-UUID conflict files created on 
         await writeTomlFile(paths.instanceConfigFile("copy-z"), copyZContent);
 
         // 1. Saving previously loaded config MUST NOT delete copy-z.toml or overwrite copy-a.toml.
-        await assert.rejects(() => store.write(loaded, homeDirectory), /Cannot overwrite conflicting instance configuration copy-a\.toml/u);
+        await assert.rejects(
+            () => store.write(loaded, homeDirectory),
+            /Cannot overwrite conflicting instance configuration copy-a\.toml/u,
+        );
         assert.equal(await readFile(paths.instanceConfigFile("copy-z"), "utf8"), copyZContent);
 
         // 2. Trying to create a new same-name copy-z with a fresh UUID MUST NOT overwrite copy-z.toml.
-        const draftInstance = (name: string, id: string) => normalizeConfigInstanceDraft({
-            createdAt: "2026-04-01T00:00:00.000Z", id, name, provider: "local", security: { mode: "workspace" },
-        });
+        const draftInstance = (name: string, id: string) =>
+            normalizeConfigInstanceDraft({
+                createdAt: "2026-04-01T00:00:00.000Z",
+                id,
+                name,
+                provider: "local",
+                security: { mode: "workspace" },
+            });
         await assert.rejects(
-            () => store.write({ ...loaded, instances: [healthy, draftInstance("copy-z", freshUuid)] }, homeDirectory),
+            () =>
+                store.write(
+                    { ...loaded, instances: [healthy, draftInstance("copy-z", freshUuid)] },
+                    homeDirectory,
+                ),
             /Cannot overwrite conflicting instance configuration copy-z\.toml/u,
         );
         assert.equal(await readFile(paths.instanceConfigFile("copy-z"), "utf8"), copyZContent);
@@ -561,7 +768,10 @@ test("store.write detects and protects duplicate-UUID conflict files created on 
         // 3. Saving ONLY unrelated healthy-box instance succeeds AND preserves both conflicting files.
         await store.write({ ...loaded, instances: [healthy] }, homeDirectory);
         assert.equal(await readFile(paths.instanceConfigFile("copy-z"), "utf8"), copyZContent);
-        assert.match(await readFile(paths.instanceConfigFile("copy-a"), "utf8"), new RegExp(sharedUuid));
+        assert.match(
+            await readFile(paths.instanceConfigFile("copy-a"), "utf8"),
+            new RegExp(sharedUuid),
+        );
 
         // 4. Independent-UUID file added on disk after load MUST NOT be silently overwritten.
         const distinctUuid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -569,9 +779,19 @@ test("store.write detects and protects duplicate-UUID conflict files created on 
         const droppedContent = stampedToml("dropped-box", distinctUuid, "keep-dropped");
         await writeTomlFile(paths.instanceConfigFile("dropped-box"), droppedContent);
         await assert.rejects(
-            () => store.write({ ...loaded, instances: [healthy, draftInstance("dropped-box", otherFreshUuid)] }, homeDirectory),
+            () =>
+                store.write(
+                    {
+                        ...loaded,
+                        instances: [healthy, draftInstance("dropped-box", otherFreshUuid)],
+                    },
+                    homeDirectory,
+                ),
             /Cannot overwrite conflicting instance configuration dropped-box\.toml/u,
         );
-        assert.equal(await readFile(paths.instanceConfigFile("dropped-box"), "utf8"), droppedContent);
+        assert.equal(
+            await readFile(paths.instanceConfigFile("dropped-box"), "utf8"),
+            droppedContent,
+        );
     });
 });

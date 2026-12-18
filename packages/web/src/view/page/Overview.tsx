@@ -5,11 +5,7 @@ import type { OperationalOverviewSystem } from "@portable-devshell/shared";
 
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
 import { webRouteHref } from "../../app/Route.js";
-import {
-    overviewAlertRoute,
-    overviewAlerts,
-    overviewToolCalls,
-} from "../ReadModel.js";
+import { overviewAlertRoute, overviewAlerts, overviewToolCalls } from "../ReadModel.js";
 import { useNow } from "../Clock.js";
 import { ArrowUpRightIcon, ChevronRightIcon } from "../component/Icons.js";
 import { MobilePairCard } from "../component/MobilePairCard.js";
@@ -26,7 +22,10 @@ export function Overview() {
             <section>
                 <h2>Overview</h2>
                 <p className="empty">This Control does not support the operational overview.</p>
-                <p>Open <a href="#/instances">Instances</a> to inspect runtime status or <a href="#/audit">Audit</a> to review activity.</p>
+                <p>
+                    Open <a href="#/instances">Instances</a> to inspect runtime status or{" "}
+                    <a href="#/audit">Audit</a> to review activity.
+                </p>
             </section>
         );
     }
@@ -41,9 +40,7 @@ export function Overview() {
         return (
             <section>
                 <h2>Overview</h2>
-                <p className={failure === undefined ? "empty" : "error"}>
-                    {message}
-                </p>
+                <p className={failure === undefined ? "empty" : "error"}>{message}</p>
             </section>
         );
     }
@@ -86,13 +83,9 @@ export function Overview() {
                 <div className="overview-alerts-head">
                     <h3>Alerts</h3>
                     {currentAlerts.length === 0 ? (
-                        <span className="overview-alerts-nominal">
-                            No current alerts.
-                        </span>
+                        <span className="overview-alerts-nominal">No current alerts.</span>
                     ) : (
-                        <span className="overview-alerts-count">
-                            {currentAlerts.length} active
-                        </span>
+                        <span className="overview-alerts-count">{currentAlerts.length} active</span>
                     )}
                 </div>
                 {currentAlerts.length === 0 ? null : (
@@ -101,9 +94,7 @@ export function Overview() {
                             <li className={alert.severity} key={alert.id}>
                                 <a href={overviewAlertRoute(alert.kind)}>
                                     <strong>{alert.title}</strong>
-                                    <span className="alert-detail">
-                                        {alert.detail}
-                                    </span>
+                                    <span className="alert-detail">{alert.detail}</span>
                                 </a>
                             </li>
                         ))}
@@ -124,8 +115,7 @@ export function Overview() {
                     ) : (
                         <ol className="feed">
                             {overviewToolCalls(overview).map((activity) => {
-                                const timestamp =
-                                    activity.completedAt ?? activity.startedAt;
+                                const timestamp = activity.completedAt ?? activity.startedAt;
                                 const tone =
                                     activity.status === "completed"
                                         ? "success"
@@ -146,19 +136,11 @@ export function Overview() {
                                             })}
                                         >
                                             <span className="overview-feed-main">
-                                                <time
-                                                    dateTime={timestamp}
-                                                    title={timestamp}
-                                                >
-                                                    {Format.relativeTime(
-                                                        timestamp,
-                                                        now,
-                                                    )}
+                                                <time dateTime={timestamp} title={timestamp}>
+                                                    {Format.relativeTime(timestamp, now)}
                                                 </time>
                                                 <span>
-                                                    <strong>
-                                                        {activity.instance}
-                                                    </strong>{" "}
+                                                    <strong>{activity.instance}</strong>{" "}
                                                     {activity.toolName}
                                                 </span>
                                             </span>
@@ -177,16 +159,11 @@ export function Overview() {
                         <a href="#/instances">Instances</a>
                     </h3>
                     {overview.instances.length === 0 ? (
-                        <p className="empty">
-                            No instances in the operational overview.
-                        </p>
+                        <p className="empty">No instances in the operational overview.</p>
                     ) : (
                         <ul className="summary-list">
                             {overview.instances.slice(0, 6).map((instance) => (
-                                <li
-                                    className="summary-list-row"
-                                    key={instance.name}
-                                >
+                                <li className="summary-list-row" key={instance.name}>
                                     <div className="summary-list-body">
                                         <a
                                             className="stretched-link"
@@ -200,15 +177,10 @@ export function Overview() {
                                         <span className="summary-list-meta">
                                             {instance.snapshot.status} ·{" "}
                                             {instance.snapshot.connectionState}
-                                            <ReverseLinkBadge
-                                                reverse={
-                                                    instance.snapshot.reverse
-                                                }
-                                            />
+                                            <ReverseLinkBadge reverse={instance.snapshot.reverse} />
                                             {instance.pendingApprovals > 0 ? (
                                                 <span className="summary-pending-pill">
-                                                    {instance.pendingApprovals}{" "}
-                                                    pending
+                                                    {instance.pendingApprovals} pending
                                                 </span>
                                             ) : null}
                                         </span>
@@ -250,28 +222,28 @@ function Metric({
             {detail}
         </>
     );
-    const cardClass = className === undefined ? "card metric-card" : `card metric-card ${className}`;
-    return href === undefined ? <div className={cardClass}>{content}</div> :
-        <a className={`${cardClass} metric-card-interactive`} href={href} aria-label={`${label}: ${value}; ${hrefLabel}`}>{content}</a>;
+    const cardClass =
+        className === undefined ? "card metric-card" : `card metric-card ${className}`;
+    return href === undefined ? (
+        <div className={cardClass}>{content}</div>
+    ) : (
+        <a
+            className={`${cardClass} metric-card-interactive`}
+            href={href}
+            aria-label={`${label}: ${value}; ${hrefLabel}`}
+        >
+            {content}
+        </a>
+    );
 }
 
-function InstanceAttention({
-    attention,
-    critical,
-}: {
-    attention: number;
-    critical: number;
-}) {
+function InstanceAttention({ attention, critical }: { attention: number; critical: number }) {
     if (attention === 0 && critical === 0) return null;
     return (
         <small>
-            {attention === 0 ? null : (
-                <span className="tone-warning">{attention} attention</span>
-            )}
+            {attention === 0 ? null : <span className="tone-warning">{attention} attention</span>}
             {attention === 0 || critical === 0 ? null : " · "}
-            {critical === 0 ? null : (
-                <span className="tone-danger">{critical} critical</span>
-            )}
+            {critical === 0 ? null : <span className="tone-danger">{critical} critical</span>}
         </small>
     );
 }
@@ -284,20 +256,13 @@ export function SystemResources({
     uptimeSeconds: number | undefined;
 }) {
     return (
-        <section
-            aria-label="Controller resources"
-            className="card resource-panel"
-        >
+        <section aria-label="Controller resources" className="card resource-panel">
             <div className="resource-metrics">
                 <ResourceMetric
                     label="CPU"
                     percent={system?.cpuPercent}
                     value={Format.percent(system?.cpuPercent)}
-                    detail={
-                        system === undefined
-                            ? "Unavailable"
-                            : `${system.cpuCount} cores`
-                    }
+                    detail={system === undefined ? "Unavailable" : `${system.cpuCount} cores`}
                 />
                 <ResourceMetric
                     label="Memory"
@@ -321,11 +286,7 @@ export function SystemResources({
                 />
                 <ResourceMetric
                     label="Load / uptime"
-                    value={
-                        system?.load1m === undefined
-                            ? "Unavailable"
-                            : system.load1m.toFixed(2)
-                    }
+                    value={system?.load1m === undefined ? "Unavailable" : system.load1m.toFixed(2)}
                     detail={Format.duration(uptimeSeconds)}
                 />
             </div>
@@ -349,13 +310,7 @@ function ResourceMetric({
             ? undefined
             : Math.max(0, Math.min(100, percent));
     const toneClass =
-        clamped === undefined
-            ? ""
-            : clamped >= 85
-              ? " high"
-              : clamped >= 70
-                ? " warn"
-                : "";
+        clamped === undefined ? "" : clamped >= 85 ? " high" : clamped >= 70 ? " warn" : "";
     return (
         <div className="resource-cell">
             <div className="resource-cell-top">

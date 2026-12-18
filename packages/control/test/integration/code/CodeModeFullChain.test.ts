@@ -22,9 +22,7 @@ import { InstanceRegistry } from "../../../src/instance/Registry.js";
 import { createToolCallRegistry } from "../../../src/toolcall/index.js";
 
 const mcpExtensionDirectory = () =>
-    fileURLToPath(
-        new URL("../../../../../extensions/mcp/dist/builtin", import.meta.url),
-    );
+    fileURLToPath(new URL("../../../../../extensions/mcp/dist/builtin", import.meta.url));
 
 interface ExternalMcpServerFixture {
     readonly initializeCount: () => number;

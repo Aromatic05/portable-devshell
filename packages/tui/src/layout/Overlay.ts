@@ -1,7 +1,4 @@
-import type {
-    ApprovalRequest,
-    ToolCallRecord,
-} from "@portable-devshell/shared";
+import type { ApprovalRequest, ToolCallRecord } from "@portable-devshell/shared";
 import stringWidth from "string-width";
 
 import { normalizeTuiGraphemeCursor } from "../interaction/selection/Model.js";
@@ -60,9 +57,7 @@ export function tuiConfirmationActionText(label: string): string {
     return `[ ${label} ]`;
 }
 
-export function tuiConfirmationBodyText(
-    overlay: TuiConfirmationOverlay,
-): string {
+export function tuiConfirmationBodyText(overlay: TuiConfirmationOverlay): string {
     if (overlay.error !== undefined) {
         return `${overlay.body}\nFailed: ${overlay.error}`;
     }
@@ -78,9 +73,18 @@ export function projectTuiConfirmationActions(
     frame: TuiOverlayFrame,
 ): readonly TuiOverlayActionLayout<TuiConfirmationAction>[] {
     const innerWidth = Math.max(1, frame.width - 4);
-    const y = frame.y + 1 + wrappedRows(overlay.title, innerWidth) +
-        tuiOverlayBodyLayout(tuiConfirmationBodyText(overlay), frame.width,
-            frame.height, overlay.scrollOffset, wrappedRows(overlay.title, innerWidth)).rows + 1;
+    const y =
+        frame.y +
+        1 +
+        wrappedRows(overlay.title, innerWidth) +
+        tuiOverlayBodyLayout(
+            tuiConfirmationBodyText(overlay),
+            frame.width,
+            frame.height,
+            overlay.scrollOffset,
+            wrappedRows(overlay.title, innerWidth),
+        ).rows +
+        1;
     const labels: readonly (readonly [TuiConfirmationAction, string])[] = [
         ["cancel", overlay.cancelLabel],
         ["confirm", overlay.confirmLabel],
@@ -100,7 +104,9 @@ export function projectTuiApprovalActions(
     toolCall: ToolCallRecord | undefined,
     frame: TuiOverlayFrame,
 ): readonly TuiOverlayActionLayout<TuiApprovalAction>[] {
-    const body = tuiApprovalFields(approval, toolCall).map(([label, value]) => `${label}: ${value}`).join("\n");
+    const body = tuiApprovalFields(approval, toolCall)
+        .map(([label, value]) => `${label}: ${value}`)
+        .join("\n");
     const y = frame.y + 2 + tuiOverlayBodyLayout(body, frame.width, frame.height).rows + 1;
     let x = frame.x + 2;
     return tuiApprovalActions.map((action) => {

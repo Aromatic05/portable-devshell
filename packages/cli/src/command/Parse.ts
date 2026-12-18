@@ -22,11 +22,31 @@ type TaggedCmd<K extends string, T> = K extends string ? { kind: K } & T : never
 export type CliParsedCommand =
     | { command?: string; kind: "help"; topic?: CliHelpTopic }
     | UnitCmd<
-          | "version" | "overview" | "mobile" | "migrate" | "config.get" | "tui" | "extension.help"
-          | "oauth.status" | "oauth.list" | "oauth.approval.status" | "oauth.approval.tui" | "oauth.approval.token" | "oauth.approval.rotate"
-          | "context.list" | "debug.targets" | "debug.list" | "control.logs" | "control.stop"
-          | "instance.create" | "instance.list" | "instance.cleanup.list" | "instance.env.list"
-          | "instance.invite.list" | "instance.migration.status" | "instance.migration.cancel"
+          | "version"
+          | "overview"
+          | "mobile"
+          | "migrate"
+          | "config.get"
+          | "tui"
+          | "extension.help"
+          | "oauth.status"
+          | "oauth.list"
+          | "oauth.approval.status"
+          | "oauth.approval.tui"
+          | "oauth.approval.token"
+          | "oauth.approval.rotate"
+          | "context.list"
+          | "debug.targets"
+          | "debug.list"
+          | "control.logs"
+          | "control.stop"
+          | "instance.create"
+          | "instance.list"
+          | "instance.cleanup.list"
+          | "instance.env.list"
+          | "instance.invite.list"
+          | "instance.migration.status"
+          | "instance.migration.cancel"
       >
     | CliInitCommand
     | { kind: "update"; version?: string }
@@ -39,10 +59,25 @@ export type CliParsedCommand =
           kind: "config.update";
       }
     | { kind: "approval.list"; instance: string }
-    | { approvalId: string; decision: "approve" | "deny"; instance: string; kind: "approval.decide"; policyPatchSource?: string; reason?: string; remember?: boolean }
+    | {
+          approvalId: string;
+          decision: "approve" | "deny";
+          instance: string;
+          kind: "approval.decide";
+          policyPatchSource?: string;
+          reason?: string;
+          remember?: boolean;
+      }
     | { approvalId: string; instance: string; kind: "approval.show" }
     | { as?: string; json?: boolean; kind: "auth.explain"; method: string; path: string }
-    | { after?: string; before?: string; callId?: string; instance: string; kind: "tool.calls"; limit?: number }
+    | {
+          after?: string;
+          before?: string;
+          callId?: string;
+          instance: string;
+          kind: "tool.calls";
+          limit?: number;
+      }
     | { approvalId: string; decision: "approve" | "deny"; kind: "oauth.decide" }
     | { ctxId?: string; instance: string; kind: "context.messages" }
     | { ctxId: string; instance: string; kind: "context.send"; text: string }
@@ -53,22 +88,68 @@ export type CliParsedCommand =
     | { kind: "control.start"; noInstances?: true; noSandbox?: true }
     | { kind: "control.status"; memory?: true }
     | TaggedCmd<"extension.catalog" | "extension.list", { json: boolean }>
-    | TaggedCmd<"extension.inspect" | "extension.enable" | "extension.reload", { extensionId: string }>
-    | { cascade?: boolean; extensionId: string; kind: "extension.disable" }
-    | { instance?: string; kind: "extension.install"; noRuntime?: boolean; prepareRuntime?: boolean; source: string; version?: string }
-    | { instance?: string; kind: "extension.updateAll"; noRuntime?: boolean; prepareRuntime?: boolean; version?: string }
-    | { extensionId: string; kind: "extension.remove"; purge: boolean; yes?: boolean }
-    | { args: string[]; asSpace?: string; commandId: string; instance?: string; kind: "cli.command" }
-    | { inputSource: string; instance: string; kind: "instance.call"; toolName: string; workspace: string }
     | TaggedCmd<
-          | "instance.delete" | "instance.enable" | "instance.disable" | "instance.deviceCode" | "instance.cleanup.retry"
-          | "instance.start" | "instance.status" | "instance.stop" | "instance.revokeToken" | "instance.rotateToken"
-          | "watch.logs" | "watch.status",
+          "extension.inspect" | "extension.enable" | "extension.reload",
+          { extensionId: string }
+      >
+    | { cascade?: boolean; extensionId: string; kind: "extension.disable" }
+    | {
+          instance?: string;
+          kind: "extension.install";
+          noRuntime?: boolean;
+          prepareRuntime?: boolean;
+          source: string;
+          version?: string;
+      }
+    | {
+          instance?: string;
+          kind: "extension.updateAll";
+          noRuntime?: boolean;
+          prepareRuntime?: boolean;
+          version?: string;
+      }
+    | { extensionId: string; kind: "extension.remove"; purge: boolean; yes?: boolean }
+    | {
+          args: string[];
+          asSpace?: string;
+          commandId: string;
+          instance?: string;
+          kind: "cli.command";
+      }
+    | {
+          inputSource: string;
+          instance: string;
+          kind: "instance.call";
+          toolName: string;
+          workspace: string;
+      }
+    | TaggedCmd<
+          | "instance.delete"
+          | "instance.enable"
+          | "instance.disable"
+          | "instance.deviceCode"
+          | "instance.cleanup.retry"
+          | "instance.start"
+          | "instance.status"
+          | "instance.stop"
+          | "instance.revokeToken"
+          | "instance.rotateToken"
+          | "watch.logs"
+          | "watch.status",
           { instance: string }
       >
     | TaggedCmd<"instance.help" | "watch.help", { command?: string }>
-    | TaggedCmd<"instance.env.show" | "instance.env.delete" | "instance.env.validate", { instance?: string; workspace?: string }>
-    | { description?: string; environments: Array<{ description?: string; instance: string; workspace: string }>; instance?: string; kind: "instance.env.set"; workspace?: string }
+    | TaggedCmd<
+          "instance.env.show" | "instance.env.delete" | "instance.env.validate",
+          { instance?: string; workspace?: string }
+      >
+    | {
+          description?: string;
+          environments: Array<{ description?: string; instance: string; workspace: string }>;
+          instance?: string;
+          kind: "instance.env.set";
+          workspace?: string;
+      }
     | { instance?: string; kind: "instance.env.unset"; targetInstance: string; workspace?: string }
     | { follow: boolean; instance: string; kind: "instance.logs" }
     | { kind: "instance.invite.create"; label?: string; maxUses?: number; ttlSeconds?: number }
@@ -79,8 +160,16 @@ export type CliParsedCommand =
     | CliTerminalCommand;
 
 const INSTANCE_PREFIX_KINDS = new Set<string>([
-    "code.describe", "code.eval", "doctor", "extension.install", "extension.updateAll",
-    "instance.env.show", "instance.env.set", "instance.env.unset", "instance.env.delete", "instance.env.validate",
+    "code.describe",
+    "code.eval",
+    "doctor",
+    "extension.install",
+    "extension.updateAll",
+    "instance.env.show",
+    "instance.env.set",
+    "instance.env.unset",
+    "instance.env.delete",
+    "instance.env.validate",
 ]);
 const AS_SPACE_KINDS = new Set<string>(["cli.command", "code.eval", "code.describe"]);
 
@@ -95,14 +184,17 @@ export function extractCommandPrefixes(argv: readonly string[]): {
     while (index < argv.length) {
         const token = argv[index]!;
         if (token === "--as" || token.startsWith("--as=")) {
-            if (asSpace !== undefined) throw CliRenderError.usage("--as may only be specified once");
+            if (asSpace !== undefined)
+                throw CliRenderError.usage("--as may only be specified once");
             const inline = token.startsWith("--as=");
             const value = (inline ? token.slice(5) : argv[index + 1])?.trim();
-            if (!value || value.startsWith("-")) throw CliRenderError.usage("Specify a non-empty value for --as.");
+            if (!value || value.startsWith("-"))
+                throw CliRenderError.usage("Specify a non-empty value for --as.");
             asSpace = value;
             index += inline ? 1 : 2;
         } else if (token.startsWith("@")) {
-            if (instance !== undefined) throw CliRenderError.usage("@<instance> may only be specified once");
+            if (instance !== undefined)
+                throw CliRenderError.usage("@<instance> may only be specified once");
             const candidate = token.slice(1);
             if (!isValidInstanceName(candidate)) {
                 throw CliRenderError.usage(
@@ -117,13 +209,21 @@ export function extractCommandPrefixes(argv: readonly string[]): {
     }
     const rest = argv.slice(index);
     if (rest.length === 0) {
-        if (asSpace !== undefined) throw CliRenderError.usage("Usage: devshell --as <space|ctx> <command...>");
-        if (instance !== undefined) throw CliRenderError.usage("Usage: devshell @<instance> <command...>");
+        if (asSpace !== undefined)
+            throw CliRenderError.usage("Usage: devshell --as <space|ctx> <command...>");
+        if (instance !== undefined)
+            throw CliRenderError.usage("Usage: devshell @<instance> <command...>");
     }
-    return { argv: rest, ...(asSpace === undefined ? {} : { asSpace }), ...(instance === undefined ? {} : { instance }) };
+    return {
+        argv: rest,
+        ...(asSpace === undefined ? {} : { asSpace }),
+        ...(instance === undefined ? {} : { instance }),
+    };
 }
 
-export const extractInstancePrefix = (argv: readonly string[]): { argv: readonly string[]; instance?: string } =>
+export const extractInstancePrefix = (
+    argv: readonly string[],
+): { argv: readonly string[]; instance?: string } =>
     argv[0]?.startsWith("@") ? extractCommandPrefixes(argv) : { argv };
 
 export function applyCommandPrefixes(
@@ -143,7 +243,15 @@ export function applyCommandPrefixes(
         } else if (resolved.kind === "cli.command") {
             const dash = resolved.args.indexOf("--");
             const head = dash === -1 ? resolved.args : resolved.args.slice(0, dash);
-            if (head.some((a) => a === "-i" || a === "--instance" || a.startsWith("--instance=") || (a.startsWith("-i") && a.length > 2)))
+            if (
+                head.some(
+                    (a) =>
+                        a === "-i" ||
+                        a === "--instance" ||
+                        a.startsWith("--instance=") ||
+                        (a.startsWith("-i") && a.length > 2),
+                )
+            )
                 throw CliRenderError.usage("Cannot combine @<instance> prefix with -i/--instance");
             resolved = { ...resolved, instance };
         } else {
@@ -161,8 +269,10 @@ export function applyCommandPrefixes(
     return resolved;
 }
 
-export const applyInstancePrefix = (command: CliParsedCommand, instance: string): CliParsedCommand =>
-    applyCommandPrefixes(command, instance);
+export const applyInstancePrefix = (
+    command: CliParsedCommand,
+    instance: string,
+): CliParsedCommand => applyCommandPrefixes(command, instance);
 
 export const applyAsSpace = (command: CliParsedCommand, asSpace: string): CliParsedCommand =>
     applyCommandPrefixes(command, undefined, asSpace);
@@ -199,10 +309,27 @@ const SUBCOMMAND_PARSERS = new Map<string, (args: readonly string[]) => CliParse
 ]);
 
 const HELP_TOPICS = new Set<CliHelpTopic>([
-    "config", "approval", "auth", "oauth", "context", "debug", "doctor", "init", "terminal", "tool",
+    "config",
+    "approval",
+    "auth",
+    "oauth",
+    "context",
+    "debug",
+    "doctor",
+    "init",
+    "terminal",
+    "tool",
 ]);
 const ROOT_HELP_COMMANDS = new Set([
-    "start", "restart", "stop", "status", "logs", "overview", "migrate", "update", "tui",
+    "start",
+    "restart",
+    "stop",
+    "status",
+    "logs",
+    "overview",
+    "migrate",
+    "update",
+    "tui",
 ]);
 
 export class CliParser {
@@ -212,7 +339,11 @@ export class CliParser {
         return this.parseNormalized(commandArgv, instance, asSpace);
     }
 
-    parseNormalized(argv: readonly string[], instance?: string, asSpace?: string): CliParsedCommand {
+    parseNormalized(
+        argv: readonly string[],
+        instance?: string,
+        asSpace?: string,
+    ): CliParsedCommand {
         if (argv.length === 0) return { kind: "control.status" };
         return applyCommandPrefixes(this.#parseCommand(argv), instance, asSpace);
     }
@@ -249,7 +380,8 @@ function trailingHelp(argv: readonly string[]): CliParsedCommand | undefined {
     const command = argv.slice(1, -1).join(" ");
     const cmdField = command.length === 0 ? {} : { command };
     if (head === "instance" || head === "watch") return { ...cmdField, kind: `${head}.help` };
-    if (HELP_TOPICS.has(head as CliHelpTopic)) return { ...cmdField, kind: "help", topic: head as CliHelpTopic };
+    if (HELP_TOPICS.has(head as CliHelpTopic))
+        return { ...cmdField, kind: "help", topic: head as CliHelpTopic };
     return ROOT_HELP_COMMANDS.has(head) ? { kind: "help" } : undefined;
 }
 
@@ -262,7 +394,9 @@ function parseUpdateCommand(argv: readonly string[]): CliParsedCommand {
     const version = argv[1]!;
     const prerelease = version.match(/-(.+)$/u)?.[1];
     if (
-        !/^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.test(version) ||
+        !/^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.test(
+            version,
+        ) ||
         prerelease?.split(".").some((part) => /^0\d+$/u.test(part))
     ) {
         throw CliRenderError.usage("update version must be an x.y.z[-prerelease] release version");

@@ -76,13 +76,7 @@ export function managedSkillsDirectory(home = homedir()): string {
 }
 
 export function builtinSkillManifestPath(home = homedir()): string {
-    return join(
-        resolve(home),
-        ".devshell",
-        "control",
-        "skills",
-        "builtin-manifest.json",
-    );
+    return join(resolve(home), ".devshell", "control", "skills", "builtin-manifest.json");
 }
 
 export async function readBuiltinSkillPolicy(
@@ -91,47 +85,26 @@ export async function readBuiltinSkillPolicy(
     try {
         const raw = await readFile(builtinSkillManifestPath(home), "utf8");
         const parsed = JSON.parse(raw) as unknown;
-        if (
-            typeof parsed !== "object" ||
-            parsed === null ||
-            Array.isArray(parsed)
-        ) {
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
             return new Map();
         }
         const entries = (parsed as { entries?: unknown }).entries;
-        if (
-            typeof entries !== "object" ||
-            entries === null ||
-            Array.isArray(entries)
-        ) {
+        if (typeof entries !== "object" || entries === null || Array.isArray(entries)) {
             return new Map();
         }
         const result = new Map<string, BuiltinSkillPolicyEntry>();
-        for (const [skillName, value] of Object.entries(
-            entries as Record<string, unknown>,
-        )) {
-            if (
-                typeof value !== "object" ||
-                value === null ||
-                Array.isArray(value)
-            ) {
+        for (const [skillName, value] of Object.entries(entries as Record<string, unknown>)) {
+            if (typeof value !== "object" || value === null || Array.isArray(value)) {
                 continue;
             }
             const record = value as Record<string, unknown>;
-            if (
-                typeof record.extensionId !== "string" ||
-                record.extensionId.length === 0
-            ) {
+            if (typeof record.extensionId !== "string" || record.extensionId.length === 0) {
                 continue;
             }
             result.set(skillName, {
                 extensionId: record.extensionId,
-                ...(typeof record.hash === "string"
-                    ? { hash: record.hash }
-                    : {}),
-                ...(record.requiresRemoteAcl === true
-                    ? { requiresRemoteAcl: true }
-                    : {}),
+                ...(typeof record.hash === "string" ? { hash: record.hash } : {}),
+                ...(record.requiresRemoteAcl === true ? { requiresRemoteAcl: true } : {}),
             });
         }
         return result;
@@ -143,10 +116,7 @@ export async function readBuiltinSkillPolicy(
 export function isSkillAllowedByPolicy(
     name: string,
     source: SkillSourceName,
-    frontmatter: Pick<
-        ParsedSkillFrontmatter,
-        "disableModelInvocation" | "metadata"
-    >,
+    frontmatter: Pick<ParsedSkillFrontmatter, "disableModelInvocation" | "metadata">,
     policy: SkillAccessPolicy | undefined,
     builtinPolicy: ReadonlyMap<string, BuiltinSkillPolicyEntry>,
     forListing: boolean,
@@ -160,8 +130,7 @@ export function isSkillAllowedByPolicy(
         return false;
     }
     const builtin = source === "managed" ? builtinPolicy.get(name) : undefined;
-    const requiredExtension =
-        builtin?.extensionId ?? frontmatter.metadata["devshell-extension"];
+    const requiredExtension = builtin?.extensionId ?? frontmatter.metadata["devshell-extension"];
     if (
         requiredExtension !== undefined &&
         policy.allowedExtensions !== undefined &&
@@ -178,9 +147,7 @@ export function isSkillAllowedByPolicy(
     return true;
 }
 
-export async function listSkills(
-    options: SkillCatalogOptions = {},
-): Promise<SkillListResult> {
+export async function listSkills(options: SkillCatalogOptions = {}): Promise<SkillListResult> {
     const sources = skillSources(options);
     const builtinPolicy =
         options.policy === undefined
@@ -191,11 +158,7 @@ export async function listSkills(
     const warnings: string[] = [];
 
     for (const source of sources) {
-        for (const name of await skillDirectoryNames(
-            source.path,
-            warnings,
-            source.source,
-        )) {
+        for (const name of await skillDirectoryNames(source.path, warnings, source.source)) {
             if (accepted.has(name)) {
                 warnings.push(
                     `${source.source}: skipped duplicate Skill '${name}'; a higher-priority source already provides it`,
@@ -213,9 +176,7 @@ export async function listSkills(
                 MAX_LIST_PREVIEW_BYTES,
                 true,
             ).catch((error) => {
-                warnings.push(
-                    `${source.source}: skipping Skill '${name}': ${errorMessage(error)}`,
-                );
+                warnings.push(`${source.source}: skipping Skill '${name}': ${errorMessage(error)}`);
                 return undefined;
             });
             if (preview === undefined) continue;
@@ -235,9 +196,7 @@ export async function listSkills(
             }
             skills.push({
                 description: parsed.description,
-                ...(parsed.disableModelInvocation
-                    ? { disableModelInvocation: true }
-                    : {}),
+                ...(parsed.disableModelInvocation ? { disableModelInvocation: true } : {}),
                 name,
                 source: source.source,
             });
@@ -251,8 +210,7 @@ export async function searchSkills(
     options: SkillCatalogOptions = {},
 ): Promise<SkillListResult> {
     const normalized = query.trim().toLowerCase();
-    if (normalized.length === 0)
-        throw skillUsageError("skill search requires a non-empty query");
+    if (normalized.length === 0) throw skillUsageError("skill search requires a non-empty query");
     const result = await listSkills(options);
     return {
         ...result,
@@ -278,12 +236,7 @@ export async function loadSkill(
         const root = join(source.path, name);
         if (!(await isDirectory(root))) continue;
         try {
-            const entry = await readTextWithinRoot(
-                root,
-                "SKILL.md",
-                MAX_ENTRY_BYTES,
-                false,
-            );
+            const entry = await readTextWithinRoot(root, "SKILL.md", MAX_ENTRY_BYTES, false);
             const parsed = parseSkillFrontmatter(entry.content);
             if (
                 !isSkillAllowedByPolicy(
@@ -295,17 +248,13 @@ export async function loadSkill(
                     false,
                 )
             ) {
-                throw new Error(
-                    `Skill '${name}' is not available in this session.`,
-                );
+                throw new Error(`Skill '${name}' is not available in this session.`);
             }
             return {
                 bytes: entry.bytes,
                 content: entry.content,
                 description: parsed.description,
-                ...(parsed.disableModelInvocation
-                    ? { disableModelInvocation: true }
-                    : {}),
+                ...(parsed.disableModelInvocation ? { disableModelInvocation: true } : {}),
                 name,
                 relatedFiles: await relatedFiles(root),
                 source: source.source,
@@ -315,8 +264,7 @@ export async function loadSkill(
             errors.push(`${source.source}: ${errorMessage(error)}`);
         }
     }
-    if (errors.length > 0)
-        throw new Error(`Could not load Skill '${name}': ${errors.join("; ")}`);
+    if (errors.length > 0) throw new Error(`Could not load Skill '${name}': ${errors.join("; ")}`);
     throw new Error(
         `Unknown Skill '${name}'. Run devshell skill list to discover installed Skills.`,
     );
@@ -329,15 +277,9 @@ export async function readSkillFile(
 ): Promise<ReadSkillFileResult> {
     validateSkillName(name);
     const relativePath = validateRelatedPath(path);
-    if (relativePath === "SKILL.md")
-        throw new Error("Use skill load to read SKILL.md");
+    if (relativePath === "SKILL.md") throw new Error("Use skill load to read SKILL.md");
     const selected = await selectSkillSource(name, options);
-    const file = await readTextWithinRoot(
-        selected.root,
-        relativePath,
-        MAX_ENTRY_BYTES,
-        false,
-    );
+    const file = await readTextWithinRoot(selected.root, relativePath, MAX_ENTRY_BYTES, false);
     return {
         bytes: file.bytes,
         content: file.content,
@@ -352,9 +294,7 @@ function skillSources(options: SkillCatalogOptions): SkillSource[] {
     const home = resolve(options.home ?? homedir());
     const workspace = resolve(options.workspace ?? process.cwd());
     const configHome = resolve(
-        options.configHome ??
-            process.env.XDG_CONFIG_HOME ??
-            join(home, ".config"),
+        options.configHome ?? process.env.XDG_CONFIG_HOME ?? join(home, ".config"),
     );
     const candidates: SkillSource[] = [
         ...(options.project === false
@@ -408,12 +348,7 @@ async function selectSkillSource(
         const root = join(source.path, name);
         if (!(await isDirectory(root))) continue;
         try {
-            const entry = await readTextWithinRoot(
-                root,
-                "SKILL.md",
-                MAX_ENTRY_BYTES,
-                false,
-            );
+            const entry = await readTextWithinRoot(root, "SKILL.md", MAX_ENTRY_BYTES, false);
             const parsed = parseSkillFrontmatter(entry.content);
             if (
                 !isSkillAllowedByPolicy(
@@ -425,17 +360,14 @@ async function selectSkillSource(
                     false,
                 )
             ) {
-                throw new Error(
-                    `Skill '${name}' is not available in this session.`,
-                );
+                throw new Error(`Skill '${name}' is not available in this session.`);
             }
             return { root, source };
         } catch (error) {
             errors.push(`${source.source}: ${errorMessage(error)}`);
         }
     }
-    if (errors.length > 0)
-        throw new Error(`Could not load Skill '${name}': ${errors.join("; ")}`);
+    if (errors.length > 0) throw new Error(`Could not load Skill '${name}': ${errors.join("; ")}`);
     throw new Error(
         `Unknown Skill '${name}'. Run devshell skill list to discover installed Skills.`,
     );
@@ -451,9 +383,7 @@ async function skillDirectoryNames(
         entries = await readdir(path, { withFileTypes: true });
     } catch (error) {
         if (isEnoent(error)) return [];
-        warnings.push(
-            `${source}: could not scan ${path}: ${errorMessage(error)}`,
-        );
+        warnings.push(`${source}: could not scan ${path}: ${errorMessage(error)}`);
         return [];
     }
     return entries
@@ -466,20 +396,10 @@ async function relatedFiles(root: string): Promise<string[]> {
     const files: string[] = [];
     let scanned = 0;
     async function walk(directory: string): Promise<void> {
-        if (
-            files.length >= MAX_RELATED_FILES ||
-            scanned >= MAX_RELATED_SCAN_ENTRIES
-        )
-            return;
+        if (files.length >= MAX_RELATED_FILES || scanned >= MAX_RELATED_SCAN_ENTRIES) return;
         const entries = await readdir(directory, { withFileTypes: true });
-        for (const entry of entries.sort((a, b) =>
-            a.name.localeCompare(b.name),
-        )) {
-            if (
-                files.length >= MAX_RELATED_FILES ||
-                scanned >= MAX_RELATED_SCAN_ENTRIES
-            )
-                return;
+        for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+            if (files.length >= MAX_RELATED_FILES || scanned >= MAX_RELATED_SCAN_ENTRIES) return;
             scanned += 1;
             if (entry.name === ".git") continue;
             const path = join(directory, entry.name);
@@ -505,12 +425,9 @@ async function readText(
     try {
         handle = await open(path, "r");
         const info = await handle.stat();
-        if (!info.isFile())
-            throw new Error("Skill entry must be a regular file");
+        if (!info.isFile()) throw new Error("Skill entry must be a regular file");
         if (!allowTruncate && info.size > maxBytes) {
-            throw new Error(
-                `Skill file is ${info.size} bytes; maximum is ${maxBytes}`,
-            );
+            throw new Error(`Skill file is ${info.size} bytes; maximum is ${maxBytes}`);
         }
         const length = Math.min(info.size, maxBytes);
         const buffer = Buffer.alloc(length);
@@ -535,16 +452,10 @@ async function readTextWithinRoot(
     allowTruncate: boolean,
 ): Promise<{ bytes: number; content: string }> {
     const canonicalRoot = await realpath(root);
-    const canonicalTarget = await realpath(
-        join(root, ...relativePath.split("/")),
-    );
+    const canonicalTarget = await realpath(join(root, ...relativePath.split("/")));
     const escaped = relative(canonicalRoot, canonicalTarget);
     const parentPrefix = `..${process.platform === "win32" ? "\\" : "/"}`;
-    if (
-        escaped === ".." ||
-        escaped.startsWith(parentPrefix) ||
-        isAbsolute(escaped)
-    ) {
+    if (escaped === ".." || escaped.startsWith(parentPrefix) || isAbsolute(escaped)) {
         throw new Error("Skill file resolves outside the Skill directory");
     }
     return await readText(canonicalTarget, maxBytes, allowTruncate);
@@ -562,8 +473,7 @@ async function isDirectory(path: string): Promise<boolean> {
 export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter {
     const lines = markdown.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
     let index = 0;
-    while (index < lines.length && lines[index]!.trim().length === 0)
-        index += 1;
+    while (index < lines.length && lines[index]!.trim().length === 0) index += 1;
 
     let frontmatterDescription: string | undefined;
     let name: string | undefined;
@@ -572,11 +482,7 @@ export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter 
 
     if (lines[index]?.trim() === "---") {
         let inMetadata = false;
-        for (
-            index += 1;
-            index < lines.length && lines[index]!.trim() !== "---";
-            index += 1
-        ) {
+        for (index += 1; index < lines.length && lines[index]!.trim() !== "---"; index += 1) {
             const rawLine = lines[index]!;
             const trimmed = rawLine.trim();
             if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
@@ -597,9 +503,7 @@ export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter 
             }
             const descMatch = /^description\s*:\s*(.+)$/iu.exec(trimmed);
             if (descMatch !== null) {
-                frontmatterDescription = normalizeDescription(
-                    stripQuotes(descMatch[1]!),
-                );
+                frontmatterDescription = normalizeDescription(stripQuotes(descMatch[1]!));
                 continue;
             }
             const nameMatch = /^name\s*:\s*(.+)$/iu.exec(trimmed);
@@ -608,13 +512,10 @@ export function parseSkillFrontmatter(markdown: string): ParsedSkillFrontmatter 
                 if (parsedName.length > 0) name = parsedName;
                 continue;
             }
-            const disableMatch = /^disable-model-invocation\s*:\s*(.+)$/iu.exec(
-                trimmed,
-            );
+            const disableMatch = /^disable-model-invocation\s*:\s*(.+)$/iu.exec(trimmed);
             if (disableMatch !== null) {
                 disableModelInvocation =
-                    stripQuotes(disableMatch[1]!).trim().toLowerCase() ===
-                    "true";
+                    stripQuotes(disableMatch[1]!).trim().toLowerCase() === "true";
                 continue;
             }
         }
@@ -668,9 +569,7 @@ function firstSentence(value: string): string {
 
 function normalizeDescription(value: string): string {
     const normalized = value.replace(/\s+/gu, " ").trim();
-    return normalized.length <= 500
-        ? normalized
-        : `${normalized.slice(0, 499).trimEnd()}…`;
+    return normalized.length <= 500 ? normalized : `${normalized.slice(0, 499).trimEnd()}…`;
 }
 
 function stripQuotes(value: string): string {
@@ -692,9 +591,7 @@ export function validateSkillName(name: string): void {
         name === ".." ||
         /[\\/]/u.test(name)
     ) {
-        throw skillUsageError(
-            "Skill name must be one non-empty directory name",
-        );
+        throw skillUsageError("Skill name must be one non-empty directory name");
     }
 }
 
@@ -703,12 +600,8 @@ export function validateRelatedPath(path: string): string {
         throw skillUsageError("Skill file path must be a relative POSIX path");
     }
     const parts = path.split("/");
-    if (
-        parts.some((part) => part.length === 0 || part === "." || part === "..")
-    ) {
-        throw skillUsageError(
-            "Skill file path must stay inside the Skill directory",
-        );
+    if (parts.some((part) => part.length === 0 || part === "." || part === "..")) {
+        throw skillUsageError("Skill file path must stay inside the Skill directory");
     }
     return parts.join("/");
 }
@@ -723,10 +616,7 @@ function normalizePath(path: string): string {
 
 function isEnoent(error: unknown): boolean {
     return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
+        typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
     );
 }
 

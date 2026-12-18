@@ -13,10 +13,7 @@ export async function refreshTuiInstance(
     ]);
 }
 
-export async function refreshTuiAudit(
-    domains: TuiDomainSession,
-    instance: string,
-): Promise<void> {
+export async function refreshTuiAudit(domains: TuiDomainSession, instance: string): Promise<void> {
     await refreshTuiAuditInstances(domains, [instance]);
 }
 

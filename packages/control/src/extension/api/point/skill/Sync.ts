@@ -1,22 +1,10 @@
 import { Errors, Fs } from "@portable-devshell/shared";
 import { createHash, randomUUID } from "node:crypto";
-import {
-    copyFile,
-    lstat,
-    mkdir,
-    readdir,
-    readFile,
-    rename,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
-import {
-    entries,
-    type SkillEntryDeclaration,
-} from "@portable-devshell/extension/skill";
+import { entries, type SkillEntryDeclaration } from "@portable-devshell/extension/skill";
 
 import type { ExtensionRuntime } from "../../../Api.js";
 
@@ -42,13 +30,7 @@ export function managedSkillsRoot(homeDirectory = homedir()): string {
 }
 
 export function builtinSkillManifestFile(homeDirectory = homedir()): string {
-    return join(
-        resolve(homeDirectory),
-        ".devshell",
-        "control",
-        "skills",
-        "builtin-manifest.json",
-    );
+    return join(resolve(homeDirectory), ".devshell", "control", "skills", "builtin-manifest.json");
 }
 
 /**
@@ -56,10 +38,7 @@ export function builtinSkillManifestFile(homeDirectory = homedir()): string {
  * without activating lazy Extensions, preserving user-customized skills.
  */
 export async function syncExtensionBuiltinSkills(
-    extensions: Pick<
-        ExtensionRuntime,
-        "generationDirectory" | "listDeclarations"
-    >,
+    extensions: Pick<ExtensionRuntime, "generationDirectory" | "listDeclarations">,
     options: { homeDirectory?: string } = {},
 ): Promise<BuiltinSkillSyncResult> {
     const home = resolve(options.homeDirectory ?? homedir());
@@ -122,9 +101,7 @@ export async function syncExtensionBuiltinSkills(
             continue;
         }
 
-        const existingHash = await hashSkillDirectory(targetDir).catch(
-            () => undefined,
-        );
+        const existingHash = await hashSkillDirectory(targetDir).catch(() => undefined);
         if (existingHash === sourceHash) {
             nextEntries[declaration.id] = nextMeta;
             continue;
@@ -160,9 +137,7 @@ export async function syncExtensionBuiltinSkills(
             !existingInfo.isSymbolicLink() &&
             existingInfo.isDirectory()
         ) {
-            const existingHash = await hashSkillDirectory(targetDir).catch(
-                () => undefined,
-            );
+            const existingHash = await hashSkillDirectory(targetDir).catch(() => undefined);
             if (existingHash === previousEntry.hash) {
                 await rm(targetDir, { force: true, recursive: true });
                 removed.push(skillId);
@@ -170,10 +145,7 @@ export async function syncExtensionBuiltinSkills(
         }
     }
 
-    if (
-        Object.keys(nextEntries).length > 0 ||
-        Object.keys(previous.entries).length > 0
-    ) {
+    if (Object.keys(nextEntries).length > 0 || Object.keys(previous.entries).length > 0) {
         await writeManifest(manifestPath, {
             entries: nextEntries,
             version: 1,
@@ -210,26 +182,17 @@ async function replaceSkillDirectory(
             throw error;
         }
         if (movedOld) {
-            await rm(backup, { force: true, recursive: true }).catch(
-                () => undefined,
-            );
+            await rm(backup, { force: true, recursive: true }).catch(() => undefined);
         }
     } catch (error) {
-        await rm(staging, { force: true, recursive: true }).catch(
-            () => undefined,
-        );
+        await rm(staging, { force: true, recursive: true }).catch(() => undefined);
         throw error;
     }
 }
 
-async function copySkillDirectory(
-    sourceDir: string,
-    targetDir: string,
-): Promise<void> {
+async function copySkillDirectory(sourceDir: string, targetDir: string): Promise<void> {
     const dirEntries = await readdir(sourceDir, { withFileTypes: true });
-    for (const entry of dirEntries.sort((a, b) =>
-        a.name.localeCompare(b.name),
-    )) {
+    for (const entry of dirEntries.sort((a, b) => a.name.localeCompare(b.name))) {
         if (entry.name === ".git") continue;
         const from = join(sourceDir, entry.name);
         const to = join(targetDir, entry.name);
@@ -247,9 +210,7 @@ async function hashSkillDirectory(root: string): Promise<string> {
     const files: string[] = [];
     async function walk(directory: string): Promise<void> {
         const dirEntries = await readdir(directory, { withFileTypes: true });
-        for (const entry of dirEntries.sort((a, b) =>
-            a.name.localeCompare(b.name),
-        )) {
+        for (const entry of dirEntries.sort((a, b) => a.name.localeCompare(b.name))) {
             if (entry.name === ".git") continue;
             if (entry.isSymbolicLink()) {
                 throw new Error("Skill directory must not contain symlinks.");
@@ -264,9 +225,7 @@ async function hashSkillDirectory(root: string): Promise<string> {
     }
     await walk(root);
     files.sort((a, b) =>
-        normalizePosix(relative(root, a)).localeCompare(
-            normalizePosix(relative(root, b)),
-        ),
+        normalizePosix(relative(root, a)).localeCompare(normalizePosix(relative(root, b))),
     );
     const hash = createHash("sha256");
     for (const file of files) {
@@ -284,21 +243,11 @@ async function hashSkillDirectory(root: string): Promise<string> {
 
 async function isPlainSkillDirectory(directory: string): Promise<boolean> {
     const dirInfo = await lstat(directory).catch(() => undefined);
-    if (
-        dirInfo === undefined ||
-        dirInfo.isSymbolicLink() ||
-        !dirInfo.isDirectory()
-    ) {
+    if (dirInfo === undefined || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
         return false;
     }
-    const skillFile = await lstat(join(directory, "SKILL.md")).catch(
-        () => undefined,
-    );
-    return (
-        skillFile !== undefined &&
-        !skillFile.isSymbolicLink() &&
-        skillFile.isFile()
-    );
+    const skillFile = await lstat(join(directory, "SKILL.md")).catch(() => undefined);
+    return skillFile !== undefined && !skillFile.isSymbolicLink() && skillFile.isFile();
 }
 
 async function readManifest(path: string): Promise<BuiltinSkillManifest> {
@@ -322,10 +271,7 @@ async function readManifest(path: string): Promise<BuiltinSkillManifest> {
     return { entries: {}, version: 1 };
 }
 
-async function writeManifest(
-    path: string,
-    manifest: BuiltinSkillManifest,
-): Promise<void> {
+async function writeManifest(path: string, manifest: BuiltinSkillManifest): Promise<void> {
     await mkdir(dirname(path), { mode: 0o700, recursive: true });
     const temp = `${path}.${randomUUID()}.tmp`;
     await writeFile(temp, `${JSON.stringify(manifest, null, 2)}\n`, {

@@ -1,13 +1,6 @@
-import type {
-    ExtensionJsonValue,
-    ExtensionPointDeclaration,
-} from "../ExtensionCore.js";
+import type { ExtensionJsonValue, ExtensionPointDeclaration } from "../ExtensionCore.js";
 
-export type McpToolActivity =
-    | "execution"
-    | "mutation"
-    | "observation"
-    | "wait";
+export type McpToolActivity = "execution" | "mutation" | "observation" | "wait";
 
 export interface McpToolDeclaration extends ExtensionPointDeclaration {
     readonly activity?: McpToolActivity;

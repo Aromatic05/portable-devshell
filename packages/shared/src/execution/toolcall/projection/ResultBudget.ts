@@ -4,7 +4,7 @@ import { compactProcessModelOutput } from "../../process/ModelOutput.js";
 import {
     AGENT_TOOL_SPECS,
     MAX_MODEL_TOOL_RESULT_CHARACTERS,
-        normalizeRemoteHandleInstance,
+    normalizeRemoteHandleInstance,
     type AgentModelToolResultProjectionOptions,
 } from "./ToolSpecs.js";
 
@@ -29,24 +29,17 @@ export function resolveResultBudget(
         options.maxCharacters > 0
             ? options.maxCharacters
             : MAX_MODEL_TOOL_RESULT_CHARACTERS;
-    const semanticBudget = Math.max(
-        Math.min(256, maxCharacters),
-        Math.floor(maxCharacters * 0.75),
-    );
+    const semanticBudget = Math.max(Math.min(256, maxCharacters), Math.floor(maxCharacters * 0.75));
     return { maxCharacters, semanticBudget };
 }
 
-export function renderModelToolAdvice(
-    projectionName: string,
-    value: JsonValue,
-): string {
+export function renderModelToolAdvice(projectionName: string, value: JsonValue): string {
     const comments =
         Input.isRecord(value) &&
         AGENT_TOOL_SPECS.has(projectionName) &&
         Array.isArray(value.comment)
             ? value.comment.filter(
-                  (entry): entry is string =>
-                      typeof entry === "string" && entry.length > 0,
+                  (entry): entry is string => typeof entry === "string" && entry.length > 0,
               )
             : [];
     return comments.length === 0 ? "" : `comment:\n${comments.join("\n")}\n`;
@@ -63,7 +56,11 @@ export function frameModelToolResult(
     // Preserve instructions before clipping routine output, but reserve the
     // task recovery metadata even when instructions exhaust the result budget.
     // Once a glob page has a cursor, its paths cannot be recovered by advancing it.
-    if (projectionName === "file_glob" && Input.isRecord(value) && typeof value.nextCursor === "string") {
+    if (
+        projectionName === "file_glob" &&
+        Input.isRecord(value) &&
+        typeof value.nextCursor === "string"
+    ) {
         return `${advice}${rendered}`;
     }
     const task =
@@ -83,10 +80,7 @@ export function registerTaskHandleDisplay(
     updateCursorOverride?: boolean,
 ): RegisteredTaskDisplay {
     const taskHandles = options.taskHandles;
-    const handleInstance = normalizeRemoteHandleInstance(
-        options.instance,
-        options.defaultInstance,
-    );
+    const handleInstance = normalizeRemoteHandleInstance(options.instance, options.defaultInstance);
     if (taskHandles === undefined) {
         return {
             displayId: taskId,
@@ -95,15 +89,8 @@ export function registerTaskHandleDisplay(
         };
     }
     const updateCursor =
-        updateCursorOverride !== undefined
-            ? updateCursorOverride
-            : options.updateCursor !== false;
-    const handle = taskHandles.register(
-        taskId,
-        rawCursor,
-        updateCursor,
-        handleInstance,
-    );
+        updateCursorOverride !== undefined ? updateCursorOverride : options.updateCursor !== false;
+    const handle = taskHandles.register(taskId, rawCursor, updateCursor, handleInstance);
     return {
         displayId: String(handle.id),
         handleId: handle.id,
@@ -121,13 +108,8 @@ export function projectErrorForTaskHandles(
     }
     const details = error.details;
     if (typeof details.taskId !== "string") return error;
-    const rawCursor =
-        typeof details.cursor === "string" ? details.cursor : undefined;
-    const registered = registerTaskHandleDisplay(
-        details.taskId,
-        rawCursor,
-        options,
-    );
+    const rawCursor = typeof details.cursor === "string" ? details.cursor : undefined;
+    const registered = registerTaskHandleDisplay(details.taskId, rawCursor, options);
     const projectedDetails: Record<string, JsonValue> = {
         ...details,
         taskId: registered.handleId ?? details.taskId,
@@ -147,9 +129,7 @@ export function retainedProcessRecovery(
     options: AgentModelToolResultProjectionOptions,
 ): string {
     if (
-        (toolName !== "bash_run" &&
-            toolName !== "task_input" &&
-            toolName !== "task_manage") ||
+        (toolName !== "bash_run" && toolName !== "task_input" && toolName !== "task_manage") ||
         !Input.isRecord(value)
     ) {
         return "";
@@ -159,17 +139,9 @@ export function retainedProcessRecovery(
             ? value.error.details
             : undefined;
     if (typeof details?.taskId === "string") {
-        const rawCursor =
-            typeof details.cursor === "string" ? details.cursor : undefined;
-        const registered = registerTaskHandleDisplay(
-            details.taskId,
-            rawCursor,
-            options,
-        );
-        if (
-            details.taskStart === "confirmed" ||
-            details.taskStart === "unknown"
-        ) {
+        const rawCursor = typeof details.cursor === "string" ? details.cursor : undefined;
+        const registered = registerTaskHandleDisplay(details.taskId, rawCursor, options);
+        if (details.taskStart === "confirmed" || details.taskStart === "unknown") {
             return `taskId=${registered.displayId} taskStart=${details.taskStart}. Inspect the task; do not repeat the creation call.\n`;
         }
         return (
@@ -188,8 +160,7 @@ export function retainedProcessRecovery(
         const projected = compactProcessModelOutput(value, true);
         const id = projected.task;
         if (typeof id !== "string") return "";
-        const rawCursor =
-            typeof projected.cursor === "string" ? projected.cursor : undefined;
+        const rawCursor = typeof projected.cursor === "string" ? projected.cursor : undefined;
         const registered = registerTaskHandleDisplay(id, rawCursor, options);
         return (
             [
@@ -211,14 +182,8 @@ export function retainedProcessRecovery(
                 typeof projected.stderrPath === "string"
                     ? "stderrRecovery=" + projected.stderrPath
                     : undefined,
-                field(
-                    "stdoutArtifactTruncated",
-                    projected.stdoutArtifactTruncated,
-                ),
-                field(
-                    "stderrArtifactTruncated",
-                    projected.stderrArtifactTruncated,
-                ),
+                field("stdoutArtifactTruncated", projected.stdoutArtifactTruncated),
+                field("stderrArtifactTruncated", projected.stderrArtifactTruncated),
                 ...(rawCursor !== undefined
                     ? [
                           "Observe the existing task with task_input; omit input to avoid replaying side effects.",
@@ -232,8 +197,7 @@ export function retainedProcessRecovery(
     const task = Input.isRecord(value.task) ? value.task : undefined;
     const id = task?.id ?? value.taskId;
     if (typeof id !== "string") return "";
-    const rawCursor =
-        typeof value.cursor === "string" ? value.cursor : undefined;
+    const rawCursor = typeof value.cursor === "string" ? value.cursor : undefined;
     const registered = registerTaskHandleDisplay(id, rawCursor, options);
     return (
         [
@@ -248,12 +212,8 @@ export function retainedProcessRecovery(
             !registered.usesHandle && rawCursor !== undefined
                 ? `cursor=${JSON.stringify(rawCursor)}`
                 : undefined,
-            typeof value.stdoutPath === "string"
-                ? `stdoutRecovery=${value.stdoutPath}`
-                : undefined,
-            typeof value.stderrPath === "string"
-                ? `stderrRecovery=${value.stderrPath}`
-                : undefined,
+            typeof value.stdoutPath === "string" ? `stdoutRecovery=${value.stdoutPath}` : undefined,
+            typeof value.stderrPath === "string" ? `stderrRecovery=${value.stderrPath}` : undefined,
             ...(rawCursor !== undefined
                 ? [
                       "Observe the existing task with task_input; omit input to avoid replaying side effects.",
@@ -322,19 +282,12 @@ export function stringArray(value: JsonValue | undefined): string[] {
 
 export function compactFields(values: Array<string | undefined>): string {
     return values
-        .filter(
-            (value): value is string => value !== undefined && value.length > 0,
-        )
+        .filter((value): value is string => value !== undefined && value.length > 0)
         .join(" ");
 }
 
-export function field(
-    name: string,
-    value: JsonValue | undefined,
-): string | undefined {
-    return typeof value === "string" ||
-        typeof value === "number" ||
-        typeof value === "boolean"
+export function field(name: string, value: JsonValue | undefined): string | undefined {
+    return typeof value === "string" || typeof value === "number" || typeof value === "boolean"
         ? `${name}=${String(value)}`
         : undefined;
 }
@@ -343,8 +296,6 @@ export function renderToolResult(value: JsonValue): string {
     return typeof value === "string" ? value : JSON.stringify(value, null, 2);
 }
 
-export function renderProcessModelToolResult(
-    value: Record<string, JsonValue>,
-): string {
+export function renderProcessModelToolResult(value: Record<string, JsonValue>): string {
     return JSON.stringify(value, null, 2);
 }

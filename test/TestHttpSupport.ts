@@ -3,9 +3,7 @@ import { createServer, request } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 
-export function requireTcpPort(
-    address: AddressInfo | string | null | undefined,
-): number {
+export function requireTcpPort(address: AddressInfo | string | null | undefined): number {
     assert.notEqual(address, null);
     assert.notEqual(address, undefined);
     assert.equal(typeof address, "object");
@@ -36,10 +34,7 @@ export async function startLoopbackHttpProxy(): Promise<LoopbackHttpProxy> {
                 method: incoming.method,
             },
             (upstreamResponse) => {
-                response.writeHead(
-                    upstreamResponse.statusCode ?? 502,
-                    upstreamResponse.headers,
-                );
+                response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
                 upstreamResponse.pipe(response);
             },
         );
@@ -58,26 +53,17 @@ export async function startLoopbackHttpProxy(): Promise<LoopbackHttpProxy> {
         }
 
         const targetPort =
-            targetOrigin.port.length === 0
-                ? 80
-                : Number.parseInt(targetOrigin.port, 10);
+            targetOrigin.port.length === 0 ? 80 : Number.parseInt(targetOrigin.port, 10);
         const upstream = connect(targetPort, targetOrigin.hostname);
         upgradedSockets.add(socket);
         upgradedSockets.add(upstream);
-        const forget = (candidate: Duplex) => () =>
-            upgradedSockets.delete(candidate);
+        const forget = (candidate: Duplex) => () => upgradedSockets.delete(candidate);
         socket.once("close", forget(socket));
         upstream.once("close", forget(upstream));
         upstream.once("connect", () => {
             const rawHeaders = [];
-            for (
-                let index = 0;
-                index < incoming.rawHeaders.length;
-                index += 2
-            ) {
-                rawHeaders.push(
-                    `${incoming.rawHeaders[index]}: ${incoming.rawHeaders[index + 1]}`,
-                );
+            for (let index = 0; index < incoming.rawHeaders.length; index += 2) {
+                rawHeaders.push(`${incoming.rawHeaders[index]}: ${incoming.rawHeaders[index + 1]}`);
             }
             upstream.write(
                 `${incoming.method ?? "GET"} ${incoming.url ?? "/"} HTTP/${incoming.httpVersion}\r\n${rawHeaders.join("\r\n")}\r\n\r\n`,
@@ -101,19 +87,14 @@ export async function startLoopbackHttpProxy(): Promise<LoopbackHttpProxy> {
             return;
         }
         const targetPort = Number.parseInt(target.port, 10);
-        if (
-            !Number.isInteger(targetPort) ||
-            targetPort <= 0 ||
-            targetPort > 65535
-        ) {
+        if (!Number.isInteger(targetPort) || targetPort <= 0 || targetPort > 65535) {
             socket.destroy();
             return;
         }
         const upstream = connect(targetPort, target.hostname);
         upgradedSockets.add(socket);
         upgradedSockets.add(upstream);
-        const forget = (candidate: Duplex) => () =>
-            upgradedSockets.delete(candidate);
+        const forget = (candidate: Duplex) => () => upgradedSockets.delete(candidate);
         socket.once("close", forget(socket));
         upstream.once("close", forget(upstream));
         upstream.once("connect", () => {
@@ -136,9 +117,7 @@ export async function startLoopbackHttpProxy(): Promise<LoopbackHttpProxy> {
             for (const socket of upgradedSockets) socket.destroy();
             upgradedSockets.clear();
             await new Promise<void>((resolve, reject) => {
-                server.close((error) =>
-                    error === undefined ? resolve() : reject(error),
-                );
+                server.close((error) => (error === undefined ? resolve() : reject(error)));
             });
         },
         origin,
@@ -149,10 +128,5 @@ export async function startLoopbackHttpProxy(): Promise<LoopbackHttpProxy> {
 }
 
 function isLoopbackHost(host: string): boolean {
-    return (
-        host === "127.0.0.1" ||
-        host === "localhost" ||
-        host === "[::1]" ||
-        host === "::1"
-    );
+    return host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
 }

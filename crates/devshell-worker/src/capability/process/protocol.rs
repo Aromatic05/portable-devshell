@@ -145,7 +145,9 @@ pub(super) struct ResizeInput {
 use crate::capability::rpc::{error::RpcError, request::RpcRequest};
 use serde_json::Value;
 
-pub(crate) use devshell_worker_core::process_host::{validate_terminal_dimensions, validate_terminal_name};
+pub(crate) use devshell_worker_core::process_host::{
+    validate_terminal_dimensions, validate_terminal_name,
+};
 
 pub(super) fn validate_dimensions(cols: u16, rows: u16) -> Result<(), RpcError> {
     validate_terminal_dimensions(cols, rows).map_err(invalid)

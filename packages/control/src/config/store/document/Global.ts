@@ -6,10 +6,7 @@ import {
     Input,
 } from "@portable-devshell/shared";
 
-import {
-    ConfigRegistry,
-    createCoreConfigRegistry,
-} from "../../domain/Registry.js";
+import { ConfigRegistry, createCoreConfigRegistry } from "../../domain/Registry.js";
 import type { ConfigTomlDocument } from "../TomlCodec.js";
 
 export class ControlGlobalTomlDocument {
@@ -95,10 +92,7 @@ export class ControlGlobalTomlDocument {
                         ? Input.compact(config.web.auth.oauth2)
                         : undefined,
                 publicBaseUrl: config.web.publicBaseUrl,
-                token:
-                    config.web.auth.mode === "token"
-                        ? config.web.auth.token
-                        : undefined,
+                token: config.web.auth.mode === "token" ? config.web.auth.token : undefined,
             },
         });
     }
@@ -110,12 +104,7 @@ function assertRegisteredGlobalDomains(
 ): void {
     const unknown = Object.keys(config).find((key) => !registry.has(key));
     if (unknown === undefined) return;
-    throw configInputError(
-        "parse",
-        [unknown],
-        "config.field.unknown",
-        "is not supported",
-    );
+    throw configInputError("parse", [unknown], "config.field.unknown", "is not supported");
 }
 
 function readDocumentVersion(value: unknown): number {

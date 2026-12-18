@@ -609,8 +609,6 @@ pub mod cursor {
             Ok(state)
         }
     }
-
-
 }
 
 pub use cursor::CursorStore;

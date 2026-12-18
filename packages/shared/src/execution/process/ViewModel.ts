@@ -14,10 +14,19 @@ export interface ProcessViewModelState {
 }
 
 const KEY = "";
-const emptyState = (): ProcessViewModelState => ({ connection: "stopped", lastSeq: 0, logs: [], logsLoaded: false });
+const emptyState = (): ProcessViewModelState => ({
+    connection: "stopped",
+    lastSeq: 0,
+    logs: [],
+    logsLoaded: false,
+});
 
 export class ProcessViewModel {
-    readonly #proj: InstanceEventProjection<{ instances: Record<string, ProcessViewModelState> }, ProcessViewModelState, ProcessEvent>;
+    readonly #proj: InstanceEventProjection<
+        { instances: Record<string, ProcessViewModelState> },
+        ProcessViewModelState,
+        ProcessEvent
+    >;
     readonly #transport: ProcessTransport;
     #generation = 0;
     #logVersion = 0;
@@ -37,7 +46,11 @@ export class ProcessViewModel {
                         if (this.state.logsLoaded) this.#scheduleLogRefresh();
                         return false;
                     }
-                    return event.type.startsWith("instance.") || event.type.startsWith("worker.") || event.type.startsWith("reverse.");
+                    return (
+                        event.type.startsWith("instance.") ||
+                        event.type.startsWith("worker.") ||
+                        event.type.startsWith("reverse.")
+                    );
                 },
                 open: (_instance, cursor) => transport.subscribe(cursor),
                 read: (_instance, signal, _needCursor, gap) => this.#read(signal, gap),
@@ -45,15 +58,21 @@ export class ProcessViewModel {
         );
     }
 
-    get state(): Readonly<ProcessViewModelState> { return this.#proj.state.instances[KEY]!; }
-    subscribe(listener: () => void): () => void { return this.#proj.subscribe(listener); }
+    get state(): Readonly<ProcessViewModelState> {
+        return this.#proj.state.instances[KEY]!;
+    }
+    subscribe(listener: () => void): () => void {
+        return this.#proj.subscribe(listener);
+    }
 
     async load(signal?: AbortSignal): Promise<void> {
         this.#generation += 1;
         await this.#proj.load(KEY, signal);
     }
 
-    async refresh(): Promise<void> { await this.#proj.refresh(KEY); }
+    async refresh(): Promise<void> {
+        await this.#proj.refresh(KEY);
+    }
 
     start(options: ProcessStartOptions = {}): Promise<InstanceSnapshot> {
         return this.#mutate(async () => await (await this.#transport.start(options)).snapshot);
@@ -67,7 +86,8 @@ export class ProcessViewModel {
         const generation = this.#generation;
         const version = ++this.#logVersion;
         const logs = await this.#transport.readLogs(query, signal);
-        if (signal?.aborted || generation !== this.#generation || version !== this.#logVersion) return logs;
+        if (signal?.aborted || generation !== this.#generation || version !== this.#logVersion)
+            return logs;
         this.#patch({ logs, logsLoaded: true });
         return logs;
     }
@@ -76,7 +96,10 @@ export class ProcessViewModel {
         this.#generation += 1;
         ++this.#readVersion;
         ++this.#logVersion;
-        if (this.#logRefreshTimer !== undefined) { clearTimeout(this.#logRefreshTimer); this.#logRefreshTimer = undefined; }
+        if (this.#logRefreshTimer !== undefined) {
+            clearTimeout(this.#logRefreshTimer);
+            this.#logRefreshTimer = undefined;
+        }
         this.#logsDirtyGeneration = undefined;
         this.#proj.reset(true);
     }
@@ -87,14 +110,24 @@ export class ProcessViewModel {
         if (gap) ++this.#logVersion;
         try {
             const envelope = await this.#transport.refresh(signal);
-            if (signal.aborted || generation !== this.#generation || version !== this.#readVersion) return undefined;
+            if (signal.aborted || generation !== this.#generation || version !== this.#readVersion)
+                return undefined;
             if (gap && this.state.logsLoaded) {
-                if (this.#logRefreshTimer !== undefined) { clearTimeout(this.#logRefreshTimer); this.#logRefreshTimer = undefined; }
+                if (this.#logRefreshTimer !== undefined) {
+                    clearTimeout(this.#logRefreshTimer);
+                    this.#logRefreshTimer = undefined;
+                }
                 this.#logsDirtyGeneration = undefined;
                 const reading = this.readLogs();
                 const logVersion = this.#logVersion;
                 await reading;
-                if (signal.aborted || logVersion !== this.#logVersion || generation !== this.#generation || version !== this.#readVersion) return undefined;
+                if (
+                    signal.aborted ||
+                    logVersion !== this.#logVersion ||
+                    generation !== this.#generation ||
+                    version !== this.#readVersion
+                )
+                    return undefined;
             }
             this.#applySnapshot(envelope.snapshot, envelope.lastSeq);
             return envelope.lastSeq;
@@ -123,15 +156,21 @@ export class ProcessViewModel {
             this.#logsDirtyGeneration = undefined;
             if (generation !== this.#generation) return;
             this.#logsRefreshing = true;
-            void this.readLogs().catch(() => undefined).finally(() => {
-                this.#logsRefreshing = false;
-                if (this.#logsDirtyGeneration === this.#generation) this.#scheduleLogRefresh();
-            });
+            void this.readLogs()
+                .catch(() => undefined)
+                .finally(() => {
+                    this.#logsRefreshing = false;
+                    if (this.#logsDirtyGeneration === this.#generation) this.#scheduleLogRefresh();
+                });
         }, 100);
     }
 
     #applySnapshot(snapshot: InstanceSnapshot, sequence: number): void {
-        this.#patch({ failure: undefined, lastSeq: Math.max(sequence, snapshot.lastSeq), snapshot });
+        this.#patch({
+            failure: undefined,
+            lastSeq: Math.max(sequence, snapshot.lastSeq),
+            snapshot,
+        });
     }
 
     #patch(update: Partial<ProcessViewModelState>): void {

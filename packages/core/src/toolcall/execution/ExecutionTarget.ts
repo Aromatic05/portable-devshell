@@ -16,10 +16,7 @@ import {
 } from "@portable-devshell/shared";
 
 import type { WorkerToolInvoker } from "../worker/Invoker.js";
-import type {
-    ToolCallPresentationImagePersister,
-    ToolCallPresentedResult,
-} from "../Api.js";
+import type { ToolCallPresentationImagePersister, ToolCallPresentedResult } from "../Api.js";
 import {
     isOrchestrationTool,
     isReadOnlyTool,
@@ -38,24 +35,13 @@ import type {
 import { createErrorFromBody } from "./Error.js";
 import { assertMcpOutboundResult, mcpOutboundResult } from "./Presentation.js";
 import { attachToolCallErrorPayload, readToolCallErrorPayload } from "./ErrorPayload.js";
-import {
-    interpretTerminalValue,
-    runOutboundPipeline,
-    runOutboundReview,
-} from "./hook/Outbound.js";
+import { interpretTerminalValue, runOutboundPipeline, runOutboundReview } from "./hook/Outbound.js";
 import type { ToolCallHookSequenceApi } from "../Api.js";
 import { getErrorCode } from "./Error.js";
-import {
-    normalizeToolSchedulerError,
-    readNonRunningSchedulerStatus,
-} from "./Error.js";
+import { normalizeToolSchedulerError, readNonRunningSchedulerStatus } from "./Error.js";
 import type { WorkerInstanceToolAudit } from "./record/Audit.js";
 import type { WorkerInstanceToolLog } from "./record/Log.js";
-import {
-    asBashToolResult,
-    asCommandResult,
-    commandResultOutput,
-} from "./record/Result.js";
+import { asBashToolResult, asCommandResult, commandResultOutput } from "./record/Result.js";
 
 export interface ToolCallExecutionTargetOptions {
     assertReady(): void;
@@ -71,7 +57,10 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
     readonly #assertReady: ToolCallExecutionTargetOptions["assertReady"];
     readonly #audit: WorkerInstanceToolAudit;
     readonly #instanceName: InstanceName;
-    readonly #onExecutionActivity?: (ctxId: string, kind: "execution" | "mutation") => Promise<void>;
+    readonly #onExecutionActivity?: (
+        ctxId: string,
+        kind: "execution" | "mutation",
+    ) => Promise<void>;
     readonly #log: WorkerInstanceToolLog;
     readonly #toolCallScheduler: WorkerToolCallScheduler;
     readonly #toolInvoker: Pick<WorkerToolInvoker, "invoke">;
@@ -87,9 +76,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
         this.#toolInvoker = options.toolInvoker;
     }
 
-    setPresentationImagePersister(
-        persister?: ToolCallPresentationImagePersister,
-    ): void {
+    setPresentationImagePersister(persister?: ToolCallPresentationImagePersister): void {
         this.#persistImage = persister;
     }
 
@@ -117,10 +104,18 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
             // The Worker may have completed its last cancellation check before
             // the cancel packet arrived. Its raw reply is still authoritative.
             // Until Core returns the result, Core owns late cancellation cleanup.
-            if (request.signal?.aborted && task.worker && task.start === "confirmed" && task.running) {
+            if (
+                request.signal?.aborted &&
+                task.worker &&
+                task.start === "confirmed" &&
+                task.running
+            ) {
                 try {
-                    await this.#toolInvoker.invoke("task_manage", { command: "close", task: task.id },
-                        executionContext(request.value.context));
+                    await this.#toolInvoker.invoke(
+                        "task_manage",
+                        { command: "close", task: task.id },
+                        executionContext(request.value.context),
+                    );
                 } catch (cleanup) {
                     failure = createRemoteError({
                         code: runtimeErrorCodes.toolCallCancelled,
@@ -189,9 +184,11 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 phase,
                 causeName: cause instanceof Error ? cause.name : typeof cause,
                 causeCode: getErrorCode(cause, "error.unknown"),
-                ...(original === undefined ? {} : {
-                    originalCode: getErrorCode(original, "error.unknown"),
-                }),
+                ...(original === undefined
+                    ? {}
+                    : {
+                          originalCode: getErrorCode(original, "error.unknown"),
+                      }),
             });
         };
 
@@ -199,7 +196,8 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
         // duplicate ID must fail here rather than abandon another active call.
         if (hostRecorded) await this.#audit.requested(scope);
         if (request.rejection !== undefined) {
-            if (hostRecorded) await recordAudit(() => this.#audit.denied(scope, request.rejection!.code));
+            if (hostRecorded)
+                await recordAudit(() => this.#audit.denied(scope, request.rejection!.code));
             throw createErrorFromBody(request.rejection);
         }
 
@@ -208,19 +206,17 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
             innerInput =
                 invocationInput === undefined
                     ? hookValue.payload
-                    : await invocationInput(
-                          hookValue.payload,
-                          callId,
-                          hookValue,
-                      );
+                    : await invocationInput(hookValue.payload, callId, hookValue);
             if (execute === undefined) this.#assertReady();
         } catch (error) {
             if (hostRecorded) await this.#audit.failActive(scope, error);
             throw error;
         }
 
-        const createsTask = hookValue.toolName === "bash_run" ||
-            (hookValue.toolName === "task_manage" && Input.asRecord(innerInput)?.command === "create");
+        const createsTask =
+            hookValue.toolName === "bash_run" ||
+            (hookValue.toolName === "task_manage" &&
+                Input.asRecord(innerInput)?.command === "create");
         let reservation: WorkerToolSchedulerReservation;
         try {
             reservation = this.#toolCallScheduler.reserve(
@@ -253,8 +249,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
         let progressFailure: unknown;
         let progressOverride: ToolCallHookValue | undefined;
         let finalizedTerminal:
-            | { value: ToolCallHookValue; error?: Error; result?: JsonValue }
-            | undefined;
+            { value: ToolCallHookValue; error?: Error; result?: JsonValue } | undefined;
         const hookProgress =
             onProgress === undefined
                 ? undefined
@@ -262,27 +257,22 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                       progressTail = progressTail.then(async () => {
                           if (progressFailure !== undefined) return;
                           try {
-                              const outerProgress = await runOutboundPipeline(
-                                  hooks,
-                                  {
-                                      callId: callId,
-                                      direction: "outbound",
-                                      value: {
-                                          ...hookValue,
-                                          kind: "progress",
-                                          payload: progress,
-                                      },
+                              const outerProgress = await runOutboundPipeline(hooks, {
+                                  callId: callId,
+                                  direction: "outbound",
+                                  value: {
+                                      ...hookValue,
+                                      kind: "progress",
+                                      payload: progress,
                                   },
-                              );
+                              });
                               hookValue = outerProgress;
                               if (outerProgress.kind === "progress") {
                                   try {
                                       onProgress(outerProgress.payload);
                                   } catch (error) {
                                       console.warn(
-                                          error instanceof Error
-                                              ? error
-                                              : new Error(String(error)),
+                                          error instanceof Error ? error : new Error(String(error)),
                                       );
                                   }
                               } else {
@@ -310,7 +300,10 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 if (deadline !== undefined) {
                     const remaining = deadline - Date.now();
                     if (remaining <= 0) {
-                        throw new WorkerToolQueueTimeoutError({ callId, toolName: hookValue.toolName });
+                        throw new WorkerToolQueueTimeoutError({
+                            callId,
+                            toolName: hookValue.toolName,
+                        });
                     }
                     innerInput = limitRemainingWait(hookValue.toolName, innerInput, remaining);
                 }
@@ -318,27 +311,33 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 const ctxId = hookValue.context.ctxId;
                 const recordActivity = this.#onExecutionActivity;
                 // Goal control and UI/report calls are not evidence of work.
-                const shouldTrack = ctxId !== undefined && recordActivity !== undefined &&
+                const shouldTrack =
+                    ctxId !== undefined &&
+                    recordActivity !== undefined &&
                     hookValue.context.contextMode !== "stateless" &&
                     ctxId !== statelessMcpContextId &&
                     hookValue.context.source !== "extension" &&
-                    !["workspace_goal", "progress_report", "environ_info"].includes(hookValue.toolName) &&
+                    !["workspace_goal", "progress_report", "environ_info"].includes(
+                        hookValue.toolName,
+                    ) &&
                     !hookValue.toolName.startsWith("mcpapp_");
                 let heartbeat: ReturnType<typeof setInterval> | undefined;
                 let activityTail = Promise.resolve();
                 let warned = false;
                 const pulse = (kind: "execution" | "mutation" = "execution"): void => {
-                    activityTail = activityTail.then(async () => {
-                        await recordActivity!(ctxId!, kind);
-                    }).catch((error: unknown) => {
-                        if (kind === "mutation") {
-                            mutationActivityFailure = error;
-                            return;
-                        }
-                        if (warned) return;
-                        warned = true;
-                        console.warn("ToolCall Goal activity update failed:", error);
-                    });
+                    activityTail = activityTail
+                        .then(async () => {
+                            await recordActivity!(ctxId!, kind);
+                        })
+                        .catch((error: unknown) => {
+                            if (kind === "mutation") {
+                                mutationActivityFailure = error;
+                                return;
+                            }
+                            if (warned) return;
+                            warned = true;
+                            console.warn("ToolCall Goal activity update failed:", error);
+                        });
                 };
                 if (shouldTrack) {
                     pulse();
@@ -349,36 +348,44 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 }
                 let appliedEdit = false;
                 try {
-                    const result = execute !== undefined
-                        ? await execute(callId, innerInput, hookValue, signal, hookProgress)
-                        : await this.#toolInvoker.invoke(
-                              hookValue.toolName,
-                              innerInput,
-                              {
-                                  ...executionContext(hookValue.context),
-                                  ...(isDelegatedAgentCall
-                                      ? { source: "mcp" as const }
-                                      : {}),
-                                  operationId: callId,
-                              },
-                              signal,
-                              hookProgress,
-                          );
+                    const result =
+                        execute !== undefined
+                            ? await execute(callId, innerInput, hookValue, signal, hookProgress)
+                            : await this.#toolInvoker.invoke(
+                                  hookValue.toolName,
+                                  innerInput,
+                                  {
+                                      ...executionContext(hookValue.context),
+                                      ...(isDelegatedAgentCall ? { source: "mcp" as const } : {}),
+                                      operationId: callId,
+                                  },
+                                  signal,
+                                  hookProgress,
+                              );
                     if (createsTask) {
                         const native = isPresentedToolCallResult(result);
                         const id = taskResultId(native ? result.result : result);
                         if (id !== undefined) {
-                            const task = Input.asRecord(Input.asRecord(native ? result.result : result)?.task);
+                            const task = Input.asRecord(
+                                Input.asRecord(native ? result.result : result)?.task,
+                            );
                             const state = task?.status ?? task?.state;
                             execution.task = {
-                                id, start: "confirmed", completed: true, native,
+                                id,
+                                start: "confirmed",
+                                completed: true,
+                                native,
                                 worker: execute === undefined,
-                                running: state !== "exited" && state !== "failed" && state !== "signaled",
+                                running:
+                                    state !== "exited" &&
+                                    state !== "failed" &&
+                                    state !== "signaled",
                             };
                             if (signal?.aborted && execute === undefined)
                                 throw createRemoteError({
                                     code: runtimeErrorCodes.toolCallCancelled,
-                                    message: "Task creation was cancelled before its result was returned.",
+                                    message:
+                                        "Task creation was cancelled before its result was returned.",
                                     retryable: false,
                                 });
                         }
@@ -390,14 +397,26 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                         const details = Input.asRecord(toRemoteErrorBody(error)?.details);
                         const id = details?.taskId;
                         const start = details?.taskStart;
-                        if (typeof id === "string" && id.length > 0 && (start === "confirmed" || start === "unknown")) {
+                        if (
+                            typeof id === "string" &&
+                            id.length > 0 &&
+                            (start === "confirmed" || start === "unknown")
+                        ) {
                             // An output/serialization failure after spawn does not establish exit.
                             // Reuse the confirmed identity for late cancellation unless the
                             // Worker already observed a terminal state or requested termination.
-                            execution.task = { id, start, completed: false, native: false,
+                            execution.task = {
+                                id,
+                                start,
+                                completed: false,
+                                native: false,
                                 worker: execute === undefined,
-                                running: start === "confirmed" && details?.killRequested !== true &&
-                                    details?.state !== "exited" && details?.state !== "failed" };
+                                running:
+                                    start === "confirmed" &&
+                                    details?.killRequested !== true &&
+                                    details?.state !== "exited" &&
+                                    details?.state !== "failed",
+                            };
                         }
                     }
                     throw error;
@@ -415,22 +434,19 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
             });
             executionCompleted = true;
             const presented = isPresentedToolCallResult(executed);
-            const presentation: ToolCallPresentation | undefined =
-                presented
-                    ? executed.presentation
-                    : undefined;
+            const presentation: ToolCallPresentation | undefined = presented
+                ? executed.presentation
+                : undefined;
             hasNativePresentation = presentation !== undefined;
-            const rawResult =
-                presented
-                    ? executed.result
-                    : executed;
+            const rawResult = presented ? executed.result : executed;
             if (mutationActivityFailure !== undefined) {
                 failureStage = "postExecution";
                 throw createRemoteError({
                     cause: mutationActivityFailure,
                     code: "goal.activityCommitFailed",
                     details: { callId, executionCompleted: true, result: rawResult },
-                    message: "File edit completed, but Goal progress was not committed. Do not repeat the file edit.",
+                    message:
+                        "File edit completed, but Goal progress was not committed. Do not repeat the file edit.",
                     retryable: false,
                 });
             }
@@ -459,9 +475,10 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                         value: {
                             ...hookValue,
                             kind: "result",
-                            payload: presentation === undefined
-                                ? adaptedResult
-                                : mcpOutboundResult(adaptedResult, presentation),
+                            payload:
+                                presentation === undefined
+                                    ? adaptedResult
+                                    : mcpOutboundResult(adaptedResult, presentation),
                         },
                     }));
                 if (hookValue.kind !== "error") {
@@ -473,10 +490,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 reportOutboundFailure("result", error);
                 throw outboundHookFailure(true, callId);
             }
-            const interpreted = await interpretTerminalValue(
-                hookValue,
-                onProgress,
-            );
+            const interpreted = await interpretTerminalValue(hookValue, onProgress);
             finalizedTerminal = { ...interpreted, value: hookValue };
             if (interpreted.error !== undefined) throw interpreted.error;
             let result: JsonValue = interpreted.result!;
@@ -502,20 +516,20 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                         ? (result as Record<string, JsonValue>).structuredContent!
                         : result;
                 const bashResult =
-                    hookValue.toolName === "bash_run"
-                        ? asBashToolResult(auditedResult)
-                        : undefined;
-                await recordAudit(() => this.#audit.completed(
-                    scope,
-                    runningContext,
-                    auditedResult,
-                    bashResult,
-                    async () => {
-                        if (bashResult !== undefined) {
-                            await this.#log.append(bashResult, runningContext);
-                        }
-                    },
-                ));
+                    hookValue.toolName === "bash_run" ? asBashToolResult(auditedResult) : undefined;
+                await recordAudit(() =>
+                    this.#audit.completed(
+                        scope,
+                        runningContext,
+                        auditedResult,
+                        bashResult,
+                        async () => {
+                            if (bashResult !== undefined) {
+                                await this.#log.append(bashResult, runningContext);
+                            }
+                        },
+                    ),
+                );
             } else if (ephemeralProvenance) {
                 this.#audit.completeEphemeral(
                     callId,
@@ -532,28 +546,37 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                     runtimeErrorCodes.providerFailed,
                 );
                 if (hostRecorded)
-                    await recordAudit(() => this.#audit.failed(
-                        scope,
-                        runningContext,
-                        errorCode,
-                        undefined,
-                        async () => undefined,
-                        { executionCompleted: true },
-                    ));
-                throw withExecutionOutcome(finalizedTerminal.error, executionCompleted, undefined, callId);
+                    await recordAudit(() =>
+                        this.#audit.failed(
+                            scope,
+                            runningContext,
+                            errorCode,
+                            undefined,
+                            async () => undefined,
+                            { executionCompleted: true },
+                        ),
+                    );
+                throw withExecutionOutcome(
+                    finalizedTerminal.error,
+                    executionCompleted,
+                    undefined,
+                    callId,
+                );
             }
 
             await progressTail;
             const failure = progressFailure ?? error;
             // AbortSignal.throwIfAborted() throws the signal reason itself.
             // An interrupted running tool may already have changed state.
-            const interruptedByCaller = signal?.aborted === true &&
+            const interruptedByCaller =
+                signal?.aborted === true &&
                 (failure === signal.reason ||
                     (failure instanceof Error && failure.name === "AbortError"));
             const classifiedFailure = interruptedByCaller
                 ? createRemoteError({
                       code: runtimeErrorCodes.toolCallCancelled,
-                      message: "Tool execution was cancelled by the caller; execution effects may be uncertain.",
+                      message:
+                          "Tool execution was cancelled by the caller; execution effects may be uncertain.",
                       retryable: false,
                       details: { callId },
                   })
@@ -562,9 +585,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 executionCompleted || failureStage !== undefined
                     ? {
                           executionCompleted,
-                          ...(failureStage === undefined
-                              ? {}
-                              : { failureStage }),
+                          ...(failureStage === undefined ? {} : { failureStage }),
                       }
                     : undefined;
             if (failureStage === "outboundHook") {
@@ -573,14 +594,16 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 // re-enter the same broken sandbox; never expose the raw result.
                 const deliveryError = outboundHookFailure(executionCompleted, callId);
                 if (hostRecorded)
-                    await recordAudit(() => this.#audit.failed(
-                        scope,
-                        runningContext,
-                        getErrorCode(deliveryError, runtimeErrorCodes.providerFailed),
-                        undefined,
-                        async () => undefined,
-                        auditFailure(),
-                    ));
+                    await recordAudit(() =>
+                        this.#audit.failed(
+                            scope,
+                            runningContext,
+                            getErrorCode(deliveryError, runtimeErrorCodes.providerFailed),
+                            undefined,
+                            async () => undefined,
+                            auditFailure(),
+                        ),
+                    );
                 throw withExecutionOutcome(deliveryError, executionCompleted, failureStage, callId);
             }
             let outerFailure: ToolCallOuterError;
@@ -600,17 +623,16 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 reportOutboundFailure("error", error, failure);
                 const hookError = outboundHookFailure(executionCompleted, callId);
                 if (hostRecorded) {
-                    await recordAudit(() => this.#audit.failed(
-                        scope,
-                        runningContext,
-                        getErrorCode(
-                            hookError,
-                            runtimeErrorCodes.providerFailed,
+                    await recordAudit(() =>
+                        this.#audit.failed(
+                            scope,
+                            runningContext,
+                            getErrorCode(hookError, runtimeErrorCodes.providerFailed),
+                            undefined,
+                            async () => undefined,
+                            auditFailure(),
                         ),
-                        undefined,
-                        async () => undefined,
-                        auditFailure(),
-                    ));
+                    );
                 }
                 throw withExecutionOutcome(hookError, executionCompleted, failureStage, callId);
             }
@@ -624,39 +646,37 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
             } catch (error) {
                 failureStage = "outboundHook";
                 if (hostRecorded)
-                    await recordAudit(() => this.#audit.failed(
-                        scope,
-                        runningContext,
-                        getErrorCode(error, runtimeErrorCodes.providerFailed),
-                        undefined,
-                        async () => undefined,
-                        auditFailure(),
-                    ));
+                    await recordAudit(() =>
+                        this.#audit.failed(
+                            scope,
+                            runningContext,
+                            getErrorCode(error, runtimeErrorCodes.providerFailed),
+                            undefined,
+                            async () => undefined,
+                            auditFailure(),
+                        ),
+                    );
                 throw withExecutionOutcome(error, executionCompleted, failureStage, callId);
             }
 
             if (outerFailure.value.kind !== "error") {
-                const interpreted = await interpretTerminalValue(
-                    outerFailure.value,
-                    onProgress,
-                );
+                const interpreted = await interpretTerminalValue(outerFailure.value, onProgress);
                 if (interpreted.error !== undefined) throw interpreted.error;
                 if (hostRecorded) {
-                    await recordAudit(() => this.#audit.completed(
-                        scope,
-                        runningContext,
-                        interpreted.result!,
-                        undefined,
-                        async () => undefined,
-                    ));
+                    await recordAudit(() =>
+                        this.#audit.completed(
+                            scope,
+                            runningContext,
+                            interpreted.result!,
+                            undefined,
+                            async () => undefined,
+                        ),
+                    );
                 }
                 return interpreted.result!;
             }
 
-            const rawErrorCode = getErrorCode(
-                outerFailure.error,
-                runtimeErrorCodes.providerFailed,
-            );
+            const rawErrorCode = getErrorCode(outerFailure.error, runtimeErrorCodes.providerFailed);
             const errorCode =
                 interruptedByCaller || rawErrorCode === "tool.cancelled"
                     ? runtimeErrorCodes.toolCallCancelled
@@ -665,14 +685,15 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
 
             // Scheduler-shaped errors from result adaptation are failures
             // after execution, not evidence that the request never ran.
-            if (nonRunningStatus !== undefined && !executionCompleted && failureStage === undefined) {
+            if (
+                nonRunningStatus !== undefined &&
+                !executionCompleted &&
+                failureStage === undefined
+            ) {
                 if (hostRecorded) {
-                    await recordAudit(() => this.#audit.nonRunning(
-                        scope,
-                        runningContext,
-                        nonRunningStatus,
-                        errorCode,
-                    ));
+                    await recordAudit(() =>
+                        this.#audit.nonRunning(scope, runningContext, nonRunningStatus, errorCode),
+                    );
                 }
                 // The scheduler can safely retry a never-started request.
                 // Cancellation thrown by an already-running executor has a
@@ -690,23 +711,27 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
             }
 
             if (hostRecorded) {
-                await recordAudit(() => this.#audit.failed(
-                    scope,
-                    runningContext,
-                    errorCode,
-                    outerFailure.result,
-                    async () => {
-                        if (outerFailure.result !== undefined) {
-                            await this.#log.append(
-                                outerFailure.result,
-                                runningContext,
-                            );
-                        }
-                    },
-                    auditFailure(),
-                ));
+                await recordAudit(() =>
+                    this.#audit.failed(
+                        scope,
+                        runningContext,
+                        errorCode,
+                        outerFailure.result,
+                        async () => {
+                            if (outerFailure.result !== undefined) {
+                                await this.#log.append(outerFailure.result, runningContext);
+                            }
+                        },
+                        auditFailure(),
+                    ),
+                );
             }
-            throw withExecutionOutcome(outerFailure.error, executionCompleted, failureStage, callId);
+            throw withExecutionOutcome(
+                outerFailure.error,
+                executionCompleted,
+                failureStage,
+                callId,
+            );
         } finally {
             if (ephemeralProvenance && !toolExecutionSucceeded) {
                 this.#audit.dropEphemeral(callId);
@@ -729,11 +754,19 @@ function taskResultId(value: JsonValue | undefined): string | undefined {
     return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
-function assertTaskDelivery(task: TaskCreationEvidence | undefined, value: JsonValue, callId: string): void {
+function assertTaskDelivery(
+    task: TaskCreationEvidence | undefined,
+    value: JsonValue,
+    callId: string,
+): void {
     if (task === undefined) return;
     const result = task.native ? Input.asRecord(value)?.structuredContent : value;
-    if (!task.completed || taskResultId(result) !== task.id ||
-        Input.asRecord(result)?.error !== undefined || (task.native && Input.asRecord(value)?.isError === true)) {
+    if (
+        !task.completed ||
+        taskResultId(result) !== task.id ||
+        Input.asRecord(result)?.error !== undefined ||
+        (task.native && Input.asRecord(value)?.isError === true)
+    ) {
         throw outboundHookFailure(task.completed, callId);
     }
 }
@@ -741,12 +774,14 @@ function assertTaskDelivery(task: TaskCreationEvidence | undefined, value: JsonV
 function preserveTaskError(error: unknown, task: TaskCreationEvidence): Error {
     const body = toRemoteErrorBody(error);
     const details = body?.details;
-    const message = task.start === "confirmed" ? "Task started" : "Task start could not be confirmed";
+    const message =
+        task.start === "confirmed" ? "Task started" : "Task start could not be confirmed";
     const preserved = createRemoteError({
         ...body,
         code: body?.code ?? runtimeErrorCodes.providerFailed,
         details: {
-            ...(Input.asRecord(details) ?? (details === undefined ? {} : { originalDetails: details })),
+            ...(Input.asRecord(details) ??
+                (details === undefined ? {} : { originalDetails: details })),
             taskId: task.id,
             taskStart: task.start,
         },
@@ -754,19 +789,28 @@ function preserveTaskError(error: unknown, task: TaskCreationEvidence): Error {
         retryable: false,
     });
     const payload = Input.asRecord(readToolCallErrorPayload(error));
-    return payload === undefined ? preserved : attachToolCallErrorPayload(preserved, {
-        ...payload,
-        error: preserved.toBody() as unknown as JsonValue,
-    });
+    return payload === undefined
+        ? preserved
+        : attachToolCallErrorPayload(preserved, {
+              ...payload,
+              error: preserved.toBody() as unknown as JsonValue,
+          });
 }
 
 function hasAppliedFileEdit(value: JsonValue | ToolCallPresentedResult): boolean {
     const result = isPresentedToolCallResult(value) ? value.result : value;
     if (result === null || typeof result !== "object" || Array.isArray(result)) return false;
     const operations = result.operations;
-    return Array.isArray(operations) && operations.some((entry) =>
-        entry !== null && typeof entry === "object" && !Array.isArray(entry) &&
-        entry.status === "applied");
+    return (
+        Array.isArray(operations) &&
+        operations.some(
+            (entry) =>
+                entry !== null &&
+                typeof entry === "object" &&
+                !Array.isArray(entry) &&
+                entry.status === "applied",
+        )
+    );
 }
 
 function withExecutionOutcome(
@@ -786,7 +830,8 @@ function withExecutionOutcome(
         cause: error,
         details: {
             ...(details !== null && typeof details === "object" && !Array.isArray(details)
-                ? details : {}),
+                ? details
+                : {}),
             ...(callId === undefined ? {} : { callId }),
             executionCompleted: completed,
             ...(stage === undefined ? {} : { failureStage: stage }),
@@ -796,9 +841,7 @@ function withExecutionOutcome(
     });
 }
 
-function isArtifactImageMediaType(
-    value: string,
-): value is ArtifactImageMediaType {
+function isArtifactImageMediaType(value: string): value is ArtifactImageMediaType {
     return (
         value === "image/png" ||
         value === "image/jpeg" ||
@@ -812,9 +855,7 @@ interface OutboundImageBlock {
     readonly mimeType: string;
 }
 
-function readOutboundImageBlocks(
-    content: JsonValue | undefined,
-): OutboundImageBlock[] {
+function readOutboundImageBlocks(content: JsonValue | undefined): OutboundImageBlock[] {
     if (!Array.isArray(content)) return [];
     const blocks: OutboundImageBlock[] = [];
     for (const entry of content) {
@@ -865,9 +906,7 @@ function matchSurvivingImageSlots(
     return matched;
 }
 
-function stripImageAuditRefs(
-    imageRecord: Record<string, JsonValue>,
-): Record<string, JsonValue> {
+function stripImageAuditRefs(imageRecord: Record<string, JsonValue>): Record<string, JsonValue> {
     if (!("imageRef" in imageRecord) && !("blake3" in imageRecord)) {
         return imageRecord;
     }
@@ -899,11 +938,7 @@ async function persistPostOutboundFileReadImages(
     if (slotCount === 0) return outboundEnvelope;
 
     const postImages = readOutboundImageBlocks(envelope.content);
-    const survivingSlots = matchSurvivingImageSlots(
-        slotCount,
-        prePresentation,
-        postImages,
-    );
+    const survivingSlots = matchSurvivingImageSlots(slotCount, prePresentation, postImages);
 
     let slotIndex = 0;
     let mutated = false;
@@ -1030,9 +1065,7 @@ async function rewriteToolCallError(
     const record = rewrittenPayload as Record<string, JsonValue>;
     const rewrittenBody = record.error as unknown as RemoteErrorBody;
     const rewrittenResult =
-        record.commandResult === undefined
-            ? undefined
-            : asCommandResult(record.commandResult);
+        record.commandResult === undefined ? undefined : asCommandResult(record.commandResult);
     const outerError = attachToolCallErrorPayload(
         createErrorFromBody(rewrittenBody),
         rewrittenPayload,
@@ -1040,9 +1073,7 @@ async function rewriteToolCallError(
     if (rewrittenResult !== undefined) {
         Object.assign(outerError, {
             exitCode: rewrittenResult.exitCode,
-            ...(rewrittenResult.signal === undefined
-                ? {}
-                : { signal: rewrittenResult.signal }),
+            ...(rewrittenResult.signal === undefined ? {} : { signal: rewrittenResult.signal }),
             stderr: rewrittenResult.stderr,
             stdout: rewrittenResult.stdout,
             timedOut: rewrittenResult.timedOut,
@@ -1082,20 +1113,21 @@ function limitRemainingWait(toolName: string, input: JsonValue, remainingMs: num
     if (toolName === "code_eval" && typeof args.source === "string") {
         const timeout = args.timeoutMs ?? 120_000;
         return typeof timeout === "number" && timeout > remainingMs
-            ? { ...args, timeoutMs: remainingMs } : input;
+            ? { ...args, timeoutMs: remainingMs }
+            : input;
     }
     if (toolName !== "bash_run" && toolName !== "task_input") return input;
     const wait = args.waitMs ?? (toolName === "bash_run" ? 10_000 : DEFAULT_TASK_INPUT_WAIT_MS);
     return typeof wait === "number" && wait > remainingMs
-        ? { ...args, waitMs: remainingMs } : input;
+        ? { ...args, waitMs: remainingMs }
+        : input;
 }
 
 export function resolveSchedulerFairnessKey(
     context: Pick<ToolCallContext, "contextMode" | "ctxId" | "operationId">,
 ): string | null | undefined {
     const isStateless =
-        context.contextMode === "stateless" ||
-        context.ctxId === statelessMcpContextId;
+        context.contextMode === "stateless" || context.ctxId === statelessMcpContextId;
     if (!isStateless) {
         return context.ctxId;
     }
@@ -1126,19 +1158,14 @@ function isTaskWaitObservation(toolName: string, input: JsonValue): boolean {
     const effectiveWaitMs =
         rawWaitMs === undefined || rawWaitMs === null
             ? DEFAULT_TASK_INPUT_WAIT_MS
-            : typeof rawWaitMs === "number" &&
-                Number.isSafeInteger(rawWaitMs) &&
-                rawWaitMs >= 0
+            : typeof rawWaitMs === "number" && Number.isSafeInteger(rawWaitMs) && rawWaitMs >= 0
               ? rawWaitMs
               : 0;
     return (untilExit && effectiveWaitMs > 0) || effectiveWaitMs > DEFAULT_TASK_INPUT_WAIT_MS;
 }
 
 /** Classify a tool call for WorkerToolCallScheduler capacity accounting. */
-export function classifyToolCall(
-    toolName: string,
-    input: JsonValue,
-): WorkerToolSchedulerCallClass {
+export function classifyToolCall(toolName: string, input: JsonValue): WorkerToolSchedulerCallClass {
     if (isTaskWaitObservation(toolName, input)) return "observation";
     if (isOrchestrationTool(toolName)) return "orchestration";
     if (isReadOnlyTool(toolName)) return "readonly";

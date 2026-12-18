@@ -30,23 +30,13 @@ export interface InstanceConfig {
     readonly tags?: readonly string[];
 }
 
-export function toInstanceConfig(
-    config: ControlInstanceConfig,
-): InstanceConfig {
-    const disabledExtensions = listDisabledInstanceExtensions(
-        config.extensions,
-    );
+export function toInstanceConfig(config: ControlInstanceConfig): InstanceConfig {
+    const disabledExtensions = listDisabledInstanceExtensions(config.extensions);
     return {
         controlInstances: [...resolveInstanceControlPermissions(config.security)],
-        ...(config.createdAt === undefined
-            ? {}
-            : { createdAt: config.createdAt }),
-        ...(config.description === undefined
-            ? {}
-            : { description: config.description }),
-        ...(disabledExtensions.length === 0
-            ? {}
-            : { disabledExtensions }),
+        ...(config.createdAt === undefined ? {} : { createdAt: config.createdAt }),
+        ...(config.description === undefined ? {} : { description: config.description }),
+        ...(disabledExtensions.length === 0 ? {} : { disabledExtensions }),
         enabled: config.enabled,
         id: resolveEffectiveInstanceId(config),
         mcpEnabled: config.mcp.enabled,

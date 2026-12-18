@@ -41,8 +41,7 @@ test("web session cookie authenticates the shared control RPC over WebSocket", a
     const closedConnections: string[] = [];
     const channels = new ControlTransportServer({
         listeners: [provider],
-        onConnectionDetached: (connectionId) =>
-            closedConnections.push(connectionId),
+        onConnectionDetached: (connectionId) => closedConnections.push(connectionId),
         routes: {
             hosts: createRouteHosts,
             onChange: () => () => undefined,
@@ -59,12 +58,9 @@ test("web session cookie authenticates the shared control RPC over WebSocket", a
     });
 
     const origin = httpOrigin(http);
-    const unauthorized = await openRejected(
-        `${origin.replace("http", "ws")}/web/rpc`,
-        {
-            protocol: "devshell-control-rpc.v1",
-        },
-    );
+    const unauthorized = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
+        protocol: "devshell-control-rpc.v1",
+    });
     assert.match(unauthorized, /401/iu);
 
     const login = await fetch(`${origin}/web/session`, {
@@ -82,14 +78,11 @@ test("web session cookie authenticates the shared control RPC over WebSocket", a
         },
     );
     assert.match(browserCredentialOnNativePath, /404/iu);
-    const crossOrigin = await openRejected(
-        `${origin.replace("http", "ws")}/web/rpc`,
-        {
-            cookie: cookie!.split(";", 1)[0]!,
-            origin: "https://attacker.example",
-            protocol: "devshell-control-rpc.v1",
-        },
-    );
+    const crossOrigin = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
+        cookie: cookie!.split(";", 1)[0]!,
+        origin: "https://attacker.example",
+        protocol: "devshell-control-rpc.v1",
+    });
     assert.match(crossOrigin, /403/iu);
 
     const connection = createClient(
@@ -102,10 +95,9 @@ test("web session cookie authenticates the shared control RPC over WebSocket", a
     t.after(() => connection.close());
     await negotiate(connection, "web");
 
-    assert.deepEqual(
-        await connection.request<JsonValue>("@control", "server", "ping"),
-        { pong: true },
-    );
+    assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
+        pong: true,
+    });
 
     const forgedNative = createClient(
         async () =>
@@ -117,9 +109,7 @@ test("web session cookie authenticates the shared control RPC over WebSocket", a
     t.after(() => forgedNative.close());
     await assert.rejects(
         negotiate(forgedNative, "cli"),
-        (error: unknown) =>
-            (error as { code?: string }).code ===
-            "control.clientIdentityInvalid",
+        (error: unknown) => (error as { code?: string }).code === "control.clientIdentityInvalid",
     );
     forgedNative.close();
     await waitUntil(() => closedConnections.length === 1);
@@ -137,17 +127,11 @@ test("web session cookie authenticates the shared control RPC over WebSocket", a
     assert.equal(logout.status, 204);
 
     await waitUntil(() => closedConnections.length === 1);
-    await assert.rejects(
-        connection.request("@control", "server", "ping"),
-        /closed|revoked/iu,
-    );
-    const rejectedAfterLogout = await openRejected(
-        `${origin.replace("http", "ws")}/web/rpc`,
-        {
-            cookie: cookie!.split(";", 1)[0]!,
-            protocol: "devshell-control-rpc.v1",
-        },
-    );
+    await assert.rejects(connection.request("@control", "server", "ping"), /closed|revoked/iu);
+    const rejectedAfterLogout = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
+        cookie: cookie!.split(";", 1)[0]!,
+        protocol: "devshell-control-rpc.v1",
+    });
     assert.match(rejectedAfterLogout, /401/iu);
 });
 
@@ -214,10 +198,9 @@ test("Web none auth stays independent when its shared MCP listener requires OAut
     t.after(() => webSocket.close());
     const connection = createClient(async () => webSocket);
     await negotiate(connection, "web");
-    assert.deepEqual(
-        await connection.request<JsonValue>("@control", "server", "ping"),
-        { pong: true },
-    );
+    assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
+        pong: true,
+    });
 });
 
 test("web token auth exchanges the configured web bearer token for a session cookie", async (t) => {
@@ -247,10 +230,7 @@ test("web token auth exchanges the configured web bearer token for a session coo
     });
 
     const origin = httpOrigin(http);
-    assert.equal(
-        (await fetch(`${origin}/web/session`, { method: "POST" })).status,
-        401,
-    );
+    assert.equal((await fetch(`${origin}/web/session`, { method: "POST" })).status, 401);
     assert.equal(
         (
             await fetch(`${origin}/web/session`, {
@@ -271,8 +251,7 @@ test("web token auth exchanges the configured web bearer token for a session coo
     assert.match(login.headers.get("set-cookie")!, /HttpOnly/iu);
 
     assert.equal(
-        (await fetch(`${origin}/web/session`, { headers: { cookie: cookie! } }))
-            .status,
+        (await fetch(`${origin}/web/session`, { headers: { cookie: cookie! } })).status,
         200,
     );
     const webSocket = await NodeWebSocketChannel.connect(
@@ -282,10 +261,9 @@ test("web token auth exchanges the configured web bearer token for a session coo
     t.after(() => webSocket.close());
     const connection = createClient(async () => webSocket);
     await negotiate(connection, "web");
-    assert.deepEqual(
-        await connection.request<JsonValue>("@control", "server", "ping"),
-        { pong: true },
-    );
+    assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
+        pong: true,
+    });
 });
 
 test("web token auth never accepts an MCP namespace bearer token", async (t) => {
@@ -337,9 +315,7 @@ test("web routes and cookies follow the public base URL path prefix", async (t) 
         '<script src="./assets/app.js"></script>',
         "utf8",
     );
-    t.after(
-        async () => await rm(assetDirectory, { force: true, recursive: true }),
-    );
+    t.after(async () => await rm(assetDirectory, { force: true, recursive: true }));
     const http = new HttpHost({
         auth: { enabled: false, provider: "none" },
         listenHost: "127.0.0.1",
@@ -374,10 +350,7 @@ test("web routes and cookies follow the public base URL path prefix", async (t) 
     const index = await fetch(`${origin}${basePath}/`);
     assert.equal(index.status, 200);
     assert.equal(await index.text(), '<script src="./assets/app.js"></script>');
-    assert.equal(
-        (await fetch(`${origin}/web/session`, { method: "POST" })).status,
-        404,
-    );
+    assert.equal((await fetch(`${origin}/web/session`, { method: "POST" })).status, 404);
     const login = await fetch(`${origin}${basePath}/session`, {
         method: "POST",
     });
@@ -387,13 +360,10 @@ test("web routes and cookies follow the public base URL path prefix", async (t) 
     assert.match(setCookie!, /Path=\/devshell\/web(?:;|$)/u);
     const cookie = setCookie!.split(";", 1)[0]!;
 
-    const rejectedLegacyPath = await openRejected(
-        `${origin.replace("http", "ws")}/web/rpc`,
-        {
-            cookie,
-            protocol: "devshell-control-rpc.v1",
-        },
-    );
+    const rejectedLegacyPath = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
+        cookie,
+        protocol: "devshell-control-rpc.v1",
+    });
     assert.match(rejectedLegacyPath, /404/iu);
 
     const connection = createClient(
@@ -405,10 +375,9 @@ test("web routes and cookies follow the public base URL path prefix", async (t) 
     );
     t.after(() => connection.close());
     await negotiate(connection, "web");
-    assert.deepEqual(
-        await connection.request<JsonValue>("@control", "server", "ping"),
-        { pong: true },
-    );
+    assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
+        pong: true,
+    });
 });
 
 test("web session expiry closes its active channel", async (t) => {
@@ -493,13 +462,10 @@ test("web RPC requires the canonical subprotocol", async (t) => {
     assert.equal(login.status, 200);
     assert.notEqual(cookie, undefined);
 
-    const rejected = await openRejected(
-        `${origin.replace("http", "ws")}/web/rpc`,
-        {
-            cookie,
-            protocol: "wrong-protocol",
-        },
-    );
+    const rejected = await openRejected(`${origin.replace("http", "ws")}/web/rpc`, {
+        cookie,
+        protocol: "wrong-protocol",
+    });
     assert.match(rejected, /426|400/iu);
 });
 
@@ -619,26 +585,21 @@ test("native TUI and CLI bearer clients use the shared remote Control WebSocket 
 
     for (const peer of ["tui", "cli"] as const) {
         const connection = createClient(
-            async () =>
-                await NodeWebSocketChannel.connectWithToken(url, remoteToken),
+            async () => await NodeWebSocketChannel.connectWithToken(url, remoteToken),
         );
         t.after(() => connection.close());
         await negotiate(connection, peer);
-        assert.deepEqual(
-            await connection.request<JsonValue>("@control", "server", "ping"),
-            { pong: true },
-        );
+        assert.deepEqual(await connection.request<JsonValue>("@control", "server", "ping"), {
+            pong: true,
+        });
     }
     const forgedWeb = createClient(
-        async () =>
-            await NodeWebSocketChannel.connectWithToken(url, remoteToken),
+        async () => await NodeWebSocketChannel.connectWithToken(url, remoteToken),
     );
     t.after(() => forgedWeb.close());
     await assert.rejects(
         negotiate(forgedWeb, "web"),
-        (error: unknown) =>
-            (error as { code?: string }).code ===
-            "control.clientIdentityInvalid",
+        (error: unknown) => (error as { code?: string }).code === "control.clientIdentityInvalid",
     );
 });
 
@@ -777,9 +738,7 @@ interface TestClient {
     ): Promise<T>;
 }
 
-function createClient(
-    connectChannel: (signal?: AbortSignal) => Promise<Channel>,
-): TestClient {
+function createClient(connectChannel: (signal?: AbortSignal) => Promise<Channel>): TestClient {
     const endpoint = new Endpoint({ connectChannel });
     const rpcs = new Map<string, Rpc>();
     return {
@@ -804,25 +763,16 @@ function createClient(
     };
 }
 
-async function negotiate(
-    connection: TestClient,
-    clientKind: "cli" | "tui" | "web",
-): Promise<void> {
+async function negotiate(connection: TestClient, clientKind: "cli" | "tui" | "web"): Promise<void> {
     await connection.request("@control", "server", "hello", {
         clientKind,
         protocolRange: CONTROL_PROTOCOL_RANGE,
     });
 }
 
-function httpOrigin(server: {
-    address: AddressInfo | string | null | undefined;
-}): string {
+function httpOrigin(server: { address: AddressInfo | string | null | undefined }): string {
     const address = server.address;
-    if (
-        address === null ||
-        address === undefined ||
-        typeof address === "string"
-    ) {
+    if (address === null || address === undefined || typeof address === "string") {
         throw new Error("HTTP server did not expose a TCP address.");
     }
     return `http://127.0.0.1:${address.port}`;
@@ -848,8 +798,7 @@ function createMcpWorker() {
 async function waitUntil(predicate: () => boolean): Promise<void> {
     const deadline = Date.now() + 2_000;
     while (!predicate()) {
-        if (Date.now() >= deadline)
-            throw new Error("Timed out waiting for condition.");
+        if (Date.now() >= deadline) throw new Error("Timed out waiting for condition.");
         await new Promise((resolve) => setTimeout(resolve, 10));
     }
 }

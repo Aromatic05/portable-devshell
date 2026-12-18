@@ -53,9 +53,7 @@ import {
         assert.equal(lineText(snapshot.lines[0]!), "plain     ");
         assert.equal(lineText(snapshot.lines[1]!).slice(0, 3), "red");
         assert.equal(
-            snapshot.lines[1]?.segments.some(
-                (segment) => segment.color === "#cd0000",
-            ),
+            snapshot.lines[1]?.segments.some((segment) => segment.color === "#cd0000"),
             true,
         );
         assert.deepEqual(snapshot.cursor, { x: 3, y: 1 });
@@ -92,14 +90,8 @@ import {
 
         await terminal.write("\r\nfive");
         assert.equal(terminal.getSnapshot().scroll.atBottom, true);
-        assert.equal(
-            lineText(terminal.getSnapshot().lines[2]!).slice(0, 4),
-            "five",
-        );
-        assert.notEqual(
-            lineText(terminal.getSnapshot().lines[2]!),
-            bottomLastLine,
-        );
+        assert.equal(lineText(terminal.getSnapshot().lines[2]!).slice(0, 4), "five");
+        assert.notEqual(lineText(terminal.getSnapshot().lines[2]!), bottomLastLine);
 
         terminal.scrollPages(-1);
         assert.equal(terminal.getSnapshot().scroll.atBottom, false);
@@ -112,10 +104,7 @@ import {
 
         terminal.scrollToBottom();
         assert.equal(terminal.getSnapshot().scroll.atBottom, true);
-        assert.equal(
-            lineText(terminal.getSnapshot().lines[2]!).slice(0, 5),
-            "seven",
-        );
+        assert.equal(lineText(terminal.getSnapshot().lines[2]!).slice(0, 5), "seven");
         terminal.dispose();
     });
 
@@ -204,34 +193,16 @@ import {
         const writes: string[] = [];
         terminal.onData((data) => writes.push(data));
 
-        assert.equal(
-            terminal.sendMouse({ button: 0, kind: "press", x: 2, y: 3 }),
-            false,
-        );
+        assert.equal(terminal.sendMouse({ button: 0, kind: "press", x: 2, y: 3 }), false);
 
         await terminal.write("\u001B[?1000;1006h");
-        assert.equal(
-            terminal.sendMouse({ button: 0, kind: "press", x: 2, y: 3 }),
-            true,
-        );
-        assert.equal(
-            terminal.sendMouse({ button: 0, kind: "release", x: 2, y: 3 }),
-            true,
-        );
-        assert.deepEqual(writes.slice(-2), [
-            "\u001B[<0;2;3M",
-            "\u001B[<0;2;3m",
-        ]);
+        assert.equal(terminal.sendMouse({ button: 0, kind: "press", x: 2, y: 3 }), true);
+        assert.equal(terminal.sendMouse({ button: 0, kind: "release", x: 2, y: 3 }), true);
+        assert.deepEqual(writes.slice(-2), ["\u001B[<0;2;3M", "\u001B[<0;2;3m"]);
 
         await terminal.write("\u001B[?1006l");
-        assert.equal(
-            terminal.sendMouse({ button: 0, kind: "press", x: 2, y: 3 }),
-            true,
-        );
-        assert.equal(
-            writes.at(-1),
-            `\u001B[M${String.fromCharCode(32, 34, 35)}`,
-        );
+        assert.equal(terminal.sendMouse({ button: 0, kind: "press", x: 2, y: 3 }), true);
+        assert.equal(writes.at(-1), `\u001B[M${String.fromCharCode(32, 34, 35)}`);
         terminal.dispose();
     });
 
@@ -239,16 +210,13 @@ import {
         const router = new TuiTerminalInputRouter();
 
         assert.deepEqual(router.push("\u001B[5;"), []);
-        assert.deepEqual(
-            simplifyActions(router.push("2~abc\u001B[<64;10;20M\u001Drest")),
-            [
-                { direction: "pageUp", type: "scroll" },
-                { data: "abc", type: "data" },
-                { button: 64, kind: "press", type: "mouse", x: 10, y: 20 },
-                { type: "focus.leave" },
-                { data: "rest", type: "data" },
-            ],
-        );
+        assert.deepEqual(simplifyActions(router.push("2~abc\u001B[<64;10;20M\u001Drest")), [
+            { direction: "pageUp", type: "scroll" },
+            { data: "abc", type: "data" },
+            { button: 64, kind: "press", type: "mouse", x: 10, y: 20 },
+            { type: "focus.leave" },
+            { data: "rest", type: "data" },
+        ]);
     });
 
     test("terminal input router emits source toggle and flushes a standalone Esc without breaking split CSI", () => {
@@ -261,24 +229,18 @@ import {
         ]);
         assert.deepEqual(router.push("\u001B"), []);
         assert.equal(router.hasPendingEscape(), true);
-        assert.deepEqual(router.push("[B"), [
-            { data: "\u001B[B", type: "data" },
-        ]);
+        assert.deepEqual(router.push("[B"), [{ data: "\u001B[B", type: "data" }]);
         assert.equal(router.hasPendingEscape(), false);
 
         assert.deepEqual(router.push("\u001B"), []);
-        assert.deepEqual(router.flushPendingEscape(), [
-            { data: "\u001B", type: "data" },
-        ]);
+        assert.deepEqual(router.flushPendingEscape(), [{ data: "\u001B", type: "data" }]);
         assert.deepEqual(router.flushPendingEscape(), []);
     });
 
     test("terminal input router reconstructs split bracketed paste", () => {
         const router = new TuiTerminalInputRouter();
 
-        assert.deepEqual(router.push("before\u001B[200~hello"), [
-            { data: "before", type: "data" },
-        ]);
+        assert.deepEqual(router.push("before\u001B[200~hello"), [{ data: "before", type: "data" }]);
         assert.deepEqual(router.push(" world\u001B[20"), []);
         assert.deepEqual(router.push("1~after"), [
             { data: "hello world", type: "paste" },
@@ -316,13 +278,10 @@ import {
             kitty: true,
             sixel: false,
         });
-        assert.deepEqual(
-            detectTerminalGraphicsSupport({ TERM_PROGRAM: "WezTerm" }, "auto"),
-            {
-                kitty: true,
-                sixel: true,
-            },
-        );
+        assert.deepEqual(detectTerminalGraphicsSupport({ TERM_PROGRAM: "WezTerm" }, "auto"), {
+            kitty: true,
+            sixel: true,
+        });
 
         const frame = renderTerminalGraphicsFrame({
             clear: true,
@@ -347,21 +306,15 @@ import {
         });
 
         assert.equal(frame.includes("\u001B_Ga=d,d=A;\u001B\\"), true);
-        assert.equal(
-            frame.includes("\u001B[10;32H\u001B_Ga=T;AAAA\u001B\\"),
-            true,
-        );
+        assert.equal(frame.includes("\u001B[10;32H\u001B_Ga=T;AAAA\u001B\\"), true);
         assert.equal(frame.includes("\u001BPqabc"), false);
     });
 
     test("terminal image renderer emits Kitty PNG and iTerm2 fallback frames", () => {
-        assert.deepEqual(
-            detectTerminalImageSupport({ TERM_PROGRAM: "iTerm.app" }, "auto"),
-            {
-                iterm2: true,
-                kitty: false,
-            },
-        );
+        assert.deepEqual(detectTerminalImageSupport({ TERM_PROGRAM: "iTerm.app" }, "auto"), {
+            iterm2: true,
+            kitty: false,
+        });
 
         const png = renderTerminalImageFrame({
             image: {
@@ -427,18 +380,13 @@ import {
             support: { iterm2: false, kitty: false },
         });
         assert.equal(unsupported.protocol, "none");
-        assert.match(
-            unsupported.reason ?? "",
-            /does not advertise Kitty or iTerm2/u,
-        );
+        assert.match(unsupported.reason ?? "", /does not advertise Kitty or iTerm2/u);
         assert.equal(unsupported.sequence, "");
     });
 
     test("terminal session connects PTY output, input, resize, and disposal", async () => {
         let dataListener: ((data: string) => void) | undefined;
-        let exitListener:
-            | ((event: { exitCode: number; signal?: number }) => void)
-            | undefined;
+        let exitListener: ((event: { exitCode: number; signal?: number }) => void) | undefined;
         const writes: string[] = [];
         const resizes: Array<[number, number]> = [];
         let killed = false;
@@ -485,18 +433,11 @@ import {
             rows: 4,
         });
         dataListener?.("hello");
-        await waitUntil(() =>
-            lineText(session.getSnapshot().lines[0]!).startsWith("hello"),
-        );
+        await waitUntil(() => lineText(session.getSnapshot().lines[0]!).startsWith("hello"));
 
-        assert.deepEqual(spawns, [
-            { args: ["-l"], columns: 12, command: "/bin/sh", rows: 4 },
-        ]);
+        assert.deepEqual(spawns, [{ args: ["-l"], columns: 12, command: "/bin/sh", rows: 4 }]);
         assert.equal(session.getSnapshot().status, "running");
-        assert.equal(
-            lineText(session.getSnapshot().lines[0]!).startsWith("hello"),
-            true,
-        );
+        assert.equal(lineText(session.getSnapshot().lines[0]!).startsWith("hello"), true);
 
         session.writeInput("pwd\r");
         session.resize(12, 4);
@@ -510,9 +451,7 @@ import {
         await waitUntil(() => session.getSnapshot().status === "exited");
         assert.equal(session.getSnapshot().status, "exited");
         assert.equal(
-            session
-                .getSnapshot()
-                .lines.some((line) => lineText(line).includes("final")),
+            session.getSnapshot().lines.some((line) => lineText(line).includes("final")),
             true,
         );
         session.dispose();
@@ -554,10 +493,7 @@ import {
 
         await waitUntil(() => notifications > 0);
         assert.equal(notifications, 1);
-        assert.equal(
-            lineText(session.getSnapshot().lines[0]!).trimEnd(),
-            "one two three",
-        );
+        assert.equal(lineText(session.getSnapshot().lines[0]!).trimEnd(), "one two three");
 
         unsubscribe();
         session.dispose();
@@ -610,9 +546,7 @@ import {
         assert.fail("Condition was not met before timeout.");
     }
 
-    function simplifyActions(
-        actions: TuiTerminalInputAction[],
-    ): TuiTerminalInputAction[] {
+    function simplifyActions(actions: TuiTerminalInputAction[]): TuiTerminalInputAction[] {
         return actions;
     }
 }

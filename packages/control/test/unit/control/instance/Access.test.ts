@@ -40,10 +40,7 @@ test("instance remote ACL enforces allowlists, wildcards, and non-transitivity",
     assert.deepEqual(readInstanceRemoteAcl(registry, "entry-locked"), []);
     // Disabled or removed entry instances MUST fail closed to [] (never widen to ["*"]).
     assert.deepEqual(readInstanceRemoteAcl(registry, "missing-or-disabled"), []);
-    assert.equal(
-        isEntryInstanceAllowedTarget(registry, "missing-or-disabled", "worker-a"),
-        false,
-    );
+    assert.equal(isEntryInstanceAllowedTarget(registry, "missing-or-disabled", "worker-a"), false);
 
     assert.equal(isEntryInstanceRemoteEnabled(registry, "entry-wild"), true);
     assert.equal(isEntryInstanceRemoteEnabled(registry, "entry-tenant"), true);
@@ -60,11 +57,7 @@ test("instance remote ACL enforces allowlists, wildcards, and non-transitivity",
     );
 
     // Filter discovery candidates by entry ACL.
-    const candidates = [
-        { name: "entry-tenant" },
-        { name: "worker-a" },
-        { name: "worker-b" },
-    ];
+    const candidates = [{ name: "entry-tenant" }, { name: "worker-a" }, { name: "worker-b" }];
     assert.deepEqual(
         filterAllowedRemoteInstances(registry, "entry-tenant", candidates).map((c) => c.name),
         ["entry-tenant", "worker-a"],

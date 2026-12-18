@@ -45,13 +45,9 @@ export function TuiComponentTerminal(props: TuiComponentTerminalProps) {
         snapshot.error ??
         snapshot.message ??
         `${snapshot.status}${snapshot.exitCode === undefined ? "" : ` (${snapshot.exitCode})`}`;
-    const scroll = snapshot.scroll.atBottom
-        ? ""
-        : ` · scroll -${snapshot.scroll.offsetFromBottom}`;
+    const scroll = snapshot.scroll.atBottom ? "" : ` · scroll -${snapshot.scroll.offsetFromBottom}`;
     const selection =
-        snapshot.selection === undefined
-            ? ""
-            : ` · selected ${snapshot.selection.characters}`;
+        snapshot.selection === undefined ? "" : ` · selected ${snapshot.selection.characters}`;
     const graphics =
         snapshot.graphics.count === 0
             ? ""
@@ -63,23 +59,14 @@ export function TuiComponentTerminal(props: TuiComponentTerminalProps) {
             : "→/Tab focus · r replay · K kill");
     const title = props.headerTitle ?? `terminal · ${props.instance ?? "no instance"}`;
     const linkBadge =
-        props.linkMode === undefined
-            ? ""
-            : props.linkMode === "direct"
-                ? " · direct"
-                : " · relay";
+        props.linkMode === undefined ? "" : props.linkMode === "direct" ? " · direct" : " · relay";
     return (
         <Box flexDirection="column" height={props.rows + 1} overflow="hidden">
             <Text bold color={props.focused ? "cyan" : undefined}>
                 {`${title}${linkBadge} · ${status}${scroll}${selection}${graphics} · ${controls}`}
             </Text>
             {snapshot.lines.slice(0, props.rows).map((line, row) => (
-                <Box
-                    height={1}
-                    key={row}
-                    overflow="hidden"
-                    width={props.columns}
-                >
+                <Box height={1} key={row} overflow="hidden" width={props.columns}>
                     <Text wrap="truncate-end">
                         {line.segments.map((segment, index) => (
                             <Text

@@ -13,9 +13,8 @@ export function reduceTuiStoreReducerControl(
             );
             return {
                 ...state,
-                commandRecords: [...without, action.command].sort(
-                    (left, right) =>
-                        right.startedAt.localeCompare(left.startedAt),
+                commandRecords: [...without, action.command].sort((left, right) =>
+                    right.startedAt.localeCompare(left.startedAt),
                 ),
             };
         }
@@ -23,8 +22,7 @@ export function reduceTuiStoreReducerControl(
             const current = state.panelErrors[action.key];
             if (
                 (action.error === undefined && current === undefined) ||
-                (action.error !== undefined &&
-                    isDeepStrictEqual(current, action.error))
+                (action.error !== undefined && isDeepStrictEqual(current, action.error))
             )
                 return state;
             const panelErrors = { ...state.panelErrors };
@@ -59,12 +57,8 @@ export function reduceTuiStoreReducerControl(
                     ...state.relayByCommand,
                     [action.commandId]: {
                         ...current,
-                        ...(action.provider === undefined
-                            ? {}
-                            : { provider: action.provider }),
-                        ...(action.requestId === undefined
-                            ? {}
-                            : { requestId: action.requestId }),
+                        ...(action.provider === undefined ? {} : { provider: action.provider }),
+                        ...(action.requestId === undefined ? {} : { requestId: action.requestId }),
                     },
                 },
             };

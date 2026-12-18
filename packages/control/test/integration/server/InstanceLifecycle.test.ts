@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import test from "node:test";
-import { Endpoint, LocalChannel, createInstanceTransport, createServerTransport } from "@portable-devshell/shared";
+import {
+    Endpoint,
+    LocalChannel,
+    createInstanceTransport,
+    createServerTransport,
+} from "@portable-devshell/shared";
 import { Control } from "../../../src/Control.ts";
 import { ControlFactory } from "../../../src/Factory.ts";
 import { ControlConfigStore } from "../../../src/config/store/index.ts";
-import { resolveTestWorkerBinary, workerPathEnvironmentName } from "../../../../../test/TestPlatformSupport.ts";
+import {
+    resolveTestWorkerBinary,
+    workerPathEnvironmentName,
+} from "../../../../../test/TestPlatformSupport.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
 test("current Control composition creates, updates and retires instances over RPC and persists restart state", async (t) => {
@@ -22,7 +30,9 @@ test("current Control composition creates, updates and retires instances over RP
         factory: new ControlFactory({ builtinExtensionSources: [] }),
         xdgRuntimeDir: root,
     });
-    const endpoint = new Endpoint({ connectChannel: signal => LocalChannel.connect(server.socketPath, { signal }) });
+    const endpoint = new Endpoint({
+        connectChannel: (signal) => LocalChannel.connect(server.socketPath, { signal }),
+    });
     t.after(async () => {
         endpoint.close();
         try {
@@ -38,10 +48,17 @@ test("current Control composition creates, updates and retires instances over RP
     const instances = createInstanceTransport(endpoint);
     assert.deepEqual(await instances.listInstances(), []);
 
-    await instances.createInstance({ name: "test-local", provider: "local", mcp: { enabled: false } });
+    await instances.createInstance({
+        name: "test-local",
+        provider: "local",
+        mcp: { enabled: false },
+    });
     assert.equal(server.config!.instances[0]!.name, "test-local");
     assert.equal((await instances.listInstances())[0]!.enabled, true);
-    await instances.updateInstance({ instanceName: "test-local", patch: { env: { LIFECYCLE_TEST: "updated" } } });
+    await instances.updateInstance({
+        instanceName: "test-local",
+        patch: { env: { LIFECYCLE_TEST: "updated" } },
+    });
     assert.deepEqual(server.config!.instances[0]!.env, { LIFECYCLE_TEST: "updated" });
     await instances.disableInstance("test-local");
     assert.equal((await instances.listInstances())[0]!.enabled, false);
@@ -52,13 +69,19 @@ test("current Control composition creates, updates and retires instances over RP
     await server.stop();
     await server.start();
     assert.deepEqual(server.config!.instances[0]!.env, { LIFECYCLE_TEST: "updated" });
-    const reconnected = new Endpoint({ connectChannel: signal => LocalChannel.connect(server.socketPath, { signal }) });
+    const reconnected = new Endpoint({
+        connectChannel: (signal) => LocalChannel.connect(server.socketPath, { signal }),
+    });
     t.after(() => reconnected.close());
     await createServerTransport(reconnected, { clientKind: "cli" }).hello();
     const afterRestart = createInstanceTransport(reconnected);
     await afterRestart.deleteInstance("test-local");
     const beforeDisabledCreate = await afterRestart.snapshotInstances();
-    await afterRestart.createInstance({ name: "disabled-local", provider: "local", enabled: false });
+    await afterRestart.createInstance({
+        name: "disabled-local",
+        provider: "local",
+        enabled: false,
+    });
     const disabledSnapshot = await afterRestart.snapshotInstances();
     assert.ok(disabledSnapshot.revision > beforeDisabledCreate.revision);
     assert.equal(disabledSnapshot.instances[0]!.enabled, false);

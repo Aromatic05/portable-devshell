@@ -5,8 +5,7 @@ export function captureInstalledRuntimeState(runCli) {
     assertCliSuccess(status, "inspect current Control state");
     const statusOutput = String(status.stdout ?? "");
     const pidMatch = statusOutput.match(/^pid:\s+([1-9][0-9]*)\s*$/mu);
-    const pid =
-        pidMatch === null ? undefined : Number.parseInt(pidMatch[1], 10);
+    const pid = pidMatch === null ? undefined : Number.parseInt(pidMatch[1], 10);
     if (!/^control:\s+running\s*$/mu.test(statusOutput)) {
         return {
             controlRunning: false,
@@ -82,10 +81,7 @@ export function restoreInstalledInstances(runCli, state) {
 function assertCliSuccess(result, action) {
     if (result?.error === undefined && result?.status === 0) return;
     const detail = String(
-        result?.stderr ||
-            result?.stdout ||
-            result?.error?.message ||
-            "unknown CLI failure",
+        result?.stderr || result?.stdout || result?.error?.message || "unknown CLI failure",
     ).trim();
     throw new Error(`Failed to ${action}: ${detail}`);
 }

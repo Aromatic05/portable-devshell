@@ -51,10 +51,7 @@ test("reverse credentials own enrollment and token authentication", async (t) =>
     const enrolled = await credentials.consumeDeviceCode(code.deviceCode);
     assert.equal(enrolled.instance, descriptor.config.name);
     assert.equal(
-        await credentials.authenticate(
-            descriptor.config.name,
-            enrolled.deviceToken,
-        ),
+        await credentials.authenticate(descriptor.config.name, enrolled.deviceToken),
         descriptor,
     );
     await assert.rejects(
@@ -78,9 +75,8 @@ test("core reverse transport owns connection generation replacement", async () =
     assert.deepEqual(accepted, [1]);
 
     const duplicate = new MemoryChannel();
-    await assert.rejects(
-        connections.activate(identityOne, "wss", duplicate),
-        (error: unknown) => hasCode(error, "reverse.generationInvalid"),
+    await assert.rejects(connections.activate(identityOne, "wss", duplicate), (error: unknown) =>
+        hasCode(error, "reverse.generationInvalid"),
     );
     assert.equal(duplicate.closed, true);
 
@@ -93,9 +89,13 @@ test("core reverse transport owns connection generation replacement", async () =
 
 test("stalled WSS replacement does not steal active SSE upstream routing", async () => {
     let candidateEntered!: () => void;
-    const entered = new Promise<void>((resolve) => { candidateEntered = resolve; });
+    const entered = new Promise<void>((resolve) => {
+        candidateEntered = resolve;
+    });
     let finishCandidate!: () => void;
-    const candidateGate = new Promise<void>((resolve) => { finishCandidate = resolve; });
+    const candidateGate = new Promise<void>((resolve) => {
+        finishCandidate = resolve;
+    });
     const descriptor = reverseDescriptor(async (generation) => {
         if (generation === 2) {
             candidateEntered();
@@ -106,7 +106,9 @@ test("stalled WSS replacement does not steal active SSE upstream routing", async
     const response = Object.assign(new EventEmitter(), {
         writableEnded: false,
         write: (_value: string) => true,
-        end() { this.writableEnded = true; },
+        end() {
+            this.writableEnded = true;
+        },
     });
     const old = new ReverseSseChannel(response as never, 0, {
         heartbeatIntervalMs: 60_000,
@@ -116,10 +118,13 @@ test("stalled WSS replacement does not steal active SSE upstream routing", async
     const replacement = connections.activate(identity(descriptor, 2), "wss", incoming);
     try {
         await entered;
-        assert.deepEqual(connections.acceptUpstream(identity(descriptor, 1), {
-            generation: 1,
-            frames: [{ seq: 1, frame: Buffer.from("still-live").toString("base64") }],
-        }), { acceptedThrough: 1, generation: 1 });
+        assert.deepEqual(
+            connections.acceptUpstream(identity(descriptor, 1), {
+                generation: 1,
+                frames: [{ seq: 1, frame: Buffer.from("still-live").toString("base64") }],
+            }),
+            { acceptedThrough: 1, generation: 1 },
+        );
         assert.equal(old.closed, false);
     } finally {
         finishCandidate();
@@ -141,20 +146,14 @@ test("credential rotation disconnects the active core transport", async (t) => {
         instanceRegistry: instances,
         publicBaseUrl: "https://controller.example.test",
     });
-    credentials.setDisconnectHandler((instance) =>
-        connections.disconnect(instance),
-    );
+    credentials.setDisconnectHandler((instance) => connections.disconnect(instance));
 
     const code = await credentials.createDeviceCode(descriptor.config.name);
     const enrolled = await credentials.consumeDeviceCode(code.deviceCode);
     const channel = new MemoryChannel();
-    await credentials.runAuthenticated(
-        descriptor.config.name,
-        enrolled.deviceToken,
-        async () => {
-            await connections.activate(identity(descriptor, 1), "wss", channel);
-        },
-    );
+    await credentials.runAuthenticated(descriptor.config.name, enrolled.deviceToken, async () => {
+        await connections.activate(identity(descriptor, 1), "wss", channel);
+    });
 
     await credentials.rotateDeviceToken(descriptor.config.name);
     assert.equal(channel.closed, true);
@@ -171,9 +170,7 @@ test("re-enrollment only displaces the previous connection after replacement aut
         instanceRegistry: instances,
         publicBaseUrl: "https://controller.example.test",
     });
-    credentials.setDisconnectHandler((instance) =>
-        connections.disconnect(instance),
-    );
+    credentials.setDisconnectHandler((instance) => connections.disconnect(instance));
     const code = await credentials.createDeviceCode(descriptor.config.name);
     const oldCredential = await credentials.consumeDeviceCode(code.deviceCode);
     const oldChannel = new MemoryChannel();
@@ -185,14 +182,9 @@ test("re-enrollment only displaces the previous connection after replacement aut
         },
     );
     const newCode = await credentials.createDeviceCode(descriptor.config.name);
-    const newCredential = await credentials.consumeDeviceCode(
-        newCode.deviceCode,
-    );
+    const newCredential = await credentials.consumeDeviceCode(newCode.deviceCode);
     assert.equal(oldChannel.closed, false);
-    await credentials.authenticate(
-        descriptor.config.name,
-        oldCredential.deviceToken,
-    );
+    await credentials.authenticate(descriptor.config.name, oldCredential.deviceToken);
     const newChannel = new MemoryChannel();
     await credentials.runAuthenticated(
         descriptor.config.name,
@@ -206,10 +198,7 @@ test("re-enrollment only displaces the previous connection after replacement aut
     assert.equal(oldChannel.closed, true);
     assert.equal(newChannel.closed, false);
     await assert.rejects(
-        credentials.authenticate(
-            descriptor.config.name,
-            oldCredential.deviceToken,
-        ),
+        credentials.authenticate(descriptor.config.name, oldCredential.deviceToken),
         (error: unknown) => hasCode(error, "reverse.deviceTokenInvalid"),
     );
 });
@@ -222,9 +211,12 @@ test("failed reverse connection activation preserves the previous live channel",
     const oldChannel = new MemoryChannel();
     await connections.activate(identity(descriptor, 9), "wss", oldChannel);
     const failed = new MemoryChannel();
-    await assert.rejects(connections.activate(identity(descriptor, 2), "wss", failed, {
-        credentialReplacement: true,
-    }), /injected failed handshake/u);
+    await assert.rejects(
+        connections.activate(identity(descriptor, 2), "wss", failed, {
+            credentialReplacement: true,
+        }),
+        /injected failed handshake/u,
+    );
     assert.equal(failed.closed, true);
     assert.equal(oldChannel.closed, false);
     connections.disconnect(descriptor.config.name);
@@ -264,10 +256,7 @@ function instanceLookup(descriptor: Instance) {
     };
 }
 
-function identity(
-    descriptor: Instance,
-    generation: number,
-): ReverseConnectionIdentity {
+function identity(descriptor: Instance, generation: number): ReverseConnectionIdentity {
     return { descriptor, generation };
 }
 

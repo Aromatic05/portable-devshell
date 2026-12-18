@@ -28,7 +28,11 @@ import {
 import { TuiControlTerminalPtyFactory } from "../../../tui/src/terminal/control/Pty.ts";
 import { createWorkerBridgePeerDialer } from "../../../tui/src/terminal/control/WebRtcDialer.ts";
 import { PeerCoordinator, createPeerControlObject } from "../../src/server/peer/index.ts";
-import { createObjectCore, createObjectRouteModule, registerControlObjects } from "../../src/object/Public.ts";
+import {
+    createObjectCore,
+    createObjectRouteModule,
+    registerControlObjects,
+} from "../../src/object/Public.ts";
 import { InstanceRegistry } from "../../src/instance/Registry.ts";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
@@ -170,14 +174,19 @@ test(
 
         const peerCoordinator = new PeerCoordinator();
         const objectCore = createObjectCore();
-        const registered = registerControlObjects(objectCore, [createPeerControlObject(peerCoordinator)]);
+        const registered = registerControlObjects(objectCore, [
+            createPeerControlObject(peerCoordinator),
+        ]);
         const objectPort = createObjectRouteModule({ objectCore });
-        t.after(() => { registered.dispose(); objectCore.dispose(); });
+        t.after(() => {
+            registered.dispose();
+            objectCore.dispose();
+        });
         const [serverChannel, tuiChannel] = createChannelPair();
         let acceptServerChannel:
             | ((connection: {
                   admission: {
-                      allowedPeers: readonly ("tui")[];
+                      allowedPeers: readonly "tui"[];
                       subject: { id: string; kind: "local-owner" };
                   };
                   channel: MemoryChannel;
@@ -316,8 +325,11 @@ test(
         const { endpoint: workerEndpoint, workerHost } = instance.workerTransport;
         const trustRequest = async (method: string, payload: Record<string, unknown>) => {
             const rpc = new Rpc(await workerEndpoint.connect(workerHost, PEER_CONTROL_PORT));
-            try { return await rpc.request(method, payload); }
-            finally { rpc.close(); }
+            try {
+                return await rpc.request(method, payload);
+            } finally {
+                rpc.close();
+            }
         };
         peerCoordinator.registerNode({
             host: workerHost,
@@ -325,32 +337,36 @@ test(
             instance: instanceName,
             capabilities: ["peer_direct"],
             isOnline: () => workerEndpoint.connected,
-            configureTrust: async authorityKey => {
-                const result = await trustRequest("peer.trust", { authorityKey }) as { publicKey: string };
+            configureTrust: async (authorityKey) => {
+                const result = (await trustRequest("peer.trust", { authorityKey })) as {
+                    publicKey: string;
+                };
                 return result.publicKey;
             },
-            installCredential: async credential => { await trustRequest("peer.installCredential", { credential }); },
-            revokeCredential: async grantId => { await trustRequest("peer.revokeCredential", { grantId }); },
+            installCredential: async (credential) => {
+                await trustRequest("peer.installCredential", { credential });
+            },
+            revokeCredential: async (grantId) => {
+                await trustRequest("peer.revokeCredential", { grantId });
+            },
             resolveTerminalScope: ({ terminalId, generation, takeover }) => {
                 const scope = instance.terminalDirectScope(terminalId);
                 if (scope.generation === undefined || scope.generation !== generation)
                     throw new Error("Terminal generation changed.");
-                return { terminalId, generation: scope.generation,
-                    allowTakeover: scope.pty !== false && takeover !== false, seqOffset: scope.seqOffset };
+                return {
+                    terminalId,
+                    generation: scope.generation,
+                    allowTakeover: scope.pty !== false && takeover !== false,
+                    seqOffset: scope.seqOffset,
+                };
             },
             acceptOffer: async (grant, offerSdp, signal) => {
-                const conn = await workerEndpoint.connect(
-                    workerHost,
-                    PEER_CONTROL_PORT,
-                    signal,
-                );
+                const conn = await workerEndpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
                 const rpc = new Rpc(conn);
                 try {
-                    return (await rpc.request(
-                        "peer.acceptOffer",
-                        { grant, offerSdp },
-                        signal,
-                    )) as { answerSdp: string };
+                    return (await rpc.request("peer.acceptOffer", { grant, offerSdp }, signal)) as {
+                        answerSdp: string;
+                    };
                 } finally {
                     rpc.close();
                 }
@@ -401,14 +417,31 @@ test(
                 peerManager: tuiPeerManager,
                 targetHostForInstance: () => workerHost,
                 resolveTerminalScope: async (input, signal) => {
-                    const issued = await peerControlPort.invoke<SignedPeerCredential & {
-                        terminalScope: { terminalId: string; generation: number; allowTakeover: boolean; seqOffset: number };
-                    }>("authorize", {
-                        targetHost: input.targetHost, allowedPorts: ["terminal"],
-                        publicKey: await tuiEndpoint.securePublicKey(),
-                        metadata: { terminalId: input.terminalId, generation: input.generation,
-                            ...(input.takeover === undefined ? {} : { takeover: input.takeover }) },
-                    }, { signal });
+                    const issued = await peerControlPort.invoke<
+                        SignedPeerCredential & {
+                            terminalScope: {
+                                terminalId: string;
+                                generation: number;
+                                allowTakeover: boolean;
+                                seqOffset: number;
+                            };
+                        }
+                    >(
+                        "authorize",
+                        {
+                            targetHost: input.targetHost,
+                            allowedPorts: ["terminal"],
+                            publicKey: await tuiEndpoint.securePublicKey(),
+                            metadata: {
+                                terminalId: input.terminalId,
+                                generation: input.generation,
+                                ...(input.takeover === undefined
+                                    ? {}
+                                    : { takeover: input.takeover }),
+                            },
+                        },
+                        { signal },
+                    );
                     await tuiEndpoint.installPeerCredential(issued);
                     return issued.terminalScope;
                 },

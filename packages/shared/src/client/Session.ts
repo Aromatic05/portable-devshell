@@ -38,8 +38,7 @@ export class ServerSession {
     }) {
         this.endpoint = new Endpoint({
             connectChannel: options.connectChannel,
-            initializeConnection: (connect) =>
-                this.#initialize(connect, options.clientKind),
+            initializeConnection: (connect) => this.#initialize(connect, options.clientKind),
         });
         this.transport = createServerTransport(this.endpoint, options);
         this.endpoint.onTransportClose((error) => this.#offline(error));
@@ -102,7 +101,8 @@ export class ServerSession {
         const objectRpc = new Rpc(objectConnection);
         try {
             const hello = await rpc.request<ControlProtocolHelloResponse>("hello", {
-                clientKind, protocolRange: CONTROL_PROTOCOL_RANGE,
+                clientKind,
+                protocolRange: CONTROL_PROTOCOL_RANGE,
             });
             if (!isProtocolVersionSupported(hello.protocolVersion)) {
                 throw protocolVersionError(hello.protocolVersion);
@@ -156,20 +156,16 @@ function closedError(): Error {
 }
 
 function protocolVersionError(version: string): Error {
-    return Object.assign(
-        new Error(`Incompatible control protocol version: ${version}.`),
-        { code: "control.protocolVersionMismatch", retryable: false },
-    );
+    return Object.assign(new Error(`Incompatible control protocol version: ${version}.`), {
+        code: "control.protocolVersionMismatch",
+        retryable: false,
+    });
 }
 
 function isProtocolVersionSupported(version: string): boolean {
     const parsed = Protocol.parseVersion(version);
     const min = Protocol.parseVersion(CONTROL_PROTOCOL_RANGE.min);
     const max = Protocol.parseVersion(CONTROL_PROTOCOL_RANGE.max);
-    if (parsed === undefined || min === undefined || max === undefined)
-        return false;
-    return (
-        Protocol.compareVersion(parsed, min) >= 0 &&
-        Protocol.compareVersion(parsed, max) <= 0
-    );
+    if (parsed === undefined || min === undefined || max === undefined) return false;
+    return Protocol.compareVersion(parsed, min) >= 0 && Protocol.compareVersion(parsed, max) <= 0;
 }

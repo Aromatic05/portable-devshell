@@ -34,8 +34,14 @@ import { WorkerCommandClient } from "../runtime/execution/Command.js";
 import { WorkerProtocolClient } from "../transport/packet/Client.js";
 import { InstanceStateMachine } from "../runtime/supervision/State.js";
 import { TransportFactory } from "../transport/endpoint/Factory.js";
-import { resolveWorkerInstanceConfig, type WorkerInstanceConfig } from "../runtime/provision/Config.js";
-import { WorkerRuntimeFactory, type WorkerRuntimeFactoryOptions } from "../runtime/provision/Factory.js";
+import {
+    resolveWorkerInstanceConfig,
+    type WorkerInstanceConfig,
+} from "../runtime/provision/Config.js";
+import {
+    WorkerRuntimeFactory,
+    type WorkerRuntimeFactoryOptions,
+} from "../runtime/provision/Factory.js";
 import { InstancePaths } from "./Paths.js";
 import { containerAdoptionOwner } from "../runtime/provision/container/Adoption.js";
 import { InstanceToolSessions } from "./ToolSessions.js";
@@ -74,8 +80,7 @@ export class Instance {
     static create(config: ControlInstanceConfig): Instance {
         const instanceName = asInstanceName(config.name);
         const paths = new InstancePaths(instanceName);
-        const reverse =
-            config.provider === "reverse" ? new ReverseProvision() : undefined;
+        const reverse = config.provider === "reverse" ? new ReverseProvision() : undefined;
         const audit = createAuditRuntime({
             eventBufferSize: config.logs?.eventBufferSize ?? 1024,
             filePath: paths.auditDatabaseFile,
@@ -93,7 +98,9 @@ export class Instance {
             async (ready) => {
                 await state.handleReadyChanged(ready);
             },
-            config.provider === "reverse" ? audit.api.state<ReverseConnectionHistory>("reverse-connection") : undefined,
+            config.provider === "reverse"
+                ? audit.api.state<ReverseConnectionHistory>("reverse-connection")
+                : undefined,
         );
         const state: InstanceState = new InstanceState({
             acquireLease: () => instance.lifecycle.acquireLease(),
@@ -237,13 +244,18 @@ export class Instance {
                     platform: handshake.platform,
                 },
                 tools: this.#state.tools.listTools().map(({ name, description, inputSchema }) => ({
-                    name, description, inputSchema,
+                    name,
+                    description,
+                    inputSchema,
                 })),
                 workspace: prepared.workspace,
             };
         } catch (error) {
             await this.#state.tools.releaseSession(sessionId).catch((cleanupError) => {
-                throw new AggregateError([error, cleanupError], "Failed to release Worker tool session.");
+                throw new AggregateError(
+                    [error, cleanupError],
+                    "Failed to release Worker tool session.",
+                );
             });
             throw error;
         } finally {
@@ -376,9 +388,7 @@ export class Instance {
 
     async #retire(): Promise<void> {
         const failures: unknown[] = [];
-        await this.#state
-            .prepareRetirement()
-            .catch((error) => failures.push(error));
+        await this.#state.prepareRetirement().catch((error) => failures.push(error));
         try {
             // Watches may wait for an event forever while holding an Instance
             // lease. Stop them before waiting for finite accepted operations.
@@ -428,10 +438,7 @@ export class Instance {
         }
         if (failures.length === 0) return;
         if (failures.length === 1) throw failures[0];
-        throw new AggregateError(
-            failures,
-            `Instance ${this.config.name} failed to close.`,
-        );
+        throw new AggregateError(failures, `Instance ${this.config.name} failed to close.`);
     }
 }
 
@@ -444,7 +451,11 @@ function createWorkerInstance(
     },
     onReadyChanged: (ready: boolean) => Promise<void>,
     reverseHistory?: StateStore<ReverseConnectionHistory>,
-): { commandClient?: WorkerCommandClient; protocolClient: WorkerProtocolClient; worker: WorkerInstance } {
+): {
+    commandClient?: WorkerCommandClient;
+    protocolClient: WorkerProtocolClient;
+    worker: WorkerInstance;
+} {
     const resolved = resolveWorkerInstanceConfig(config);
     const transportConnection = resolved.transportConnection;
     const workerHost = `${resolved.name}-worker`;
@@ -454,9 +465,10 @@ function createWorkerInstance(
         workerHost,
     );
     const protocolClient = new WorkerProtocolClient(endpoint, workerHost);
-    const commandClient = resolved.runtime === undefined
-        ? undefined
-        : new WorkerCommandClient(resolved.runtime, resolved.name, resolved.env);
+    const commandClient =
+        resolved.runtime === undefined
+            ? undefined
+            : new WorkerCommandClient(resolved.runtime, resolved.name, resolved.env);
     const worker = new WorkerRuntime({
         admission,
         commandClient,
@@ -488,9 +500,11 @@ export function toWorkerConfig(
         alerts: instance.alerts,
         env: {
             ...userEnv,
-            ...(instance.execution === undefined || instance.provider === "reverse" ? {} : {
-                DEVSHELL_WORKER_EXECUTION_CONFIG: JSON.stringify(instance.execution),
-            }),
+            ...(instance.execution === undefined || instance.provider === "reverse"
+                ? {}
+                : {
+                      DEVSHELL_WORKER_EXECUTION_CONFIG: JSON.stringify(instance.execution),
+                  }),
             DEVSHELL_WORKER_INTERNAL_SECURITY_MODE: effectiveSecurityMode,
             DEVSHELL_WORKER_SECURITY_MODE: effectiveSecurityMode,
         },
@@ -501,15 +515,11 @@ export function toWorkerConfig(
 
     if (instance.provider === "reverse") {
         if (reverse === undefined)
-            throw new Error(
-                `reverse instance ${instance.name} requires provision`,
-            );
+            throw new Error(`reverse instance ${instance.name} requires provision`);
         return reverse.createConfig(common);
     }
 
-    const provider = WorkerRuntimeFactory.create(
-        toRuntimeOptions(instance, homeDirectory),
-    );
+    const provider = WorkerRuntimeFactory.create(toRuntimeOptions(instance, homeDirectory));
     const transportConnection = new TransportConnection(
         async () =>
             await provider.connectChannel({
@@ -533,10 +543,14 @@ function toRuntimeOptions(
     homeDirectory: string,
 ): WorkerRuntimeFactoryOptions {
     const adoption = {
-        databaseFile: new InstancePaths(asInstanceName(instance.name), homeDirectory).containerAdoptionDatabaseFile,
+        databaseFile: new InstancePaths(asInstanceName(instance.name), homeDirectory)
+            .containerAdoptionDatabaseFile,
         // The physical resource claim belongs to the Control Home, not the
         // individual Instance or the process's disposable TMPDIR.
-        resourceDirectory: join(new ControlPathHome(homeDirectory).controlHomeDir, "container-adoption"),
+        resourceDirectory: join(
+            new ControlPathHome(homeDirectory).controlHomeDir,
+            "container-adoption",
+        ),
         // The provision layer also binds this owner to provider, executable and
         // container configuration, and verifies the persisted ID/start identity.
         owner: containerAdoptionOwner({ name: instance.name, provider: instance.provider }),
@@ -562,8 +576,6 @@ function toRuntimeOptions(
                 type: "podman",
             };
         case "reverse":
-            throw new Error(
-                `reverse instance ${instance.name} does not use command transport`,
-            );
+            throw new Error(`reverse instance ${instance.name} does not use command transport`);
     }
 }

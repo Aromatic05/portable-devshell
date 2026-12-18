@@ -12,9 +12,7 @@ export interface CodeEvalDefinitionOptions {
     readonly openaiLarkGrammar?: string;
 }
 
-export function codeEvalDefinition(
-    options: CodeEvalDefinitionOptions = {},
-): ToolDefinition {
+export function codeEvalDefinition(options: CodeEvalDefinitionOptions = {}): ToolDefinition {
     return {
         _meta: {
             devshell: {
@@ -36,12 +34,9 @@ export function codeEvalDefinition(
                     inputHints: {
                         describe:
                             'Optional namespace (or "" for overview) to return compact TypeScript .d.ts signatures without running code.',
-                        filter:
-                            "Optional substring filter applied when describe is provided.",
-                        source:
-                            "JavaScript code executed in an isolated QuickJS-NG sandbox with global `devshell` (top-level `await` supported; last expression returns automatically).",
-                        timeoutMs:
-                            "Optional execution timeout in milliseconds (default 120000).",
+                        filter: "Optional substring filter applied when describe is provided.",
+                        source: "JavaScript code executed in an isolated QuickJS-NG sandbox with global `devshell` (top-level `await` supported; last expression returns automatically).",
+                        timeoutMs: "Optional execution timeout in milliseconds (default 120000).",
                     },
                     invoked: "Executed Code Mode script",
                     invoking: "Executing Code Mode script",

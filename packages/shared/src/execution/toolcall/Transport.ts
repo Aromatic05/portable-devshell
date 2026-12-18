@@ -12,12 +12,7 @@ import {
     InstanceEventStream,
     type InstanceEventStreamPort,
 } from "../../client/Stream.js";
-import type {
-    ToolCallQuery,
-    ToolCallRecord,
-    ToolEvent,
-    ToolSessionOpenResult,
-} from "./Model.js";
+import type { ToolCallQuery, ToolCallRecord, ToolEvent, ToolSessionOpenResult } from "./Model.js";
 
 export interface ToolCallOptions {
     autoRemote?: boolean;
@@ -30,11 +25,7 @@ export interface ToolCallOptions {
 }
 
 export interface ToolTransport {
-    call(
-        toolName: string,
-        input: JsonValue,
-        workspace: string,
-    ): Promise<JsonValue>;
+    call(toolName: string, input: JsonValue, workspace: string): Promise<JsonValue>;
     callStreaming(
         toolName: string,
         input: JsonValue,
@@ -51,10 +42,7 @@ export interface ToolTransport {
     subscribe(fromSeq: number): Promise<InstanceEventStreamPort<ToolEvent>>;
 }
 
-export function createToolTransport(
-    endpoint: Endpoint,
-    instance: string,
-): ToolTransport {
+export function createToolTransport(endpoint: Endpoint, instance: string): ToolTransport {
     const instanceName = asInstanceName(instance);
     const port = createPortClient(endpoint, instanceName, "tool");
     return {
@@ -65,31 +53,31 @@ export function createToolTransport(
                 workspace,
             }),
         callStreaming: async (toolName, input, workspace, options = {}) => {
-            const stream = await port.open("callStream", {
-                ...(options.autoRemote === true ? { autoRemote: true } : {}),
-                ...(options.ctxId === undefined ? {} : { ctxId: options.ctxId }),
-                input,
-                ...(options.operationId === undefined
-                    ? {}
-                    : { operationId: options.operationId }),
-                ...(options.recording === undefined
-                    ? {}
-                    : { recording: options.recording }),
-                ...(options.source === undefined
-                    ? {}
-                    : { source: options.source }),
-                toolName,
-                workspace,
-            } satisfies JsonValue, options.signal);
+            const stream = await port.open(
+                "callStream",
+                {
+                    ...(options.autoRemote === true ? { autoRemote: true } : {}),
+                    ...(options.ctxId === undefined ? {} : { ctxId: options.ctxId }),
+                    input,
+                    ...(options.operationId === undefined
+                        ? {}
+                        : { operationId: options.operationId }),
+                    ...(options.recording === undefined ? {} : { recording: options.recording }),
+                    ...(options.source === undefined ? {} : { source: options.source }),
+                    toolName,
+                    workspace,
+                } satisfies JsonValue,
+                options.signal,
+            );
             return await streamToolCall(stream, options);
         },
         closeSession: () => port.request<Record<string, never>>("closeSession", {}),
         listCalls: (query, signal) => port.request<ToolCallRecord[]>("listCalls", query, signal),
         readFailureSummary: (sinceMs, untilMs) =>
-            port.request<{ count: number; latest?: ToolCallRecord }>(
-                "failureSummary",
-                { sinceMs, untilMs },
-            ),
+            port.request<{ count: number; latest?: ToolCallRecord }>("failureSummary", {
+                sinceMs,
+                untilMs,
+            }),
         openSession: (workspace) =>
             port.request<ToolSessionOpenResult>("openSession", {
                 workspace,
@@ -101,14 +89,10 @@ export function createToolTransport(
             ),
     };
 }
-async function streamToolCall(
-    stream: MessageStream,
-    options: ToolCallOptions,
-): Promise<JsonValue> {
+async function streamToolCall(stream: MessageStream, options: ToolCallOptions): Promise<JsonValue> {
     const offData = stream.onData((message) => {
         const envelope = message as EventStreamEnvelope;
-        if (envelope.name === "progress")
-            options.onProgress?.(envelope.payload ?? null);
+        if (envelope.name === "progress") options.onProgress?.(envelope.payload ?? null);
     });
     try {
         return await streamTerminal(stream);
@@ -125,15 +109,9 @@ function streamTerminal(stream: MessageStream): Promise<JsonValue> {
                 error === undefined
                     ? new Error("Stream cancelled.")
                     : Object.assign(new Error(error.message), {
-                          ...(error.code === undefined
-                              ? {}
-                              : { code: error.code }),
-                          ...(error.details === undefined
-                              ? {}
-                              : { details: error.details }),
-                          ...(error.retryable === undefined
-                              ? {}
-                              : { retryable: error.retryable }),
+                          ...(error.code === undefined ? {} : { code: error.code }),
+                          ...(error.details === undefined ? {} : { details: error.details }),
+                          ...(error.retryable === undefined ? {} : { retryable: error.retryable }),
                       }),
             ),
         );

@@ -340,11 +340,7 @@ impl EndpointRouter {
         Ok(())
     }
 
-    pub fn revoke_credential(
-        &self,
-        grant_id: &str,
-        expires_at: Option<u64>,
-    ) -> Result<(), String> {
+    pub fn revoke_credential(&self, grant_id: &str, expires_at: Option<u64>) -> Result<(), String> {
         self.secure
             .lock()
             .map_err(|_| "Secure peer state poisoned.")?
@@ -382,9 +378,7 @@ impl EndpointRouter {
         }
         let init_sid = match &envelope.packet {
             Packet::Secure(packet) => match &packet.body {
-                crate::packet::SecureBody::Init { session_id, .. } => {
-                    Some(session_id.clone())
-                }
+                crate::packet::SecureBody::Init { session_id, .. } => Some(session_id.clone()),
                 crate::packet::SecureBody::Record { .. } => None,
             },
             _ => None,
@@ -481,11 +475,7 @@ impl EndpointRouter {
         }
     }
 
-    pub fn forward_secure(
-        &self,
-        mut envelope: Envelope,
-        incoming: u64,
-    ) -> Result<(), String> {
+    pub fn forward_secure(&self, mut envelope: Envelope, incoming: u64) -> Result<(), String> {
         let Packet::Secure(packet) = &mut envelope.packet else {
             return Err("Expected secure packet.".into());
         };

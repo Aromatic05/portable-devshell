@@ -18,10 +18,7 @@ export class FrameStreamChannel extends ChannelBase {
     readonly #stream: FrameStream;
     readonly #closeTransport?: (error?: Error) => void;
 
-    constructor(
-        stream: FrameStream,
-        options: { closeTransport?(error?: Error): void } = {},
-    ) {
+    constructor(stream: FrameStream, options: { closeTransport?(error?: Error): void } = {}) {
         super();
         this.#stream = stream;
         this.#closeTransport = options.closeTransport;
@@ -89,11 +86,7 @@ export class FrameResetError extends Error {
 export interface FrameStreamHost {
     writeStream(stream: FrameStreamState, data: Uint8Array): Promise<void>;
     finishStream(stream: FrameStreamState): Promise<void>;
-    resetStream(
-        stream: FrameStreamState,
-        code: number,
-        message: string,
-    ): Promise<void>;
+    resetStream(stream: FrameStreamState, code: number, message: string): Promise<void>;
     consumeStream(stream: FrameStreamState, byteLength: number): Promise<void>;
 }
 
@@ -175,8 +168,7 @@ export class FrameStreamState implements FrameStream {
 
     accept(receiveCredit: number): void {
         this.#throwIfFailed();
-        if (this.#accepted)
-            throw new Error("Frame stream is already accepted.");
+        if (this.#accepted) throw new Error("Frame stream is already accepted.");
         this.#accepted = true;
         this.#receiveCredit = receiveCredit;
     }
@@ -184,8 +176,7 @@ export class FrameStreamState implements FrameStream {
     async write(data: Uint8Array): Promise<void> {
         this.#throwIfFailed();
         if (!this.#accepted) throw new Error("Frame stream is not accepted.");
-        if (this.#localFin)
-            throw new Error("Frame stream write side is closed.");
+        if (this.#localFin) throw new Error("Frame stream write side is closed.");
         if (data.byteLength === 0) return;
         await this.#serialize(() => this.#host.writeStream(this, data));
     }
@@ -235,8 +226,7 @@ export class FrameStreamState implements FrameStream {
 
     markRemoteFinished(): void {
         this.#throwIfFailed();
-        if (this.#remoteFin)
-            throw new Error("Frame stream received duplicate FIN.");
+        if (this.#remoteFin) throw new Error("Frame stream received duplicate FIN.");
         this.#remoteFin = true;
         this.#flushFinishedReaders();
     }
@@ -290,8 +280,7 @@ export class FrameStreamState implements FrameStream {
         this.#incoming.length = 0;
         this.#unconsumedBytes = 0;
         for (const waiter of this.#readWaiters.splice(0)) waiter.reject(error);
-        for (const waiter of this.#creditWaiters.splice(0))
-            waiter.reject(error);
+        for (const waiter of this.#creditWaiters.splice(0)) waiter.reject(error);
     }
 
     #nextIncoming(): Promise<Uint8Array | undefined> {

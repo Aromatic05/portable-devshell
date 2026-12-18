@@ -2,8 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { ExtensionViewModel } from "../../../../src/control/extension/ViewModel.ts";
-import type { ExtensionChangeEvent, ExtensionSnapshot, TuiPageSnapshot, WebPageSnapshot } from "../../../../src/control/extension/Model.ts";
-import type { ExtensionRuntimeTransport, TuiPageTransport, WebPageTransport } from "../../../../src/control/extension/Transport.ts";
+import type {
+    ExtensionChangeEvent,
+    ExtensionSnapshot,
+    TuiPageSnapshot,
+    WebPageSnapshot,
+} from "../../../../src/control/extension/Model.ts";
+import type {
+    ExtensionRuntimeTransport,
+    TuiPageTransport,
+    WebPageTransport,
+} from "../../../../src/control/extension/Transport.ts";
 import type { EventStreamPort, StreamMessage } from "../../../../src/client/Stream.ts";
 import { createExtensionRuntimeTransport } from "../../../../src/control/extension/Transport.ts";
 import { Endpoint } from "../../../../src/transport/endpoint/Endpoint.ts";
@@ -12,7 +21,9 @@ import { Stream } from "../../../../src/transport/packet/Stream.ts";
 
 function deferred<Value>() {
     let resolve!: (value: Value) => void;
-    const promise = new Promise<Value>((complete) => { resolve = complete; });
+    const promise = new Promise<Value>((complete) => {
+        resolve = complete;
+    });
     return { promise, resolve };
 }
 
@@ -56,24 +67,44 @@ function runtime(
     read: () => Promise<ExtensionSnapshot>,
     open: ExtensionRuntimeTransport["subscribe"],
 ): ExtensionRuntimeTransport {
-    const unavailable = async (): Promise<never> => { throw new Error("Unexpected legacy API call."); };
+    const unavailable = async (): Promise<never> => {
+        throw new Error("Unexpected legacy API call.");
+    };
     return {
-        snapshot: read, subscribe: open,
-        disable: unavailable, enable: unavailable, get: unavailable,
-        install: unavailable, list: unavailable, reload: unavailable, remove: unavailable,
+        snapshot: read,
+        subscribe: open,
+        disable: unavailable,
+        enable: unavailable,
+        get: unavailable,
+        install: unavailable,
+        list: unavailable,
+        reload: unavailable,
+        remove: unavailable,
     };
 }
 
 const tui: TuiPageTransport = {
-    action: async () => { throw new Error("Unexpected action."); },
+    action: async () => {
+        throw new Error("Unexpected action.");
+    },
     page: async () => ({ id: "alpha", title: "Alpha", lines: [], items: [] }),
-    pages: async () => { throw new Error("Unexpected legacy catalog call."); },
+    pages: async () => {
+        throw new Error("Unexpected legacy catalog call.");
+    },
 };
 const web: WebPageTransport = {
-    action: async () => { throw new Error("Unexpected action."); },
-    applications: async () => { throw new Error("Unexpected legacy catalog call."); },
-    page: async () => { throw new Error("Unexpected page call."); },
-    pages: async () => { throw new Error("Unexpected legacy catalog call."); },
+    action: async () => {
+        throw new Error("Unexpected action.");
+    },
+    applications: async () => {
+        throw new Error("Unexpected legacy catalog call.");
+    },
+    page: async () => {
+        throw new Error("Unexpected page call.");
+    },
+    pages: async () => {
+        throw new Error("Unexpected legacy catalog call.");
+    },
 };
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -85,10 +116,20 @@ test("snapshot precedes subscribe, concurrent refreshes coalesce, and close canc
     let reads = 0;
     const opened: number[] = [];
     const feed = new Feed();
-    const model = new ExtensionViewModel(runtime(() => {
-        reads += 1;
-        return reads === 1 ? initial.promise : refresh.promise;
-    }, async (revision) => { opened.push(revision); return feed; }), tui, web);
+    const model = new ExtensionViewModel(
+        runtime(
+            () => {
+                reads += 1;
+                return reads === 1 ? initial.promise : refresh.promise;
+            },
+            async (revision) => {
+                opened.push(revision);
+                return feed;
+            },
+        ),
+        tui,
+        web,
+    );
     const first = model.refreshCatalogs();
     const second = model.refreshCatalogs();
     assert.deepEqual(opened, []);
@@ -117,10 +158,17 @@ test("a burst refreshes once and ignores revisions already covered by the author
     const feed = new Feed();
     let current = snapshot(2, ["alpha"]);
     let reads = 0;
-    const model = new ExtensionViewModel(runtime(async () => {
-        reads += 1;
-        return current;
-    }, async () => feed), tui, web);
+    const model = new ExtensionViewModel(
+        runtime(
+            async () => {
+                reads += 1;
+                return current;
+            },
+            async () => feed,
+        ),
+        tui,
+        web,
+    );
     await model.refreshCatalogs();
     await model.readTuiPage("alpha");
     current = snapshot(5, ["beta"]);
@@ -133,7 +181,10 @@ test("a burst refreshes once and ignores revisions already covered by the author
     await tick();
     assert.equal(reads, 2);
     assert.equal(model.state.revision, 5);
-    assert.deepEqual(model.state.extensions.map((record) => record.id), ["beta"]);
+    assert.deepEqual(
+        model.state.extensions.map((record) => record.id),
+        ["beta"],
+    );
     assert.equal(model.state.tuiSnapshots.size, 0);
     feed.push({ kind: "event", event: { extensionIds: ["alpha"], revision: 4 } });
     await tick();
@@ -148,10 +199,17 @@ test("gap refreshes authoritative catalogs, prunes page cache and resumes one pa
     const secondFeed = new Feed();
     const opened: number[] = [];
     let current = snapshot(2, ["alpha"]);
-    const model = new ExtensionViewModel(runtime(async () => current, async (revision) => {
-        opened.push(revision);
-        return opened.length === 1 ? firstFeed : secondFeed;
-    }), tui, web);
+    const model = new ExtensionViewModel(
+        runtime(
+            async () => current,
+            async (revision) => {
+                opened.push(revision);
+                return opened.length === 1 ? firstFeed : secondFeed;
+            },
+        ),
+        tui,
+        web,
+    );
     await model.refreshCatalogs();
     await model.readTuiPage("alpha");
     current = snapshot(10, ["beta"]);
@@ -160,7 +218,10 @@ test("gap refreshes authoritative catalogs, prunes page cache and resumes one pa
     assert.deepEqual(opened, [3, 11]);
     assert.equal(firstFeed.closed, true);
     assert.equal(model.state.revision, 10);
-    assert.deepEqual(model.state.extensions.map((record) => record.id), ["beta"]);
+    assert.deepEqual(
+        model.state.extensions.map((record) => record.id),
+        ["beta"],
+    );
     assert.equal(model.state.tuiSnapshots.size, 0);
     assert.equal(model.state.webSupported, false);
     model.close();
@@ -171,12 +232,22 @@ test("failed gap snapshot does not resume at an unverified revision", async () =
     const feed = new Feed();
     let reads = 0;
     const opened: number[] = [];
-    const model = new ExtensionViewModel(runtime(async () => {
-        reads += 1;
-        assert.ok(reads <= 2);
-        if (reads === 2) throw new Error("snapshot unavailable");
-        return snapshot(2);
-    }, async (revision) => { opened.push(revision); return feed; }), tui, web);
+    const model = new ExtensionViewModel(
+        runtime(
+            async () => {
+                reads += 1;
+                assert.ok(reads <= 2);
+                if (reads === 2) throw new Error("snapshot unavailable");
+                return snapshot(2);
+            },
+            async (revision) => {
+                opened.push(revision);
+                return feed;
+            },
+        ),
+        tui,
+        web,
+    );
     await model.refreshCatalogs();
     feed.push({ kind: "gap", gap: { fromSeq: 3, lastSeq: 10, nextSeq: 8 } });
     await tick();
@@ -204,15 +275,33 @@ test("runtime transport requests the extension snapshot and decodes change/gap f
     streams.onOpen(async (stream, name, payload) => {
         requests.push({ name, payload });
         await tick();
-        await stream.send({ name: "event", seq: 5, payload: { extensionIds: ["alpha"], revision: 5 } });
-        await stream.send({ name: "gap", payload: { latestSeq: 10, oldestAvailableSeq: 8, requestedFromSeq: 6 } });
-        await stream.send({ name: "event", seq: 11, payload: { extensionIds: [42], revision: 11 } });
+        await stream.send({
+            name: "event",
+            seq: 5,
+            payload: { extensionIds: ["alpha"], revision: 5 },
+        });
+        await stream.send({
+            name: "gap",
+            payload: { latestSeq: 10, oldestAvailableSeq: 8, requestedFromSeq: 6 },
+        });
+        await stream.send({
+            name: "event",
+            seq: 11,
+            payload: { extensionIds: [42], revision: 11 },
+        });
     });
-    context.after(() => { streams.close(); rpc.close(); endpoint.close(); });
+    context.after(() => {
+        streams.close();
+        rpc.close();
+        endpoint.close();
+    });
     const transport = createExtensionRuntimeTransport(endpoint);
     assert.deepEqual(await transport.snapshot(), current);
     const subscription = await transport.subscribe(5);
-    assert.deepEqual(await subscription.next(), { kind: "event", event: { extensionIds: ["alpha"], revision: 5 } });
+    assert.deepEqual(await subscription.next(), {
+        kind: "event",
+        event: { extensionIds: ["alpha"], revision: 5 },
+    });
     const gap = await subscription.next();
     assert.deepEqual(gap, {
         kind: "gap",
@@ -221,18 +310,26 @@ test("runtime transport requests the extension snapshot and decodes change/gap f
     });
     await assert.rejects(subscription.next(), /Invalid Extension change event/);
     subscription.close();
-    assert.deepEqual(requests, [{ name: "subscribe", payload: { fromRevision: 5, path: "/extensions" } }]);
+    assert.deepEqual(requests, [
+        { name: "subscribe", payload: { fromRevision: 5, path: "/extensions" } },
+    ]);
 });
 
 test("a late catalog install response cannot undo lazy activation observed by subscription", async (context) => {
     context.mock.timers.enable({ apis: ["setTimeout"] });
     const feed = new Feed();
     let current = snapshot(0);
-    const transport = runtime(async () => current, async () => feed);
+    const transport = runtime(
+        async () => current,
+        async () => feed,
+    );
     const finish = deferred<void>();
     transport.installFromCatalog = async () => {
         await finish.promise;
-        return { extension: { id: "web", enabled: true, state: "installed", retired: [] }, version: "1.4.0" };
+        return {
+            extension: { id: "web", enabled: true, state: "installed", retired: [] },
+            version: "1.4.0",
+        };
     };
     const model = new ExtensionViewModel(transport, tui, web);
     context.after(() => model.close());
@@ -256,22 +353,40 @@ test("mutation result survives an older in-flight snapshot and keeps retirement 
     const stale = deferred<ExtensionSnapshot>();
     const feed = new Feed();
     let reads = 0;
-    const transport = runtime(() => {
-        reads += 1;
-        return reads === 2 ? stale.promise : Promise.resolve(snapshot(reads === 1 ? 2 : 3, reads === 1 ? ["alpha"] : ["alpha", "beta"]));
-    }, async () => feed);
-    transport.install = async () => ({ id: "beta", enabled: true, state: "active", retired: [{ generation: "old", inFlight: 1, state: "draining" }] });
+    const transport = runtime(
+        () => {
+            reads += 1;
+            return reads === 2
+                ? stale.promise
+                : Promise.resolve(
+                      snapshot(reads === 1 ? 2 : 3, reads === 1 ? ["alpha"] : ["alpha", "beta"]),
+                  );
+        },
+        async () => feed,
+    );
+    transport.install = async () => ({
+        id: "beta",
+        enabled: true,
+        state: "active",
+        retired: [{ generation: "old", inFlight: 1, state: "draining" }],
+    });
     const model = new ExtensionViewModel(transport, tui, web);
     await model.refreshCatalogs();
     const refreshing = model.refreshCatalogs();
     assert.equal((await model.install("/source/beta")).id, "beta");
-    assert.deepEqual(model.state.extensions.map((record) => record.id), ["alpha", "beta"]);
+    assert.deepEqual(
+        model.state.extensions.map((record) => record.id),
+        ["alpha", "beta"],
+    );
     assert.equal("retired" in model.state.extensions[1]!, false);
     stale.resolve(snapshot(2, ["alpha"]));
     await refreshing;
     assert.equal(reads, 3);
     assert.equal(model.state.revision, 3);
-    assert.deepEqual(model.state.extensions.map((record) => record.id), ["alpha", "beta"]);
+    assert.deepEqual(
+        model.state.extensions.map((record) => record.id),
+        ["alpha", "beta"],
+    );
     model.close();
 });
 
@@ -285,7 +400,10 @@ test("removed pages cannot be resurrected in caches by pending TUI reads or Web 
         webSupported: true,
     };
     const model = new ExtensionViewModel(
-        runtime(async () => current, async () => feed),
+        runtime(
+            async () => current,
+            async () => feed,
+        ),
         { ...tui, page: () => tuiRead.promise },
         { ...web, action: () => webAction.promise },
     );

@@ -14,19 +14,20 @@ import { createAuditRuntime } from "../../../src/audit/index.ts";
 test("approval factory uses SQLite without importing or deleting legacy approvals", async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "approval-factory-"));
     const legacyPath = join(directory, "approvals.jsonl");
-    const legacyRecord = JSON.stringify({
-        approvalId: "legacy-approval",
-        callId: "legacy-call",
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 300_000).toISOString(),
-        inputSummary: "{}",
-        instance: "dev",
-        reason: "approval required",
-        riskLevel: "medium",
-        source: "cli",
-        status: "pending",
-        toolName: "shell",
-    }) + "\n";
+    const legacyRecord =
+        JSON.stringify({
+            approvalId: "legacy-approval",
+            callId: "legacy-call",
+            createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            inputSummary: "{}",
+            instance: "dev",
+            reason: "approval required",
+            riskLevel: "medium",
+            source: "cli",
+            status: "pending",
+            toolName: "shell",
+        }) + "\n";
     await writeFile(legacyPath, legacyRecord);
     const audit = createAuditRuntime({
         eventBufferSize: 100,
@@ -93,26 +94,24 @@ test("instance approval store persists the latest approval record", async () => 
             filePath: databasePath,
             instanceName: asInstanceName("dev"),
         });
-        const reopened = new InstanceApprovalStore(
-            reopenedAudit.api.state("approvals"),
-        );
+        const reopened = new InstanceApprovalStore(reopenedAudit.api.state("approvals"));
         try {
+            assert.equal((await reopened.get("persisted-approval"))?.status, "pending");
             assert.equal(
-                (await reopened.get("persisted-approval"))?.status,
-                "pending",
+                (await reopened.get("persisted-approval"))?.originalInput,
+                "x".repeat(16000) + "TAIL-DURABLE",
             );
-            assert.equal((await reopened.get("persisted-approval"))?.originalInput, "x".repeat(16000) + "TAIL-DURABLE");
             const recovered = new ApprovalService({
                 events: { append: async () => {} },
                 instanceName: asInstanceName("dev"),
                 store: reopened,
                 policy: { mode: "ask" },
             });
-            assert.equal((await recovered.getApproval("persisted-approval")).originalInput, "x".repeat(16000) + "TAIL-DURABLE");
             assert.equal(
-                (await recovered.getApproval("persisted-approval")).status,
-                "cancelled",
+                (await recovered.getApproval("persisted-approval")).originalInput,
+                "x".repeat(16000) + "TAIL-DURABLE",
             );
+            assert.equal((await recovered.getApproval("persisted-approval")).status, "cancelled");
             recovered.close();
         } finally {
             await reopenedAudit.close();
@@ -177,14 +176,9 @@ test("instance approval store upserts by approval id and keeps latest state afte
             filePath: databasePath,
             instanceName: asInstanceName("dev"),
         });
-        const reopened = new InstanceApprovalStore(
-            reopenedAudit.api.state("approvals"),
-        );
+        const reopened = new InstanceApprovalStore(reopenedAudit.api.state("approvals"));
         try {
-            assert.equal(
-                (await reopened.get("approval-1"))?.status,
-                "approved",
-            );
+            assert.equal((await reopened.get("approval-1"))?.status, "approved");
             assert.deepEqual(await reopened.list(), [
                 {
                     ...pending,

@@ -4,8 +4,8 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tungstenite::stream::MaybeTlsStream;
 use tungstenite::WebSocket;
+use tungstenite::stream::MaybeTlsStream;
 
 use devshell_worker_core::log::append_log;
 
@@ -13,12 +13,10 @@ use super::{
     CandidateReadyOutcome, DIRECT_CANDIDATE_READY_TIMEOUT, IDLE_QUIET_WINDOW, IDLE_WAIT_MAX,
     INITIAL_IMMEDIATE_UPGRADE_WINDOW, ResetAtomicBoolOnDrop, WssProtocol, WssTarget,
 };
-use crate::reverse::bridge::ReverseBridge;
-use crate::reverse::direct::{
-    DirectEndpointsAnnouncement, DirectUpgradePolicy, probe_candidates,
-};
-use crate::reverse::state::DirectProbeSummary;
 use crate::reverse::ReverseConnector;
+use crate::reverse::bridge::ReverseBridge;
+use crate::reverse::direct::{DirectEndpointsAnnouncement, DirectUpgradePolicy, probe_candidates};
+use crate::reverse::state::DirectProbeSummary;
 
 pub(in crate::reverse) struct PromotedDirectWss {
     pub(in crate::reverse) accepts_diag: bool,
@@ -96,9 +94,11 @@ impl<'a> DirectUpgradeController<'a> {
         mut on_summary: impl FnMut(&DirectProbeSummary),
     ) {
         while let Ok(summary) = self.diag_rx.try_recv() {
-            if let Err(error) =
-                crate::reverse::state::update_probe_summary_for_generation(paths, generation, summary.clone())
-            {
+            if let Err(error) = crate::reverse::state::update_probe_summary_for_generation(
+                paths,
+                generation,
+                summary.clone(),
+            ) {
                 let _ = append_log(
                     paths,
                     &format!("reverse probe state persistence skipped: {error}"),
@@ -121,7 +121,10 @@ impl<'a> DirectUpgradeController<'a> {
         };
         self.accepts_diag = announcement.accepts_diag;
         let new_sig = candidate_signature(&announcement);
-        let previous_sig = self.cached.as_ref().map(|(prev, _)| candidate_signature(prev));
+        let previous_sig = self
+            .cached
+            .as_ref()
+            .map(|(prev, _)| candidate_signature(prev));
         let candidates_changed = previous_sig.as_ref() != Some(&new_sig);
         let new_urls: Vec<String> = announcement
             .candidates
@@ -292,7 +295,8 @@ impl ReverseConnector {
         let now = Instant::now();
         let relay_rtt_ms =
             relay_rtt.map(|duration| duration.as_millis().min(u64::MAX as u128) as u64);
-        let emit_diag = |tx: &Option<mpsc::Sender<DirectProbeSummary>>, summary: DirectProbeSummary| {
+        let emit_diag = |tx: &Option<mpsc::Sender<DirectProbeSummary>>,
+                         summary: DirectProbeSummary| {
             if let Some(sender) = tx {
                 let _ = sender.send(summary);
             }
@@ -445,10 +449,14 @@ impl ReverseConnector {
                         || Instant::now() >= wait_deadline
                     {
                         if !connector.bridge.is_stopping() && !probe_cancel.load(Ordering::SeqCst) {
-                            let reason = "relay traffic did not reach quiet window before upgrade timeout".to_string();
+                            let reason =
+                                "relay traffic did not reach quiet window before upgrade timeout"
+                                    .to_string();
                             let _ = append_log(
                                 &connector.paths,
-                                &format!("reverse direct upgrade deferred url={winner_endpoint}: {reason}"),
+                                &format!(
+                                    "reverse direct upgrade deferred url={winner_endpoint}: {reason}"
+                                ),
                             );
                             if let Some(ref sender) = diag_tx {
                                 let _ = sender.send(build_summary(
@@ -575,7 +583,9 @@ pub(super) fn parse_endpoints_control(data: &str) -> Option<DirectEndpointsAnnou
 
 pub(super) type CandidateSignature = (String, Vec<(String, String, String, u32)>);
 
-pub(super) fn candidate_signature(announcement: &DirectEndpointsAnnouncement) -> CandidateSignature {
+pub(super) fn candidate_signature(
+    announcement: &DirectEndpointsAnnouncement,
+) -> CandidateSignature {
     // Exclude rotating probe_token and ttl_sec so periodic refreshes do not
     // look like candidate configuration changes.
     (

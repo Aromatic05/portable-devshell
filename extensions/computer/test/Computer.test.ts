@@ -5,33 +5,70 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { afterEach, describe, it } from "node:test";
 import type {
-    ExtensionCapabilities, ExtensionContext, ExtensionJsonValue, ExtensionPoint, ExtensionPointDeclaration,
+    ExtensionCapabilities,
+    ExtensionContext,
+    ExtensionJsonValue,
+    ExtensionPoint,
+    ExtensionPointDeclaration,
 } from "@portable-devshell/extension";
-import { objects as capabilityObjects, projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
+import {
+    objects as capabilityObjects,
+    projectCapabilityObjectToCli,
+} from "@portable-devshell/extension/capability";
 import type { CodeObjectBinding } from "@portable-devshell/extension/code";
-import type { ExtensionDatabaseConnection, ExtensionSqlRow, ExtensionSqlValue } from "@portable-devshell/extension/database";
+import type {
+    ExtensionDatabaseConnection,
+    ExtensionSqlRow,
+    ExtensionSqlValue,
+} from "@portable-devshell/extension/database";
 import type { ExtensionWorkerProcess } from "@portable-devshell/extension/worker";
-import { FrameEncoding, WireDecoder, WireKind, decodeFrame, decodeMessage, encodeFrame, encodeMessage } from "../src/Wire.js";
+import {
+    FrameEncoding,
+    WireDecoder,
+    WireKind,
+    decodeFrame,
+    decodeMessage,
+    encodeFrame,
+    encodeMessage,
+} from "../src/Wire.js";
 import { ComputerRuntime } from "../src/Computer.js";
 import { ComputerStore } from "../src/Store.js";
 import { ComputerSession } from "../src/Session.js";
-import { activate, computerCapability, contextEnvironmentRetired, deactivate, instanceGenerationRetired } from "../src/index.js";
+import {
+    activate,
+    computerCapability,
+    contextEnvironmentRetired,
+    deactivate,
+    instanceGenerationRetired,
+} from "../src/index.js";
 
 type HelperReq = { id?: number; op?: string; args?: ExtensionJsonValue };
 
 function createSqliteConnection(): ExtensionDatabaseConnection {
     const db = new DatabaseSync(":memory:");
     const conn: ExtensionDatabaseConnection = {
-        exec: async (sql) => { db.exec(sql); },
-        get: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) => db.prepare(sql).get(...(p as SQLInputValue[])) as T | undefined,
-        all: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) => db.prepare(sql).all(...(p as SQLInputValue[])) as T[],
+        exec: async (sql) => {
+            db.exec(sql);
+        },
+        get: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) =>
+            db.prepare(sql).get(...(p as SQLInputValue[])) as T | undefined,
+        all: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) =>
+            db.prepare(sql).all(...(p as SQLInputValue[])) as T[],
         run: async (sql, p = []) => Number(db.prepare(sql).run(...(p as SQLInputValue[])).changes),
         transaction: async (op) => {
             db.exec("BEGIN");
-            try { const v = await op(conn); db.exec("COMMIT"); return v; }
-            catch (e) { db.exec("ROLLBACK"); throw e; }
+            try {
+                const v = await op(conn);
+                db.exec("COMMIT");
+                return v;
+            } catch (e) {
+                db.exec("ROLLBACK");
+                throw e;
+            }
         },
-        close: async () => { db.close(); },
+        close: async () => {
+            db.close();
+        },
     };
     return conn;
 }
@@ -43,7 +80,9 @@ class FakeHelperProcess implements ExtensionWorkerProcess {
     readonly received: HelperReq[] = [];
     closed = false;
 
-    constructor(private readonly handler: (req: HelperReq, push: (packet: Uint8Array) => void) => void) {}
+    constructor(
+        private readonly handler: (req: HelperReq, push: (packet: Uint8Array) => void) => void,
+    ) {}
 
     push(packet: Uint8Array): void {
         const waiter = this.#waiters.shift();
@@ -67,7 +106,9 @@ class FakeHelperProcess implements ExtensionWorkerProcess {
         return new Promise((resolve) => this.#waiters.push(resolve));
     }
 
-    async finish(): Promise<void> { await this.close(); }
+    async finish(): Promise<void> {
+        await this.close();
+    }
 
     async close(): Promise<void> {
         if (this.closed) return;
@@ -80,11 +121,24 @@ function createMockContext(dir: string, capabilities: ExtensionCapabilities) {
     const bindings = new Map<string, unknown>();
     const context = {
         capabilities,
-        config: { get: () => undefined, onDidChange: () => ({ dispose() {} }), set: async () => undefined } as never,
+        config: {
+            get: () => undefined,
+            onDidChange: () => ({ dispose() {} }),
+            set: async () => undefined,
+        } as never,
         extensionId: "computer",
         logger: { debug() {}, error() {}, info() {}, warn() {} },
-        paths: { codeDirectory: dir, dataDirectory: dir, runtimeDirectory: dir, stateDirectory: dir },
-        register<D extends ExtensionPointDeclaration, B>(point: ExtensionPoint<D, B>, id: string, binding: B) {
+        paths: {
+            codeDirectory: dir,
+            dataDirectory: dir,
+            runtimeDirectory: dir,
+            stateDirectory: dir,
+        },
+        register<D extends ExtensionPointDeclaration, B>(
+            point: ExtensionPoint<D, B>,
+            id: string,
+            binding: B,
+        ) {
             bindings.set(`${point.id}:${id}`, binding);
             return { dispose() {} };
         },
@@ -103,7 +157,8 @@ function createMockContext(dir: string, capabilities: ExtensionCapabilities) {
 const tempDirs: string[] = [];
 afterEach(async () => {
     await deactivate();
-    while (tempDirs.length > 0) await rm(tempDirs.pop()!, { force: true, recursive: true }).catch(() => undefined);
+    while (tempDirs.length > 0)
+        await rm(tempDirs.pop()!, { force: true, recursive: true }).catch(() => undefined);
 });
 
 async function setupComputerEnv(opts: {
@@ -118,7 +173,11 @@ async function setupComputerEnv(opts: {
     const store = new ComputerStore(db);
     await store.initialize();
     for (const instance of opts.instances ?? ["niri-box"]) {
-        await store.setRuntime({ executable: "bin/devshell-computer-helper", generation: "g1", instance });
+        await store.setRuntime({
+            executable: "bin/devshell-computer-helper",
+            generation: "g1",
+            instance,
+        });
     }
     const mock = createMockContext(dir, {
         database: { open: async () => db },
@@ -130,25 +189,50 @@ async function setupComputerEnv(opts: {
 }
 
 const codeCtx = (signal: AbortSignal, overrides: Record<string, unknown> = {}) => ({
-    audience: "model" as const, instance: "niri-box", localOwner: false, parentCallId: "call-1", requestId: "req-1", signal, ...overrides,
+    audience: "model" as const,
+    instance: "niri-box",
+    localOwner: false,
+    parentCallId: "call-1",
+    requestId: "req-1",
+    signal,
+    ...overrides,
 });
 
 describe("Wire framing", () => {
     it("round-trips messages and DPI-scaled frames split across arbitrary chunks", () => {
         const msg = encodeMessage({ id: 1, op: "observe" });
-        const frame = encodeFrame(1920, 1080, new Uint8Array([0xff, 0xd8, 0xff]), { encoding: FrameEncoding.jpeg, scale: 1.5 });
+        const frame = encodeFrame(1920, 1080, new Uint8Array([0xff, 0xd8, 0xff]), {
+            encoding: FrameEncoding.jpeg,
+            scale: 1.5,
+        });
         const combined = new Uint8Array(msg.length + frame.length);
         combined.set(msg, 0);
         combined.set(frame, msg.length);
 
         const decoder = new WireDecoder();
-        const records = [...decoder.push(combined.subarray(0, 3)), ...decoder.push(combined.subarray(3, msg.length + 7)), ...decoder.push(combined.subarray(msg.length + 7))];
+        const records = [
+            ...decoder.push(combined.subarray(0, 3)),
+            ...decoder.push(combined.subarray(3, msg.length + 7)),
+            ...decoder.push(combined.subarray(msg.length + 7)),
+        ];
         assert.equal(records.length, 2);
         assert.deepEqual(decodeMessage(records[0]!), { id: 1, op: "observe" });
         const decoded = decodeFrame(records[1]!.data);
         assert.deepEqual(
-            { encoding: decoded.encoding, height: decoded.height, payload: [...decoded.payload], scale: decoded.scale, width: decoded.width },
-            { encoding: FrameEncoding.jpeg, height: 1080, payload: [0xff, 0xd8, 0xff], scale: 1.5, width: 1920 },
+            {
+                encoding: decoded.encoding,
+                height: decoded.height,
+                payload: [...decoded.payload],
+                scale: decoded.scale,
+                width: decoded.width,
+            },
+            {
+                encoding: FrameEncoding.jpeg,
+                height: 1080,
+                payload: [0xff, 0xd8, 0xff],
+                scale: 1.5,
+                width: 1920,
+            },
         );
     });
 });
@@ -157,14 +241,28 @@ describe("ComputerStore", () => {
     it("persists runtime, control mode, and prunes actions beyond retention cap", async () => {
         const store = new ComputerStore(createSqliteConnection(), { maxActionsPerInstance: 3 });
         await store.initialize();
-        await store.setRuntime({ executable: "bin/devshell-computer-helper", generation: "g1", instance: "niri-box" });
+        await store.setRuntime({
+            executable: "bin/devshell-computer-helper",
+            generation: "g1",
+            instance: "niri-box",
+        });
         assert.equal((await store.runtime("niri-box"))?.generation, "g1");
         assert.equal(await store.controlMode("niri-box"), "shared");
         await store.setControlMode("niri-box", "human");
         assert.equal(await store.controlMode("niri-box"), "human");
 
-        for (let i = 1; i <= 5; i++) await store.recordAction({ action: `act-${i}`, actor: "model", instance: "niri-box", ok: true, revision: i });
-        assert.deepEqual((await store.actions("niri-box", 10)).map((a) => a.action), ["act-5", "act-4", "act-3"]);
+        for (let i = 1; i <= 5; i++)
+            await store.recordAction({
+                action: `act-${i}`,
+                actor: "model",
+                instance: "niri-box",
+                ok: true,
+                revision: i,
+            });
+        assert.deepEqual(
+            (await store.actions("niri-box", 10)).map((a) => a.action),
+            ["act-5", "act-4", "act-3"],
+        );
     });
 });
 
@@ -172,26 +270,45 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
     it("blocks writes and takeover while a cancelled dispatched write is unconfirmed", async () => {
         let writeId: number | undefined;
         let notifyDispatched!: () => void;
-        const dispatched = new Promise<void>((r) => { notifyDispatched = r; });
+        const dispatched = new Promise<void>((r) => {
+            notifyDispatched = r;
+        });
         const helper = new FakeHelperProcess((req, push) => {
-            if (req.op === "click") { writeId = req.id; notifyDispatched(); return; }
+            if (req.op === "click") {
+                writeId = req.id;
+                notifyDispatched();
+                return;
+            }
             push(encodeMessage({ id: req.id, result: null }));
         });
         const session = new ComputerSession(helper, () => {});
         try {
             const local = new AbortController();
-            const unsent = session.request("never-sent", null, { signal: local.signal, write: true });
+            const unsent = session.request("never-sent", null, {
+                signal: local.signal,
+                write: true,
+            });
             local.abort(new Error("cancelled locally"));
             await assert.rejects(unsent, /cancelled locally/);
 
             const controller = new AbortController();
-            const pending = session.request("click", null, { signal: controller.signal, write: true });
+            const pending = session.request("click", null, {
+                signal: controller.signal,
+                write: true,
+            });
             await dispatched;
             controller.abort();
             await assert.rejects(pending, /outcome is unconfirmed/);
-            assert.equal(helper.received.some((req) => req.op === "never-sent"), false);
-            assert.throws(() => session.assertWritesSettled(), { code: "computer.write_unconfirmed" });
-            assert.throws(() => session.assertWriteAllowed({ actor: "model" }), { code: "computer.write_unconfirmed" });
+            assert.equal(
+                helper.received.some((req) => req.op === "never-sent"),
+                false,
+            );
+            assert.throws(() => session.assertWritesSettled(), {
+                code: "computer.write_unconfirmed",
+            });
+            assert.throws(() => session.assertWriteAllowed({ actor: "model" }), {
+                code: "computer.write_unconfirmed",
+            });
             const revision = session.revision;
 
             helper.push(encodeMessage({ id: writeId, result: null }));
@@ -208,7 +325,8 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
         const helper = new FakeHelperProcess((req, push) => {
             if (req.op === "cast") {
                 push(encodeMessage({ id: req.id, result: req.args ?? null }));
-                if ((req.args as { enabled?: boolean } | undefined)?.enabled) push(encodeFrame(1280, 720, new Uint8Array([1, 2, 3]), { scale: 1 }));
+                if ((req.args as { enabled?: boolean } | undefined)?.enabled)
+                    push(encodeFrame(1280, 720, new Uint8Array([1, 2, 3]), { scale: 1 }));
                 return;
             }
             push(encodeMessage({ id: req.id, result: { ok: true } }));
@@ -218,18 +336,29 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
             assert.equal(session.revision, 1);
             session.setControlMode("human");
             assert.equal(session.revision, 2);
-            assert.throws(() => session.assertWriteAllowed({ actor: "model" }), { code: "computer.human_takeover" });
+            assert.throws(() => session.assertWriteAllowed({ actor: "model" }), {
+                code: "computer.human_takeover",
+            });
 
             session.setControlMode("shared");
             assert.equal(session.revision, 3);
-            assert.throws(() => session.assertWriteAllowed({ actor: "model", expectedRevision: 2 }), { code: "computer.stale_observation" });
+            assert.throws(
+                () => session.assertWriteAllowed({ actor: "model", expectedRevision: 2 }),
+                { code: "computer.stale_observation" },
+            );
             session.assertWriteAllowed({ actor: "model", expectedRevision: 3 });
 
             const ac = new AbortController();
             const frames: Uint8Array[] = [];
-            for await (const frame of session.frames(ac.signal)) { frames.push(frame); ac.abort(); }
+            for await (const frame of session.frames(ac.signal)) {
+                frames.push(frame);
+                ac.abort();
+            }
             assert.equal(frames.length, 1);
-            assert.deepEqual(helper.received.filter((r) => r.op === "cast").map((r) => r.args), [{ enabled: true }, { enabled: false }]);
+            assert.deepEqual(
+                helper.received.filter((r) => r.op === "cast").map((r) => r.args),
+                [{ enabled: true }, { enabled: false }],
+            );
         } finally {
             await session.close();
         }
@@ -240,8 +369,14 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
             if (req.op === "castAck") return;
             if (req.op === "cast") {
                 const enabled = (req.args as { enabled?: boolean } | undefined)?.enabled;
-                push(encodeMessage({ id: req.id, result: enabled ? { acked: true, enabled: true } : { enabled: false } }));
-                if (enabled) push(encodeFrame(1280, 830, new Uint8Array([1, 2, 3]), { scale: 0.667 }));
+                push(
+                    encodeMessage({
+                        id: req.id,
+                        result: enabled ? { acked: true, enabled: true } : { enabled: false },
+                    }),
+                );
+                if (enabled)
+                    push(encodeFrame(1280, 830, new Uint8Array([1, 2, 3]), { scale: 0.667 }));
                 return;
             }
             push(encodeMessage({ id: req.id, result: { ok: true } }));
@@ -256,14 +391,18 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
         }
     });
 
-    function makeCastRaceHelper(onCastEnable: (id: number, push: (p: Uint8Array) => void) => void, onCastDisable?: () => void) {
+    function makeCastRaceHelper(
+        onCastEnable: (id: number, push: (p: Uint8Array) => void) => void,
+        onCastDisable?: () => void,
+    ) {
         const castCalls: unknown[] = [];
         let failNextCastStart = false;
         const helper = new FakeHelperProcess((req, push) => {
             if (req.op === "cast") {
                 castCalls.push(req.args);
                 if ((req.args as { enabled?: boolean } | undefined)?.enabled === true) {
-                    if (failNextCastStart) push(encodeMessage({ error: "cast start failed", id: req.id }));
+                    if (failNextCastStart)
+                        push(encodeMessage({ error: "cast start failed", id: req.id }));
                     else onCastEnable(req.id!, push);
                 } else {
                     push(encodeMessage({ id: req.id, result: { enabled: false } }));
@@ -273,15 +412,28 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
             }
             push(encodeMessage({ id: req.id, result: null }));
         });
-        return { castCalls, helper, setFailNext: () => { failNextCastStart = true; } };
+        return {
+            castCalls,
+            helper,
+            setFailNext: () => {
+                failNextCastStart = true;
+            },
+        };
     }
 
     it("sends cast(false) and resets castActive when single viewer aborts right after cast(true) resolves", async () => {
         let resolveCastId!: (id: number) => void;
-        const castStart = new Promise<number>((r) => { resolveCastId = r; });
+        const castStart = new Promise<number>((r) => {
+            resolveCastId = r;
+        });
         let resolveCastStop!: () => void;
-        const castStop = new Promise<void>((r) => { resolveCastStop = r; });
-        const { castCalls, helper, setFailNext } = makeCastRaceHelper((id) => resolveCastId(id), () => resolveCastStop());
+        const castStop = new Promise<void>((r) => {
+            resolveCastStop = r;
+        });
+        const { castCalls, helper, setFailNext } = makeCastRaceHelper(
+            (id) => resolveCastId(id),
+            () => resolveCastStop(),
+        );
         const session = new ComputerSession(helper, () => {});
         try {
             const ac = new AbortController();
@@ -296,7 +448,10 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
             assert.deepEqual(castCalls, [{ enabled: true }, { enabled: false }]);
 
             setFailNext();
-            await assert.rejects(session.frames(new AbortController().signal).next(), /cast start failed/);
+            await assert.rejects(
+                session.frames(new AbortController().signal).next(),
+                /cast start failed/,
+            );
             assert.deepEqual(castCalls, [{ enabled: true }, { enabled: false }, { enabled: true }]);
         } finally {
             await session.close();
@@ -323,7 +478,10 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
             assert.deepEqual(castCalls, [{ enabled: true }, { enabled: false }]);
 
             setFailNext();
-            await assert.rejects(session.frames(new AbortController().signal).next(), /cast start failed/);
+            await assert.rejects(
+                session.frames(new AbortController().signal).next(),
+                /cast start failed/,
+            );
             assert.deepEqual(castCalls, [{ enabled: true }, { enabled: false }, { enabled: true }]);
         } finally {
             await session.close();
@@ -334,42 +492,101 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
 describe("Computer extension capability.objects and CLI run JS sandbox", () => {
     it("supports devshell.computer handles, takeover, and devshell computer run QuickJS scripts", async () => {
         const helper = new FakeHelperProcess((req, push) => {
-            if (req.op === "windows") return push(encodeMessage({ id: req.id, result: [{ appId: "code", focused: true, id: "w_1", title: "VS Code" }] }));
-            if (req.op === "observe") return push(encodeMessage({ id: req.id, result: { nodes: [{ name: "Run", ref: "e12", role: "push-button" }], window: (req.args as Record<string, unknown>)?.windowId ?? "w_1" } }));
-            if (req.op === "act" || req.op === "click" || req.op === "type") return push(encodeMessage({ id: req.id, result: { ok: true, received: req.args ?? null } }));
+            if (req.op === "windows")
+                return push(
+                    encodeMessage({
+                        id: req.id,
+                        result: [{ appId: "code", focused: true, id: "w_1", title: "VS Code" }],
+                    }),
+                );
+            if (req.op === "observe")
+                return push(
+                    encodeMessage({
+                        id: req.id,
+                        result: {
+                            nodes: [{ name: "Run", ref: "e12", role: "push-button" }],
+                            window: (req.args as Record<string, unknown>)?.windowId ?? "w_1",
+                        },
+                    }),
+                );
+            if (req.op === "act" || req.op === "click" || req.op === "type")
+                return push(
+                    encodeMessage({ id: req.id, result: { ok: true, received: req.args ?? null } }),
+                );
             push(encodeMessage({ id: req.id, result: { ok: true } }));
         });
         const { getBinding } = await setupComputerEnv({ startWorker: async () => helper });
 
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "computer");
-        const modelCli = projectCapabilityObjectToCli(computerCapability.descriptor, binding, "model");
-        const nativeCli = projectCapabilityObjectToCli(computerCapability.descriptor, binding, "native");
+        const modelCli = projectCapabilityObjectToCli(
+            computerCapability.descriptor,
+            binding,
+            "model",
+        );
+        const nativeCli = projectCapabilityObjectToCli(
+            computerCapability.descriptor,
+            binding,
+            "native",
+        );
         const signal = new AbortController().signal;
         const cCtx = codeCtx(signal);
 
-        for (const target of ["", { windowId: 42 }, { windowId: " " }, { display: null }, { window: "w_1" }] as ExtensionJsonValue[]) {
+        for (const target of [
+            "",
+            { windowId: 42 },
+            { windowId: " " },
+            { display: null },
+            { window: "w_1" },
+        ] as ExtensionJsonValue[]) {
             assert.throws(() => binding.openHandle!(target, cCtx), TypeError);
         }
         const handleId = await binding.openHandle?.({ windowId: "w_1" }, cCtx);
         assert.ok(typeof handleId === "string");
-        const snap = (await binding.invokeHandle?.(handleId, "observe", {}, cCtx)) as { nodes: Array<{ ref: string }>; revision: number; window: string };
+        const snap = (await binding.invokeHandle?.(handleId, "observe", {}, cCtx)) as {
+            nodes: Array<{ ref: string }>;
+            revision: number;
+            window: string;
+        };
         assert.equal(snap.window, "w_1");
         assert.equal(snap.revision, 1);
 
-        const acted = (await binding.invokeHandle?.(handleId, "act", { action: "click", expectedRevision: snap.revision, ref: "e12" }, cCtx)) as { ok: boolean; revision: number; received: { windowId: string } };
-        assert.deepEqual({ ok: acted.ok, revision: acted.revision, windowId: acted.received.windowId }, { ok: true, revision: 2, windowId: "w_1" });
+        const acted = (await binding.invokeHandle?.(
+            handleId,
+            "act",
+            { action: "click", expectedRevision: snap.revision, ref: "e12" },
+            cCtx,
+        )) as { ok: boolean; revision: number; received: { windowId: string } };
+        assert.deepEqual(
+            { ok: acted.ok, revision: acted.revision, windowId: acted.received.windowId },
+            { ok: true, revision: 2, windowId: "w_1" },
+        );
         await binding.closeHandle?.(handleId);
 
-        const modelCtx = { context: { instanceReference: async () => undefined }, instance: "niri-box", requestId: "req-run", signal, workspace: "/repo" };
-        const ran = await modelCli(["run", `
+        const modelCtx = {
+            context: { instanceReference: async () => undefined },
+            instance: "niri-box",
+            requestId: "req-run",
+            signal,
+            workspace: "/repo",
+        };
+        const ran = await modelCli(
+            [
+                "run",
+                `
             const wins = await computer.windows();
             const w = computer(wins[0].id);
             const s = await w.observe();
             console.log("saw", s.nodes.length);
             const res = await w.act({ ref: s.nodes[0].ref, action: "click", expectedRevision: s.revision });
             return { title: wins[0].title, revision: res.revision };
-        `], modelCtx);
-        assert.deepEqual(ran, { kind: "json", value: { logs: ["saw 1"], value: { revision: 3, title: "VS Code" } } });
+        `,
+            ],
+            modelCtx,
+        );
+        assert.deepEqual(ran, {
+            kind: "json",
+            value: { logs: ["saw 1"], value: { revision: 3, title: "VS Code" } },
+        });
 
         for (const [argv, expected] of [
             [["click", "e12", "--button", "right"], { button: "right", ref: "e12" }],
@@ -381,30 +598,83 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
             assert.deepEqual((res.value as { received: unknown }).received, expected);
         }
 
-        await assert.rejects(modelCli(["takeover"], { ...modelCtx, requestId: "req-bad" }), /Unknown computer subcommand: takeover/u);
-        await assert.rejects(Promise.resolve(binding.invoke("takeover", {}, cCtx)), { code: "control.ownerAccessDenied" });
-        await nativeCli(["--instance", "niri-box", "takeover"], { localOwner: true, requestId: "req-owner", signal });
-        await assert.rejects(Promise.resolve(binding.invoke("act", { action: "click", ref: "e12" }, cCtx)), { code: "computer.human_takeover" });
-        await assert.rejects(Promise.resolve(binding.invoke("clipboard", { op: "set", text: "blocked" }, cCtx)), { code: "computer.human_takeover" });
+        await assert.rejects(
+            modelCli(["takeover"], { ...modelCtx, requestId: "req-bad" }),
+            /Unknown computer subcommand: takeover/u,
+        );
+        await assert.rejects(Promise.resolve(binding.invoke("takeover", {}, cCtx)), {
+            code: "control.ownerAccessDenied",
+        });
+        await nativeCli(["--instance", "niri-box", "takeover"], {
+            localOwner: true,
+            requestId: "req-owner",
+            signal,
+        });
+        await assert.rejects(
+            Promise.resolve(binding.invoke("act", { action: "click", ref: "e12" }, cCtx)),
+            { code: "computer.human_takeover" },
+        );
+        await assert.rejects(
+            Promise.resolve(binding.invoke("clipboard", { op: "set", text: "blocked" }, cCtx)),
+            { code: "computer.human_takeover" },
+        );
 
-        await nativeCli(["--instance", "niri-box", "release"], { localOwner: true, requestId: "req-release", signal });
+        await nativeCli(["--instance", "niri-box", "release"], {
+            localOwner: true,
+            requestId: "req-release",
+            signal,
+        });
         const { revision } = (await binding.invoke("status", {}, cCtx)) as { revision: number };
         const results = await Promise.allSettled([
-            binding.invoke("act", { action: "click", expectedRevision: revision, ref: "e12" }, cCtx),
-            binding.invoke("act", { action: "click", expectedRevision: revision, ref: "e12" }, cCtx),
+            binding.invoke(
+                "act",
+                { action: "click", expectedRevision: revision, ref: "e12" },
+                cCtx,
+            ),
+            binding.invoke(
+                "act",
+                { action: "click", expectedRevision: revision, ref: "e12" },
+                cCtx,
+            ),
         ]);
         assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
         const rejected = results.find((r) => r.status === "rejected");
-        assert.ok(rejected?.status === "rejected" && (rejected.reason as { code?: string }).code === "computer.stale_observation");
+        assert.ok(
+            rejected?.status === "rejected" &&
+                (rejected.reason as { code?: string }).code === "computer.stale_observation",
+        );
 
         const viewer = getBinding<CodeObjectBinding>(capabilityObjects, "computer-viewer");
         const webCtx = { ...codeCtx(signal), peer: "web" as const };
-        await nativeCli(["--instance", "niri-box", "mode", "agent"], { localOwner: true, requestId: "req-agent-mode", signal });
+        await nativeCli(["--instance", "niri-box", "mode", "agent"], {
+            localOwner: true,
+            requestId: "req-agent-mode",
+            signal,
+        });
         const typeBeforeAgent = helper.received.filter((r) => r.op === "type").length;
-        await assert.rejects(Promise.resolve(viewer.invoke("request", { instance: "niri-box", op: "type", text: "viewer paste" }, webCtx)), { code: "computer.agent_focus" });
+        await assert.rejects(
+            Promise.resolve(
+                viewer.invoke(
+                    "request",
+                    { instance: "niri-box", op: "type", text: "viewer paste" },
+                    webCtx,
+                ),
+            ),
+            { code: "computer.agent_focus" },
+        );
         assert.equal(helper.received.filter((r) => r.op === "type").length, typeBeforeAgent);
         await assert.rejects(
-            Promise.resolve(viewer.invoke("request", { args: { button: "left", type: "down", x: 10, y: 10 }, instance: "niri-box", op: "input" }, webCtx)),
+            Promise.resolve(
+                viewer.invoke(
+                    "request",
+                    {
+                        args: { button: "left", type: "down", x: 10, y: 10 },
+                        instance: "niri-box",
+                        op: "input",
+                    },
+                    webCtx,
+                ),
+            ),
             { code: "computer.agent_focus" },
         );
     });
@@ -414,7 +684,12 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
         const helper = new FakeHelperProcess((req, push) => {
             if (req.op === "webrtcOffer") {
                 capturedOfferArgs = req.args as Record<string, unknown>;
-                return push(encodeMessage({ id: req.id, result: { sdp: "v=0\r\n", viewerId: capturedOfferArgs?.viewerId } }));
+                return push(
+                    encodeMessage({
+                        id: req.id,
+                        result: { sdp: "v=0\r\n", viewerId: capturedOfferArgs?.viewerId },
+                    }),
+                );
             }
             push(encodeMessage({ id: req.id, result: { closed: true } }));
         });
@@ -423,52 +698,155 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
             "network.stunServers": ["stun:stun.example.internal:3478"],
         };
         const { getBinding } = await setupComputerEnv({
-            capabilities: { configCore: { get: async (p) => coreValues[p], onChange: () => () => {}, update: async () => {} } },
+            capabilities: {
+                configCore: {
+                    get: async (p) => coreValues[p],
+                    onChange: () => () => {},
+                    update: async () => {},
+                },
+            },
             startWorker: async () => helper,
         });
 
         const viewer = getBinding<CodeObjectBinding>(capabilityObjects, "computer-viewer");
         const signal = new AbortController().signal;
         const webCtx = { ...codeCtx(signal), peer: "web" as const };
-        assert.deepEqual(((await viewer.invoke("request", { op: "webrtcConfig" }, webCtx)) as { stunServers: string[] }).stunServers, ["stun:stun.example.internal:3478"]);
+        assert.deepEqual(
+            (
+                (await viewer.invoke("request", { op: "webrtcConfig" }, webCtx)) as {
+                    stunServers: string[];
+                }
+            ).stunServers,
+            ["stun:stun.example.internal:3478"],
+        );
 
-        await viewer.invoke("request", { advertiseIps: ["169.254.169.254"], instance: "niri-box", op: "webrtcOffer", sdp: "v=0\r\n", stunServers: ["stun:evil.invalid:9999"], viewerId: "viewer-abc" }, webCtx);
+        await viewer.invoke(
+            "request",
+            {
+                advertiseIps: ["169.254.169.254"],
+                instance: "niri-box",
+                op: "webrtcOffer",
+                sdp: "v=0\r\n",
+                stunServers: ["stun:evil.invalid:9999"],
+                viewerId: "viewer-abc",
+            },
+            webCtx,
+        );
         assert.deepEqual(capturedOfferArgs?.stunServers, ["stun:stun.example.internal:3478"]);
         assert.equal(capturedOfferArgs?.advertiseIps, undefined);
-        assert.equal(((await viewer.invoke("request", { instance: "niri-box", op: "status" }, webCtx)) as { viewers: number }).viewers, 1);
+        assert.equal(
+            (
+                (await viewer.invoke(
+                    "request",
+                    { instance: "niri-box", op: "status" },
+                    webCtx,
+                )) as { viewers: number }
+            ).viewers,
+            1,
+        );
 
-        await viewer.invoke("request", { instance: "niri-box", op: "webrtcClose", viewerId: "viewer-abc" }, webCtx);
-        assert.equal(((await viewer.invoke("request", { instance: "niri-box", op: "status" }, webCtx)) as { viewers: number }).viewers, 0);
+        await viewer.invoke(
+            "request",
+            { instance: "niri-box", op: "webrtcClose", viewerId: "viewer-abc" },
+            webCtx,
+        );
+        assert.equal(
+            (
+                (await viewer.invoke(
+                    "request",
+                    { instance: "niri-box", op: "status" },
+                    webCtx,
+                )) as { viewers: number }
+            ).viewers,
+            0,
+        );
 
-        const nativeCli = projectCapabilityObjectToCli(computerCapability.descriptor, getBinding<CodeObjectBinding>(capabilityObjects, "computer"), "native");
-        assert.equal((await nativeCli(["doctor", "--instance", "niri-box"], { localOwner: true, requestId: "req-doc-1", signal })).kind, "json");
-        assert.equal((await nativeCli(["doctor"], { defaultInstance: "niri-box", localOwner: true, requestId: "req-doc-2", signal })).kind, "json");
-        const runtimeFiltered = await nativeCli(["--instance", "niri-box", "runtime", "list"], { localOwner: true, requestId: "req-rt-1", signal });
-        assert.ok(runtimeFiltered.kind === "json" && Array.isArray(runtimeFiltered.value) && runtimeFiltered.value.length === 1);
+        const nativeCli = projectCapabilityObjectToCli(
+            computerCapability.descriptor,
+            getBinding<CodeObjectBinding>(capabilityObjects, "computer"),
+            "native",
+        );
+        assert.equal(
+            (
+                await nativeCli(["doctor", "--instance", "niri-box"], {
+                    localOwner: true,
+                    requestId: "req-doc-1",
+                    signal,
+                })
+            ).kind,
+            "json",
+        );
+        assert.equal(
+            (
+                await nativeCli(["doctor"], {
+                    defaultInstance: "niri-box",
+                    localOwner: true,
+                    requestId: "req-doc-2",
+                    signal,
+                })
+            ).kind,
+            "json",
+        );
+        const runtimeFiltered = await nativeCli(["--instance", "niri-box", "runtime", "list"], {
+            localOwner: true,
+            requestId: "req-rt-1",
+            signal,
+        });
+        assert.ok(
+            runtimeFiltered.kind === "json" &&
+                Array.isArray(runtimeFiltered.value) &&
+                runtimeFiltered.value.length === 1,
+        );
     });
 
     it("sends webrtcClose and skips registering viewer when webrtcOffer aborts right after reply resolves", async () => {
         let resolveOfferId!: (id: number) => void;
-        const offerReceived = new Promise<number>((r) => { resolveOfferId = r; });
+        const offerReceived = new Promise<number>((r) => {
+            resolveOfferId = r;
+        });
         let resolveCloseSent!: () => void;
-        const closeSent = new Promise<void>((r) => { resolveCloseSent = r; });
+        const closeSent = new Promise<void>((r) => {
+            resolveCloseSent = r;
+        });
         const helper = new FakeHelperProcess((req, push) => {
-            if (req.op === "webrtcOffer") { resolveOfferId(req.id!); return; }
-            if (req.op === "webrtcClose") { push(encodeMessage({ id: req.id, result: { closed: true } })); resolveCloseSent(); return; }
+            if (req.op === "webrtcOffer") {
+                resolveOfferId(req.id!);
+                return;
+            }
+            if (req.op === "webrtcClose") {
+                push(encodeMessage({ id: req.id, result: { closed: true } }));
+                resolveCloseSent();
+                return;
+            }
             push(encodeMessage({ id: req.id, result: { ok: true } }));
         });
-        const { context, db, store } = await setupComputerEnv({ activateExt: false, startWorker: async () => helper });
+        const { context, db, store } = await setupComputerEnv({
+            activateExt: false,
+            startWorker: async () => helper,
+        });
         const comp = new ComputerRuntime(context, store);
         try {
             const ac = new AbortController();
-            const pending = comp.webrtcOffer("niri-box", { sdp: "v=0\r\n", viewerId: "v-late" }, ac.signal);
-            helper.push(encodeMessage({ id: await offerReceived, result: { sdp: "v=0\r\n", sessionId: 7, viewerId: "v-late" } }));
+            const pending = comp.webrtcOffer(
+                "niri-box",
+                { sdp: "v=0\r\n", viewerId: "v-late" },
+                ac.signal,
+            );
+            helper.push(
+                encodeMessage({
+                    id: await offerReceived,
+                    result: { sdp: "v=0\r\n", sessionId: 7, viewerId: "v-late" },
+                }),
+            );
             await Promise.resolve();
             ac.abort(new Error("late offer abort"));
 
             await assert.rejects(pending, /late offer abort/);
             await closeSent;
-            assert.deepEqual(helper.received.filter((r) => r.op === "webrtcClose").map((r) => r.args), [{ viewerId: "v-late" }]);
+            assert.deepEqual(
+                helper.received.filter((r) => r.op === "webrtcClose").map((r) => r.args),
+                [{ viewerId: "v-late" }],
+            );
             assert.equal(((await comp.status("niri-box")) as { viewers: number }).viewers, 0);
         } finally {
             await comp.retire();
@@ -478,22 +856,45 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
 
     it("scopes contextEnvironmentRetired to (instance, ctxId) while instanceGenerationRetired closes the instance", async () => {
         const helpers = new Map<string, FakeHelperProcess>();
-        const gates = Object.fromEntries(["ctx1", "ctx2"].map((tag) => {
-            let started!: () => void;
-            let release!: () => void;
-            return [tag, { gate: new Promise<void>((r) => { release = r; }), release, started: new Promise<void>((r) => { started = r; }), trigger: started }];
-        }));
+        const gates = Object.fromEntries(
+            ["ctx1", "ctx2"].map((tag) => {
+                let started!: () => void;
+                let release!: () => void;
+                return [
+                    tag,
+                    {
+                        gate: new Promise<void>((r) => {
+                            release = r;
+                        }),
+                        release,
+                        started: new Promise<void>((r) => {
+                            started = r;
+                        }),
+                        trigger: started,
+                    },
+                ];
+            }),
+        );
         const { getBinding } = await setupComputerEnv({
             instances: ["box-a", "box-b"],
             startWorker: async (req) => {
                 const h = new FakeHelperProcess((m, push) => {
-                    const tag = String((m.args as Record<string, unknown> | undefined)?.windowId ?? "");
+                    const tag = String(
+                        (m.args as Record<string, unknown> | undefined)?.windowId ?? "",
+                    );
                     if (m.op === "observe" && gates[tag]) {
                         gates[tag]!.trigger();
-                        void gates[tag]!.gate.then(() => push(encodeMessage({ id: m.id, result: { nodes: [], window: tag } })));
+                        void gates[tag]!.gate.then(() =>
+                            push(encodeMessage({ id: m.id, result: { nodes: [], window: tag } })),
+                        );
                         return;
                     }
-                    push(encodeMessage({ id: m.id, result: m.op === "webrtcOffer" ? { sdp: "v=0\r\n" } : { ok: true } }));
+                    push(
+                        encodeMessage({
+                            id: m.id,
+                            result: m.op === "webrtcOffer" ? { sdp: "v=0\r\n" } : { ok: true },
+                        }),
+                    );
                 });
                 helpers.set(req.instance, h);
                 return h;
@@ -502,30 +903,114 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
         const viewer = getBinding<CodeObjectBinding>(capabilityObjects, "computer-viewer");
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "computer");
         const signal = new AbortController().signal;
-        const webCtx = (ctxId?: string) => ({ ...codeCtx(signal, ctxId === undefined ? {} : { ctxId }), peer: "web" as const });
+        const webCtx = (ctxId?: string) => ({
+            ...codeCtx(signal, ctxId === undefined ? {} : { ctxId }),
+            peer: "web" as const,
+        });
         const noopStream = { async close() {}, async send() {}, async write() {} };
 
-        await viewer.invoke("request", { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-owner" }, webCtx());
+        await viewer.invoke(
+            "request",
+            { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-owner" },
+            webCtx(),
+        );
         const ownerStream = viewer.subscribe!(noopStream, { instance: "box-a" }, webCtx());
 
-        await viewer.invoke("request", { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-ctx1" }, webCtx("ctx-1"));
+        await viewer.invoke(
+            "request",
+            { instance: "box-a", op: "webrtcOffer", sdp: "v=0\r\n", viewerId: "v-ctx1" },
+            webCtx("ctx-1"),
+        );
         const ctx1Stream = viewer.subscribe!(noopStream, { instance: "box-a" }, webCtx("ctx-1"));
-        const ctx1Handle = await binding.openHandle!("ctx1", codeCtx(signal, { ctxId: "ctx-1", instance: "box-a", parentCallId: "c1", requestId: "r1" }));
-        const ctx2Handle = await binding.openHandle!("ctx2", codeCtx(signal, { ctxId: "ctx-2", instance: "box-a", parentCallId: "c2", requestId: "r2" }));
-        await binding.invoke("doctor", {}, codeCtx(signal, { ctxId: "ctx-1", instance: "box-b", parentCallId: "cb", requestId: "rb" }));
+        const ctx1Handle = await binding.openHandle!(
+            "ctx1",
+            codeCtx(signal, {
+                ctxId: "ctx-1",
+                instance: "box-a",
+                parentCallId: "c1",
+                requestId: "r1",
+            }),
+        );
+        const ctx2Handle = await binding.openHandle!(
+            "ctx2",
+            codeCtx(signal, {
+                ctxId: "ctx-2",
+                instance: "box-a",
+                parentCallId: "c2",
+                requestId: "r2",
+            }),
+        );
+        await binding.invoke(
+            "doctor",
+            {},
+            codeCtx(signal, {
+                ctxId: "ctx-1",
+                instance: "box-b",
+                parentCallId: "cb",
+                requestId: "rb",
+            }),
+        );
 
-        const ctx1Observe = binding.invokeHandle!(ctx1Handle, "observe", {}, codeCtx(signal, { ctxId: "ctx-1", instance: "box-a", parentCallId: "c3", requestId: "r3" }));
-        const ctx2Observe = binding.invokeHandle!(ctx2Handle, "observe", {}, codeCtx(signal, { ctxId: "ctx-2", instance: "box-a", parentCallId: "c4", requestId: "r4" }));
+        const ctx1Observe = binding.invokeHandle!(
+            ctx1Handle,
+            "observe",
+            {},
+            codeCtx(signal, {
+                ctxId: "ctx-1",
+                instance: "box-a",
+                parentCallId: "c3",
+                requestId: "r3",
+            }),
+        );
+        const ctx2Observe = binding.invokeHandle!(
+            ctx2Handle,
+            "observe",
+            {},
+            codeCtx(signal, {
+                ctxId: "ctx-2",
+                instance: "box-a",
+                parentCallId: "c4",
+                requestId: "r4",
+            }),
+        );
         await Promise.all([gates.ctx1!.started, gates.ctx2!.started]);
 
         await contextEnvironmentRetired({ ctxId: "ctx-1", instance: "box-a", reason: "expired" });
         await ctx1Stream;
         await assert.rejects(Promise.resolve(ctx1Observe), /Context ctx-1 was expired\./u);
-        await assert.rejects(Promise.resolve(binding.invokeHandle!(ctx1Handle, "observe", {}, codeCtx(signal, { ctxId: "ctx-1", instance: "box-a", parentCallId: "c5", requestId: "r5" }))), /is not open\./u);
+        await assert.rejects(
+            Promise.resolve(
+                binding.invokeHandle!(
+                    ctx1Handle,
+                    "observe",
+                    {},
+                    codeCtx(signal, {
+                        ctxId: "ctx-1",
+                        instance: "box-a",
+                        parentCallId: "c5",
+                        requestId: "r5",
+                    }),
+                ),
+            ),
+            /is not open\./u,
+        );
         assert.equal(helpers.get("box-a")?.closed, false);
         assert.equal(helpers.get("box-b")?.closed, false);
-        assert.deepEqual(helpers.get("box-a")?.received.filter((r) => r.op === "webrtcClose").map((r) => r.args), [{ viewerId: "v-ctx1" }]);
-        assert.equal(((await viewer.invoke("request", { instance: "box-a", op: "status" }, webCtx())) as { viewers: number }).viewers, 2);
+        assert.deepEqual(
+            helpers
+                .get("box-a")
+                ?.received.filter((r) => r.op === "webrtcClose")
+                .map((r) => r.args),
+            [{ viewerId: "v-ctx1" }],
+        );
+        assert.equal(
+            (
+                (await viewer.invoke("request", { instance: "box-a", op: "status" }, webCtx())) as {
+                    viewers: number;
+                }
+            ).viewers,
+            2,
+        );
 
         gates.ctx2!.release();
         assert.deepEqual(await ctx2Observe, { nodes: [], revision: 1, window: "ctx2" });
@@ -537,6 +1022,13 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
         await instanceGenerationRetired({ instance: "box-a" });
         await ownerStream;
         assert.equal(helpers.get("box-a")?.closed, true);
-        assert.equal(((await viewer.invoke("request", { instance: "box-a", op: "status" }, webCtx())) as { viewers: number }).viewers, 0);
+        assert.equal(
+            (
+                (await viewer.invoke("request", { instance: "box-a", op: "status" }, webCtx())) as {
+                    viewers: number;
+                }
+            ).viewers,
+            0,
+        );
     });
 });

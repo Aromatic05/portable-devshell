@@ -3,10 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import {
-    McpAppLeaseStore,
-    McpAppPresenceStore,
-} from "@portable-devshell/mcp/testing";
+import { McpAppLeaseStore, McpAppPresenceStore } from "@portable-devshell/mcp/testing";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 import { McpAppRuntime } from "../../src/mcpapp/index.ts";
 
@@ -23,7 +20,9 @@ test("MCP App retries failed historical Context revocation", async () => {
     };
     const warning = console.warn;
     const warnings: unknown[][] = [];
-    console.warn = (...args: unknown[]) => { warnings.push(args); };
+    console.warn = (...args: unknown[]) => {
+        warnings.push(args);
+    };
     try {
         await app.reconcileContexts([]);
         assert.equal(await app.leases.verify("alpha", "ctx-expired", token), true);
@@ -41,7 +40,9 @@ test("MCP App can shut down with historical Context cleanup debt", async (t) => 
     const app = new McpAppRuntime({});
     await app.initialize();
     const token = await app.leases.issue("alpha", "ctx-old");
-    app.revokeContext = async () => { throw new Error("remote cleanup is unavailable"); };
+    app.revokeContext = async () => {
+        throw new Error("remote cleanup is unavailable");
+    };
     const warning = t.mock.method(console, "warn", () => undefined);
     app.onContextTerminated("ctx-old");
     await app.close();
@@ -58,10 +59,7 @@ test("MCP App can shut down with historical Context cleanup debt", async (t) => 
             await store.initialize();
             const token = await store.issue("alpha", "ctx-one");
             assert.equal(await store.verify("alpha", "ctx-one", token), true);
-            assert.equal(
-                await store.verify("alpha", "ctx-one", `${token}-wrong`),
-                false,
-            );
+            assert.equal(await store.verify("alpha", "ctx-one", `${token}-wrong`), false);
 
             const persisted = await readFile(filePath, "utf8");
             assert.equal(persisted.includes(token), false);
@@ -69,23 +67,15 @@ test("MCP App can shut down with historical Context cleanup debt", async (t) => 
 
             const restarted = new McpAppLeaseStore({ filePath });
             await restarted.initialize();
-            assert.equal(
-                await restarted.verify("alpha", "ctx-one", token),
-                true,
-            );
-            assert.equal(
-                await restarted.verify("beta", "ctx-one", token),
-                false,
-            );
+            assert.equal(await restarted.verify("alpha", "ctx-one", token), true);
+            assert.equal(await restarted.verify("beta", "ctx-one", token), false);
         } finally {
             await rm(root, { force: true, recursive: true });
         }
     });
 
     test("McpAppLeaseStore does not revoke sibling capabilities when MCP App is reopened after restart", async () => {
-        const root = await createTestTempDirectory(
-            "workspace-app-lease-siblings",
-        );
+        const root = await createTestTempDirectory("workspace-app-lease-siblings");
         const filePath = join(root, "leases.json");
         try {
             const first = new McpAppLeaseStore({
@@ -103,14 +93,8 @@ test("MCP App can shut down with historical Context cleanup debt", async (t) => 
             const secondToken = await restarted.issue("alpha", "ctx-one");
 
             assert.notEqual(secondToken, firstToken);
-            assert.equal(
-                await restarted.verify("alpha", "ctx-one", firstToken),
-                true,
-            );
-            assert.equal(
-                await restarted.verify("alpha", "ctx-one", secondToken),
-                true,
-            );
+            assert.equal(await restarted.verify("alpha", "ctx-one", firstToken), true);
+            assert.equal(await restarted.verify("alpha", "ctx-one", secondToken), true);
         } finally {
             await rm(root, { force: true, recursive: true });
         }
@@ -129,9 +113,7 @@ test("MCP App can shut down with historical Context cleanup debt", async (t) => 
                             createdAt: "2026-08-30T00:00:00.000Z",
                             ctxId: "ctx-one",
                             instance: "alpha",
-                            tokenHash: createHash("sha256")
-                                .update(token)
-                                .digest("hex"),
+                            tokenHash: createHash("sha256").update(token).digest("hex"),
                             updatedAt: "2026-08-30T00:00:00.000Z",
                         },
                     ],
@@ -141,21 +123,12 @@ test("MCP App can shut down with historical Context cleanup debt", async (t) => 
 
             // The expired v1 lease format is rejected, never migrated.
             const store = new McpAppLeaseStore({ filePath });
-            await assert.rejects(
-                store.initialize(),
-                /Invalid MCP App lease store/u,
-            );
-            await assert.rejects(
-                store.verify("alpha", "ctx-one", token),
-                /not initialized/u,
-            );
+            await assert.rejects(store.initialize(), /Invalid MCP App lease store/u);
+            await assert.rejects(store.verify("alpha", "ctx-one", token), /not initialized/u);
 
             // A restarted store still rejects the same legacy document.
             const retried = new McpAppLeaseStore({ filePath });
-            await assert.rejects(
-                retried.initialize(),
-                /Invalid MCP App lease store/u,
-            );
+            await assert.rejects(retried.initialize(), /Invalid MCP App lease store/u);
 
             // Cleanup: removing the expired file starts a clean store that
             // never resurrects the legacy capability.
@@ -169,9 +142,7 @@ test("MCP App can shut down with historical Context cleanup debt", async (t) => 
     });
 
     test("McpAppLeaseStore revokes Context and instance capabilities durably", async () => {
-        const root = await createTestTempDirectory(
-            "workspace-app-lease-revoke",
-        );
+        const root = await createTestTempDirectory("workspace-app-lease-revoke");
         const filePath = join(root, "leases.json");
         try {
             const store = new McpAppLeaseStore({ filePath });
@@ -181,36 +152,18 @@ test("MCP App can shut down with historical Context cleanup debt", async (t) => 
             const betaOne = await store.issue("beta", "ctx-one");
 
             await store.revokeContext("ctx-one");
-            assert.equal(
-                await store.verify("alpha", "ctx-one", alphaOne),
-                false,
-            );
+            assert.equal(await store.verify("alpha", "ctx-one", alphaOne), false);
             assert.equal(await store.verify("beta", "ctx-one", betaOne), false);
-            assert.equal(
-                await store.verify("alpha", "ctx-two", alphaTwo),
-                true,
-            );
+            assert.equal(await store.verify("alpha", "ctx-two", alphaTwo), true);
 
             await store.revokeInstance("alpha");
-            assert.equal(
-                await store.verify("alpha", "ctx-two", alphaTwo),
-                false,
-            );
+            assert.equal(await store.verify("alpha", "ctx-two", alphaTwo), false);
 
             const restarted = new McpAppLeaseStore({ filePath });
             await restarted.initialize();
-            assert.equal(
-                await restarted.verify("alpha", "ctx-one", alphaOne),
-                false,
-            );
-            assert.equal(
-                await restarted.verify("alpha", "ctx-two", alphaTwo),
-                false,
-            );
-            assert.equal(
-                await restarted.verify("beta", "ctx-one", betaOne),
-                false,
-            );
+            assert.equal(await restarted.verify("alpha", "ctx-one", alphaOne), false);
+            assert.equal(await restarted.verify("alpha", "ctx-two", alphaTwo), false);
+            assert.equal(await restarted.verify("beta", "ctx-one", betaOne), false);
         } finally {
             await rm(root, { force: true, recursive: true });
         }

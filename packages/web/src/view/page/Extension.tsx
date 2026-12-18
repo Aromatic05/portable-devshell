@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type {
-    WebPageAction,
-    WebPageDescriptor,
-    WebPageSnapshot,
-} from "@portable-devshell/shared";
+import type { WebPageAction, WebPageDescriptor, WebPageSnapshot } from "@portable-devshell/shared";
 
 import { useWebDomains } from "../../app/domain/Context.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
@@ -54,7 +50,9 @@ export function ExtensionPage({
         setSnapshot(undefined);
         setLoading(false);
         void refresh();
-        return () => { generation.current += 1; };
+        return () => {
+            generation.current += 1;
+        };
     }, [refresh]);
 
     if (descriptor === undefined) {
@@ -107,71 +105,69 @@ export function ExtensionPage({
                 <p className="empty">No data reported by this extension yet.</p>
             ) : null}
             {snapshot?.tables.map((table) => {
-                const hasActions = table.rows.some(
-                    (row) => (row.actions?.length ?? 0) > 0,
-                );
+                const hasActions = table.rows.some((row) => (row.actions?.length ?? 0) > 0);
                 return (
                     <section className="extension-table" key={table.id}>
                         {table.title === undefined ? null : <h2>{table.title}</h2>}
                         {table.rows.length === 0 ? (
                             <p className="empty">No items.</p>
                         ) : (
-                        <div className="extension-table-scroll">
-                            <table>
-                                <thead>
-                                    <tr>
-                                        {table.columns.map((column) => (
-                                            <th key={column.id}>{column.label}</th>
-                                        ))}
-                                        {hasActions ? <th>Actions</th> : null}
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {table.rows.map((row) => (
-                                        <tr key={row.id}>
-                                            {table.columns.map((column) => {
-                                                const cell = row.cells[column.id];
-                                                return (
-                                                    <td
-                                                        className={
-                                                            cell?.tone === undefined
-                                                                ? undefined
-                                                                : `tone-${cell.tone}`
-                                                        }
-                                                        key={column.id}
-                                                    >
-                                                        {cell === undefined ? (
-                                                            "—"
-                                                        ) : cell.href === undefined ? (
-                                                            cell.text
-                                                        ) : (
-                                                            <a
-                                                                href={cell.href}
-                                                                rel="noreferrer"
-                                                                target="_blank"
-                                                            >
-                                                                {cell.text}
-                                                            </a>
-                                                        )}
-                                                    </td>
-                                                );
-                                            })}
-                                            {hasActions ? (
-                                                <td>
-                                                    <div className="actions">
-                                                        {(row.actions ?? []).map(
-                                                            (action) => {
+                            <div className="extension-table-scroll">
+                                <table>
+                                    <thead>
+                                        <tr>
+                                            {table.columns.map((column) => (
+                                                <th key={column.id}>{column.label}</th>
+                                            ))}
+                                            {hasActions ? <th>Actions</th> : null}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {table.rows.map((row) => (
+                                            <tr key={row.id}>
+                                                {table.columns.map((column) => {
+                                                    const cell = row.cells[column.id];
+                                                    return (
+                                                        <td
+                                                            className={
+                                                                cell?.tone === undefined
+                                                                    ? undefined
+                                                                    : `tone-${cell.tone}`
+                                                            }
+                                                            key={column.id}
+                                                        >
+                                                            {cell === undefined ? (
+                                                                "—"
+                                                            ) : cell.href === undefined ? (
+                                                                cell.text
+                                                            ) : (
+                                                                <a
+                                                                    href={cell.href}
+                                                                    rel="noreferrer"
+                                                                    target="_blank"
+                                                                >
+                                                                    {cell.text}
+                                                                </a>
+                                                            )}
+                                                        </td>
+                                                    );
+                                                })}
+                                                {hasActions ? (
+                                                    <td>
+                                                        <div className="actions">
+                                                            {(row.actions ?? []).map((action) => {
                                                                 const operation = `${row.id}:${action.id}`;
                                                                 return (
                                                                     <button
                                                                         className={
-                                                                            action.tone ===
-                                                                            "danger"
+                                                                            action.tone === "danger"
                                                                                 ? "danger"
                                                                                 : undefined
                                                                         }
                                                                         disabled={
-                                                                            disabled || loading || busy !== undefined
+                                                                            disabled ||
+                                                                            loading ||
+                                                                            busy !== undefined
                                                                         }
                                                                         key={action.id}
                                                                         onClick={() => {
@@ -179,13 +175,29 @@ export function ExtensionPage({
                                                                                 action.tone ===
                                                                                 "danger"
                                                                             ) {
-                                                                                const firstLabel = table.columns
-                                                                                    .map((col) => row.cells[col.id]?.text?.trim())
-                                                                                    .find((text): text is string => Boolean(text));
+                                                                                const firstLabel =
+                                                                                    table.columns
+                                                                                        .map(
+                                                                                            (col) =>
+                                                                                                row.cells[
+                                                                                                    col
+                                                                                                        .id
+                                                                                                ]?.text?.trim(),
+                                                                                        )
+                                                                                        .find(
+                                                                                            (
+                                                                                                text,
+                                                                                            ): text is string =>
+                                                                                                Boolean(
+                                                                                                    text,
+                                                                                                ),
+                                                                                        );
                                                                                 setPending({
                                                                                     action,
                                                                                     rowId: row.id,
-                                                                                    rowLabel: firstLabel ?? row.id,
+                                                                                    rowLabel:
+                                                                                        firstLabel ??
+                                                                                        row.id,
                                                                                 });
                                                                             } else
                                                                                 void invoke(
@@ -199,16 +211,15 @@ export function ExtensionPage({
                                                                             : action.label}
                                                                     </button>
                                                                 );
-                                                            },
-                                                        )}
-                                                    </div>
-                                                </td>
-                                            ) : null}
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
+                                                            })}
+                                                        </div>
+                                                    </td>
+                                                ) : null}
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
                         )}
                     </section>
                 );

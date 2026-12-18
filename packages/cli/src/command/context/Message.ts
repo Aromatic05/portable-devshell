@@ -2,14 +2,10 @@ import { CliArgs } from "../Args.js";
 import { CliRenderError } from "../../app/Failure.js";
 import type { CliParsedCommand } from "../Parse.js";
 
-export function parseContextMessageCommand(
-    argv: readonly string[],
-): CliParsedCommand {
+export function parseContextMessageCommand(argv: readonly string[]): CliParsedCommand {
     if (argv[0] === "messages") {
         if (argv.length !== 2 && argv.length !== 3)
-            throw CliRenderError.usage(
-                "context messages requires <instance> [ctxId]",
-            );
+            throw CliRenderError.usage("context messages requires <instance> [ctxId]");
         return {
             ...(argv[2] === undefined
                 ? {}
@@ -20,9 +16,7 @@ export function parseContextMessageCommand(
     }
     if (argv[0] === "send") {
         if (argv.length !== 4)
-            throw CliRenderError.usage(
-                "context send requires <instance> <ctxId> <text>",
-            );
+            throw CliRenderError.usage("context send requires <instance> <ctxId> <text>");
         return {
             ctxId: CliArgs.required(argv[2], "ctxId is required"),
             instance: CliArgs.required(argv[1], "instance name is required"),
@@ -42,9 +36,7 @@ export async function executeContextMessage(
             context.writeJson(
                 await context.clients.contextMessage.listContextMessages(
                     command.instance,
-                    command.ctxId === undefined
-                        ? undefined
-                        : { ctxId: command.ctxId },
+                    command.ctxId === undefined ? undefined : { ctxId: command.ctxId },
                 ),
             );
             return true;

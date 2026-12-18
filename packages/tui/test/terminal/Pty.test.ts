@@ -21,10 +21,7 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
         readonly #messages: TerminalStreamMessage[] = [];
         readonly #waiters: Array<(message: TerminalStreamMessage) => void> = [];
 
-        ack(
-            identity: TerminalVersionedIdentity,
-            throughSeq: number,
-        ): Promise<void> {
+        ack(identity: TerminalVersionedIdentity, throughSeq: number): Promise<void> {
             this.sent.push({
                 operation: "ack",
                 payload: {
@@ -48,10 +45,7 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
             return new Promise((resolve) => this.#waiters.push(resolve));
         }
 
-        sendInput(
-            data: string,
-            command: TerminalStreamCommandIdentity,
-        ): Promise<void> {
+        sendInput(data: string, command: TerminalStreamCommandIdentity): Promise<void> {
             this.sent.push({
                 operation: "input",
                 payload: { ...command, data },
@@ -59,10 +53,7 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
             return Promise.resolve();
         }
 
-        sendControl(
-            takeover: boolean,
-            command: TerminalStreamCommandIdentity,
-        ): Promise<void> {
+        sendControl(takeover: boolean, command: TerminalStreamCommandIdentity): Promise<void> {
             this.sent.push({
                 operation: "control",
                 payload: { ...command, takeover },
@@ -149,13 +140,9 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
         stream.push({ kind: "output", frame: { data: "hello", seq: 1 } });
         await waitFor(() => output.includes("hello"));
 
-        await waitFor(() =>
-            stream.sent.some((entry) => entry.operation === "ack"),
-        );
+        await waitFor(() => stream.sent.some((entry) => entry.operation === "ack"));
         pty.write("pwd\r");
-        await waitFor(() =>
-            stream.sent.some((entry) => entry.operation === "input"),
-        );
+        await waitFor(() => stream.sent.some((entry) => entry.operation === "input"));
         assert.deepEqual(
             stream.sent.find((entry) => entry.operation === "input"),
             {
@@ -180,9 +167,7 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
         });
 
         pty.resize(100, 40);
-        await waitFor(() =>
-            stream.sent.some((entry) => entry.operation === "resize"),
-        );
+        await waitFor(() => stream.sent.some((entry) => entry.operation === "resize"));
         assert.deepEqual(
             stream.sent.find((entry) => entry.operation === "resize"),
             {
@@ -242,8 +227,7 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
     async function waitFor(predicate: () => boolean): Promise<void> {
         const deadline = Date.now() + 2_000;
         while (!predicate()) {
-            if (Date.now() >= deadline)
-                throw new Error("Timed out waiting for terminal state.");
+            if (Date.now() >= deadline) throw new Error("Timed out waiting for terminal state.");
             await new Promise((resolve) => setTimeout(resolve, 5));
         }
     }
@@ -296,14 +280,9 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
         pty.onExit((event) => exits.push(event.exitCode));
 
         pty.write("destructive-operation\r");
-        await waitFor(() =>
-            output.some((line) => line.includes("result is unknown")),
-        );
+        await waitFor(() => output.some((line) => line.includes("result is unknown")));
 
-        assert.equal(
-            stream.sent.filter((entry) => entry.operation === "input").length,
-            1,
-        );
+        assert.equal(stream.sent.filter((entry) => entry.operation === "input").length, 1);
         assert.deepEqual(exits, [1]);
     });
 
@@ -382,8 +361,7 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
         let currentStream = oldStream;
         let releaseKill!: () => void;
         const killResult = new Promise<TerminalSessionDescriptor>((resolve) => {
-            releaseKill = () =>
-                resolve({ ...oldSession, state: "killed", version: 2 });
+            releaseKill = () => resolve({ ...oldSession, state: "killed", version: 2 });
         });
         const killInputs: unknown[] = [];
         const client: TuiControlTerminalClient = {
@@ -410,9 +388,7 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
             environment: {},
             rows: 24,
         });
-        await waitFor(
-            () => factory.snapshot("alpha")?.terminalId === "terminal-old",
-        );
+        await waitFor(() => factory.snapshot("alpha")?.terminalId === "terminal-old");
 
         const killing = factory.kill("alpha");
         oldStream.push({ kind: "exit", event: { exitCode: 0, signal: 0 } });
@@ -432,9 +408,7 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
             environment: {},
             rows: 24,
         });
-        await waitFor(
-            () => factory.snapshot("alpha")?.terminalId === "terminal-new",
-        );
+        await waitFor(() => factory.snapshot("alpha")?.terminalId === "terminal-new");
 
         releaseKill();
         await killing;
@@ -481,28 +455,19 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
             client: () => client,
             workspaceForInstance: () => "/home/alpha",
         });
-        const pty = factory
-            .create("alpha")("alpha", ["terminal-observe", "observe"], {
-                columns: 80,
-                environment: {},
-                rows: 24,
-            });
+        const pty = factory.create("alpha")("alpha", ["terminal-observe", "observe"], {
+            columns: 80,
+            environment: {},
+            rows: 24,
+        });
         const output: string[] = [];
         const exits: number[] = [];
         pty.onData((data) => output.push(data));
         pty.onExit((event) => exits.push(event.exitCode));
 
-        await waitFor(
-            () => factory.snapshot("alpha:terminal-observe") !== undefined,
-        );
-        const controlPromise = factory.setControl(
-            "alpha",
-            "terminal-observe",
-            true,
-        );
-        await waitFor(() =>
-            stream.sent.some((entry) => entry.operation === "control"),
-        );
+        await waitFor(() => factory.snapshot("alpha:terminal-observe") !== undefined);
+        const controlPromise = factory.setControl("alpha", "terminal-observe", true);
+        await waitFor(() => stream.sent.some((entry) => entry.operation === "control"));
 
         stream.push({
             kind: "controlChanged",
@@ -607,12 +572,11 @@ import { TuiKeyDispatcher } from "../../src/interaction/Input.js";
             client: () => client,
             workspaceForInstance: () => "/home/alpha",
         });
-        const pty = factory
-            .create("alpha")("alpha", ["pipe-lf", "observe"], {
-                columns: 80,
-                environment: {},
-                rows: 24,
-            });
+        const pty = factory.create("alpha")("alpha", ["pipe-lf", "observe"], {
+            columns: 80,
+            environment: {},
+            rows: 24,
+        });
         const output: string[] = [];
         pty.onData((data) => output.push(data));
 

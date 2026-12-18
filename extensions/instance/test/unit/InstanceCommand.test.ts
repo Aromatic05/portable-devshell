@@ -30,9 +30,27 @@ function fakeCapability(): ExtensionInstanceObserveCapability {
     return {
         async list() {
             return [
-                { enabled: true, mcpEnabled: true, name: "local-test", provider: "local", snapshot: snapshot("local-test") },
-                { enabled: true, mcpEnabled: true, name: "remote-test", provider: "ssh", snapshot: snapshot("remote-test") },
-                { enabled: true, mcpEnabled: true, name: "masked-test", provider: "ssh", snapshot: snapshot("masked-test") },
+                {
+                    enabled: true,
+                    mcpEnabled: true,
+                    name: "local-test",
+                    provider: "local",
+                    snapshot: snapshot("local-test"),
+                },
+                {
+                    enabled: true,
+                    mcpEnabled: true,
+                    name: "remote-test",
+                    provider: "ssh",
+                    snapshot: snapshot("remote-test"),
+                },
+                {
+                    enabled: true,
+                    mcpEnabled: true,
+                    name: "masked-test",
+                    provider: "ssh",
+                    snapshot: snapshot("masked-test"),
+                },
             ];
         },
         async readLogs(name, query) {
@@ -61,7 +79,9 @@ function invocation(
         "masked-test": undefined,
         "remote-test": { current: false, handle: "ih-remote" },
     },
-    resolveTarget?: NonNullable<CliModelCommandInvocationContext["context"]["resolveInstanceTarget"]>,
+    resolveTarget?: NonNullable<
+        CliModelCommandInvocationContext["context"]["resolveInstanceTarget"]
+    >,
 ): CliModelCommandInvocationContext {
     return {
         context: {
@@ -72,10 +92,16 @@ function invocation(
         },
         instance: "local-test",
         io: {
-            async readInput() { return undefined; },
+            async readInput() {
+                return undefined;
+            },
             async requestInput() {},
-            async writeStderr(chunk) { output.push(`stderr:${chunk}`); },
-            async writeStdout(chunk) { output.push(chunk); },
+            async writeStderr(chunk) {
+                output.push(`stderr:${chunk}`);
+            },
+            async writeStdout(chunk) {
+                output.push(chunk);
+            },
         },
         requestId: "request-1",
         signal: new AbortController().signal,
@@ -88,7 +114,12 @@ const run = (
     argv: readonly string[],
     inv: CliModelCommandInvocationContext,
     manage?: Parameters<typeof createInstanceCapabilityBinding>[1],
-) => projectCapabilityObjectToCli(instanceCapability.descriptor, createInstanceCapabilityBinding(cap, manage), "model")(argv, inv);
+) =>
+    projectCapabilityObjectToCli(
+        instanceCapability.descriptor,
+        createInstanceCapabilityBinding(cap, manage),
+        "model",
+    )(argv, inv);
 
 test("Instance capability is strictly model-audience so it never shadows native devshell instance", () => {
     assert.equal(instanceCapabilityDescriptor.scopeLevel, "control");
@@ -179,8 +210,13 @@ test("Instance logs do not read or watch an instance masked from the current Con
     let watches = 0;
     const cap: ExtensionInstanceObserveCapability = {
         ...fakeCapability(),
-        async readLogs() { reads += 1; return []; },
-        async watchEvents() { watches += 1; },
+        async readLogs() {
+            reads += 1;
+            return [];
+        },
+        async watchEvents() {
+            watches += 1;
+        },
     };
     await assert.rejects(
         run(cap, ["logs", "masked-test", "-f"], invocation()),
@@ -192,11 +228,15 @@ test("Instance logs do not read or watch an instance masked from the current Con
 
 test("Instance list hides records whose Context reference disappears during projection", async () => {
     assert.deepEqual(
-        await run(fakeCapability(), ["list"], invocation([], {
-            "local-test": { current: true },
-            "masked-test": { current: false, handle: "ih-visible" },
-            "remote-test": undefined,
-        })),
+        await run(
+            fakeCapability(),
+            ["list"],
+            invocation([], {
+                "local-test": { current: true },
+                "masked-test": { current: false, handle: "ih-visible" },
+                "remote-test": undefined,
+            }),
+        ),
         {
             kind: "text",
             text: "local-test\tready\tready=true\tcurrent=true\nmasked-test\tready\tready=true\thandle=ih-visible\n",
@@ -213,10 +253,13 @@ test("Instance model command has no Context-mutating connect subcommand", async 
 
 test("Instance model logs follow streams through public CLI I/O and Instance watchEvents", async () => {
     const output: string[] = [];
-    assert.deepEqual(await run(fakeCapability(), ["logs", "local-test", "-f"], invocation(output)), {
-        kind: "text",
-        text: "",
-    });
+    assert.deepEqual(
+        await run(fakeCapability(), ["logs", "local-test", "-f"], invocation(output)),
+        {
+            kind: "text",
+            text: "",
+        },
+    );
     assert.deepEqual(output, ["[3] stdout hello\n", "[4] stderr next\n"]);
 });
 
@@ -230,16 +273,34 @@ test("Instance model create forwards different provider drafts to the existing m
     };
     const drafts = [
         { enabled: false, name: "local-new", provider: "local" },
-        { enabled: false, name: "ssh-new", provider: "ssh", ssh: { command: "ssh example.invalid" } },
+        {
+            enabled: false,
+            name: "ssh-new",
+            provider: "ssh",
+            ssh: { command: "ssh example.invalid" },
+        },
         { enabled: false, name: "reverse-new", provider: "reverse" },
-        { container: { image: "alpine:latest", mode: "existingImage" }, enabled: false, name: "docker-new", provider: "docker" },
-        { container: { image: "alpine:latest", mode: "existingImage" }, enabled: false, name: "podman-new", provider: "podman" },
+        {
+            container: { image: "alpine:latest", mode: "existingImage" },
+            enabled: false,
+            name: "docker-new",
+            provider: "docker",
+        },
+        {
+            container: { image: "alpine:latest", mode: "existingImage" },
+            enabled: false,
+            name: "podman-new",
+            provider: "podman",
+        },
     ];
     for (const draft of drafts) {
-        assert.deepEqual(await run(fakeCapability(), ["create", JSON.stringify(draft)], invocation(), manage), {
-            kind: "json",
-            value: { enabled: false, name: draft.name },
-        });
+        assert.deepEqual(
+            await run(fakeCapability(), ["create", JSON.stringify(draft)], invocation(), manage),
+            {
+                kind: "json",
+                value: { enabled: false, name: draft.name },
+            },
+        );
     }
     assert.deepEqual(created, drafts);
 });
@@ -263,7 +324,10 @@ test("Instance model create rejects invalid arguments before invoking management
         await assert.rejects(run(fakeCapability(), argv, invocation(), manage), /instance create/u);
     }
     assert.equal(calls, 0);
-    await assert.rejects(run(fakeCapability(), ["create", "{}"], invocation()), /instance\.manage/u);
+    await assert.rejects(
+        run(fakeCapability(), ["create", "{}"], invocation()),
+        /instance\.manage/u,
+    );
     const help = await run(fakeCapability(), ["help"], invocation());
     assert.equal(help.kind, "text");
     assert.match(help.text ?? "", /create/u);
@@ -287,7 +351,12 @@ test("Instance model create propagates management errors and rejects aborted cal
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(
-        run(fakeCapability(), ["create", draft], { ...invocation(), signal: controller.signal }, manage),
+        run(
+            fakeCapability(),
+            ["create", draft],
+            { ...invocation(), signal: controller.signal },
+            manage,
+        ),
         (error) => error === controller.signal.reason,
     );
     assert.equal(calls, 1);
@@ -295,15 +364,26 @@ test("Instance model create propagates management errors and rejects aborted cal
 
 test("Instance model enable/disable/delete resolve targets with autoAttach:false and respect Context scope", async () => {
     const calls: string[] = [];
-    const seenOptions: Array<{ target: string; options?: { autoAttach?: boolean; includeDisabled?: boolean } }> = [];
+    const seenOptions: Array<{
+        target: string;
+        options?: { autoAttach?: boolean; includeDisabled?: boolean };
+    }> = [];
     const manage = {
-        async delete(name: string) { calls.push(`delete:${name}`); },
-        async disable(name: string) { calls.push(`disable:${name}`); },
-        async enable(name: string) { calls.push(`enable:${name}`); },
+        async delete(name: string) {
+            calls.push(`delete:${name}`);
+        },
+        async disable(name: string) {
+            calls.push(`disable:${name}`);
+        },
+        async enable(name: string) {
+            calls.push(`enable:${name}`);
+        },
     };
     const inv = invocation([], undefined, async (target, options) => {
         seenOptions.push({ options, target });
-        return target === "masked-test" ? undefined : { instance: target === "ih-remote" ? "remote-test" : target };
+        return target === "masked-test"
+            ? undefined
+            : { instance: target === "ih-remote" ? "remote-test" : target };
     });
     assert.deepEqual(await run(fakeCapability(), ["enable", "ih-remote"], inv, manage), {
         kind: "text",
@@ -323,7 +403,10 @@ test("Instance model enable/disable/delete resolve targets with autoAttach:false
         { options: { autoAttach: false }, target: "ih-remote" },
         { options: { autoAttach: false, includeDisabled: true }, target: "ih-remote" },
     ]);
-    await assert.rejects(run(fakeCapability(), ["delete", "masked-test"], inv, manage), /unavailable in the current Context/u);
+    await assert.rejects(
+        run(fakeCapability(), ["delete", "masked-test"], inv, manage),
+        /unavailable in the current Context/u,
+    );
 });
 
 test("Instance model env show/list respects Context ACL/mask projection and prints descriptions", async () => {
@@ -331,8 +414,16 @@ test("Instance model env show/list respects Context ACL/mask projection and prin
     const envRecord = {
         description: "Linux primary dev host",
         environments: [
-            { description: "Remote verification host", instance: "remote-test", workspace: "/srv/remote-repo" },
-            { description: "Masked host should be hidden", instance: "masked-test", workspace: "/srv/masked-repo" },
+            {
+                description: "Remote verification host",
+                instance: "remote-test",
+                workspace: "/srv/remote-repo",
+            },
+            {
+                description: "Masked host should be hidden",
+                instance: "masked-test",
+                workspace: "/srv/masked-repo",
+            },
         ],
         filePath: "/tmp/env.toml",
         instance: "local-test",
@@ -343,7 +434,8 @@ test("Instance model env show/list respects Context ACL/mask projection and prin
     const cap: ExtensionInstanceObserveCapability = {
         ...base,
         listEnvs: async () => [envRecord],
-        resolveEnv: async (instance, workspace) => (instance === "local-test" && workspace === "/repo" ? envRecord : undefined),
+        resolveEnv: async (instance, workspace) =>
+            instance === "local-test" && workspace === "/repo" ? envRecord : undefined,
     };
     const envInv = { ...invocation(), instance: "local-test", workspace: "/repo" };
     const expectedEnv = {
@@ -365,7 +457,13 @@ test("Instance model env show/list respects Context ACL/mask projection and prin
         listEnvs: async () => [
             {
                 description: "Secret entry host",
-                environments: [{ description: "Visible local peer", instance: "local-test", workspace: "/repo" }],
+                environments: [
+                    {
+                        description: "Visible local peer",
+                        instance: "local-test",
+                        workspace: "/repo",
+                    },
+                ],
                 filePath: "/tmp/secret-env.toml",
                 instance: "masked-test",
                 key: "def456",

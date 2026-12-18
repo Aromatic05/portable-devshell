@@ -14,9 +14,7 @@ import {
 } from "@portable-devshell/shared/transport/frame";
 
 function hex(value: Uint8Array): string {
-    return Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join(
-        "",
-    );
+    return Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 test("Frame v1 encodes stable OPEN DATA WINDOW FIN and RESET wire vectors", () => {
@@ -39,10 +37,7 @@ test("Frame v1 encodes stable OPEN DATA WINDOW FIN and RESET wire vectors", () =
             },
             "00000009010200000002616263",
         ],
-        [
-            { type: "window", streamId: 3, creditDelta: 65_536 },
-            "0000000a01030000000300010000",
-        ],
+        [{ type: "window", streamId: 3, creditDelta: 65_536 }, "0000000a01030000000300010000"],
         [{ type: "fin", streamId: 4 }, "00000006010400000004"],
         [
             { type: "reset", streamId: 5, code: 4, message: "stop" },
@@ -96,8 +91,7 @@ test("FrameBuffer restores split and coalesced Frame boundaries", () => {
 
 test("FrameBuffer restores a highly fragmented packet without repeated-prefix assumptions", () => {
     const expected = new Uint8Array(4096);
-    for (let index = 0; index < expected.byteLength; index += 1)
-        expected[index] = index & 0xff;
+    for (let index = 0; index < expected.byteLength; index += 1) expected[index] = index & 0xff;
     const encoded = encodeFrame({
         type: "data",
         streamId: 9,
@@ -165,10 +159,7 @@ test("Frame v1 rejects malformed headers, reserved ids and invalid flow-control 
     reserved.fill(0, 6, 10);
     assert.throws(() => decodeFrame(reserved), /stream/iu);
 
-    assert.throws(
-        () => encodeFrame({ type: "window", streamId: 1, creditDelta: 0 }),
-        /credit/iu,
-    );
+    assert.throws(() => encodeFrame({ type: "window", streamId: 1, creditDelta: 0 }), /credit/iu);
     assert.throws(
         () =>
             encodeFrame({

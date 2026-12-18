@@ -1,10 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 
 import { AUDIT_DATABASE_SCHEMA_VERSION } from "./index.js";
-import {
-    readSqlitePragmaNumber,
-    SqliteSchemaVersionTooNewError,
-} from "./Schema.js";
+import { readSqlitePragmaNumber, SqliteSchemaVersionTooNewError } from "./Schema.js";
 
 const OLDEST_MIGRATABLE_SCHEMA = 2;
 
@@ -57,11 +54,7 @@ export function migrateAuditDatabase(filePath: string): boolean {
     }
 }
 
-function assertAuditSchema(
-    database: DatabaseSync,
-    filePath: string,
-    version: number,
-): void {
+function assertAuditSchema(database: DatabaseSync, filePath: string, version: number): void {
     if (version > AUDIT_DATABASE_SCHEMA_VERSION) {
         throw new SqliteSchemaVersionTooNewError({
             actualVersion: version,
@@ -82,13 +75,22 @@ function assertAuditSchema(
         throw new Error(`Audit database integrity check failed: ${filePath}.`);
     }
     const columns = new Set(
-        (database.prepare("PRAGMA table_info(audit_records)").all() as Array<{
-            name: string;
-        }>).map(({ name }) => name),
+        (
+            database.prepare("PRAGMA table_info(audit_records)").all() as Array<{
+                name: string;
+            }>
+        ).map(({ name }) => name),
     );
     if (
-        !["id", "collection", "occurred_at_ms", "payload_bytes", "payload", "body", "body_codec"]
-            .every((name) => columns.has(name))
+        ![
+            "id",
+            "collection",
+            "occurred_at_ms",
+            "payload_bytes",
+            "payload",
+            "body",
+            "body_codec",
+        ].every((name) => columns.has(name))
     ) {
         throw new Error(`Audit database has an invalid audit_records table: ${filePath}.`);
     }
@@ -96,9 +98,9 @@ function assertAuditSchema(
         ? ["audit_metadata", "state_records"]
         : ["audit_metadata"]) {
         if (
-            database.prepare(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
-            ).get(table) === undefined
+            database
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .get(table) === undefined
         ) {
             throw new Error(`Audit database is missing ${table}: ${filePath}.`);
         }

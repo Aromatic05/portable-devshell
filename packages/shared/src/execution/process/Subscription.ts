@@ -5,7 +5,6 @@ import type { JsonValue } from "../../types/Json.js";
 import type { ControlPortContext } from "../../control/server/Route.js";
 import type { MessageStream } from "../../transport/packet/Stream.js";
 
-
 interface ProcessEventSource {
     subscribe(fromSeq?: number):
         | {
@@ -18,9 +17,7 @@ interface ProcessEventSource {
         | { events: InstanceEventRecord[]; kind: "events"; lastSeq: number };
 }
 
-export type ProcessEventProjector = (
-    event: InstanceEventRecord,
-) => InstanceEventRecord | undefined;
+export type ProcessEventProjector = (event: InstanceEventRecord) => InstanceEventRecord | undefined;
 
 export interface ProcessSubscription {
     connectionId: string;
@@ -44,10 +41,7 @@ interface ProcessEventWatch {
     instanceName: string;
     nextSeq: number;
     onEvent(event: InstanceEventRecord): Promise<void> | void;
-    onGap(gap: {
-        lastSeq: number;
-        nextSeq: number;
-    }): Promise<number | void> | number | void;
+    onGap(gap: { lastSeq: number; nextSeq: number }): Promise<number | void> | number | void;
     reject(error: unknown): void;
     resolve(): void;
     signal: AbortSignal;
@@ -77,8 +71,7 @@ export class ProcessSubscriptionManager {
         if (slice.kind === "gap") {
             throw createRemoteError({
                 code: STREAM_GAP_CODE,
-                message:
-                    "Requested event sequence is no longer available. Pull a fresh snapshot.",
+                message: "Requested event sequence is no longer available. Pull a fresh snapshot.",
                 retryable: true,
                 details: {
                     instance: instanceName,
@@ -93,11 +86,18 @@ export class ProcessSubscriptionManager {
         const controller = new AbortController();
         const subscription: ManagedSubscription = {
             connectionId: context.connectionId,
-            projectEvent, instance, instanceName,
+            projectEvent,
+            instance,
+            instanceName,
             nextSeq: slice.lastSeq + 1,
             requestId: context.requestId,
-            stream, controller, draining: true,
-            detach: () => { offClose(); offCancel(); },
+            stream,
+            controller,
+            draining: true,
+            detach: () => {
+                offClose();
+                offCancel();
+            },
         };
         const close = () => this.#removeSubscription(key, subscription);
         const offClose = stream.onClose(close);
@@ -110,10 +110,7 @@ export class ProcessSubscriptionManager {
                 name: "seed",
                 payload: {
                     events: slice.events.flatMap((event) => {
-                        const projected =
-                            projectEvent === undefined
-                                ? event
-                                : projectEvent(event);
+                        const projected = projectEvent === undefined ? event : projectEvent(event);
                         return projected === undefined ? [] : [projected];
                     }) as unknown as JsonValue,
                     lastSeq: slice.lastSeq,
@@ -262,8 +259,10 @@ export class ProcessSubscriptionManager {
             }
             for (const event of slice.events) {
                 subscription.controller.signal.throwIfAborted();
-                const projected = subscription.projectEvent === undefined
-                    ? event : subscription.projectEvent(event);
+                const projected =
+                    subscription.projectEvent === undefined
+                        ? event
+                        : subscription.projectEvent(event);
                 if (projected === undefined) continue;
                 await this.#send(subscription, {
                     name: "event",
@@ -279,7 +278,10 @@ export class ProcessSubscriptionManager {
         }
     }
 
-    async #send(subscription: ManagedSubscription, message: Parameters<MessageStream["send"]>[0]): Promise<void> {
+    async #send(
+        subscription: ManagedSubscription,
+        message: Parameters<MessageStream["send"]>[0],
+    ): Promise<void> {
         const signal = subscription.controller.signal;
         signal.throwIfAborted();
         let abort!: () => void;
@@ -315,10 +317,7 @@ export class ProcessSubscriptionManager {
             return recovered ?? slice.nextSeq;
         }
         for (const event of slice.events) {
-            const projected =
-                watch.projectEvent === undefined
-                    ? event
-                    : watch.projectEvent(event);
+            const projected = watch.projectEvent === undefined ? event : watch.projectEvent(event);
             if (projected === undefined) continue;
             await watch.onEvent(projected);
         }
@@ -330,11 +329,7 @@ export class ProcessSubscriptionManager {
     }
 
     #stopPollingWhenIdle(): void {
-        if (
-            this.#subscriptions.size > 0 ||
-            this.#watches.size > 0 ||
-            this.#timer === undefined
-        )
+        if (this.#subscriptions.size > 0 || this.#watches.size > 0 || this.#timer === undefined)
             return;
         clearInterval(this.#timer);
         this.#timer = undefined;

@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import {
-    Client,
-    StreamableHTTPClientTransport,
-} from "@modelcontextprotocol/client";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 export const TESTSPACE_LONG_WAIT_TASK_DURATION_MS = 190_000;
 export const TESTSPACE_LONG_WAIT_TOOL_TIMEOUT_MS = 220_000;
@@ -12,14 +9,15 @@ const MINIMUM_EXPECTED_DETACH_MS = 170_000;
 const FINAL_READ_TIMEOUT_MS = 45_000;
 
 export async function runTestspaceLongWaitSmoke({ endpoint, workspace }) {
-    const client = new Client({
-        name: "portable-devshell-testspace-long-wait-smoke",
-        version: "0.0.0",
-    }, { versionNegotiation: { mode: "auto" } });
+    const client = new Client(
+        {
+            name: "portable-devshell-testspace-long-wait-smoke",
+            version: "0.0.0",
+        },
+        { versionNegotiation: { mode: "auto" } },
+    );
     try {
-        await client.connect(
-            new StreamableHTTPClientTransport(new URL(endpoint)),
-        );
+        await client.connect(new StreamableHTTPClientTransport(new URL(endpoint)));
         const environment = await client.callTool({
             arguments: { workspace },
             name: "environ_info",
@@ -56,8 +54,12 @@ export async function runTestspaceLongWaitSmoke({ endpoint, workspace }) {
         const taskId = launch.match(/^task=([^\s]+)$/mu)?.[1];
         const encodedCursor = launch.match(/^cursor=(".*")$/mu)?.[1];
         const cursor = encodedCursor === undefined ? undefined : JSON.parse(encodedCursor);
-        if (typeof taskId !== "string" || typeof cursor !== "string" ||
-            !/\bdetached=true\b/u.test(launch) || /\bexitCode=/u.test(launch)) {
+        if (
+            typeof taskId !== "string" ||
+            typeof cursor !== "string" ||
+            !/\bdetached=true\b/u.test(launch) ||
+            /\bexitCode=/u.test(launch)
+        ) {
             throw new Error(
                 `long wait bash_run did not hand off a running task: ${JSON.stringify(launch)}`,
             );

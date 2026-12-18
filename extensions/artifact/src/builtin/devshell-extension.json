@@ -7,9 +7,7 @@
   "name": "portable-devshell Artifact",
   "version": "0.1.0",
   "entry": "index.ts",
-  "capabilities": [
-    "artifacts"
-  ],
+  "capabilities": ["artifacts"],
   "extensions": {
     "capability.objects": [
       {

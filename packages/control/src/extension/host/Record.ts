@@ -26,25 +26,19 @@ export function projectExtensionRuntimeRecord(input: {
                   message:
                       input.active.faultError instanceof Error
                           ? input.active.faultError.message
-                          : String(
-                                input.active.faultError ??
-                                    "Extension sandbox faulted.",
-                            ),
+                          : String(input.active.faultError ?? "Extension sandbox faulted."),
               }
             : undefined;
     const failure = activeFailure ?? input.failure;
     return {
-        ...(input.active === undefined
-            ? {}
-            : { activeGeneration: input.active.generation }),
+        ...(input.active === undefined ? {} : { activeGeneration: input.active.generation }),
         enabled: input.entry.enabled,
         ...(failure === undefined ? {} : { failure: { ...failure } }),
         id: input.id,
         ...(input.entry.lastKnownGoodGeneration === undefined
             ? {}
             : {
-                  lastKnownGoodGeneration:
-                      input.entry.lastKnownGoodGeneration,
+                  lastKnownGoodGeneration: input.entry.lastKnownGoodGeneration,
               }),
         ...(manifest === undefined ? {} : { name: manifest.name }),
         retired: [...input.retired],

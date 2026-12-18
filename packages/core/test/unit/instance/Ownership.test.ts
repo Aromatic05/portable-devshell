@@ -30,8 +30,7 @@ function createOwnership() {
         lifecycle: lifecycle as never,
         managementMode: "controllerManaged",
         recovery: {} as never,
-        snapshot: () =>
-            ({ daemonState: ready ? "running" : "stopped", ready }) as never,
+        snapshot: () => ({ daemonState: ready ? "running" : "stopped", ready }) as never,
     });
     return {
         ownership,
@@ -87,8 +86,7 @@ test("worker ownership rejects a reference when the instance is disabled", async
 
     await assert.rejects(
         current.ownership.acquireReference("ctx:disabled"),
-        (error: unknown) =>
-            (error as { code?: string }).code === "instance.conflict",
+        (error: unknown) => (error as { code?: string }).code === "instance.conflict",
     );
     assert.equal(current.starts, 0);
 });
@@ -123,8 +121,7 @@ test("worker ownership stops a late start when instance retirement begins", asyn
         } as never,
         managementMode: "controllerManaged",
         recovery: {} as never,
-        snapshot: () =>
-            ({ daemonState: ready ? "running" : "stopped", ready }) as never,
+        snapshot: () => ({ daemonState: ready ? "running" : "stopped", ready }) as never,
     });
 
     const acquiring = ownership.acquireReference("ctx:late");
@@ -134,8 +131,7 @@ test("worker ownership stops a late start when instance retirement begins", asyn
 
     await assert.rejects(
         acquiring,
-        (error: unknown) =>
-            (error as { code?: string }).code === "instance.conflict",
+        (error: unknown) => (error as { code?: string }).code === "instance.conflict",
     );
     assert.equal(starts, 1);
     assert.equal(stops, 1);
@@ -150,7 +146,10 @@ test("failed final reference stop remains owned and can be retried", async () =>
         admission: { active: () => true, enabled: () => true },
         instanceName: "worker-a",
         lifecycle: {
-            async start() { ready = true; return { ready }; },
+            async start() {
+                ready = true;
+                return { ready };
+            },
             async stop() {
                 stops++;
                 if (stops === 1) throw failure;
@@ -179,15 +178,30 @@ test("a new reference waits for the final release before acquiring Worker owners
     let stops = 0;
     let finishStop!: () => void;
     let enteredStop!: () => void;
-    const stopping = new Promise<void>((resolve) => { enteredStop = resolve; });
-    const stopGate = new Promise<void>((resolve) => { finishStop = resolve; });
+    const stopping = new Promise<void>((resolve) => {
+        enteredStop = resolve;
+    });
+    const stopGate = new Promise<void>((resolve) => {
+        finishStop = resolve;
+    });
     const ownership = new WorkerOwnership({
-        admission: { active: () => true, enabled: () => true }, instanceName: "worker-a",
+        admission: { active: () => true, enabled: () => true },
+        instanceName: "worker-a",
         lifecycle: {
-            async start() { starts++; ready = true; return { ready }; },
-            async stop() { stops++; enteredStop(); await stopGate; ready = false; },
+            async start() {
+                starts++;
+                ready = true;
+                return { ready };
+            },
+            async stop() {
+                stops++;
+                enteredStop();
+                await stopGate;
+                ready = false;
+            },
         } as never,
-        managementMode: "controllerManaged", recovery: {} as never,
+        managementMode: "controllerManaged",
+        recovery: {} as never,
         snapshot: () => ({ daemonState: ready ? "running" : "stopped", ready }) as never,
     });
     await ownership.acquireReference("ctx:old");

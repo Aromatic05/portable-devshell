@@ -20,16 +20,10 @@ test("marking a never-connected Reverse instance offline does not invent a last-
     connection.markReverseOffline(new Error("connection failed"));
     assert.equal(connection.snapshotReverse()?.availability, "offline");
     assert.equal(connection.snapshotReverse()?.lastSeenAt, undefined);
-    assert.equal(
-        connection.snapshotReverse()?.lastErrorMessage,
-        "connection failed",
-    );
+    assert.equal(connection.snapshotReverse()?.lastErrorMessage, "connection failed");
     connection.markReverseOffline();
     assert.equal(connection.snapshotReverse()?.lastSeenAt, undefined);
-    assert.equal(
-        connection.snapshotReverse()?.lastErrorMessage,
-        "connection failed",
-    );
+    assert.equal(connection.snapshotReverse()?.lastErrorMessage, "connection failed");
 });
 
 test("Reverse offline history is restored only for the authenticated credential, never as a live connection", async () => {
@@ -55,10 +49,7 @@ test("Reverse offline history is restored only for the authenticated credential,
     assert.equal(connection.snapshotReverse()?.availability, "offline");
     assert.equal(connection.snapshotReverse()?.enrollmentState, "enrolled");
     assert.equal(connection.snapshotReverse()?.lastSeenAt, saved.lastSeenAt);
-    assert.equal(
-        connection.snapshotReverse()?.lastErrorMessage,
-        saved.lastErrorMessage,
-    );
+    assert.equal(connection.snapshotReverse()?.lastErrorMessage, saved.lastErrorMessage);
     assert.equal(connection.snapshotReverse()?.generation, undefined);
     connection.markReverseOffline();
     assert.equal(connection.snapshotReverse()?.lastSeenAt, saved.lastSeenAt);

@@ -71,56 +71,35 @@ export class TerminalSessionService implements TerminalSessionApi {
     readonly #maxReplayBytes: number;
     readonly #maxTerminalHistory: number;
     readonly #now: () => Date;
-    readonly #onControlReleased?: (
-        session: TerminalSessionDescriptor,
-    ) => void | Promise<void>;
+    readonly #onControlReleased?: (session: TerminalSessionDescriptor) => void | Promise<void>;
     readonly #sessions = new Map<string, TerminalSessionRecord>();
     #closed = false;
     #nextGeneration = 1;
 
     constructor(options: TerminalSessionRuntimeOptions = {}) {
-        this.#idFactory =
-            options.idFactory ?? (() => `terminal-${randomUUID()}`);
-        this.#maxReplayBytes =
-            options.maxReplayBytes ?? DEFAULT_MAX_REPLAY_BYTES;
-        if (
-            !Number.isSafeInteger(this.#maxReplayBytes) ||
-            this.#maxReplayBytes < 1
-        ) {
-            throw new TypeError(
-                "Terminal maxReplayBytes must be a positive safe integer.",
-            );
+        this.#idFactory = options.idFactory ?? (() => `terminal-${randomUUID()}`);
+        this.#maxReplayBytes = options.maxReplayBytes ?? DEFAULT_MAX_REPLAY_BYTES;
+        if (!Number.isSafeInteger(this.#maxReplayBytes) || this.#maxReplayBytes < 1) {
+            throw new TypeError("Terminal maxReplayBytes must be a positive safe integer.");
         }
-        this.#maxTerminalHistory =
-            options.maxTerminalHistory ?? DEFAULT_MAX_TERMINAL_HISTORY;
-        if (
-            !Number.isSafeInteger(this.#maxTerminalHistory) ||
-            this.#maxTerminalHistory < 0
-        ) {
-            throw new TypeError(
-                "Terminal maxTerminalHistory must be a non-negative safe integer.",
-            );
+        this.#maxTerminalHistory = options.maxTerminalHistory ?? DEFAULT_MAX_TERMINAL_HISTORY;
+        if (!Number.isSafeInteger(this.#maxTerminalHistory) || this.#maxTerminalHistory < 0) {
+            throw new TypeError("Terminal maxTerminalHistory must be a non-negative safe integer.");
         }
         this.#now = options.now ?? (() => new Date());
         this.#onControlReleased = options.onControlReleased;
     }
 
-    async open(
-        request: TerminalOpenRequest,
-    ): Promise<TerminalSessionDescriptor> {
+    async open(request: TerminalOpenRequest): Promise<TerminalSessionDescriptor> {
         this.#assertOpen();
         assertDimensions(request.cols, request.rows);
         const epoch = this.#instanceEpoch(request.instance);
         const opened = await request.backend.open({
             cols: request.cols,
-            ...(request.command === undefined
-                ? {}
-                : { command: request.command }),
+            ...(request.command === undefined ? {} : { command: request.command }),
             ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
             ...(request.name === undefined ? {} : { name: request.name }),
-            ...(request.persistent === undefined
-                ? {}
-                : { persistent: request.persistent }),
+            ...(request.persistent === undefined ? {} : { persistent: request.persistent }),
             rows: request.rows,
             ...(request.shell === undefined ? {} : { shell: request.shell }),
             workspace: request.workspace,
@@ -131,23 +110,13 @@ export class TerminalSessionService implements TerminalSessionApi {
                 ? serviceClosedError()
                 : instanceBackendReplacedError(request.instance);
         }
-        return this.#registerOpened(
-            request.instance,
-            opened,
-            request.cols,
-            request.rows,
-            {
-                ...(request.command === undefined
-                    ? {}
-                    : { command: request.command }),
-                ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
-                ...(request.name === undefined ? {} : { name: request.name }),
-                ...(request.persistent === undefined
-                    ? {}
-                    : { persistent: request.persistent }),
-                workspace: request.workspace,
-            },
-        );
+        return this.#registerOpened(request.instance, opened, request.cols, request.rows, {
+            ...(request.command === undefined ? {} : { command: request.command }),
+            ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+            ...(request.name === undefined ? {} : { name: request.name }),
+            ...(request.persistent === undefined ? {} : { persistent: request.persistent }),
+            workspace: request.workspace,
+        });
     }
 
     async recover(
@@ -165,9 +134,7 @@ export class TerminalSessionService implements TerminalSessionApi {
         const recovered = await backend.recover(known);
         if (this.#closed || this.#instanceEpoch(instance) !== epoch) {
             await Promise.all(recovered.map(disposeUnregistered));
-            throw this.#closed
-                ? serviceClosedError()
-                : instanceBackendReplacedError(instance);
+            throw this.#closed ? serviceClosedError() : instanceBackendReplacedError(instance);
         }
         for (const opened of recovered) {
             if (this.#sessions.has(opened.identity.terminalId)) {
@@ -189,9 +156,7 @@ export class TerminalSessionService implements TerminalSessionApi {
                     if (existing?.instance === instance) {
                         this.#applyMetadata(existing, {
                             ...(item.cols === undefined ? {} : { cols: item.cols }),
-                            ...(item.command === undefined
-                                ? {}
-                                : { command: item.command }),
+                            ...(item.command === undefined ? {} : { command: item.command }),
                             ...(item.cwd === undefined ? {} : { cwd: item.cwd }),
                             ...(item.humanControl === undefined
                                 ? {}
@@ -203,9 +168,7 @@ export class TerminalSessionService implements TerminalSessionApi {
                             ...(item.pty === undefined ? {} : { pty: item.pty }),
                             ...(item.rows === undefined ? {} : { rows: item.rows }),
                             version: item.version,
-                            ...(item.workspace === undefined
-                                ? {}
-                                : { workspace: item.workspace }),
+                            ...(item.workspace === undefined ? {} : { workspace: item.workspace }),
                         });
                     }
                 }
@@ -217,8 +180,7 @@ export class TerminalSessionService implements TerminalSessionApi {
     attach(request: TerminalAttachRequest): TerminalAttachment {
         const session = this.#require(request.terminalId, request.generation);
         assertSequence(request.fromSeq);
-        const oldestAvailableSeq =
-            session.replay[0]?.seq ?? session.latestSeq + 1;
+        const oldestAvailableSeq = session.replay[0]?.seq ?? session.latestSeq + 1;
         const seededFromStart =
             request.fromSeq === 0 &&
             session.initialSeedSeq !== undefined &&
@@ -237,8 +199,7 @@ export class TerminalSessionService implements TerminalSessionApi {
                     requestedFromSeq: request.fromSeq,
                     terminalId: session.terminalId,
                 },
-                message:
-                    "Requested terminal output sequence is no longer available.",
+                message: "Requested terminal output sequence is no longer available.",
                 retryable: true,
             });
         }
@@ -252,9 +213,7 @@ export class TerminalSessionService implements TerminalSessionApi {
             .filter((frame) => frame.seq > request.fromSeq)
             .map(({ data, seq }) => ({ data, seq }));
         return {
-            ...(session.exit === undefined
-                ? {}
-                : { exit: { ...session.exit } }),
+            ...(session.exit === undefined ? {} : { exit: { ...session.exit } }),
             replay,
             session: descriptor(session),
             detach: () => {
@@ -263,9 +222,7 @@ export class TerminalSessionService implements TerminalSessionApi {
                 session.attachments.delete(attachment);
                 if (session.controller === attachment) {
                     session.controller = undefined;
-                    void session.process
-                        .releaseControl?.()
-                        .catch(() => undefined);
+                    void session.process.releaseControl?.().catch(() => undefined);
                 }
             },
             releaseControl: async () => {
@@ -279,52 +236,37 @@ export class TerminalSessionService implements TerminalSessionApi {
                 return await session.process.restoreSnapshot?.();
             },
             takeControl: async () => {
-                if (attachment.detached)
-                    throw new Error("Terminal attachment has detached.");
+                if (attachment.detached) throw new Error("Terminal attachment has detached.");
                 if (session.pty === false) {
                     throw createRemoteError({
                         code: controlErrorCodes.invalidTarget,
-                        message:
-                            "Pipe tasks are read-only and do not support control takeover.",
+                        message: "Pipe tasks are read-only and do not support control takeover.",
                         retryable: false,
                     });
                 }
                 if (session.controller === attachment) {
                     return await session.process.restoreSnapshot?.();
                 }
-                if (
-                    session.controller !== undefined &&
-                    session.controller !== attachment
-                )
-                    throw new Error(
-                        "Another attachment controls the terminal.",
-                    );
+                if (session.controller !== undefined && session.controller !== attachment)
+                    throw new Error("Another attachment controls the terminal.");
                 session.controller = attachment;
                 try {
                     const snapshot = await session.process.acquireControl?.();
                     if (attachment.detached) {
                         if (session.controller === undefined || session.controller === attachment)
                             await session.process.releaseControl?.();
-                        throw new Error(
-                            "Terminal attachment detached during takeover.",
-                        );
+                        throw new Error("Terminal attachment detached during takeover.");
                     }
                     return snapshot;
                 } catch (error) {
-                    if (session.controller === attachment)
-                        session.controller = undefined;
+                    if (session.controller === attachment) session.controller = undefined;
                     throw error;
                 }
             },
             resize: async (cols, rows) => {
                 this.#assertActive(session);
-                if (
-                    session.controller !== undefined &&
-                    session.controller !== attachment
-                )
-                    throw new Error(
-                        "Another attachment controls the terminal.",
-                    );
+                if (session.controller !== undefined && session.controller !== attachment)
+                    throw new Error("Another attachment controls the terminal.");
                 assertDimensions(cols, rows);
                 await session.process.resize(cols, rows);
                 this.#assertActive(session);
@@ -334,13 +276,8 @@ export class TerminalSessionService implements TerminalSessionApi {
             },
             write: async (data) => {
                 this.#assertActive(session);
-                if (
-                    session.controller !== undefined &&
-                    session.controller !== attachment
-                )
-                    throw new Error(
-                        "Another attachment controls the terminal.",
-                    );
+                if (session.controller !== undefined && session.controller !== attachment)
+                    throw new Error("Another attachment controls the terminal.");
                 await session.process.write(data);
             },
         };
@@ -350,10 +287,7 @@ export class TerminalSessionService implements TerminalSessionApi {
         return descriptor(this.#requireById(terminalId));
     }
 
-    async inspect(
-        terminalId: string,
-        generation: number,
-    ): Promise<TerminalInspectResult> {
+    async inspect(terminalId: string, generation: number): Promise<TerminalInspectResult> {
         const session = this.#require(terminalId, generation);
         if (session.process.inspect === undefined) {
             throw createRemoteError({
@@ -382,10 +316,7 @@ export class TerminalSessionService implements TerminalSessionApi {
 
     list(instance?: string): TerminalSessionDescriptor[] {
         return [...this.#sessions.values()]
-            .filter(
-                (session) =>
-                    instance === undefined || session.instance === instance,
-            )
+            .filter((session) => instance === undefined || session.instance === instance)
             .sort((left, right) => {
                 const leftActive = left.state === "running" ? 1 : 0;
                 const rightActive = right.state === "running" ? 1 : 0;
@@ -422,10 +353,7 @@ export class TerminalSessionService implements TerminalSessionApi {
                 try {
                     await this.#killProcess(session);
                 } catch (error) {
-                    const failure =
-                        error instanceof Error
-                            ? error
-                            : new Error(String(error));
+                    const failure = error instanceof Error ? error : new Error(String(error));
                     failures.push(failure);
                     this.#failProcess(session, failure);
                 }
@@ -457,9 +385,7 @@ export class TerminalSessionService implements TerminalSessionApi {
             if (session.state === "running") {
                 session.state = "killed";
                 session.version += 1;
-                void Promise.resolve(session.process.kill()).catch(
-                    () => undefined,
-                );
+                void Promise.resolve(session.process.kill()).catch(() => undefined);
             }
             this.#disposeProcess(session);
         }
@@ -476,8 +402,7 @@ export class TerminalSessionService implements TerminalSessionApi {
         this.#assertOpen();
         const backendSession = isBackendSession(opened) ? opened : undefined;
         const process = backendSession?.process ?? (opened as TerminalProcess);
-        const terminalId =
-            backendSession?.identity.terminalId ?? this.#uniqueId();
+        const terminalId = backendSession?.identity.terminalId ?? this.#uniqueId();
         if (this.#sessions.has(terminalId)) {
             throw createRemoteError({
                 code: runtimeErrorCodes.instanceConflict,
@@ -486,8 +411,7 @@ export class TerminalSessionService implements TerminalSessionApi {
                 retryable: true,
             });
         }
-        const generation =
-            backendSession?.identity.generation ?? this.#nextGeneration++;
+        const generation = backendSession?.identity.generation ?? this.#nextGeneration++;
         this.#nextGeneration = Math.max(this.#nextGeneration, generation + 1);
         const identity = backendSession?.identity;
         const command = identity?.command ?? fallbackMetadata?.command;
@@ -525,9 +449,7 @@ export class TerminalSessionService implements TerminalSessionApi {
         };
         this.#sessions.set(terminalId, session);
         session.processSubscriptions.push(
-            process.onData((data, sourceSeq) =>
-                this.#append(session, data, sourceSeq),
-            ),
+            process.onData((data, sourceSeq) => this.#append(session, data, sourceSeq)),
         );
         const unsubscribeControlLost = process.onControlLost?.(() => {
             session.controller = undefined;
@@ -541,9 +463,7 @@ export class TerminalSessionService implements TerminalSessionApi {
         if (unsubscribeMetadata !== undefined) {
             session.processSubscriptions.push(unsubscribeMetadata);
         }
-        const unsubscribeError = process.onError?.((error) =>
-            this.#failProcess(session, error),
-        );
+        const unsubscribeError = process.onError?.((error) => this.#failProcess(session, error));
         if (unsubscribeError !== undefined) {
             session.processSubscriptions.push(unsubscribeError);
         }
@@ -553,10 +473,7 @@ export class TerminalSessionService implements TerminalSessionApi {
         return descriptor(session);
     }
 
-    #applyMetadata(
-        session: TerminalSessionRecord,
-        update: TerminalProcessMetadataUpdate,
-    ): void {
+    #applyMetadata(session: TerminalSessionRecord, update: TerminalProcessMetadataUpdate): void {
         const wasControlled = session.humanControl === true;
         if (update.cols !== undefined) session.cols = update.cols;
         if (update.rows !== undefined) session.rows = update.rows;
@@ -567,27 +484,17 @@ export class TerminalSessionService implements TerminalSessionApi {
         if (update.cwd !== undefined) session.cwd = update.cwd;
         if (update.workspace !== undefined) session.workspace = update.workspace;
         if (update.command !== undefined) session.command = update.command;
-        if (update.persistent !== undefined)
-            session.persistent = update.persistent;
+        if (update.persistent !== undefined) session.persistent = update.persistent;
         if (update.pty !== undefined) session.pty = update.pty;
-        if (update.humanControl !== undefined)
-            session.humanControl = update.humanControl;
-        if (
-            wasControlled &&
-            update.humanControl === false &&
-            session.state === "running"
-        ) {
-            void Promise.resolve(
-                this.#onControlReleased?.(descriptor(session)),
-            ).catch(() => undefined);
+        if (update.humanControl !== undefined) session.humanControl = update.humanControl;
+        if (wasControlled && update.humanControl === false && session.state === "running") {
+            void Promise.resolve(this.#onControlReleased?.(descriptor(session))).catch(
+                () => undefined,
+            );
         }
     }
 
-    #append(
-        session: TerminalSessionRecord,
-        data: string,
-        sourceSeq?: number,
-    ): void {
+    #append(session: TerminalSessionRecord, data: string, sourceSeq?: number): void {
         if (session.state !== "running") return;
         const nextSeq = sourceSeq ?? session.latestSeq + 1;
         if (nextSeq <= session.latestSeq) return;
@@ -614,10 +521,7 @@ export class TerminalSessionService implements TerminalSessionApi {
         };
         session.replay.push(frame);
         session.replayBytes += frame.bytes;
-        while (
-            session.replayBytes > this.#maxReplayBytes &&
-            session.replay.length > 1
-        ) {
+        while (session.replayBytes > this.#maxReplayBytes && session.replay.length > 1) {
             const removed = session.replay.shift();
             if (removed !== undefined) {
                 session.replayBytes -= removed.bytes;
@@ -625,8 +529,7 @@ export class TerminalSessionService implements TerminalSessionApi {
             }
         }
         for (const attachment of [...session.attachments]) {
-            if (!attachment.detached)
-                attachment.onOutput({ data, seq: frame.seq });
+            if (!attachment.detached) attachment.onOutput({ data, seq: frame.seq });
         }
     }
 
@@ -641,16 +544,12 @@ export class TerminalSessionService implements TerminalSessionApi {
         };
         session.replay.push(frame);
         session.replayBytes += frame.bytes;
-        while (
-            session.replayBytes > this.#maxReplayBytes &&
-            session.replay.length > 1
-        ) {
+        while (session.replayBytes > this.#maxReplayBytes && session.replay.length > 1) {
             const removed = session.replay.shift();
             if (removed !== undefined) session.replayBytes -= removed.bytes;
         }
         for (const attachment of [...session.attachments]) {
-            if (!attachment.detached)
-                attachment.onOutput({ data: message, seq: frame.seq });
+            if (!attachment.detached) attachment.onOutput({ data: message, seq: frame.seq });
         }
         session.exit = { exitCode: -1, signal: 0 };
         session.state = "failed";
@@ -663,10 +562,7 @@ export class TerminalSessionService implements TerminalSessionApi {
         this.#pruneTerminalHistory(session.instance);
     }
 
-    #finishProcess(
-        session: TerminalSessionRecord,
-        exit: TerminalProcessExit,
-    ): void {
+    #finishProcess(session: TerminalSessionRecord, exit: TerminalProcessExit): void {
         if (session.exit !== undefined) return;
         if (session.killPending) {
             session.pendingKillExit = { ...exit };
@@ -691,8 +587,7 @@ export class TerminalSessionService implements TerminalSessionApi {
             session.killPending = false;
             const pendingExit = session.pendingKillExit;
             session.pendingKillExit = undefined;
-            if (pendingExit !== undefined)
-                this.#finishProcess(session, pendingExit);
+            if (pendingExit !== undefined) this.#finishProcess(session, pendingExit);
             throw error;
         }
         session.killPending = false;
@@ -716,11 +611,7 @@ export class TerminalSessionService implements TerminalSessionApi {
 
     #pruneTerminalHistory(instance: string): void {
         const terminal = [...this.#sessions.values()]
-            .filter(
-                (session) =>
-                    session.instance === instance &&
-                    session.state !== "running",
-            )
+            .filter((session) => session.instance === instance && session.state !== "running")
             .sort(
                 (left, right) =>
                     right.createdAt.localeCompare(left.createdAt) ||
@@ -820,27 +711,17 @@ export class TerminalSessionService implements TerminalSessionApi {
     #uniqueId(): string {
         for (;;) {
             const id = this.#idFactory();
-            if (id.length === 0)
-                throw new Error("Terminal idFactory returned an empty id.");
+            if (id.length === 0) throw new Error("Terminal idFactory returned an empty id.");
             if (!this.#sessions.has(id)) return id;
         }
     }
 }
 
-function isBackendSession(
-    value: TerminalBackendOpenResult,
-): value is TerminalBackendSession {
-    return (
-        typeof value === "object" &&
-        value !== null &&
-        "identity" in value &&
-        "process" in value
-    );
+function isBackendSession(value: TerminalBackendOpenResult): value is TerminalBackendSession {
+    return typeof value === "object" && value !== null && "identity" in value && "process" in value;
 }
 
-async function disposeUnregistered(
-    opened: TerminalBackendOpenResult,
-): Promise<void> {
+async function disposeUnregistered(opened: TerminalBackendOpenResult): Promise<void> {
     const backendSession = isBackendSession(opened) ? opened : undefined;
     const process = backendSession?.process ?? (opened as TerminalProcess);
     if (backendSession?.identity.recoverable !== true) {
@@ -873,23 +754,17 @@ function descriptor(session: TerminalSessionRecord): TerminalSessionDescriptor {
         createdAt: session.createdAt,
         ...(session.cwd === undefined ? {} : { cwd: session.cwd }),
         generation: session.generation,
-        ...(session.humanControl === undefined
-            ? {}
-            : { humanControl: session.humanControl }),
+        ...(session.humanControl === undefined ? {} : { humanControl: session.humanControl }),
         instance: session.instance,
         latestSeq: session.latestSeq,
         ...(session.name === undefined ? {} : { name: session.name }),
-        ...(session.persistent === undefined
-            ? {}
-            : { persistent: session.persistent }),
+        ...(session.persistent === undefined ? {} : { persistent: session.persistent }),
         ...(session.pty === undefined ? {} : { pty: session.pty }),
         rows: session.rows,
         state: session.state,
         terminalId: session.terminalId,
         version: session.version,
-        ...(session.workspace === undefined
-            ? {}
-            : { workspace: session.workspace }),
+        ...(session.workspace === undefined ? {} : { workspace: session.workspace }),
     };
 }
 

@@ -1,33 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 
-import {
-    errorMessage,
-    type ContextSecretRecord,
-} from "@portable-devshell/shared";
+import { errorMessage, type ContextSecretRecord } from "@portable-devshell/shared";
 
-import {
-    useDomainSnapshot,
-    useWebDomains,
-} from "../../../../app/domain/Context.js";
+import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context.js";
 
 function bytesToBase64(bytes: Uint8Array): string {
     let binary = "";
     const chunkSize = 0x8000;
     for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-        binary += String.fromCharCode(
-            ...bytes.subarray(offset, offset + chunkSize),
-        );
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
     }
     return btoa(binary);
 }
 
-export function ContextSecrets({
-    ctxId,
-    disabled = false,
-}: {
-    ctxId: string;
-    disabled?: boolean;
-}) {
+export function ContextSecrets({ ctxId, disabled = false }: { ctxId: string; disabled?: boolean }) {
     const domains = useWebDomains();
     const server = useDomainSnapshot(domains.server);
     const [secrets, setSecrets] = useState<readonly ContextSecretRecord[]>([]);
@@ -44,9 +30,7 @@ export function ContextSecrets({
     const [failure, setFailure] = useState<string>();
 
     const online = server.status === "online";
-    const secretTransport = domains.secretTransport as
-        | typeof domains.secretTransport
-        | undefined;
+    const secretTransport = domains.secretTransport as typeof domains.secretTransport | undefined;
 
     const refresh = useCallback(async () => {
         if (!online || secretTransport === undefined) return;
@@ -154,7 +138,8 @@ export function ContextSecrets({
                 <div>
                     <h3>Context Secrets ({secrets.length})</h3>
                     <p className="hint">
-                        In-memory secrets scoped strictly to this Context. Values are never echoed back.
+                        In-memory secrets scoped strictly to this Context. Values are never echoed
+                        back.
                     </p>
                 </div>
                 <div className="actions">
@@ -229,9 +214,7 @@ export function ContextSecrets({
                             Input
                             <select
                                 disabled={busy || disabled || !online}
-                                onChange={(event) =>
-                                    setMode(event.target.value as "text" | "file")
-                                }
+                                onChange={(event) => setMode(event.target.value as "text" | "file")}
                                 value={mode}
                             >
                                 <option value="text">Masked text</option>
@@ -255,9 +238,7 @@ export function ContextSecrets({
                                 Secret file
                                 <input
                                     disabled={busy || disabled || !online}
-                                    onChange={(event) =>
-                                        setFile(event.target.files?.[0])
-                                    }
+                                    onChange={(event) => setFile(event.target.files?.[0])}
                                     type="file"
                                 />
                             </label>
@@ -282,10 +263,7 @@ export function ContextSecrets({
                             />
                             One-time
                         </label>
-                        <button
-                            disabled={busy || disabled || !online}
-                            type="submit"
-                        >
+                        <button disabled={busy || disabled || !online} type="submit">
                             {busy ? "Saving…" : "Save secret"}
                         </button>
                     </div>

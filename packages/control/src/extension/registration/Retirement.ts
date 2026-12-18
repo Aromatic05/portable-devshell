@@ -7,21 +7,11 @@ export interface ExtensionRetiredGenerationRecord {
 }
 
 export class ExtensionRetirementTracker {
-    readonly #onFailure: (
-        id: string,
-        generation: string,
-        error: unknown,
-    ) => void;
+    readonly #onFailure: (id: string, generation: string, error: unknown) => void;
     readonly #promises = new Map<ExtensionGeneration, Promise<void>>();
     readonly #retired = new Map<string, Set<ExtensionGeneration>>();
 
-    constructor(
-        onFailure: (
-            id: string,
-            generation: string,
-            error: unknown,
-        ) => void,
-    ) {
+    constructor(onFailure: (id: string, generation: string, error: unknown) => void) {
         this.#onFailure = onFailure;
     }
 
@@ -85,15 +75,10 @@ export class ExtensionRetirementTracker {
             retired.map((generation) => this.#retire(id, generation)),
         );
         const failures = uniqueFailures([
-            ...settled.flatMap((result) =>
-                result.status === "rejected" ? [result.reason] : [],
-            ),
+            ...settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
         ]);
         if (failures.length > 0) {
-            throw new AggregateError(
-                failures,
-                `Extension ${id} failed to drain cleanly.`,
-            );
+            throw new AggregateError(failures, `Extension ${id} failed to drain cleanly.`);
         }
     }
 
@@ -104,15 +89,10 @@ export class ExtensionRetirementTracker {
             ),
         );
         const failures = uniqueFailures([
-            ...settled.flatMap((result) =>
-                result.status === "rejected" ? [result.reason] : [],
-            ),
+            ...settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
         ]);
         if (failures.length > 0) {
-            throw new AggregateError(
-                failures,
-                "Extension generations failed to dispose cleanly.",
-            );
+            throw new AggregateError(failures, "Extension generations failed to dispose cleanly.");
         }
     }
 }

@@ -4,7 +4,6 @@ export function guardArtifact(
     artifact: WorkerArtifactApi,
     assertReady: () => void,
 ): WorkerArtifactApi {
-
     return {
         commitDirectory: async (input) => {
             assertReady();
@@ -55,10 +54,7 @@ export function guardArtifact(
             : {
                   openArtifactDirectReceive: async (input, signal) => {
                       assertReady();
-                      return await artifact.openArtifactDirectReceive!(
-                          input,
-                          signal,
-                      );
+                      return await artifact.openArtifactDirectReceive!(input, signal);
                   },
               }),
         ...(artifact.closeArtifactDirectReceive === undefined

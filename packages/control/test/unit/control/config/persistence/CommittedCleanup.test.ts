@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { ControlPathHome, createDefaultControlConfig, normalizeConfigInstanceDraft } from "@portable-devshell/shared";
+import {
+    ControlPathHome,
+    createDefaultControlConfig,
+    normalizeConfigInstanceDraft,
+} from "@portable-devshell/shared";
 import { ControlConfigStore } from "../../../../../src/config/store/index.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 import { runPersistenceProcess } from "./CrashProcess.ts";
@@ -16,13 +20,17 @@ test("post-commit backup failure publishes the committed generation and retries 
     const paths = new ControlPathHome(home);
     const original = createDefaultControlConfig();
     original.web.listenPort = 17890;
-    original.instances = [normalizeConfigInstanceDraft({ name: "previous-local", provider: "local" })];
+    original.instances = [
+        normalizeConfigInstanceDraft({ name: "previous-local", provider: "local" }),
+    ];
     await new ControlConfigStore().write(original, home);
     const next = structuredClone(original);
     next.web.listenPort = 17891;
     next.instances.push(normalizeConfigInstanceDraft({ name: "added-local", provider: "local" }));
 
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { join } from 'node:path';
@@ -51,16 +59,23 @@ test("post-commit backup failure publishes the committed generation and retries 
         assert.equal(engine.current.web.listenPort, next.web.listenPort);
         assert.deepEqual(engine.current.instances.map(({ name }) => name), ['previous-local', 'added-local']);
         process.stdout.write('committed');
-    `, { home, original, next }), "committed");
+    `,
+            { home, original, next },
+        ),
+        "committed",
+    );
 
     assert.equal((await new ControlConfigStore().readOrCreate(home)).web.listenPort, 17891);
-    const residual = (await readdir(paths.controlHomeDir))
-        .filter((name) => name.startsWith(".config-transaction-"));
+    const residual = (await readdir(paths.controlHomeDir)).filter((name) =>
+        name.startsWith(".config-transaction-"),
+    );
     assert.equal(residual.length, 1);
     assert.equal(await readFile(join(paths.controlHomeDir, residual[0]!, "committed"), "utf8"), "");
     await new ControlConfigStore().write(next, home);
     assert.deepEqual(
-        (await readdir(paths.controlHomeDir)).filter((name) => name.startsWith(".config-transaction-")),
+        (await readdir(paths.controlHomeDir)).filter((name) =>
+            name.startsWith(".config-transaction-"),
+        ),
         [],
     );
     assert.equal((await new ControlConfigStore().readOrCreate(home)).web.listenPort, 17891);
@@ -76,7 +91,9 @@ test("commit marker directory fsync failure does not roll back the new generatio
     const next = structuredClone(original);
     next.web.listenPort = 17893;
 
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { existsSync } from 'node:fs';
@@ -101,7 +118,16 @@ test("commit marker directory fsync failure does not roll back the new generatio
         await assert.rejects(new ControlConfigStore().write(next, home), AggregateError);
         assert.equal(hits, 1);
         process.stdout.write('failed-after-commit');
-    `, { home, next, controlDir: paths.controlHomeDir, marker: join(paths.controlHomeDir, ".config-transaction") }), "failed-after-commit");
+    `,
+            {
+                home,
+                next,
+                controlDir: paths.controlHomeDir,
+                marker: join(paths.controlHomeDir, ".config-transaction"),
+            },
+        ),
+        "failed-after-commit",
+    );
     const recovered = await new ControlConfigStore().readOrCreate(home);
     assert.equal(recovered.web.listenPort, 17893);
 });

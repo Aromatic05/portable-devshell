@@ -8,7 +8,9 @@ import { ObjectRegistry } from "../../../control/src/object/Public.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 
 const readPersistedState = (registry: McpContextRegistry) =>
-    registry.objectRegistry.getState<{ live: Record<string, Record<string, unknown>> }>("/contexts/state")!.get();
+    registry.objectRegistry
+        .getState<{ live: Record<string, Record<string, unknown>> }>("/contexts/state")!
+        .get();
 
 test("McpContextRegistry persists active contexts and renews their sliding expiry", async () => {
     const root = await createTestTempDirectory("context");
@@ -60,14 +62,10 @@ test("McpContextRegistry persists active contexts and renews their sliding expir
             ).ctxId,
             "ctx-persisted",
         );
-        const remote = await reloaded.validateForInstance(
-            "ctx-persisted",
-            "remote-server",
-        );
+        const remote = await reloaded.validateForInstance("ctx-persisted", "remote-server");
         assert.equal(
-            remote.environments.find(
-                (environment) => environment.instance === "remote-server",
-            )?.workspace,
+            remote.environments.find((environment) => environment.instance === "remote-server")
+                ?.workspace,
             "/remote-workspace",
         );
         assert.match(JSON.stringify(readPersistedState(reloaded)), /ctx-persisted/u);
@@ -95,34 +93,19 @@ test("McpContextRegistry keeps remote handles private and makes masking durable 
             principal: "subject",
         });
 
-        const currentReference = await registry.referenceInstance(
-            "ctx-remote-mask",
-            "alpha",
-        );
+        const currentReference = await registry.referenceInstance("ctx-remote-mask", "alpha");
         assert.equal(currentReference?.current, false);
         assert.match(currentReference?.handle ?? "", /^ih-/u);
-        const first = await registry.referenceInstance(
-            "ctx-remote-mask",
-            "beta",
-        );
-        const second = await registry.referenceInstance(
-            "ctx-remote-mask",
-            "beta",
-        );
+        const first = await registry.referenceInstance("ctx-remote-mask", "beta");
+        const second = await registry.referenceInstance("ctx-remote-mask", "beta");
         assert.equal(first?.current, false);
         assert.match(first?.handle ?? "", /^ih-/u);
         assert.deepEqual(second, first);
-        const unused = await registry.referenceInstance(
-            "ctx-remote-mask",
-            "gamma",
-        );
+        const unused = await registry.referenceInstance("ctx-remote-mask", "gamma");
         assert.match(unused?.handle ?? "", /^ih-/u);
         await registry.detachInstance("gamma");
         await assert.rejects(
-            registry.resolveRemoteInstanceHandle(
-                "ctx-remote-mask",
-                unused!.handle!,
-            ),
+            registry.resolveRemoteInstanceHandle("ctx-remote-mask", unused!.handle!),
             hasCode("mcp.contextInvalid"),
         );
         await registry.attachEnvironment("ctx-remote-mask", {
@@ -131,15 +114,11 @@ test("McpContextRegistry keeps remote handles private and makes masking durable 
             workspace: "/beta",
         });
         assert.equal(
-            (await registry.validateForInstance("ctx-remote-mask", "beta"))
-                .ctxId,
+            (await registry.validateForInstance("ctx-remote-mask", "beta")).ctxId,
             "ctx-remote-mask",
         );
 
-        const masked = await registry.maskRemoteInstance(
-            "ctx-remote-mask",
-            first!.handle!,
-        );
+        const masked = await registry.maskRemoteInstance("ctx-remote-mask", first!.handle!);
         assert.deepEqual(masked, {
             environment: {
                 instance: "beta",
@@ -148,15 +127,9 @@ test("McpContextRegistry keeps remote handles private and makes masking durable 
             },
             instance: "beta",
         });
-        assert.equal(
-            await registry.referenceInstance("ctx-remote-mask", "beta"),
-            undefined,
-        );
+        assert.equal(await registry.referenceInstance("ctx-remote-mask", "beta"), undefined);
         await assert.rejects(
-            registry.resolveRemoteInstanceHandle(
-                "ctx-remote-mask",
-                first!.handle!,
-            ),
+            registry.resolveRemoteInstanceHandle("ctx-remote-mask", first!.handle!),
             hasCode("mcp.contextInstanceMasked"),
         );
         await assert.rejects(
@@ -183,17 +156,10 @@ test("McpContextRegistry keeps remote handles private and makes masking durable 
 
         const reloaded = new McpContextRegistry({ filePath });
         await reloaded.initialize();
-        assert.equal(
-            await reloaded.referenceInstance("ctx-remote-mask", "beta"),
-            undefined,
-        );
-        assert.deepEqual(
-            await reloaded.maskRemoteInstance(
-                "ctx-remote-mask",
-                first!.handle!,
-            ),
-            { instance: "beta" },
-        );
+        assert.equal(await reloaded.referenceInstance("ctx-remote-mask", "beta"), undefined);
+        assert.deepEqual(await reloaded.maskRemoteInstance("ctx-remote-mask", first!.handle!), {
+            instance: "beta",
+        });
         await assert.rejects(
             reloaded.validateForInstance("ctx-remote-mask", "beta"),
             hasCode("mcp.contextInstanceMasked"),
@@ -312,10 +278,7 @@ test("McpContextRegistry persists detached instance environments across restart"
             reloaded.validateForInstance(multi.ctxId, "alpha"),
             hasCode("mcp.contextInvalid"),
         );
-        assert.equal(
-            (await reloaded.validateForInstance(multi.ctxId, "beta")).ctxId,
-            multi.ctxId,
-        );
+        assert.equal((await reloaded.validateForInstance(multi.ctxId, "beta")).ctxId, multi.ctxId);
         assert.deepEqual(await reloaded.detachInstance("missing"), []);
     } finally {
         await rm(root, { force: true, recursive: true });
@@ -350,9 +313,11 @@ test("McpContextRegistry keeps external bindings private and does not retire the
             { bindings: [selector], principal: "subject-1" },
         );
         assert.equal(
-            (await registry.lookupExternal(selector, {
-                principal: "subject-1",
-            }))?.ctxId,
+            (
+                await registry.lookupExternal(selector, {
+                    principal: "subject-1",
+                })
+            )?.ctxId,
             oldContext.ctxId,
         );
         assert.equal("externalSelector" in (await registry.list())[0]!, false);
@@ -372,15 +337,16 @@ test("McpContextRegistry keeps external bindings private and does not retire the
             { bindings: [selector], principal: "subject-1" },
         );
         assert.equal(
-            (await registry.lookupExternal(selector, {
-                principal: "subject-1",
-            }))?.ctxId,
+            (
+                await registry.lookupExternal(selector, {
+                    principal: "subject-1",
+                })
+            )?.ctxId,
             current.ctxId,
         );
         const publicContexts = await registry.list();
         assert.equal(
-            publicContexts.find(({ ctxId }) => ctxId === oldContext.ctxId)
-                ?.status,
+            publicContexts.find(({ ctxId }) => ctxId === oldContext.ctxId)?.status,
             "active",
         );
         assert.equal(
@@ -395,17 +361,17 @@ test("McpContextRegistry keeps external bindings private and does not retire the
         const reloaded = new McpContextRegistry({ filePath });
         await reloaded.initialize();
         assert.equal(
-            (await reloaded.lookupExternal(selector, {
-                principal: "subject-1",
-            }))?.ctxId,
+            (
+                await reloaded.lookupExternal(selector, {
+                    principal: "subject-1",
+                })
+            )?.ctxId,
             current.ctxId,
         );
         assert.match(JSON.stringify(readPersistedState(reloaded)), /test\/session/u);
         assert.match(JSON.stringify(readPersistedState(reloaded)), /chat-session-1/u);
         assert.equal(
-            (await reloaded.list()).some(
-                (record) => "externalBindings" in record,
-            ),
+            (await reloaded.list()).some((record) => "externalBindings" in record),
             false,
         );
     } finally {
@@ -469,9 +435,7 @@ test("McpContextRegistry rolls back in-memory mutations when persistence fails",
             { bindings: [external], principal: "local" },
         );
         const target = await atomicRegistry.create({
-            environments: [
-                { instance: "demo-local", workspace: "/target-old" },
-            ],
+            environments: [{ instance: "demo-local", workspace: "/target-old" }],
             principal: "local",
         });
         atomicRegistry.objectRegistry.dispose();
@@ -493,14 +457,15 @@ test("McpContextRegistry rolls back in-memory mutations when persistence fails",
         assert.equal(
             (await atomicRegistry.list())
                 .find(({ ctxId }) => ctxId === target.ctxId)
-                ?.environments.find(({ instance }) => instance === "demo-local")
-                ?.workspace,
+                ?.environments.find(({ instance }) => instance === "demo-local")?.workspace,
             "/target-old",
         );
         assert.equal(
-            (await atomicRegistry.lookupExternal(external, {
-                principal: "local",
-            }))?.ctxId,
+            (
+                await atomicRegistry.lookupExternal(external, {
+                    principal: "local",
+                })
+            )?.ctxId,
             old.ctxId,
         );
     } finally {
@@ -540,9 +505,7 @@ test("McpContextRegistry rejects invalid ids but transparently renews expired Co
     now = 1_101;
     assert.equal((await registry.validate("ctx-expiring", binding)).status, "expired");
     assert.deepEqual(
-        (await registry.listCleanupPending()).map(({ ctxId, status }) => [
-            ctxId, status,
-        ]),
+        (await registry.listCleanupPending()).map(({ ctxId, status }) => [ctxId, status]),
         [["ctx-expiring", "expired"]],
     );
     await assert.rejects(
@@ -575,10 +538,7 @@ test("McpContextRegistry validates attached instances without binding ctxId auth
     });
 
     now += 10_000;
-    const validated = await registry.validateForInstance(
-        created.ctxId,
-        "alpha",
-    );
+    const validated = await registry.validateForInstance(created.ctxId, "alpha");
     assert.equal(validated.expiresAt, created.expiresAt);
     await assert.rejects(
         registry.validateForInstance(created.ctxId, "beta"),
@@ -643,10 +603,7 @@ test("McpContextRegistry lists contexts and supports manual disable and renew", 
         registry.validateAndTouch("ctx-managed", binding),
         hasCode("mcp.contextDisabled"),
     );
-    await assert.rejects(
-        registry.renew("ctx-managed"),
-        hasCode("mcp.contextDisabled"),
-    );
+    await assert.rejects(registry.renew("ctx-managed"), hasCode("mcp.contextDisabled"));
     assert.equal((await registry.list())[0]?.status, "disabled");
 });
 
@@ -769,9 +726,7 @@ test("McpContextRegistry retains expired identity after cleanup and terminal com
         ["ctx-expired-old", "ctx-expired-new"],
     );
     assert.deepEqual(
-        (await registry.listCleanupPending()).map(({ ctxId, status }) => [
-            ctxId, status,
-        ]),
+        (await registry.listCleanupPending()).map(({ ctxId, status }) => [ctxId, status]),
         [["ctx-expired-new", "expired"]],
     );
 
@@ -779,7 +734,10 @@ test("McpContextRegistry retains expired identity after cleanup and terminal com
     assert.deepEqual(await registry.listCleanupPending(), []);
     assert.deepEqual(
         (await registry.list()).map(({ ctxId, status }) => [ctxId, status]),
-        [["ctx-expired-old", "expired"], ["ctx-expired-new", "expired"]],
+        [
+            ["ctx-expired-old", "expired"],
+            ["ctx-expired-new", "expired"],
+        ],
     );
     const renewed = await registry.renewForPrincipal("ctx-expired-old", { principal: "local" });
     assert.equal(renewed.status, "active");
@@ -804,12 +762,8 @@ test("McpContextRegistry persists environment cleanup debt across workspace repl
             ],
             principal: "local",
         });
-        const reference = await registry.referenceInstance(
-            "ctx-environment-cleanup",
-            "beta",
-        );
-        if (reference?.handle === undefined)
-            throw new Error("expected remote instance handle");
+        const reference = await registry.referenceInstance("ctx-environment-cleanup", "beta");
+        if (reference?.handle === undefined) throw new Error("expected remote instance handle");
         await registry.attachEnvironment("ctx-environment-cleanup", {
             instance: "beta",
             temporaryDirectory: "/tmp/beta-old",
@@ -832,10 +786,7 @@ test("McpContextRegistry persists environment cleanup debt across workspace repl
             },
         ]);
 
-        await registry.maskRemoteInstance(
-            "ctx-environment-cleanup",
-            reference.handle,
-        );
+        await registry.maskRemoteInstance("ctx-environment-cleanup", reference.handle);
         assert.deepEqual(await registry.listEnvironmentCleanup(), [
             {
                 cleanup: {
@@ -867,16 +818,10 @@ test("McpContextRegistry persists environment cleanup debt across workspace repl
         const pending = await reloaded.listEnvironmentCleanup();
         assert.equal(pending.length, 3);
         for (const { cleanup } of pending) {
-            await reloaded.settleEnvironmentCleanup(
-                "ctx-environment-cleanup",
-                cleanup,
-            );
+            await reloaded.settleEnvironmentCleanup("ctx-environment-cleanup", cleanup);
         }
         assert.deepEqual(await reloaded.listEnvironmentCleanup(), []);
-        assert.equal(
-            "pendingEnvironmentCleanup" in (await reloaded.list())[0]!,
-            false,
-        );
+        assert.equal("pendingEnvironmentCleanup" in (await reloaded.list())[0]!, false);
     } finally {
         await rm(root, { force: true, recursive: true });
     }
@@ -947,27 +892,32 @@ test("McpContextRegistry detach preserves unresolved environment cleanup debt", 
 });
 
 test("McpContextRegistry fails closed on malformed persisted environment cleanup debt", async () => {
-    const root = await createTestTempDirectory(
-        "context-environment-cleanup-invalid",
-    );
+    const root = await createTestTempDirectory("context-environment-cleanup-invalid");
     const filePath = join(root, "contexts.json");
     try {
         const seed1 = new ObjectRegistry(join(root, "control.sqlite3"));
-        await seed1.state<Record<string, unknown>>("/contexts/state", "contexts.state", { archived: {}, live: {} }, "sqlite").update(() => ({
-            archived: {},
-            live: {
-                "ctx-cleanup-invalid": {
-                    createdAt: "2026-08-20T00:00:00.000Z",
-                    ctxId: "ctx-cleanup-invalid",
-                    environments: [{ instance: "alpha", workspace: "/alpha" }],
-                    expiresAt: "2026-08-21T00:00:00.000Z",
-                    lastAccessedAt: "2026-08-20T00:00:00.000Z",
-                    pendingEnvironmentCleanup: { instance: "beta", kind: "instance_reference" },
-                    principal: "local",
-                    status: "active",
+        await seed1
+            .state<Record<string, unknown>>(
+                "/contexts/state",
+                "contexts.state",
+                { archived: {}, live: {} },
+                "sqlite",
+            )
+            .update(() => ({
+                archived: {},
+                live: {
+                    "ctx-cleanup-invalid": {
+                        createdAt: "2026-08-20T00:00:00.000Z",
+                        ctxId: "ctx-cleanup-invalid",
+                        environments: [{ instance: "alpha", workspace: "/alpha" }],
+                        expiresAt: "2026-08-21T00:00:00.000Z",
+                        lastAccessedAt: "2026-08-20T00:00:00.000Z",
+                        pendingEnvironmentCleanup: { instance: "beta", kind: "instance_reference" },
+                        principal: "local",
+                        status: "active",
+                    },
                 },
-            },
-        }));
+            }));
         seed1.dispose();
 
         const registry = new McpContextRegistry({ filePath });
@@ -975,21 +925,30 @@ test("McpContextRegistry fails closed on malformed persisted environment cleanup
         registry.close();
 
         const seed2 = new ObjectRegistry(join(root, "control.sqlite3"));
-        await seed2.state<Record<string, unknown>>("/contexts/state", "contexts.state", { archived: {}, live: {} }, "sqlite").update(() => ({
-            archived: {},
-            live: {
-                "ctx-cleanup-invalid-record": {
-                    createdAt: "2026-08-20T00:00:00.000Z",
-                    ctxId: "ctx-cleanup-invalid-record",
-                    environments: [{ instance: "alpha", workspace: "/alpha" }],
-                    expiresAt: "2026-08-21T00:00:00.000Z",
-                    lastAccessedAt: "2026-08-20T00:00:00.000Z",
-                    pendingEnvironmentCleanup: [{ instance: "beta", kind: "instance_reference" }],
-                    principal: 7,
-                    status: "active",
+        await seed2
+            .state<Record<string, unknown>>(
+                "/contexts/state",
+                "contexts.state",
+                { archived: {}, live: {} },
+                "sqlite",
+            )
+            .update(() => ({
+                archived: {},
+                live: {
+                    "ctx-cleanup-invalid-record": {
+                        createdAt: "2026-08-20T00:00:00.000Z",
+                        ctxId: "ctx-cleanup-invalid-record",
+                        environments: [{ instance: "alpha", workspace: "/alpha" }],
+                        expiresAt: "2026-08-21T00:00:00.000Z",
+                        lastAccessedAt: "2026-08-20T00:00:00.000Z",
+                        pendingEnvironmentCleanup: [
+                            { instance: "beta", kind: "instance_reference" },
+                        ],
+                        principal: 7,
+                        status: "active",
+                    },
                 },
-            },
-        }));
+            }));
         seed2.dispose();
 
         const malformedRecord = new McpContextRegistry({ filePath });
@@ -999,7 +958,6 @@ test("McpContextRegistry fails closed on malformed persisted environment cleanup
         await rm(root, { force: true, recursive: true });
     }
 });
-
 
 function hasCode(expected: string): (error: unknown) => boolean {
     return (error: unknown) => {

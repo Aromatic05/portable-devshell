@@ -14,9 +14,7 @@ export interface TuiOverlayReverseMigrationProps {
     width: number;
 }
 
-export function TuiOverlayReverseMigration(
-    props: TuiOverlayReverseMigrationProps,
-) {
+export function TuiOverlayReverseMigration(props: TuiOverlayReverseMigrationProps) {
     const { overlay, viewportRows, width } = props;
     const innerWidth = Math.max(1, width - 4);
 
@@ -26,9 +24,7 @@ export function TuiOverlayReverseMigration(
 
     const headerExtra = overlay.loading ? " (loading...)" : "";
     const reservedRows =
-        4 +
-        (overlay.error === undefined ? 0 : 1) +
-        (overlay.status === undefined ? 0 : 1);
+        4 + (overlay.error === undefined ? 0 : 1) + (overlay.status === undefined ? 0 : 1);
     const bodyRows = Math.max(1, viewportRows - reservedRows);
 
     const migration = overlay.migration;
@@ -42,9 +38,7 @@ export function TuiOverlayReverseMigration(
                 ]
               : formatMigrationStatusLines(migration);
 
-    const wrapped = bodyLines.flatMap((line) =>
-        wrapTerminalText(line, innerWidth),
-    );
+    const wrapped = bodyLines.flatMap((line) => wrapTerminalText(line, innerWidth));
     const maxOffset = Math.max(0, wrapped.length - bodyRows);
     const offset = Math.min(Math.max(0, overlay.scrollOffset), maxOffset);
     const visibleLines = wrapped.slice(offset, offset + bodyRows);
@@ -62,21 +56,18 @@ export function TuiOverlayReverseMigration(
             {overlay.error !== undefined ? (
                 <Text color="red">{`Error: ${overlay.error}`}</Text>
             ) : null}
-            {overlay.status !== undefined ? (
-                <Text color="yellow">{overlay.status}</Text>
-            ) : null}
+            {overlay.status !== undefined ? <Text color="yellow">{overlay.status}</Text> : null}
             <Box flexDirection="column">
                 {visibleLines.map((line, index) => (
-                    <Text
-                        color={lineTone(line)}
-                        key={`${offset + index}:${line}`}
-                    >
+                    <Text color={lineTone(line)} key={`${offset + index}:${line}`}>
                         {line}
                     </Text>
                 ))}
             </Box>
             {scrollable ? (
-                <Text dimColor>{`Scroll ${offset + 1}-${offset + visibleLines.length}/${wrapped.length}`}</Text>
+                <Text
+                    dimColor
+                >{`Scroll ${offset + 1}-${offset + visibleLines.length}/${wrapped.length}`}</Text>
             ) : null}
             <Text dimColor>
                 {migration !== null && migration !== undefined
@@ -87,10 +78,7 @@ export function TuiOverlayReverseMigration(
     );
 }
 
-function StartMigrationForm(props: {
-    form: TuiReverseMigrationFormState;
-    width: number;
-}) {
+function StartMigrationForm(props: { form: TuiReverseMigrationFormState; width: number }) {
     const { form, width } = props;
     return (
         <Box
@@ -102,8 +90,7 @@ function StartMigrationForm(props: {
         >
             <Text bold>Start Control Address Migration</Text>
             <Text dimColor>
-                Keep the old Control address reachable until devices confirm the
-                new address.
+                Keep the old Control address reachable until devices confirm the new address.
             </Text>
             <FormFieldLine
                 cursor={form.cursor}
@@ -119,12 +106,8 @@ function StartMigrationForm(props: {
                 placeholder="leave blank if unchanged"
                 value={form.spkiSha256}
             />
-            {form.error !== undefined ? (
-                <Text color="red">{`Error: ${form.error}`}</Text>
-            ) : null}
-            <Text dimColor>
-                Tab/↑↓ field · Enter review & confirm · Esc back
-            </Text>
+            {form.error !== undefined ? <Text color="red">{`Error: ${form.error}`}</Text> : null}
+            <Text dimColor>Tab/↑↓ field · Enter review & confirm · Esc back</Text>
         </Box>
     );
 }
@@ -148,21 +131,16 @@ function FormFieldLine(props: {
     );
 }
 
-export function formatMigrationStatusLines(
-    migration: ReverseMigrationDirective,
-): string[] {
+export function formatMigrationStatusLines(migration: ReverseMigrationDirective): string[] {
     const completed = migration.completedInstances;
     const failedEntries = Object.entries(migration.failedInstances);
     const pending = migration.targetInstances?.filter(
-        (name) =>
-            !completed.includes(name) && !(name in migration.failedInstances),
+        (name) => !completed.includes(name) && !(name in migration.failedInstances),
     );
     const lines = [
         `Migration ID: ${migration.migrationId}`,
         `Controller URL: ${migration.controllerUrl}`,
-        ...(migration.spkiSha256 === undefined
-            ? []
-            : [`SPKI SHA-256: ${migration.spkiSha256}`]),
+        ...(migration.spkiSha256 === undefined ? [] : [`SPKI SHA-256: ${migration.spkiSha256}`]),
         `Created: ${migration.createdAt}`,
         `Completed (${completed.length}${migration.targetInstances === undefined ? "" : `/${migration.targetInstances.length}`}): ${completed.length === 0 ? "none" : completed.join(", ")}`,
         `Pending (${pending === undefined ? "?" : pending.length}): ${pending === undefined ? "Unknown (legacy directive)" : pending.length === 0 ? "none" : pending.join(", ")}`,

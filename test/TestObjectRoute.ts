@@ -40,12 +40,18 @@ export function createMockObjectPort(
                 };
                 const objectSpec = options?.objects?.[path];
                 if (objectSpec) {
-                    return (await objectSpec.handler(
-                        { definitionId: objectSpec.definition.id, objectId: objectSpec.objectId, path },
-                        method,
-                        input ?? null,
-                        { portContext: context, signal: context.signal },
-                    )) ?? null;
+                    return (
+                        (await objectSpec.handler(
+                            {
+                                definitionId: objectSpec.definition.id,
+                                objectId: objectSpec.objectId,
+                                path,
+                            },
+                            method,
+                            input ?? null,
+                            { portContext: context, signal: context.signal },
+                        )) ?? null
+                    );
                 }
                 const handler = handlers[`${path}:${method}`];
                 if (!handler) throw new Error(`Unexpected object invoke: ${path}:${method}`);

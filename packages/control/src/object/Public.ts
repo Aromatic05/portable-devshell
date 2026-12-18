@@ -32,23 +32,45 @@ export {
     registerEventStreams,
 } from "./Route.js";
 
-const m = (name: string, visibility: ObjectMethodDescriptor["visibility"], mutating?: boolean): ObjectMethodDescriptor =>
+const m = (
+    name: string,
+    visibility: ObjectMethodDescriptor["visibility"],
+    mutating?: boolean,
+): ObjectMethodDescriptor =>
     Object.freeze(mutating ? { mutating, name, visibility } : { name, visibility });
 
 export const CONTROL_INSTANCES_CALLER_METHODS: readonly ObjectMethodDescriptor[] = Object.freeze(
-    ([["create", true], ["delete", true], ["disable", true], ["enable", true], ["list", false], ["logs", false], ["rename", true], ["status", false], ["update", true]] as const)
-        .map(([name, mut]) => m(name, "caller", mut)),
+    (
+        [
+            ["create", true],
+            ["delete", true],
+            ["disable", true],
+            ["enable", true],
+            ["list", false],
+            ["logs", false],
+            ["rename", true],
+            ["status", false],
+            ["update", true],
+        ] as const
+    ).map(([name, mut]) => m(name, "caller", mut)),
 );
 
 export const BUILTIN_CONTEXT_DEFINITION: ObjectDefinition = Object.freeze({
     id: "context",
     kind: "context",
-    methods: Object.freeze([m("info", "caller"), m("attach", "context", true), m("mask", "context", true), m("disable", "owner", true), m("renew", "owner", true)]),
+    methods: Object.freeze([
+        m("info", "caller"),
+        m("attach", "context", true),
+        m("mask", "context", true),
+        m("disable", "owner", true),
+        m("renew", "owner", true),
+    ]),
     scope: "context",
 });
 
-export const resolveConfiguredInstanceObjectId = (instance: Pick<ControlInstanceConfig, "id" | "name">): string =>
-    instance.id ?? deriveLegacyInstanceUuid(instance.name);
+export const resolveConfiguredInstanceObjectId = (
+    instance: Pick<ControlInstanceConfig, "id" | "name">,
+): string => instance.id ?? deriveLegacyInstanceUuid(instance.name);
 
 export function openRegistryState<T>(
     registry: ObjectRegistry,

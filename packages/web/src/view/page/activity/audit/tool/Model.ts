@@ -8,8 +8,6 @@ import {
     Format,
 } from "@portable-devshell/shared";
 
-
-
 export type ToolCallResult = "all" | "failure" | "pending" | "success";
 export type ToolCallPeriod = "all" | "1h" | "24h";
 
@@ -38,9 +36,7 @@ export const emptyToolCallFilters: ToolCallFilters = {
     workspace: "",
 };
 
-export function toolCallResult(
-    call: ToolCallRecord,
-): Exclude<ToolCallResult, "all"> {
+export function toolCallResult(call: ToolCallRecord): Exclude<ToolCallResult, "all"> {
     return toolCallOutcome(call.status);
 }
 
@@ -72,15 +68,10 @@ export function selectToolCalls(
         )
             continue;
         if (filters.tool !== "all" && call.toolName !== filters.tool) continue;
-        if (filters.result !== "all" && toolCallResult(call) !== filters.result)
+        if (filters.result !== "all" && toolCallResult(call) !== filters.result) continue;
+        if (workspace.length > 0 && !(call.workspace ?? "").toLowerCase().includes(workspace))
             continue;
-        if (
-            workspace.length > 0 &&
-            !(call.workspace ?? "").toLowerCase().includes(workspace)
-        )
-            continue;
-        if (minTime !== undefined && Date.parse(call.startedAt) < minTime)
-            continue;
+        if (minTime !== undefined && Date.parse(call.startedAt) < minTime) continue;
         if (query.length > 0 && !callSearchText(call).includes(query)) continue;
         total += 1;
         if (total > offset && items.length < limit) items.push(call);
@@ -97,9 +88,7 @@ export function filterToolCalls(
 }
 
 export function hasActiveToolCallFilters(filters: ToolCallFilters): boolean {
-    return Object.values(filters).some(
-        (value) => value !== "all" && value !== "",
-    );
+    return Object.values(filters).some((value) => value !== "all" && value !== "");
 }
 
 function callSearchText(call: ToolCallRecord): string {
@@ -112,12 +101,8 @@ function callSearchText(call: ToolCallRecord): string {
         call.error,
         call.explanation,
         call.inputSummary,
-        call.input === undefined
-            ? undefined
-            : formatToolSearchValue(call.input),
-        call.output === undefined
-            ? undefined
-            : formatToolSearchValue(call.output),
+        call.input === undefined ? undefined : formatToolSearchValue(call.input),
+        call.output === undefined ? undefined : formatToolSearchValue(call.output),
         call.instance,
         call.requestId,
         call.purpose,
@@ -133,10 +118,7 @@ function callSearchText(call: ToolCallRecord): string {
     return text;
 }
 
-export function formatToolValue(
-    value: JsonValue | undefined,
-    fallback = "-",
-): string {
+export function formatToolValue(value: JsonValue | undefined, fallback = "-"): string {
     return Format.json(value ?? Format.parseJsonFallback(fallback));
 }
 
@@ -153,9 +135,6 @@ export function resolveToolCallOutput(
 
 export function toolCallDuration(call: ToolCallRecord): string {
     if (call.completedAt === undefined) return "running";
-    const milliseconds =
-        Date.parse(call.completedAt) - Date.parse(call.startedAt);
-    return Number.isFinite(milliseconds) && milliseconds >= 0
-        ? `${milliseconds}ms`
-        : "-";
+    const milliseconds = Date.parse(call.completedAt) - Date.parse(call.startedAt);
+    return Number.isFinite(milliseconds) && milliseconds >= 0 ? `${milliseconds}ms` : "-";
 }

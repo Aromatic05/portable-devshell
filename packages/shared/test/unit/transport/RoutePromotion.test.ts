@@ -34,7 +34,10 @@ class TestPeer {
     }
     promote(host = "control"): void {
         this.#emit(host, "transport", "transport", {
-            protocol: "rpc", type: "request", id: "promote-1", method: "transport.peer.promote",
+            protocol: "rpc",
+            type: "request",
+            id: "promote-1",
+            method: "transport.peer.promote",
         });
     }
     #emit(host: string, sourcePort: string, destPort: string, packet: Packet): void {
@@ -55,14 +58,17 @@ function fixture() {
     const peers: TestPeer[] = [];
     const accept = () => {
         const peer = new TestPeer();
-        route.attach(peer.codec, peer.channel, undefined, true,
-            (_host, channel) => authorized.has(channel));
+        route.attach(peer.codec, peer.channel, undefined, true, (_host, channel) =>
+            authorized.has(channel),
+        );
         peers.push(peer);
         return peer;
     };
-    const send = async () => await notifications.send(
-        { host: "control", port: "notifications" }, { protocol: "event", name: "changed" },
-    );
+    const send = async () =>
+        await notifications.send(
+            { host: "control", port: "notifications" },
+            { protocol: "event", name: "changed" },
+        );
     return { accept, authorized, core, notifications, peers, send };
 }
 
@@ -90,15 +96,20 @@ test("unverified candidates never become active when the old channel disconnects
     assert.equal(f.notifications.canReach({ host: "control", port: "notifications" }), false);
 
     candidate.promote();
-    assert.equal((candidate.sent.at(-1)?.packet as { error?: { code: string } }).error?.code,
-        "transport.peerPromotionUnverified");
+    assert.equal(
+        (candidate.sent.at(-1)?.packet as { error?: { code: string } }).error?.code,
+        "transport.peerPromotionUnverified",
+    );
     assert.equal(f.notifications.canReach({ host: "control", port: "notifications" }), false);
 
     f.authorized.add(candidate.channel);
     candidate.promote();
     await f.send();
     assert.equal(lastProtocol(candidate), "event");
-    old.close(); candidate.close(); f.core.close(); f.notifications.close();
+    old.close();
+    candidate.close();
+    f.core.close();
+    f.notifications.close();
 });
 
 test("previously active channels remain valid fallback peers after a verified replacement disconnects", async () => {
@@ -115,7 +126,12 @@ test("previously active channels remain valid fallback peers after a verified re
     f.authorized.clear();
     candidate.close();
     await f.send();
-    assert.equal(lastProtocol(old), "event",
-        "the original active peer needs no second authorization");
-    old.close(); f.core.close(); f.notifications.close();
+    assert.equal(
+        lastProtocol(old),
+        "event",
+        "the original active peer needs no second authorization",
+    );
+    old.close();
+    f.core.close();
+    f.notifications.close();
 });

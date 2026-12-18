@@ -7,9 +7,7 @@ import { posix, resolve } from "node:path";
 
 export const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
-export async function ipcEndpointAcceptsConnections(
-    path: string,
-): Promise<boolean> {
+export async function ipcEndpointAcceptsConnections(path: string): Promise<boolean> {
     return await new Promise<boolean>((resolvePromise) => {
         const socket = createConnection(path);
         socket.once("connect", () => {
@@ -60,9 +58,7 @@ export function realWorkerTestOptions(
     environment: NodeJS.ProcessEnv = process.env,
 ): { skip: false | string } {
     if (workerBinaryPath === undefined && environment.CI) {
-        throw new Error(
-            "CI requires a prepared devshell-worker binary for real Worker tests.",
-        );
+        throw new Error("CI requires a prepared devshell-worker binary for real Worker tests.");
     }
     return {
         skip:
@@ -80,9 +76,7 @@ export function chromiumTestOptions(
         chromiumExecutable === undefined &&
         environment.PORTABLE_DEVSHELL_REQUIRE_CHROMIUM === "1"
     ) {
-        throw new Error(
-            "This test target requires Chromium browser acceptance.",
-        );
+        throw new Error("This test target requires Chromium browser acceptance.");
     }
     return {
         skip:
@@ -126,8 +120,7 @@ export function terminalPrintCommand(marker: string, delayMs = 0): string {
         throw new Error(`invalid terminal delay: ${delayMs}`);
     }
     if (process.platform === "win32") {
-        const delay =
-            delayMs === 0 ? "" : `Start-Sleep -Milliseconds ${delayMs}; `;
+        const delay = delayMs === 0 ? "" : `Start-Sleep -Milliseconds ${delayMs}; `;
         return `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "${delay}[Console]::WriteLine(('${left}' + '${right}'))"\r`;
     }
     const delay = delayMs === 0 ? "" : `sleep ${(delayMs / 1000).toFixed(3)}; `;
@@ -139,8 +132,7 @@ export function terminalInputGatedPrintCommand(
     completedMarker: string,
 ): string {
     const [startedLeft, startedRight] = splitTerminalMarker(startedMarker);
-    const [completedLeft, completedRight] =
-        splitTerminalMarker(completedMarker);
+    const [completedLeft, completedRight] = splitTerminalMarker(completedMarker);
     if (process.platform === "win32") {
         return `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::WriteLine(('${startedLeft}' + '${startedRight}')); [Console]::ReadLine() | Out-Null; [Console]::WriteLine(('${completedLeft}' + '${completedRight}'))"\r`;
     }
@@ -172,10 +164,7 @@ export function workerPathEnvironmentName(
     return `PORTABLE_DEVSHELL_WORKER_${normalizeWorkerPlatform(platform)}_${normalizeWorkerArch(arch)}_PATH`;
 }
 
-export function commandAvailable(
-    command: string,
-    args: readonly string[] = [],
-): boolean {
+export function commandAvailable(command: string, args: readonly string[] = []): boolean {
     const result = spawnSync(command, args, {
         stdio: "ignore",
         windowsHide: true,
@@ -214,7 +203,6 @@ export function retireTestWorkerInstance(
         });
     }
 }
-
 
 function normalizeWorkerPlatform(platform: string): string {
     switch (platform) {

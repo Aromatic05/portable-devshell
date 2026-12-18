@@ -147,15 +147,12 @@ export class TuiAppStore {
 
     updateOverlayByKind<K extends TuiOverlay["kind"]>(
         kind: K,
-        update: (
-            overlay: Extract<TuiOverlay, { kind: K }>,
-        ) => Extract<TuiOverlay, { kind: K }>,
+        update: (overlay: Extract<TuiOverlay, { kind: K }>) => Extract<TuiOverlay, { kind: K }>,
     ): void {
         this.dispatch({
             kind,
             type: "overlay.updateByKind",
-            update: (overlay) =>
-                update(overlay as Extract<TuiOverlay, { kind: K }>),
+            update: (overlay) => update(overlay as Extract<TuiOverlay, { kind: K }>),
         });
     }
 
@@ -272,10 +269,7 @@ export class TuiAppStore {
         });
     }
 
-    setRelayMetadata(
-        commandId: string,
-        input: { provider?: string; requestId?: string },
-    ): void {
+    setRelayMetadata(commandId: string, input: { provider?: string; requestId?: string }): void {
         this.dispatch({
             commandId,
             ...input,

@@ -64,10 +64,7 @@ class WebRtcServerChannel extends ChannelBase {
     #subscribed = false;
     #writeTail: Promise<void> = Promise.resolve();
 
-    constructor(
-        sendData: (data: Uint8Array) => Promise<void>,
-        onCloseSession: () => void,
-    ) {
+    constructor(sendData: (data: Uint8Array) => Promise<void>, onCloseSession: () => void) {
         super();
         this.#sendData = sendData;
         this.#onCloseSession = onCloseSession;
@@ -126,11 +123,7 @@ class WebRtcServerChannel extends ChannelBase {
 
     remoteClose(reason?: string): void {
         if (this.closed) return;
-        this.finish(
-            reason !== undefined && reason.length > 0
-                ? new Error(reason)
-                : undefined,
-        );
+        this.finish(reason !== undefined && reason.length > 0 ? new Error(reason) : undefined);
     }
 }
 
@@ -155,9 +148,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         this.#workerExecutable = options.workerExecutable;
     }
 
-    async acceptOffer(
-        input: ControlWebRtcOfferInput,
-    ): Promise<ControlWebRtcOfferResult> {
+    async acceptOffer(input: ControlWebRtcOfferInput): Promise<ControlWebRtcOfferResult> {
         if (this.#closed) {
             throw new Error("Control WebRTC bridge is closed.");
         }
@@ -296,9 +287,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         }
         const child = this.#child;
         if (child !== undefined && !child.killed && child.exitCode === null) {
-            void this.#writeControl(child, { op: "close", sessionId }).catch(
-                () => undefined,
-            );
+            void this.#writeControl(child, { op: "close", sessionId }).catch(() => undefined);
         }
     }
 
@@ -338,11 +327,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     }
 
     #ensureChild(): BridgeChild {
-        if (
-            this.#child !== undefined &&
-            !this.#child.killed &&
-            this.#child.exitCode === null
-        ) {
+        if (this.#child !== undefined && !this.#child.killed && this.#child.exitCode === null) {
             return this.#child;
         }
         const executable = resolveWebRtcBridgeExecutable({
@@ -367,16 +352,12 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
             this.#onStdoutData(chunk);
         });
         child.stderr.on("data", (chunk: Buffer) => {
-            this.#stderrTail = (this.#stderrTail + chunk.toString("utf8")).slice(
-                -2048,
-            );
+            this.#stderrTail = (this.#stderrTail + chunk.toString("utf8")).slice(-2048);
         });
         child.once("error", (error) => {
             if (this.#child === child) this.#child = undefined;
             this.#failAllSessions(
-                new Error(
-                    `Failed to start WebRTC bridge (${executable}): ${error.message}`,
-                ),
+                new Error(`Failed to start WebRTC bridge (${executable}): ${error.message}`),
             );
         });
         child.once("exit", (code, signal) => {
@@ -393,9 +374,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
 
     #onStdoutData(chunk: Buffer): void {
         this.#readBuffer =
-            this.#readBuffer.byteLength === 0
-                ? chunk
-                : Buffer.concat([this.#readBuffer, chunk]);
+            this.#readBuffer.byteLength === 0 ? chunk : Buffer.concat([this.#readBuffer, chunk]);
         while (this.#readBuffer.byteLength >= 4) {
             const frameLen = this.#readBuffer.readUInt32BE(0);
             if (frameLen === 0 || frameLen > MAX_FRAME_BYTES) {
@@ -421,16 +400,12 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         if (kind === KIND_CTRL_OUT) {
             let event: Record<string, unknown>;
             try {
-                event = JSON.parse(payload.toString("utf8")) as Record<
-                    string,
-                    unknown
-                >;
+                event = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
             } catch {
                 return;
             }
             const eventType = event.event;
-            const sessionId =
-                typeof event.sessionId === "string" ? event.sessionId : "";
+            const sessionId = typeof event.sessionId === "string" ? event.sessionId : "";
 
             if (
                 (eventType === "answer" || eventType === "offer") &&
@@ -446,9 +421,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
             }
             if (eventType === "error") {
                 const message =
-                    typeof event.message === "string"
-                        ? event.message
-                        : "WebRTC bridge error.";
+                    typeof event.message === "string" ? event.message : "WebRTC bridge error.";
                 const pending = this.#pendingOffers.get(sessionId);
                 if (pending !== undefined) {
                     this.#pendingOffers.delete(sessionId);
@@ -474,11 +447,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
                 const channel = new WebRtcServerChannel(
                     async (data) => {
                         const active = this.#child;
-                        if (
-                            active === undefined ||
-                            active.killed ||
-                            active.exitCode !== null
-                        ) {
+                        if (active === undefined || active.killed || active.exitCode !== null) {
                             throw new Error("WebRTC bridge is not running.");
                         }
                         await this.#writeData(active, sessionId, data);
@@ -488,11 +457,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
                             this.#channels.delete(sessionId);
                         }
                         const active = this.#child;
-                        if (
-                            active !== undefined &&
-                            !active.killed &&
-                            active.exitCode === null
-                        ) {
+                        if (active !== undefined && !active.killed && active.exitCode === null) {
                             void this.#writeControl(active, {
                                 op: "close",
                                 sessionId,
@@ -509,15 +474,12 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
                 return;
             }
             if (eventType === "closed") {
-                const reason =
-                    typeof event.reason === "string" ? event.reason : undefined;
+                const reason = typeof event.reason === "string" ? event.reason : undefined;
                 const pendingOffer = this.#pendingOffers.get(sessionId);
                 if (pendingOffer !== undefined) {
                     this.#pendingOffers.delete(sessionId);
                     clearTimeout(pendingOffer.timer);
-                    pendingOffer.reject(
-                        new Error(reason ?? "WebRTC session closed."),
-                    );
+                    pendingOffer.reject(new Error(reason ?? "WebRTC session closed."));
                 }
                 this.#clearPendingOpen(sessionId);
                 const channel = this.#channels.get(sessionId);
@@ -533,9 +495,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
             if (payload.byteLength < 2) return;
             const sidLen = payload.readUInt16BE(0);
             if (payload.byteLength < 2 + sidLen) return;
-            const sessionId = payload
-                .subarray(2, 2 + sidLen)
-                .toString("utf8");
+            const sessionId = payload.subarray(2, 2 + sidLen).toString("utf8");
             const channel = this.#channels.get(sessionId);
             if (channel === undefined) return;
             const data = Uint8Array.from(payload.subarray(2 + sidLen));
@@ -543,19 +503,12 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         }
     }
 
-    #writeControl(
-        child: BridgeChild,
-        payload: Record<string, unknown>,
-    ): Promise<void> {
+    #writeControl(child: BridgeChild, payload: Record<string, unknown>): Promise<void> {
         const encoded = Buffer.from(JSON.stringify(payload), "utf8");
         return this.#writeFrame(child, KIND_CTRL_IN, encoded);
     }
 
-    #writeData(
-        child: BridgeChild,
-        sessionId: string,
-        data: Uint8Array,
-    ): Promise<void> {
+    #writeData(child: BridgeChild, sessionId: string, data: Uint8Array): Promise<void> {
         const sid = Buffer.from(sessionId, "utf8");
         const payload = Buffer.allocUnsafe(2 + sid.byteLength + data.byteLength);
         payload.writeUInt16BE(sid.byteLength, 0);
@@ -567,11 +520,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         return this.#writeFrame(child, KIND_DATA, payload);
     }
 
-    #writeFrame(
-        child: BridgeChild,
-        kind: number,
-        payload: Buffer,
-    ): Promise<void> {
+    #writeFrame(child: BridgeChild, kind: number, payload: Buffer): Promise<void> {
         const header = Buffer.allocUnsafe(5);
         header.writeUInt32BE(1 + payload.byteLength, 0);
         header[4] = kind;
@@ -628,14 +577,13 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
     }
 }
 
-export function resolveWebRtcBridgeExecutable(options: {
-    readonly homeDirectory?: string;
-    readonly workerExecutable?: string;
-} = {}): string {
-    if (
-        options.workerExecutable !== undefined &&
-        options.workerExecutable.length > 0
-    ) {
+export function resolveWebRtcBridgeExecutable(
+    options: {
+        readonly homeDirectory?: string;
+        readonly workerExecutable?: string;
+    } = {},
+): string {
+    if (options.workerExecutable !== undefined && options.workerExecutable.length > 0) {
         return options.workerExecutable;
     }
     const envOverride = process.env.DEVSHELL_WORKER_BIN?.trim();
@@ -645,10 +593,7 @@ export function resolveWebRtcBridgeExecutable(options: {
     const home =
         process.env.PORTABLE_DEVSHELL_HOME?.trim() ||
         resolve(options.homeDirectory ?? homedir(), ".devshell");
-    const installedName =
-        process.platform === "win32"
-            ? "devshell-worker.exe"
-            : "devshell-worker";
+    const installedName = process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker";
     const installedPath = resolve(home, "bin", installedName);
     if (Fs.isReadableFile(installedPath)) {
         return installedPath;

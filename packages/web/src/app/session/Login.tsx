@@ -69,7 +69,8 @@ export function Login({
                     </div>
                     <h2>Control server unreachable</h2>
                     <p className="hint">
-                        {error ?? "Unable to reach the Control server. Verify it is running and check your network connection."}
+                        {error ??
+                            "Unable to reach the Control server. Verify it is running and check your network connection."}
                     </p>
                     <button disabled={submitting} type="submit">
                         {submitting ? "Connecting…" : "Retry connection"}
@@ -88,10 +89,22 @@ export function Login({
                         <BrandMarkIcon size={28} />
                         <h1>portable-devshell</h1>
                     </div>
-                    <p>{authMode === "none" ? "Authentication is disabled. Reconnect to restore this session." : "Retry connecting to the Web UI."}</p>
-                    {error === undefined ? null : <p className="error" role="alert">{error}</p>}
+                    <p>
+                        {authMode === "none"
+                            ? "Authentication is disabled. Reconnect to restore this session."
+                            : "Retry connecting to the Web UI."}
+                    </p>
+                    {error === undefined ? null : (
+                        <p className="error" role="alert">
+                            {error}
+                        </p>
+                    )}
                     <button disabled={submitting} type="submit">
-                        {submitting ? "Connecting…" : authMode === "oauth2" ? "Continue with OAuth" : "Reconnect"}
+                        {submitting
+                            ? "Connecting…"
+                            : authMode === "oauth2"
+                              ? "Continue with OAuth"
+                              : "Reconnect"}
                     </button>
                     <AndroidLoginEscape disabled={submitting} />
                 </form>
@@ -107,9 +120,9 @@ export function Login({
                     <h1>portable-devshell</h1>
                 </div>
                 <p className="hint">
-                    Enter the Web UI access token. On the Control host, look for{" "}
-                    <code>token</code> under <code>[web]</code> in the global
-                    configuration (default: <code>~/.devshell/control/config.toml</code>).
+                    Enter the Web UI access token. On the Control host, look for <code>token</code>{" "}
+                    under <code>[web]</code> in the global configuration (default:{" "}
+                    <code>~/.devshell/control/config.toml</code>).
                 </p>
                 <label htmlFor="access-token">Access token</label>
                 <span className="token-field">
@@ -121,11 +134,7 @@ export function Login({
                         value={token}
                     />
                     <button
-                        aria-label={
-                            showToken
-                                ? "Hide access token"
-                                : "Show access token"
-                        }
+                        aria-label={showToken ? "Hide access token" : "Show access token"}
                         aria-pressed={showToken}
                         className="token-toggle"
                         onClick={() => setShowToken((value) => !value)}
@@ -139,10 +148,7 @@ export function Login({
                         {error}
                     </p>
                 )}
-                <button
-                    disabled={submitting || token.length === 0}
-                    type="submit"
-                >
+                <button disabled={submitting || token.length === 0} type="submit">
                     {submitting ? "Signing in…" : "Sign in"}
                 </button>
                 <AndroidLoginEscape disabled={submitting} />

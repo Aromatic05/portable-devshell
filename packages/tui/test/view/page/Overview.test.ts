@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-    asInstanceName,
-    type OperationalOverview,
-} from "@portable-devshell/shared";
+import { asInstanceName, type OperationalOverview } from "@portable-devshell/shared";
 import {
     buildTuiHitRegions,
     hitTargetAt,
@@ -115,10 +112,7 @@ import { TuiTestDomains } from "../../support/DomainHarness.ts";
         store.setMainFocusId("overview-instance:alpha");
 
         const screen = selectMainScreenModel(store.getState(), domains.reader);
-        const presentation = selectTuiOverviewPresentation(
-            store.getState(),
-            domains.reader,
-        );
+        const presentation = selectTuiOverviewPresentation(store.getState(), domains.reader);
         assert.equal(screen.activePage.instance, undefined);
         assert.deepEqual(screen.boxes, []);
         assert.equal(screen.loadState.kind, "ready");
@@ -209,9 +203,6 @@ import { TuiTestDomains } from "../../support/DomainHarness.ts";
             instance: "alpha",
             kind: "overviewInstance",
         });
-        assert.deepEqual(
-            hitTargetAt([region], region.x, region.y),
-            region.target,
-        );
+        assert.deepEqual(hitTargetAt([region], region.x, region.y), region.target);
     });
 }

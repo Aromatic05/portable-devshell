@@ -33,10 +33,7 @@ export function hashSecret(value: string): string {
     return createHash("sha256").update(value).digest("hex");
 }
 
-export function safeHashEquals(
-    left: string | undefined,
-    right: string,
-): boolean {
+export function safeHashEquals(left: string | undefined, right: string): boolean {
     if (left === undefined || left.length !== right.length) {
         return false;
     }

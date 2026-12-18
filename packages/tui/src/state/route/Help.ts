@@ -27,10 +27,7 @@ export function buildContextualHelpLines(state: TuiAppState): string[] {
             "Lifecycle actions are inside the expanded Instance.",
             "I opens Reverse Invites; G opens Reverse Control Address Migration.",
         ],
-        config: [
-            "Enter edits the focused field.",
-            "Ctrl+S saves; Esc discards local edits.",
-        ],
+        config: ["Enter edits the focused field.", "Ctrl+S saves; Esc discards local edits."],
         connections: [
             "Enter opens the focused connection or action.",
             "Editable connection fields use Ctrl+S to save.",
@@ -43,16 +40,12 @@ export function buildContextualHelpLines(state: TuiAppState): string[] {
             "Enter opens the focused Context or Tool Call; Space expands details.",
             "M opens the Message for a concrete Context; / searches Audit.",
         ],
-        goals: [
-            "Space expands the selected final Goal and its status.",
-        ],
+        goals: ["Space expands the selected final Goal and its status."],
         extensions: [
             "Enter opens an Extension-provided terminal page.",
             "Extension actions use the same focus and confirmation behavior as native pages.",
         ],
-        help: [
-            "This page contains the complete navigation and action reference.",
-        ],
+        help: ["This page contains the complete navigation and action reference."],
         terminal: [
             "Right/Tab enters the terminal; Ctrl+] returns to the sidebar.",
             "Ctrl+T switches terminal sources; Shift+PgUp/PgDn browses scrollback.",

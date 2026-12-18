@@ -15,15 +15,11 @@ export function createSandboxDatabaseCapability(
     return Object.freeze({
         open: async (name: string): Promise<ExtensionDatabaseConnection> => {
             const id = await request("database.open", { name });
-            if (typeof id !== "string")
-                throw new Error("Invalid Host database handle.");
+            if (typeof id !== "string") throw new Error("Invalid Host database handle.");
             let closed = false;
             let queue: Promise<unknown> = Promise.resolve();
 
-            const command = async (
-                input: ExtensionSqlCommand,
-                token?: string,
-            ) =>
+            const command = async (input: ExtensionSqlCommand, token?: string) =>
                 await request("database.execute", {
                     id,
                     ...input,
@@ -43,9 +39,7 @@ export function createSandboxDatabaseCapability(
                         token,
                     )) as T[],
                 close: async () => {
-                    throw new Error(
-                        "Database transaction cannot close its connection.",
-                    );
+                    throw new Error("Database transaction cannot close its connection.");
                 },
                 exec: async (sql: string) => {
                     await command({ mode: "exec", sql }, token);
@@ -62,34 +56,24 @@ export function createSandboxDatabaseCapability(
                         },
                         token,
                     )) as T | null) ?? undefined,
-                run: async (
-                    sql: string,
-                    parameters?: readonly ExtensionSqlValue[],
-                ) =>
+                run: async (sql: string, parameters?: readonly ExtensionSqlValue[]) =>
                     (
                         (await command(
                             {
                                 mode: "run",
                                 sql,
-                                ...(parameters === undefined
-                                    ? {}
-                                    : { parameters }),
+                                ...(parameters === undefined ? {} : { parameters }),
                             },
                             token,
                         )) as { changes: number }
                     ).changes,
                 transaction: async () => {
-                    throw new Error(
-                        "Nested database transactions are not supported.",
-                    );
+                    throw new Error("Nested database transactions are not supported.");
                 },
             });
             const base = context();
             const serial = <T>(job: () => Promise<T>): Promise<T> => {
-                if (closed)
-                    return Promise.reject(
-                        new Error("Database connection is closed."),
-                    );
+                if (closed) return Promise.reject(new Error("Database connection is closed."));
                 const result = queue.then(job);
                 queue = result.catch(() => undefined);
                 return result;
@@ -105,27 +89,20 @@ export function createSandboxDatabaseCapability(
                     await queue;
                     await request("database.close", { id });
                 },
-                exec: async (sql: string) =>
-                    serial(async () => await base.exec(sql)),
+                exec: async (sql: string) => serial(async () => await base.exec(sql)),
                 get: async <T extends ExtensionSqlRow>(
                     sql: string,
                     parameters?: readonly ExtensionSqlValue[],
                 ) => serial(async () => await base.get<T>(sql, parameters)),
-                run: async (
-                    sql: string,
-                    parameters?: readonly ExtensionSqlValue[],
-                ) => serial(async () => await base.run(sql, parameters)),
+                run: async (sql: string, parameters?: readonly ExtensionSqlValue[]) =>
+                    serial(async () => await base.run(sql, parameters)),
                 transaction: async <T>(
-                    operation: (
-                        connection: ExtensionDatabaseConnection,
-                    ) => Promise<T>,
+                    operation: (connection: ExtensionDatabaseConnection) => Promise<T>,
                 ) =>
                     serial(async () => {
                         const token = await request("database.begin", { id });
                         if (typeof token !== "string")
-                            throw new Error(
-                                "Invalid Host database transaction lease.",
-                            );
+                            throw new Error("Invalid Host database transaction lease.");
                         let result: T;
                         try {
                             result = await operation(context(token));

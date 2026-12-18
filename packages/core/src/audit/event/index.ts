@@ -34,5 +34,4 @@ export class AuditEventStore {
     close(): void {
         this.#closing = true;
     }
-
 }

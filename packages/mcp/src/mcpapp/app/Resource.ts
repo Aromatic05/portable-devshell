@@ -7,13 +7,18 @@ import { resolvePortableDevshellApplicationVersion } from "../../Version.js";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const assetRoot = join(packageRoot, "dist/mcpapp");
-const manifest = JSON.parse(
-    readFileSync(join(assetRoot, ".vite/manifest.json"), "utf8"),
-) as Record<string, { file: string; css?: string[]; imports?: string[]; isEntry?: boolean }>;
+const manifest = JSON.parse(readFileSync(join(assetRoot, ".vite/manifest.json"), "utf8")) as Record<
+    string,
+    { file: string; css?: string[]; imports?: string[]; isEntry?: boolean }
+>;
 const workspaceEntry = manifest["index.html"];
 const toolCallEntry = manifest["toolcall.html"];
-if (!workspaceEntry?.isEntry || !workspaceEntry.file.startsWith("assets/") ||
-    !toolCallEntry?.isEntry || !toolCallEntry.file.startsWith("assets/"))
+if (
+    !workspaceEntry?.isEntry ||
+    !workspaceEntry.file.startsWith("assets/") ||
+    !toolCallEntry?.isEntry ||
+    !toolCallEntry.file.startsWith("assets/")
+)
     throw new Error("The MCP App Vite manifest is missing a Workspace or ToolCall entrypoint.");
 
 export const mcpAppAssetDirectory = join(assetRoot, "assets");
@@ -29,7 +34,8 @@ export const mcpAppLegacyResourceUris: readonly string[] = [
 
 export const mcpAppVersion = resolvePortableDevshellApplicationVersion();
 export const mcpAppResourceUri = `ui://portable-devshell/mcpapp-${createHash("sha256").update(JSON.stringify(manifest)).digest("hex").slice(0, 16)}.html`;
-export const mcpAppInteractionStableResourceUri = "ui://portable-devshell/mcpapp/interaction/v1.html";
+export const mcpAppInteractionStableResourceUri =
+    "ui://portable-devshell/mcpapp/interaction/v1.html";
 export const mcpAppInteractionResourceUri = `ui://portable-devshell/mcpapp-interaction-${createHash("sha256").update(JSON.stringify(manifest)).digest("hex").slice(0, 16)}.html`;
 export const mcpAppToolCallStableResourceUri = "ui://portable-devshell/mcpapp/toolcall/v1.html";
 export const mcpAppToolCallResourceUri = `ui://portable-devshell/mcpapp-toolcall-${createHash("sha256").update(JSON.stringify(manifest)).digest("hex").slice(0, 16)}.html`;
@@ -56,25 +62,40 @@ export function mcpAppToolCallToolNameFromUri(uri: string): string | undefined {
     if (!isToolCallBaseUri(baseUri) || !uri.startsWith(baseUri + "?")) return undefined;
     try {
         const name = new URL(uri).searchParams.get("toolName");
-        if (name && toolNamePattern.test(name) &&
-            uri === baseUri + "?widgetRevision=1&toolName=" + encodeURIComponent(name))
+        if (
+            name &&
+            toolNamePattern.test(name) &&
+            uri === baseUri + "?widgetRevision=1&toolName=" + encodeURIComponent(name)
+        )
             return name;
-    } catch { /* Unknown resource. */ }
+    } catch {
+        /* Unknown resource. */
+    }
     return undefined;
 }
 
 /** Historical generic cards and per-tool cards share the current presentation bundle. */
 export function mcpAppIsToolCallResourceUri(uri: string): boolean {
     const baseUri = uri.split("?", 1)[0]!;
-    return isToolCallBaseUri(baseUri) &&
-        (uri === baseUri || mcpAppToolCallToolNameFromUri(uri) !== undefined);
+    return (
+        isToolCallBaseUri(baseUri) &&
+        (uri === baseUri || mcpAppToolCallToolNameFromUri(uri) !== undefined)
+    );
 }
 
 function isToolCallBaseUri(uri: string): boolean {
     return uri === mcpAppToolCallStableResourceUri || hashedToolCallUri.test(uri);
 }
 export type McpAppView = "workspace" | "interaction" | "toolcall";
-export const mcpAppResourceUris = [mcpAppResourceUri, mcpAppStableResourceUri, ...mcpAppLegacyResourceUris, mcpAppInteractionResourceUri, mcpAppInteractionStableResourceUri, mcpAppToolCallResourceUri, mcpAppToolCallStableResourceUri] as const;
+export const mcpAppResourceUris = [
+    mcpAppResourceUri,
+    mcpAppStableResourceUri,
+    ...mcpAppLegacyResourceUris,
+    mcpAppInteractionResourceUri,
+    mcpAppInteractionStableResourceUri,
+    mcpAppToolCallResourceUri,
+    mcpAppToolCallStableResourceUri,
+] as const;
 
 export const mcpAppResourceMeta = {
     ui: { csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: false },
@@ -84,15 +105,17 @@ export const mcpAppResourceMeta = {
     "openai/ui": { availableDisplayModes: ["fullscreen"] },
 } as const;
 
-export function mcpAppResourceMetaForPublicBaseUrl(publicBaseUrl?: string, view: McpAppView = "workspace") {
+export function mcpAppResourceMetaForPublicBaseUrl(
+    publicBaseUrl?: string,
+    view: McpAppView = "workspace",
+) {
     const meta = {
         ...mcpAppResourceMeta,
         "openai/ui": { availableDisplayModes: view === "workspace" ? ["fullscreen"] : ["inline"] },
     };
     if (publicBaseUrl === undefined) return meta;
     const url = new URL(publicBaseUrl);
-    if (url.hostname === "0.0.0.0" || url.hostname === "[::]")
-        return meta;
+    if (url.hostname === "0.0.0.0" || url.hostname === "[::]") return meta;
     const domain = url.origin;
     return {
         ...meta,
@@ -107,7 +130,9 @@ export function mcpAppResourceMetaForPublicBaseUrl(publicBaseUrl?: string, view:
 }
 
 export function mcpAppHtmlForPublicBaseUrl(
-    publicBaseUrl?: string, view: McpAppView = "workspace", toolName?: string,
+    publicBaseUrl?: string,
+    view: McpAppView = "workspace",
+    toolName?: string,
 ): string {
     const entryName = view === "toolcall" ? "toolcall.html" : "index.html";
     const entry = view === "toolcall" ? toolCallEntry : workspaceEntry;
@@ -124,9 +149,10 @@ export function mcpAppHtmlForPublicBaseUrl(
     const styles = entryStyles(entryName)
         .map((file) => `<link rel="stylesheet" href="${escapeAttribute(assetUrl(file))}">`)
         .join("");
-    const toolAttribute = view === "toolcall" && toolName
-        ? " data-tool-name=" + JSON.stringify(escapeAttribute(toolName))
-        : "";
+    const toolAttribute =
+        view === "toolcall" && toolName
+            ? " data-tool-name=" + JSON.stringify(escapeAttribute(toolName))
+            : "";
     return `<!doctype html><html lang="en" data-mcpapp-view="${view}"${toolAttribute}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DevShell Workspace</title>${styles}</head><body><div id="root"></div><script type="module" crossorigin src="${escapeAttribute(assetUrl(entry.file))}"></script></body></html>`;
 }
 
@@ -147,5 +173,9 @@ function entryStyles(entryName: string): string[] {
 }
 
 function escapeAttribute(value: string): string {
-    return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    return value
+        .replaceAll("&", "&amp;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
 }

@@ -8,18 +8,11 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 test("domain import checker rejects core domain private imports and toolcall-to-approval imports", async () => {
-    const auditFixture = await mkdtemp(
-        join(root, "packages/core/src/audit/.domain-check-"),
-    );
-    const toolcallFixture = await mkdtemp(
-        join(root, "packages/core/src/toolcall/.domain-check-"),
-    );
+    const auditFixture = await mkdtemp(join(root, "packages/core/src/audit/.domain-check-"));
+    const toolcallFixture = await mkdtemp(join(root, "packages/core/src/toolcall/.domain-check-"));
 
     try {
-        await writeFile(
-            join(auditFixture, "Rejects.ts"),
-            'import "../../task/index.js";\n',
-        );
+        await writeFile(join(auditFixture, "Rejects.ts"), 'import "../../task/index.js";\n');
         await writeFile(
             join(toolcallFixture, "Rejects.ts"),
             'import "../../approval/Public.js";\n',
@@ -43,9 +36,7 @@ test("domain import checker rejects core domain private imports and toolcall-to-
 });
 
 test("instance may compose domain runtimes and public hooks but not import private implementations", async () => {
-    const instanceFixture = await mkdtemp(
-        join(root, "packages/core/src/instance/.domain-check-"),
-    );
+    const instanceFixture = await mkdtemp(join(root, "packages/core/src/instance/.domain-check-"));
 
     try {
         await writeFile(
@@ -74,10 +65,13 @@ test("instance may compose domain runtimes and public hooks but not import priva
         assert.equal(result.status, 1);
         const violations = result.stderr.trim().split("\n");
         assert.equal(violations.length, 2);
-        assert.ok(violations.every((line) =>
-            line.includes("instance-uses-domain-public-entries") &&
-            line.includes("Rejected.ts"),
-        ));
+        assert.ok(
+            violations.every(
+                (line) =>
+                    line.includes("instance-uses-domain-public-entries") &&
+                    line.includes("Rejected.ts"),
+            ),
+        );
         assert.doesNotMatch(result.stderr, /Allowed\.ts/u);
     } finally {
         await rm(instanceFixture, { force: true, recursive: true });
@@ -102,19 +96,14 @@ test("domain import checker rejects Control domain private imports", async () =>
         );
 
         assert.equal(result.status, 1);
-        assert.match(
-            result.stderr,
-            /extension-uses-control-domain-public-entries/u,
-        );
+        assert.match(result.stderr, /extension-uses-control-domain-public-entries/u);
     } finally {
         await rm(extensionFixture, { force: true, recursive: true });
     }
 });
 
 test("TUI State and Interaction cannot depend on View implementations", async () => {
-    const stateFixture = await mkdtemp(
-        join(root, "packages/tui/src/state/.domain-check-"),
-    );
+    const stateFixture = await mkdtemp(join(root, "packages/tui/src/state/.domain-check-"));
     const interactionFixture = await mkdtemp(
         join(root, "packages/tui/src/interaction/.domain-check-"),
     );
@@ -159,7 +148,8 @@ test("TUI State and Interaction cannot depend on View implementations", async ()
             2,
         );
         assert.equal(
-            violations.filter((line) => line.includes("tui-interaction-does-not-depend-on-view")).length,
+            violations.filter((line) => line.includes("tui-interaction-does-not-depend-on-view"))
+                .length,
             1,
         );
         assert.doesNotMatch(result.stderr, /Allowed\.ts/u);
@@ -172,9 +162,7 @@ test("TUI State and Interaction cannot depend on View implementations", async ()
 });
 
 test("Extension Config consumers use type and runtime domain entries", async () => {
-    const fixture = await mkdtemp(
-        join(root, "packages/control/src/extension/.domain-check-"),
-    );
+    const fixture = await mkdtemp(join(root, "packages/control/src/extension/.domain-check-"));
     try {
         await writeFile(
             join(fixture, "Allowed.ts"),
@@ -200,10 +188,13 @@ test("Extension Config consumers use type and runtime domain entries", async () 
         assert.equal(result.status, 1);
         const violations = result.stderr.trim().split("\n");
         assert.equal(violations.length, 2);
-        assert.ok(violations.every((line) =>
-            line.includes("extension-uses-config-public-entries") &&
-            line.includes("Rejected.ts"),
-        ));
+        assert.ok(
+            violations.every(
+                (line) =>
+                    line.includes("extension-uses-config-public-entries") &&
+                    line.includes("Rejected.ts"),
+            ),
+        );
         assert.doesNotMatch(result.stderr, /Allowed\.ts/u);
     } finally {
         await rm(fixture, { force: true, recursive: true });
@@ -211,12 +202,8 @@ test("Extension Config consumers use type and runtime domain entries", async () 
 });
 
 test("Web state and domain sessions stay independent of presentation", async () => {
-    const state = await mkdtemp(
-        join(root, "packages/web/src/state/.domain-check-"),
-    );
-    const domainFixture = await mkdtemp(
-        join(root, "packages/web/src/app/domain/.domain-check-"),
-    );
+    const state = await mkdtemp(join(root, "packages/web/src/state/.domain-check-"));
+    const domainFixture = await mkdtemp(join(root, "packages/web/src/app/domain/.domain-check-"));
     try {
         await writeFile(
             join(state, "Allowed.ts"),
@@ -250,9 +237,7 @@ test("Web state and domain sessions stay independent of presentation", async () 
 });
 
 test("Control Server uses Domain Api/Public entries except Overview composition", async () => {
-    const fixture = await mkdtemp(
-        join(root, "packages/control/src/server/.domain-check-"),
-    );
+    const fixture = await mkdtemp(join(root, "packages/control/src/server/.domain-check-"));
     try {
         await writeFile(
             join(fixture, "Allowed.ts"),
@@ -281,10 +266,13 @@ test("Control Server uses Domain Api/Public entries except Overview composition"
         assert.equal(result.status, 1);
         const violations = result.stderr.trim().split("\n");
         assert.equal(violations.length, 4);
-        assert.ok(violations.every((line) =>
-            line.includes("server-uses-control-domain-public-entries") &&
-            line.includes("Rejected.ts"),
-        ));
+        assert.ok(
+            violations.every(
+                (line) =>
+                    line.includes("server-uses-control-domain-public-entries") &&
+                    line.includes("Rejected.ts"),
+            ),
+        );
         assert.doesNotMatch(result.stderr, /Allowed\.ts/u);
     } finally {
         await rm(fixture, { force: true, recursive: true });

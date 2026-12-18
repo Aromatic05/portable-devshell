@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ExtensionContextObserveCapability } from "@portable-devshell/extension/context";
-import type { ExtensionWorkerExecuteCapability, ExtensionWorkerOpenInput } from "@portable-devshell/extension/worker";
-import type { CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
-import {
-    createMemoryCapabilityBinding,
-    memoryCapability,
-} from "../../src/CommentCapability.ts";
+import type {
+    ExtensionWorkerExecuteCapability,
+    ExtensionWorkerOpenInput,
+} from "@portable-devshell/extension/worker";
+import type {
+    CliModelCommandInvocationContext,
+    CliNativeCommandInvocationContext,
+} from "@portable-devshell/extension/cli";
+import { createMemoryCapabilityBinding, memoryCapability } from "../../src/CommentCapability.ts";
 import { createMailingHook, createMemoryAutoHook } from "../../src/mailing/Hook.ts";
 import { MailingService } from "../../src/mailing/Service.ts";
 import { parseOutbox, taskName } from "../../src/mailing/Protocol.ts";
@@ -40,8 +43,13 @@ const index = root + "mailing.md";
 
 function mail(subject: string, body: string, to = B): string {
     return [
-        "<!-- MAIL BEGIN -->", "To: " + to, "Subject: " + subject,
-        "", body, "<!-- MAIL END -->", "",
+        "<!-- MAIL BEGIN -->",
+        "To: " + to,
+        "Subject: " + subject,
+        "",
+        body,
+        "<!-- MAIL END -->",
+        "",
     ].join("\n");
 }
 
@@ -65,8 +73,11 @@ class FakeWorkspace {
         if (name === "file_glob") {
             this.globDepths.push(Number(input.maxDepth ?? 0));
             if (input.type === "file")
-                return { entries: [...this.files.keys()].filter((name) => name.endsWith("/chat.md"))
-                    .map((path) => ({ path: "./" + path, type: "file" })) };
+                return {
+                    entries: [...this.files.keys()]
+                        .filter((name) => name.endsWith("/chat.md"))
+                        .map((path) => ({ path: "./" + path, type: "file" })),
+                };
             const paths = new Set<string>();
             for (const path of this.files.keys()) {
                 const match = /^var\/agent-work\/([^/]+)\//u.exec(path);
@@ -77,11 +88,20 @@ class FakeWorkspace {
         if (name === "file_read") {
             const request = (input.files as Array<{ path: string }>)[0]!;
             const text = this.files.get(request.path);
-            if (text === undefined) return {
-                files: [{ path: request.path, error: { code: "file.notFound", message: "missing" } }],
-            };
-            const content = text.replace(/\n$/u, "").split("\n")
-                .map((line, i) => String(i + 1) + ":" + line).join("\n");
+            if (text === undefined)
+                return {
+                    files: [
+                        {
+                            path: request.path,
+                            error: { code: "file.notFound", message: "missing" },
+                        },
+                    ],
+                };
+            const content = text
+                .replace(/\n$/u, "")
+                .split("\n")
+                .map((line, i) => String(i + 1) + ":" + line)
+                .join("\n");
             return { files: [{ path: request.path, view: "content", content }] };
         }
         if (name === "file_edit") {
@@ -103,8 +123,10 @@ class FakeWorkspace {
                 assert.equal(body.pop(), "*** End of File");
                 assert.ok(this.files.has(path));
                 assert.ok(body.every((line) => line.startsWith("+")));
-                this.files.set(path, this.files.get(path)! +
-                    body.map((line) => line.slice(1)).join("\n") + "\n");
+                this.files.set(
+                    path,
+                    this.files.get(path)! + body.map((line) => line.slice(1)).join("\n") + "\n",
+                );
             } else {
                 if (header[1] === "*** Add File") assert.equal(this.files.has(path), false);
                 if (header[1] === "*** Rewrite File") assert.equal(this.files.has(path), true);
@@ -129,7 +151,8 @@ function fixture() {
             if (query?.instance && query.instance !== instance) return [];
             if (query?.workspace && query.workspace !== workspace) return [];
             return [...active].map((ctxId) => ({
-                ctxId, status: "active",
+                ctxId,
+                status: "active",
                 createdAt: "2026-10-12T00:00:00Z",
                 lastAccessedAt: "2026-10-12T00:00:00Z",
                 expiresAt: "2026-10-13T00:00:00Z",
@@ -143,8 +166,12 @@ function fixture() {
             assert.equal(target.workspace, workspace);
             openedTargets.push({ ...target });
             return {
-                instance, workspace,
-                environment: { homeDirectory: "/testspace", platform: { arch: "x64", os: "linux" } },
+                instance,
+                workspace,
+                environment: {
+                    homeDirectory: "/testspace",
+                    platform: { arch: "x64", os: "linux" },
+                },
                 closed: new Promise<void>(() => undefined),
                 listTools: () => [],
                 callTool: (name: string, params: unknown) => fs.callTool(name, params),
@@ -153,25 +180,41 @@ function fixture() {
         },
     } as ExtensionWorkerExecuteCapability;
     const mailing = new MailingService({
-        worker, contexts,
-        comment: { async queue(_instance, ctxId, message) {
-            if (failNextNotice) {
-                failNextNotice = false;
-                throw new Error("simulated Comment queue failure");
-            }
-            notices.push({ ctxId, message });
-        } },
-        onError(error) { errors.push(error); },
+        worker,
+        contexts,
+        comment: {
+            async queue(_instance, ctxId, message) {
+                if (failNextNotice) {
+                    failNextNotice = false;
+                    throw new Error("simulated Comment queue failure");
+                }
+                notices.push({ ctxId, message });
+            },
+        },
+        onError(error) {
+            errors.push(error);
+        },
         pollMs: 3_600_000,
     });
     return {
-        fs, notices, errors, active, mailing, worker, contexts, openedTargets,
-        failNoticeOnce() { failNextNotice = true; },
+        fs,
+        notices,
+        errors,
+        active,
+        mailing,
+        worker,
+        contexts,
+        openedTargets,
+        failNoticeOnce() {
+            failNextNotice = true;
+        },
     };
 }
 
 test("Mailing parses complete messages only and validates Agent Work identity", () => {
-    const source = "Old chat prose\n" + mail("Ready", "The body") +
+    const source =
+        "Old chat prose\n" +
+        mail("Ready", "The body") +
         mail("Pending", "unfinished").replace("<!-- MAIL END -->", "");
     const parsed = parseOutbox(source, A);
     assert.equal(parsed.length, 1);
@@ -198,7 +241,10 @@ test("Mailing binds direct Memory operations to their Context but keeps backgrou
     await mailing.status({ instance, workspace, ctxId: "ctx-a" });
     await mailing.list({ instance, workspace, ctxId: "ctx-a" });
     await mailing.scan({ instance, workspace });
-    assert.deepEqual(openedTargets.map((target) => target.ctxId), ["ctx-a", "ctx-a", undefined]);
+    assert.deepEqual(
+        openedTargets.map((target) => target.ctxId),
+        ["ctx-a", "ctx-a", undefined],
+    );
 });
 
 test("Memory bindings derive Mailing identities and Subject notifications are idempotent", async (t) => {
@@ -213,13 +259,21 @@ test("Memory bindings derive Mailing identities and Subject notifications are id
     assert.equal(fs.files.get(inbox)!.match(/<!-- MAIL ID file-panel-unify#1 -->/gu)?.length, 1);
     assert.match(fs.files.get(inbox)!, /Sensitive full body line/u);
     assert.equal(fs.files.get(index)!.match(/<!-- MAIL ID file-panel-unify#1 -->/gu)?.length, 1);
-    assert.deepEqual(notices.filter((n) => n.message.includes("New Mail")), [
-        { ctxId: "ctx-b", message: "New Mail\nFrom: file-panel-unify\nSubject: Upload Context owner" },
-    ]);
+    assert.deepEqual(
+        notices.filter((n) => n.message.includes("New Mail")),
+        [
+            {
+                ctxId: "ctx-b",
+                message: "New Mail\nFrom: file-panel-unify\nSubject: Upload Context owner",
+            },
+        ],
+    );
     assert.ok(!notices.some((n) => n.message.includes("Sensitive full body")));
-    assert.deepEqual(await mailing.status({ instance, workspace, ctxId: "ctx-b" }),
-        { name: B, directory: workspace + "/" + root + B,
-            mailbox: workspace + "/" + inbox });
+    assert.deepEqual(await mailing.status({ instance, workspace, ctxId: "ctx-b" }), {
+        name: B,
+        directory: workspace + "/" + root + B,
+        mailbox: workspace + "/" + inbox,
+    });
 });
 
 test("Memory init creates only when explicit, while inherit transfers the same directory and mailbox", async (t) => {
@@ -234,7 +288,8 @@ test("Memory init creates only when explicit, while inherit transfers the same d
     await assert.rejects(mailing.init(a, B), /already exists/u);
     assert.equal(fs.files.has(root + name + "/INDEX.md"), false);
     assert.deepEqual(await mailing.init(a, name), {
-        name, directory: workspace + "/" + root + name,
+        name,
+        directory: workspace + "/" + root + name,
         mailbox: workspace + "/" + root + name + "/mailbox.md",
     });
     assert.equal(fs.files.get(root + name + "/INDEX.md"), "# new-memory\n");
@@ -253,10 +308,14 @@ test("Auto Memory binds only on the first regular ToolCall and remains stable un
     const target = { instance, workspace, ctxId: "ctx-a" };
     const hook = createMemoryAutoHook(mailing, (error) => assert.fail(String(error)));
     const call = (toolName: string, command = "pwd") => ({
-        callId: "first-work", direction: "inbound" as const,
-        value: { kind: "call" as const, toolName,
+        callId: "first-work",
+        direction: "inbound" as const,
+        value: {
+            kind: "call" as const,
+            toolName,
             payload: toolName === "task_input" ? { task: "task-1", input: command } : { command },
-            context: { ...target, source: "mcp" as const } },
+            context: { ...target, source: "mcp" as const },
+        },
     });
     const invocation = {} as never;
     await hook(call("environ_info") as never, invocation);
@@ -272,22 +331,45 @@ test("Auto Memory binds only on the first regular ToolCall and remains stable un
         await hook(call(toolName!, command!) as never, invocation);
         assert.deepEqual(await mailing.status(target), {});
     }
-    await hook({ ...call("task_input"), value: {
-        ...call("task_input").value,
-        payload: { task: "persistent-terminal", input: "devshell memory init explicit-pane\n" },
-    } } as never, invocation);
+    await hook(
+        {
+            ...call("task_input"),
+            value: {
+                ...call("task_input").value,
+                payload: {
+                    task: "persistent-terminal",
+                    input: "devshell memory init explicit-pane\n",
+                },
+            },
+        } as never,
+        invocation,
+    );
     assert.deepEqual(await mailing.status(target), {});
-    await hook({ ...call("task_input"), value: {
-        ...call("task_input").value,
-        payload: { task: "persistent-terminal", input: ["devshell memory init explicit-pane", "Enter"] },
-    } } as never, invocation);
+    await hook(
+        {
+            ...call("task_input"),
+            value: {
+                ...call("task_input").value,
+                payload: {
+                    task: "persistent-terminal",
+                    input: ["devshell memory init explicit-pane", "Enter"],
+                },
+            },
+        } as never,
+        invocation,
+    );
     assert.deepEqual(await mailing.status(target), {});
-    await Promise.all(Array.from({ length: 8 }, () => hook(call("file_read") as never, invocation)));
+    await Promise.all(
+        Array.from({ length: 8 }, () => hook(call("file_read") as never, invocation)),
+    );
     const selected = await mailing.status(target);
     assert.ok("name" in selected);
     assert.match(selected.name, /^auto-[0-9a-f]{12}$/u);
     assert.equal(fs.files.get(root + selected.name + "/INDEX.md"), `# ${selected.name}\n`);
-    assert.equal((await mailing.list(target)).memories.filter((name) => name.startsWith("auto-")).length, 1);
+    assert.equal(
+        (await mailing.list(target)).memories.filter((name) => name.startsWith("auto-")).length,
+        1,
+    );
     await hook(call("bash_run") as never, invocation);
     assert.deepEqual(await mailing.status(target), selected);
 });
@@ -299,7 +381,10 @@ test("Explicit Memory init and inherit take priority and invalidate a previous o
     const b = { instance, workspace, ctxId: "ctx-b" };
     const explicit = await mailing.init(a, "named-work");
     assert.deepEqual(await mailing.ensureBound(a), explicit);
-    assert.equal((await mailing.list(a)).memories.filter((name) => name.startsWith("auto-")).length, 0);
+    assert.equal(
+        (await mailing.list(a)).memories.filter((name) => name.startsWith("auto-")).length,
+        0,
+    );
     await mailing.inherit(b, "named-work");
     assert.deepEqual(await mailing.status(a), {});
     const fallback = await mailing.ensureBound(a);
@@ -334,13 +419,23 @@ test("Memory owner cache follows the durable binding even when inherited mail de
 test("Memory inherits legacy Mailing claims without losing accepted message state", async (t) => {
     const { mailing, fs } = fixture();
     t.after(async () => mailing.close());
-    fs.files.set(root + ".mailing/state.json", JSON.stringify({
-        version: 1, claims: { [A]: "ctx-a" }, accepted: { "historic#1": "fingerprint" },
-    }));
-    assert.equal((await mailing.status({ instance, workspace, ctxId: "ctx-a" }) as { name: string }).name, A);
+    fs.files.set(
+        root + ".mailing/state.json",
+        JSON.stringify({
+            version: 1,
+            claims: { [A]: "ctx-a" },
+            accepted: { "historic#1": "fingerprint" },
+        }),
+    );
+    assert.equal(
+        ((await mailing.status({ instance, workspace, ctxId: "ctx-a" })) as { name: string }).name,
+        A,
+    );
     await mailing.inherit({ instance, workspace, ctxId: "ctx-b" }, A);
     const stored = JSON.parse(fs.files.get(root + ".mailing/state.json")!) as {
-        version: number; bindings: Record<string, string>; accepted: Record<string, string>;
+        version: number;
+        bindings: Record<string, string>;
+        accepted: Record<string, string>;
     };
     assert.equal(stored.version, 3);
     assert.deepEqual(stored.bindings, { [A]: "ctx-b" });
@@ -354,7 +449,13 @@ test("Memory CLI uses the caller Context for model operations and explicit targe
     const modelCli = projectCapabilityObjectToCli(memoryCapability.descriptor, binding, "model");
     const nativeCli = projectCapabilityObjectToCli(memoryCapability.descriptor, binding, "native");
     const signal = new AbortController().signal;
-    const caller = { ctxId: "ctx-a", instance, requestId: "req-model", signal, workspace } as CliModelCommandInvocationContext;
+    const caller = {
+        ctxId: "ctx-a",
+        instance,
+        requestId: "req-model",
+        signal,
+        workspace,
+    } as CliModelCommandInvocationContext;
     assert.deepEqual(await modelCli([], caller), { kind: "json", value: {} });
     const initialized = await modelCli(["init", "cli-owned"], caller);
     assert.equal(initialized.kind, "json");
@@ -362,17 +463,29 @@ test("Memory CLI uses the caller Context for model operations and explicit targe
     assert.equal(fs.files.get(root + "cli-owned/INDEX.md"), "# cli-owned\n");
     const inherited = await modelCli(["inherit", A], caller);
     assert.equal((inherited as unknown as { value: { name: string } }).value.name, A);
-    const native = { localOwner: true, requestId: "req-native", signal } as CliNativeCommandInvocationContext;
+    const native = {
+        localOwner: true,
+        requestId: "req-native",
+        signal,
+    } as CliNativeCommandInvocationContext;
     const list = await nativeCli(["list", instance, workspace], native);
-    assert.deepEqual((list as unknown as { value: { memories: string[] } }).value.memories, [B, A, "cli-owned"].sort());
+    assert.deepEqual(
+        (list as unknown as { value: { memories: string[] } }).value.memories,
+        [B, A, "cli-owned"].sort(),
+    );
     const result = await nativeCli(["inherit", instance, workspace, "ctx-b", A], native);
     assert.equal((result as unknown as { value: { name: string } }).value.name, A);
     assert.deepEqual(await modelCli(["status"], caller), { kind: "json", value: {} });
     assert.equal(fs.files.get(root + "cli-owned/INDEX.md"), "# cli-owned\n");
     await assert.rejects(modelCli(["init"], caller), /Usage/u);
-    await assert.rejects(nativeCli(["list", instance, workspace], {
-        localOwner: false, requestId: "req-non-owner", signal,
-    } as CliNativeCommandInvocationContext), /local Control owner/u);
+    await assert.rejects(
+        nativeCli(["list", instance, workspace], {
+            localOwner: false,
+            requestId: "req-non-owner",
+            signal,
+        } as CliNativeCommandInvocationContext),
+        /local Control owner/u,
+    );
 });
 
 test("A failed Subject notification remains durable after its Mail has been accepted", async (t) => {
@@ -395,11 +508,15 @@ test("A failed Subject notification remains durable after its Mail has been acce
 
     await mailing.scan({ instance, workspace });
     await mailing.scan({ instance, workspace });
-    assert.deepEqual(notices, [{
-        ctxId: "ctx-b",
-        message: "New Mail\nFrom: file-panel-unify\nSubject: Retry Subject",
-    }]);
-    const recovered = JSON.parse(fs.files.get(stateFile)!) as { pendingNotices: Record<string, unknown> };
+    assert.deepEqual(notices, [
+        {
+            ctxId: "ctx-b",
+            message: "New Mail\nFrom: file-panel-unify\nSubject: Retry Subject",
+        },
+    ]);
+    const recovered = JSON.parse(fs.files.get(stateFile)!) as {
+        pendingNotices: Record<string, unknown>;
+    };
     assert.deepEqual(recovered.pendingNotices, {});
     assert.equal(fs.files.get(inbox)!.match(/<!-- MAIL ID file-panel-unify#1 -->/gu)?.length, 1);
 });
@@ -415,18 +532,27 @@ test("Control restart resumes shell-written Outbox scans and durable Subject ret
     await mailing.close();
 
     const recovered = new MailingService({
-        worker, contexts,
-        comment: { async queue(_instance, ctxId, message) { notices.push({ ctxId, message }); } },
-        onError(error) { errors.push(error); },
+        worker,
+        contexts,
+        comment: {
+            async queue(_instance, ctxId, message) {
+                notices.push({ ctxId, message });
+            },
+        },
+        onError(error) {
+            errors.push(error);
+        },
         pollMs: 3_600_000,
     });
     t.after(async () => recovered.close());
     // No memory status/init/inherit, and the new service has no cached scopes.
     await recovered.poll();
-    assert.deepEqual(notices, [{
-        ctxId: "ctx-b",
-        message: "New Mail\nFrom: file-panel-unify\nSubject: Restart delivery",
-    }]);
+    assert.deepEqual(notices, [
+        {
+            ctxId: "ctx-b",
+            message: "New Mail\nFrom: file-panel-unify\nSubject: Restart delivery",
+        },
+    ]);
     fs.files.set(outbox, fs.files.get(outbox)! + mail("Shell-only edit", "Written via shell"));
     await recovered.poll();
     assert.match(fs.files.get(inbox)!, /Written via shell/u);
@@ -444,8 +570,12 @@ test("Pending Subjects follow a Memory inheritance after the original Context re
     assert.equal(notices.length, 0);
     active.delete("ctx-a");
     await mailing.inherit({ instance, workspace, ctxId: "ctx-b" }, B);
-    assert.ok(notices.some((entry) => entry.ctxId === "ctx-b" &&
-        entry.message.includes("Subject: Offline delivery")));
+    assert.ok(
+        notices.some(
+            (entry) =>
+                entry.ctxId === "ctx-b" && entry.message.includes("Subject: Offline delivery"),
+        ),
+    );
 });
 
 test("Mailing repairs a partial delivery after a Worker failure without duplicate messages", async (t) => {
@@ -471,7 +601,10 @@ test("Mailing returns a bounce for unknown recipients and waits for complete mai
     assert.equal(fs.files.has(root + A + "/mailbox.md"), false);
     fs.files.set(outbox, full);
     await mailing.scan({ instance, workspace });
-    assert.match(fs.files.get(root + A + "/mailbox.md")!, /Unknown Agent Work recipient: missing-recipient/u);
+    assert.match(
+        fs.files.get(root + A + "/mailbox.md")!,
+        /Unknown Agent Work recipient: missing-recipient/u,
+    );
 });
 
 test("Mailing detects modification of a previously published Outbox entry", async (t) => {
@@ -485,9 +618,14 @@ test("Mailing detects modification of a previously published Outbox entry", asyn
 
 test("Mailing Hook ignores extension-owned writes and triggers after committed edits", async () => {
     const triggered: string[] = [];
-    const hook = createMailingHook({
-        async scan(input) { triggered.push(input.workspace); },
-    }, () => undefined);
+    const hook = createMailingHook(
+        {
+            async scan(input) {
+                triggered.push(input.workspace);
+            },
+        },
+        () => undefined,
+    );
     const value = {
         callId: "call-1",
         direction: "outbound" as const,
@@ -504,14 +642,23 @@ test("Mailing Hook ignores extension-owned writes and triggers after committed e
     };
     await hook(value, invocation);
     assert.deepEqual(triggered, [workspace]);
-    await hook({ ...value, value: { ...value.value, context: { instance, workspace, source: "extension" } } }, invocation);
+    await hook(
+        {
+            ...value,
+            value: { ...value.value, context: { instance, workspace, source: "extension" } },
+        },
+        invocation,
+    );
     assert.deepEqual(triggered, [workspace]);
 });
 
 test("An invalid sender cannot block delivery of another Agent Work's mail", async (t) => {
     const { fs, mailing, errors } = fixture();
     t.after(async () => mailing.close());
-    fs.files.set(outbox, "<!-- MAIL BEGIN -->\nTo: invalid/recipient\nSubject: bad\n\nbad\n<!-- MAIL END -->\n");
+    fs.files.set(
+        outbox,
+        "<!-- MAIL BEGIN -->\nTo: invalid/recipient\nSubject: bad\n\nbad\n<!-- MAIL END -->\n",
+    );
     fs.files.set(root + B + "/chat.md", mail("Valid sender", "Independent body", A));
     await mailing.scan({ instance, workspace });
     assert.equal(errors.length, 1);
@@ -524,8 +671,14 @@ test("A bounced message notifies the sender's claimed Context by Subject", async
     await mailing.inherit({ instance, workspace, ctxId: "ctx-a" }, A);
     fs.files.set(outbox, mail("Undeliverable test", "Not part of notification", "missing-agent"));
     await mailing.scan({ instance, workspace });
-    assert.ok(notices.some((n) => n.ctxId === "ctx-a" &&
-        n.message === "New Mail\nFrom: mailer-daemon\nSubject: Undeliverable: Undeliverable test"));
+    assert.ok(
+        notices.some(
+            (n) =>
+                n.ctxId === "ctx-a" &&
+                n.message ===
+                    "New Mail\nFrom: mailer-daemon\nSubject: Undeliverable: Undeliverable test",
+        ),
+    );
     assert.ok(!notices.some((n) => n.message.includes("Not part of notification")));
 });
 
@@ -537,8 +690,12 @@ test("Concurrent Mailing scans deliver one mailbox entry, index entry and Subjec
     await Promise.all(Array.from({ length: 3 }, () => mailing.scan({ instance, workspace })));
     assert.equal(fs.files.get(inbox)!.match(/<!-- MAIL ID file-panel-unify#1 -->/gu)?.length, 1);
     assert.equal(fs.files.get(index)!.match(/<!-- MAIL ID file-panel-unify#1 -->/gu)?.length, 1);
-    assert.deepEqual(notices, [{ ctxId: "ctx-b",
-        message: "New Mail\nFrom: file-panel-unify\nSubject: Concurrent delivery" }]);
+    assert.deepEqual(notices, [
+        {
+            ctxId: "ctx-b",
+            message: "New Mail\nFrom: file-panel-unify\nSubject: Concurrent delivery",
+        },
+    ]);
     const state = JSON.parse(fs.files.get(root + ".mailing/state.json")!);
     assert.deepEqual(Object.keys(state.accepted), [A + "#1"]);
     assert.deepEqual(state.pendingNotices, {});
@@ -553,8 +710,9 @@ test("Competing Memory inheritances leave one durable owner and preserve the mai
         mailing.inherit({ instance, workspace, ctxId: "ctx-b" }, B),
         mailing.inherit({ instance, workspace, ctxId: "ctx-c" }, B),
     ]);
-    const statuses = await Promise.all(["ctx-b", "ctx-c"].map((ctxId) =>
-        mailing.status({ instance, workspace, ctxId })));
+    const statuses = await Promise.all(
+        ["ctx-b", "ctx-c"].map((ctxId) => mailing.status({ instance, workspace, ctxId })),
+    );
     assert.equal(statuses.filter((status) => status.name === B).length, 1);
     const state = JSON.parse(fs.files.get(root + ".mailing/state.json")!);
     const owner = state.bindings[B] as string;
@@ -563,8 +721,15 @@ test("Competing Memory inheritances leave one durable owner and preserve the mai
     assert.equal(fs.files.get(root + B + "/notes.md"), "Keep these decisions\n");
     await mailing.close();
 
-    const recovered = new MailingService({ worker, contexts, pollMs: 3_600_000,
-        comment: { async queue(_instance, ctxId, message) { notices.push({ ctxId, message }); } },
+    const recovered = new MailingService({
+        worker,
+        contexts,
+        pollMs: 3_600_000,
+        comment: {
+            async queue(_instance, ctxId, message) {
+                notices.push({ ctxId, message });
+            },
+        },
         onError: (error) => assert.fail(String(error)),
     });
     t.after(() => recovered.close());
@@ -572,8 +737,9 @@ test("Competing Memory inheritances leave one durable owner and preserve the mai
     notices.length = 0;
     fs.files.set(outbox, mail("After inheritance", "Append to existing mailbox"));
     await recovered.poll();
-    assert.deepEqual(notices, [{ ctxId: owner,
-        message: "New Mail\nFrom: file-panel-unify\nSubject: After inheritance" }]);
+    assert.deepEqual(notices, [
+        { ctxId: owner, message: "New Mail\nFrom: file-panel-unify\nSubject: After inheritance" },
+    ]);
     assert.match(fs.files.get(inbox)!, /Existing durable memory/u);
     assert.match(fs.files.get(inbox)!, /Append to existing mailbox/u);
 });
@@ -596,8 +762,15 @@ test("Mailing replays mailbox writes after a failed acceptance save and Control 
     assert.equal(notices.length, 0);
     await mailing.close();
 
-    const recovered = new MailingService({ worker, contexts, pollMs: 3_600_000,
-        comment: { async queue(_instance, ctxId, message) { notices.push({ ctxId, message }); } },
+    const recovered = new MailingService({
+        worker,
+        contexts,
+        pollMs: 3_600_000,
+        comment: {
+            async queue(_instance, ctxId, message) {
+                notices.push({ ctxId, message });
+            },
+        },
         onError: (error) => assert.fail(String(error)),
     });
     t.after(() => recovered.close());
@@ -605,8 +778,9 @@ test("Mailing replays mailbox writes after a failed acceptance save and Control 
     await recovered.poll();
     assert.equal(fs.files.get(inbox)!.match(/<!-- MAIL ID file-panel-unify#1 -->/gu)?.length, 1);
     assert.equal(fs.files.get(index)!.match(/<!-- MAIL ID file-panel-unify#1 -->/gu)?.length, 1);
-    assert.deepEqual(notices, [{ ctxId: "ctx-b",
-        message: "New Mail\nFrom: file-panel-unify\nSubject: Save interrupted" }]);
+    assert.deepEqual(notices, [
+        { ctxId: "ctx-b", message: "New Mail\nFrom: file-panel-unify\nSubject: Save interrupted" },
+    ]);
     assert.deepEqual(Object.keys(JSON.parse(fs.files.get(stateFile)!).accepted), [A + "#1"]);
 });
 
@@ -616,20 +790,34 @@ test("Memory rejects an inactive or out-of-scope Context without stealing the bi
     await mailing.inherit({ instance, workspace, ctxId: "ctx-b" }, B);
     const state = fs.files.get(root + ".mailing/state.json");
     active.delete("ctx-c");
-    await assert.rejects(mailing.inherit({ instance, workspace, ctxId: "ctx-c" }, B),
-        /active Context in this Instance and Workspace/u);
-    const outOfScope = new MailingService({ worker, pollMs: 3_600_000,
-        contexts: { ...contexts, async list() {
-            return (await contexts.list()).map((context) => ({ ...context,
-                environments: [{ instance, workspace: "/other-workspace" }],
-            }));
-        } },
-        comment: { async queue() { assert.fail("Rejected binding must not notify"); } },
+    await assert.rejects(
+        mailing.inherit({ instance, workspace, ctxId: "ctx-c" }, B),
+        /active Context in this Instance and Workspace/u,
+    );
+    const outOfScope = new MailingService({
+        worker,
+        pollMs: 3_600_000,
+        contexts: {
+            ...contexts,
+            async list() {
+                return (await contexts.list()).map((context) => ({
+                    ...context,
+                    environments: [{ instance, workspace: "/other-workspace" }],
+                }));
+            },
+        },
+        comment: {
+            async queue() {
+                assert.fail("Rejected binding must not notify");
+            },
+        },
         onError: (error) => assert.fail(String(error)),
     });
     t.after(() => outOfScope.close());
-    await assert.rejects(outOfScope.inherit({ instance, workspace, ctxId: "ctx-a" }, B),
-        /active Context in this Instance and Workspace/u);
+    await assert.rejects(
+        outOfScope.inherit({ instance, workspace, ctxId: "ctx-a" }, B),
+        /active Context in this Instance and Workspace/u,
+    );
     assert.equal(fs.files.get(root + ".mailing/state.json"), state);
     assert.equal((await mailing.status({ instance, workspace, ctxId: "ctx-b" })).name, B);
     assert.deepEqual(await mailing.status({ instance, workspace, ctxId: "ctx-a" }), {});

@@ -1,8 +1,4 @@
-import type {
-    QuickJSDeferredPromise,
-    QuickJSHandle,
-    QuickJSWASMModule,
-} from "quickjs-emscripten";
+import type { QuickJSDeferredPromise, QuickJSHandle, QuickJSWASMModule } from "quickjs-emscripten";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 
@@ -42,9 +38,8 @@ let cachedQuickJs: Promise<LoadedQuickJs> | undefined;
 function loadQuickJs(): Promise<LoadedQuickJs> {
     if (cachedQuickJs === undefined) {
         cachedQuickJs = (async () => {
-            const { EvalFlags, newQuickJSWASMModuleFromVariant } = await import(
-                "quickjs-emscripten"
-            );
+            const { EvalFlags, newQuickJSWASMModuleFromVariant } =
+                await import("quickjs-emscripten");
             const module = await newQuickJSWASMModuleFromVariant(
                 import("@jitl/quickjs-ng-wasmfile-release-sync") as never,
             );
@@ -127,7 +122,8 @@ export async function runComputerScript(options: {
 
     const settleDeferred = (
         deferred: QuickJSDeferredPromise,
-        outcome: { ok: true; value: ExtensionJsonValue | undefined } | { ok: false; error: unknown },
+        outcome:
+            { ok: true; value: ExtensionJsonValue | undefined } | { ok: false; error: unknown },
     ) => {
         if (!activeDeferreds.delete(deferred) || disposed) return;
         try {
@@ -246,7 +242,11 @@ export async function runComputerScript(options: {
         if (evalRes.error !== undefined) {
             const err = vm.dump(evalRes.error);
             evalRes.error.dispose();
-            throw new Error(typeof err === "object" && err && "message" in err ? String((err as { message: unknown }).message) : String(err));
+            throw new Error(
+                typeof err === "object" && err && "message" in err
+                    ? String((err as { message: unknown }).message)
+                    : String(err),
+            );
         }
         const promiseHandle = evalRes.value;
         try {

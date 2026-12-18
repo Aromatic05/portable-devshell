@@ -74,7 +74,9 @@ test("Extension generation retries failed disposal and shares each in-flight att
     let disposeCount = 0;
     const failure = new Error("dispose failed");
     let releaseRetry!: () => void;
-    const retry = new Promise<void>((resolve) => { releaseRetry = resolve; });
+    const retry = new Promise<void>((resolve) => {
+        releaseRetry = resolve;
+    });
     const generation = new ExtensionGeneration({
         dispose: async () => {
             disposeCount += 1;
@@ -108,9 +110,17 @@ test("Extension generation retries failed disposal and shares each in-flight att
 test("faulted runtime lifecycle leases defer disposal without admitting new consumers", async () => {
     let disposals = 0;
     const generation = new ExtensionGeneration({
-        dispose: async () => { disposals++; }, generation: "faulted", manifest, registrations,
+        dispose: async () => {
+            disposals++;
+        },
+        generation: "faulted",
+        manifest,
+        registrations,
     });
-    assert.throws(() => generation.acquireLifecycleLease(), /cannot handle lifecycle events from ready/u);
+    assert.throws(
+        () => generation.acquireLifecycleLease(),
+        /cannot handle lifecycle events from ready/u,
+    );
     generation.activate();
     generation.fault(new Error("sandbox fault"));
     assert.throws(() => generation.acquire(), /not active/u);
@@ -118,22 +128,37 @@ test("faulted runtime lifecycle leases defer disposal without admitting new cons
     const retired = generation.retire();
     assert.equal(generation.inFlight, 1);
     assert.equal(disposals, 0);
-    assert.throws(() => generation.acquireLifecycleLease(), /cannot handle lifecycle events from draining/u);
+    assert.throws(
+        () => generation.acquireLifecycleLease(),
+        /cannot handle lifecycle events from draining/u,
+    );
     lease.release();
     lease.release();
     await retired;
     assert.equal(generation.inFlight, 0);
     assert.equal(disposals, 1);
-    assert.throws(() => generation.acquireLifecycleLease(), /cannot handle lifecycle events from disposed/u);
+    assert.throws(
+        () => generation.acquireLifecycleLease(),
+        /cannot handle lifecycle events from disposed/u,
+    );
 });
 
 test("synchronous disposer failure remains retryable without a second concurrent disposal", async () => {
     let attempts = 0;
     const failure = new Error("sync dispose failed");
-    const runtime = new ExtensionGeneration({ generation: "sync", manifest, registrations: new ExtensionRegistrationSet([]), dispose: () => { attempts++; throw failure; } });
+    const runtime = new ExtensionGeneration({
+        generation: "sync",
+        manifest,
+        registrations: new ExtensionRegistrationSet([]),
+        dispose: () => {
+            attempts++;
+            throw failure;
+        },
+    });
     await assert.rejects(runtime.retire(), failure);
     assert.equal(runtime.state, "dispose-failed");
-    const first = runtime.retire(); const second = runtime.retire();
+    const first = runtime.retire();
+    const second = runtime.retire();
     assert.equal(first, second);
     await assert.rejects(first, failure);
     assert.equal(attempts, 2);

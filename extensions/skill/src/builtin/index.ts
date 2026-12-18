@@ -12,11 +12,7 @@ export {
 } from "./SkillCapability.js";
 
 export function activate(context: ExtensionContext): void {
-    context.register(
-        capabilityObjects,
-        "skill",
-        createSkillCapabilityBinding(context),
-    );
+    context.register(capabilityObjects, "skill", createSkillCapabilityBinding(context));
     context.register(skillEntries, "devshell-admin", {
         directory: "skills/devshell-admin",
     });

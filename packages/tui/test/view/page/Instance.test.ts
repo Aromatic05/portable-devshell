@@ -40,19 +40,15 @@ import { buildConnectorPageBoxes } from "../../../src/view/page/instance/Connect
         });
         store.setFormDraft("web", webDraft, true);
 
-        const collapsed = buildConnectorPageBoxes(
-            store.getState(),
-            domains.reader,
-            "alpha",
-        ).find((box) => box.id === "web");
+        const collapsed = buildConnectorPageBoxes(store.getState(), domains.reader, "alpha").find(
+            (box) => box.id === "web",
+        );
         assert.ok(collapsed);
         store.toggleExpanded(collapsed.expandedKey);
 
-        const expanded = buildConnectorPageBoxes(
-            store.getState(),
-            domains.reader,
-            "alpha",
-        ).find((box) => box.id === "web");
+        const expanded = buildConnectorPageBoxes(store.getState(), domains.reader, "alpha").find(
+            (box) => box.id === "web",
+        );
         assert.ok(expanded?.expanded);
         return expanded;
     }
@@ -67,9 +63,7 @@ import { buildConnectorPageBoxes } from "../../../src/view/page/instance/Connect
             token: "new-secret-token",
         });
 
-        const token = web.expandedLines.find(
-            (line) => line.id === "web:field:web.token",
-        );
+        const token = web.expandedLines.find((line) => line.id === "web:field:web.token");
         assert.ok(token);
         assert.equal(token.text.includes("new-secret-token"), false);
     });
@@ -151,11 +145,7 @@ import { buildConnectorPageBoxes } from "../../../src/view/page/instance/Connect
             store.toggleExpanded(collapsed.expandedKey);
         }
 
-        const boxes = buildConfigPageBoxes(
-            store.getState(),
-            domains.reader,
-            "alpha-one",
-        );
+        const boxes = buildConfigPageBoxes(store.getState(), domains.reader, "alpha-one");
         const general = boxes.find((box) => box.id === "configuration");
         const security = boxes.find((box) => box.id === "security");
         const actions = boxes.find((box) => box.id === "configuration-actions");
@@ -181,9 +171,7 @@ import { buildConnectorPageBoxes } from "../../../src/view/page/instance/Connect
             true,
         );
         assert.equal(
-            general.expandedLines.some((line) =>
-                line.text.includes("instances.0.tags.0"),
-            ),
+            general.expandedLines.some((line) => line.text.includes("instances.0.tags.0")),
             true,
         );
         assert.equal(
@@ -202,9 +190,7 @@ import { buildConnectorPageBoxes } from "../../../src/view/page/instance/Connect
         );
         assert.equal(
             actions.expandedLines.some((line) =>
-                line.text.includes(
-                    '~ security.remote: ["*"] → ["beta-one","gamma-two"]',
-                ),
+                line.text.includes('~ security.remote: ["*"] → ["beta-one","gamma-two"]'),
             ),
             true,
         );

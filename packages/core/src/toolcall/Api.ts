@@ -55,10 +55,7 @@ export type ToolCallPresentationImagePersister = (
 ) => Promise<{ blake3: string; imageRef: string }>;
 
 export interface ToolCallExecutionRuntimeOptions {
-    appendEvent(
-        type: ToolEvent["type"] | "log.appended",
-        data?: JsonValue,
-    ): Promise<unknown>;
+    appendEvent(type: ToolEvent["type"] | "log.appended", data?: JsonValue): Promise<unknown>;
     assertReady(): void;
     audit: AuditApi;
     endpoint: Endpoint;
@@ -87,14 +84,9 @@ export interface ToolCallExecutionRuntime {
         context?: ToolCallContext,
         signal?: AbortSignal,
     ): Promise<JsonValue>;
-    openSession(
-        workspace: string,
-        connectionId: string,
-    ): Promise<WorkerWorkspacePrepareResult>;
+    openSession(workspace: string, connectionId: string): Promise<WorkerWorkspacePrepareResult>;
     releaseSession(connectionId: string): Promise<void>;
     refreshTools(): Promise<ToolDefinition[]>;
-    setPresentationImagePersister(
-        persister?: ToolCallPresentationImagePersister,
-    ): void;
+    setPresentationImagePersister(persister?: ToolCallPresentationImagePersister): void;
     close(): Promise<void>;
 }

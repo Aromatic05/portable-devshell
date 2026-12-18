@@ -40,8 +40,7 @@ export const frameResetCodes = {
     streamProtocolError: 5,
 } as const;
 
-export type FrameResetCode =
-    (typeof frameResetCodes)[keyof typeof frameResetCodes];
+export type FrameResetCode = (typeof frameResetCodes)[keyof typeof frameResetCodes];
 
 export type Frame =
     | {
@@ -98,11 +97,7 @@ export class FrameBuffer {
             assertFrameSize(length);
             if (this.#end - this.#start < LENGTH_SIZE + length) break;
             const bodyStart = this.#start + LENGTH_SIZE;
-            frames.push(
-                decodeFrameBody(
-                    this.#buffer.subarray(bodyStart, bodyStart + length),
-                ),
-            );
+            frames.push(decodeFrameBody(this.#buffer.subarray(bodyStart, bodyStart + length)));
             this.#start += LENGTH_SIZE + length;
         }
         if (this.#start === this.#end) {
@@ -130,8 +125,7 @@ export class FrameBuffer {
             let capacity = Math.max(1024, this.#buffer.byteLength);
             while (capacity < required) capacity *= 2;
             const next = new Uint8Array(capacity);
-            if (unread > 0)
-                next.set(this.#buffer.subarray(this.#start, this.#end), 0);
+            if (unread > 0) next.set(this.#buffer.subarray(this.#start, this.#end), 0);
             this.#buffer = next;
             this.#start = 0;
             this.#end = unread;
@@ -189,8 +183,7 @@ export function encodeFrame(frame: Frame): Uint8Array {
 }
 
 export function decodeFrame(encoded: Uint8Array): Frame {
-    if (encoded.byteLength < LENGTH_SIZE)
-        throw protocolError("Frame length is missing.");
+    if (encoded.byteLength < LENGTH_SIZE) throw protocolError("Frame length is missing.");
     const length = readU32(encoded, 0);
     assertFrameSize(length);
     if (encoded.byteLength !== LENGTH_SIZE + length)
@@ -216,8 +209,7 @@ function encodeOpen(frame: Extract<Frame, { type: "open" }>): Uint8Array {
 }
 
 function decodeFrameBody(body: Uint8Array): Frame {
-    if (body.byteLength < FRAME_HEADER_SIZE)
-        throw protocolError("Frame header is incomplete.");
+    if (body.byteLength < FRAME_HEADER_SIZE) throw protocolError("Frame header is incomplete.");
     if (body[0] !== FRAME_WIRE_FORMAT_VERSION)
         throw protocolError(`Unsupported Frame wire format ${body[0]}.`);
     const streamId = readU32(body, 2);
@@ -239,8 +231,7 @@ function decodeFrameBody(body: Uint8Array): Frame {
             return { type: "window", streamId, creditDelta };
         }
         case FrameType.Fin:
-            if (payload.byteLength !== 0)
-                throw protocolError("FIN payload must be empty.");
+            if (payload.byteLength !== 0) throw protocolError("FIN payload must be empty.");
             return { type: "fin", streamId };
         case FrameType.Reset: {
             if (payload.byteLength < RESET_CODE_SIZE)
@@ -263,8 +254,7 @@ function decodeFrameBody(body: Uint8Array): Frame {
 }
 
 function decodeOpen(streamId: number, payload: Uint8Array): Frame {
-    if (payload.byteLength < OPEN_FIXED_SIZE)
-        throw protocolError("OPEN payload is incomplete.");
+    if (payload.byteLength < OPEN_FIXED_SIZE) throw protocolError("OPEN payload is incomplete.");
     const receiveWindow = readU32(payload, 0);
     assertPositiveU32(receiveWindow, "OPEN receive window");
     const serviceLength = readU16(payload, 4);
@@ -280,10 +270,7 @@ function decodeOpen(streamId: number, payload: Uint8Array): Frame {
         type: "open",
         streamId,
         receiveWindow,
-        service: decodeUtf8(
-            payload.subarray(OPEN_FIXED_SIZE, serviceEnd),
-            "OPEN service",
-        ),
+        service: decodeUtf8(payload.subarray(OPEN_FIXED_SIZE, serviceEnd), "OPEN service"),
         metadata: Uint8Array.from(metadata),
     };
 }
@@ -322,15 +309,11 @@ function assertU16(value: number, label: string): void {
 }
 
 function assertFrameSize(size: number): void {
-    if (size > FRAME_MAX_BODY_SIZE)
-        throw frameTooLarge("Frame", FRAME_MAX_BODY_SIZE);
+    if (size > FRAME_MAX_BODY_SIZE) throw frameTooLarge("Frame", FRAME_MAX_BODY_SIZE);
 }
 
 function frameTooLarge(label: string, max: number): Error {
-    return protocolError(
-        `${label} exceeds ${max} bytes.`,
-        TRANSPORT_PROTOCOL_FRAME_TOO_LARGE_CODE,
-    );
+    return protocolError(`${label} exceeds ${max} bytes.`, TRANSPORT_PROTOCOL_FRAME_TOO_LARGE_CODE);
 }
 
 function readU16(bytes: Uint8Array, offset: number): number {
@@ -353,9 +336,6 @@ function view(bytes: Uint8Array): DataView {
     return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
-function protocolError(
-    message: string,
-    code = TRANSPORT_PROTOCOL_INVALID_FRAME_CODE,
-): Error {
+function protocolError(message: string, code = TRANSPORT_PROTOCOL_INVALID_FRAME_CODE): Error {
     return Object.assign(new Error(message), { code, retryable: false });
 }

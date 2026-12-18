@@ -5,21 +5,15 @@
         "moduleResolution": "NodeNext",
         "paths": {
             "@portable-devshell/shared": ["./packages/shared/dist/index.d.ts"],
-            "@portable-devshell/shared/testing": [
-                "./packages/shared/dist/testing.d.ts"
-            ],
-            "@portable-devshell/shared/browser": [
-                "./packages/shared/dist/browser.d.ts"
-            ],
+            "@portable-devshell/shared/testing": ["./packages/shared/dist/testing.d.ts"],
+            "@portable-devshell/shared/browser": ["./packages/shared/dist/browser.d.ts"],
             "@portable-devshell/shared/transport/frame": [
                 "./packages/shared/dist/transport/frame/Protocol.d.ts"
             ],
             "@portable-devshell/shared/transport/error": [
                 "./packages/shared/dist/transport/Error.d.ts"
             ],
-            "@portable-devshell/shared/config": [
-                "./packages/shared/dist/control/config/Type.d.ts"
-            ],
+            "@portable-devshell/shared/config": ["./packages/shared/dist/control/config/Type.d.ts"],
             "@portable-devshell/shared/toolcall": [
                 "./packages/shared/dist/execution/toolcall/Type.d.ts"
             ],
@@ -27,33 +21,19 @@
             "@portable-devshell/core/instance/transport": [
                 "./packages/core/dist/instance/transport/Public.d.ts"
             ],
-            "@portable-devshell/control": [
-                "./packages/control/dist/index.d.ts"
-            ],
+            "@portable-devshell/control": ["./packages/control/dist/index.d.ts"],
             "@portable-devshell/mcp": ["./packages/mcp/dist/index.d.ts"],
-            "@portable-devshell/mcp/tool": [
-                "./packages/mcp/dist/endpoint/tool/Public.d.ts"
-            ],
+            "@portable-devshell/mcp/tool": ["./packages/mcp/dist/endpoint/tool/Public.d.ts"],
             "@portable-devshell/cli": ["./packages/cli/dist/index.d.ts"],
             "@portable-devshell/tui": ["./packages/tui/dist/index.d.ts"],
-            "@portable-devshell/mcp/testing": [
-                "./packages/mcp/dist/testing.d.ts"
-            ],
-            "@portable-devshell/tui/testing": [
-                "./packages/tui/dist/testing.d.ts"
-            ],
-            "@portable-devshell/storage-extension": [
-                "./extensions/storage/dist/index.d.ts"
-            ],
-            "@portable-devshell/comment-extension": [
-                "./extensions/comment/dist/index.d.ts"
-            ],
+            "@portable-devshell/mcp/testing": ["./packages/mcp/dist/testing.d.ts"],
+            "@portable-devshell/tui/testing": ["./packages/tui/dist/testing.d.ts"],
+            "@portable-devshell/storage-extension": ["./extensions/storage/dist/index.d.ts"],
+            "@portable-devshell/comment-extension": ["./extensions/comment/dist/index.d.ts"],
             "@portable-devshell/extension/toolcall": [
                 "./packages/extension/dist/domain/toolcall.d.ts"
             ],
-            "@portable-devshell/extension/secret": [
-                "./packages/extension/dist/domain/secret.d.ts"
-            ]
+            "@portable-devshell/extension/secret": ["./packages/extension/dist/domain/secret.d.ts"]
         },
         "types": ["node"],
         "strict": true,

@@ -64,10 +64,7 @@ export async function executeInit(
         config.mcp.oauth2.token === undefined;
     const patch: ConfigMcpPatch = {};
     if (freshLike && !config.mcp.enabled) patch.enabled = true;
-    if (
-        config.mcp.oauth2.approval === "token" &&
-        config.mcp.oauth2.token === undefined
-    ) {
+    if (config.mcp.oauth2.approval === "token" && config.mcp.oauth2.token === undefined) {
         approvalToken = generateOAuth2ApprovalToken();
         patch.oauth2 = {
             approval: "token",
@@ -81,9 +78,7 @@ export async function executeInit(
         config = await readConfig(context);
     }
 
-    const existingLocal = config.instances.find(
-        (instance) => instance.provider === "local",
-    );
+    const existingLocal = config.instances.find((instance) => instance.provider === "local");
     let localInstanceName: string;
     let sandboxEnabled: boolean | undefined;
     let sandboxNote: string | undefined;
@@ -119,9 +114,7 @@ export async function executeInit(
         // OS process sandbox stays strictly opt-in; never enable it by default.
         const wantSandbox = command.sandbox === "auto";
         if (wantSandbox) {
-            const sandboxResolution = await resolveInitSandbox(
-                context.homeDirectory,
-            );
+            const sandboxResolution = await resolveInitSandbox(context.homeDirectory);
             if (sandboxResolution.supported) {
                 draft.execution = {
                     sandbox: {
@@ -143,9 +136,7 @@ export async function executeInit(
         config = await readConfig(context);
     }
 
-    const localInstance = config.instances.find(
-        (instance) => instance.name === localInstanceName,
-    );
+    const localInstance = config.instances.find((instance) => instance.name === localInstanceName);
     if (localInstance === undefined)
         throw new Error(`Initialized local instance ${localInstanceName} is missing.`);
 
@@ -178,8 +169,7 @@ export async function executeInit(
 
     let doctor: DoctorSummary | undefined;
     let doctorAlerts:
-        | readonly Pick<DoctorCheck, "hint" | "id" | "severity" | "summary">[]
-        | undefined;
+        readonly Pick<DoctorCheck, "hint" | "id" | "severity" | "summary">[] | undefined;
     if (!command.noDoctor && typeof context.version === "function") {
         try {
             const report = await runDoctorReport(
@@ -239,7 +229,6 @@ export async function executeInit(
 async function readConfig(context: CliDispatchContext): Promise<ConfigView> {
     return (await context.clients.config.get()) as unknown as ConfigView;
 }
-
 
 function joinEndpoint(baseUrl: string, path: string): string {
     return `${baseUrl.replace(/\/+$/u, "")}${path}`;
@@ -363,13 +352,23 @@ async function offerRemoteAccess(
         context.stdout.write(prompt);
         return (await readCommandLine(context.stdin)).trim();
     }
-    const answer = (await readLine([
-        "MCP access", "1. Already public", "2. Cloudflare Tunnel",
-        "3. SSH reverse", "4. Configure later", "selection [4]: ",
-    ].join("\n"))).toLowerCase();
+    const answer = (
+        await readLine(
+            [
+                "MCP access",
+                "1. Already public",
+                "2. Cloudflare Tunnel",
+                "3. SSH reverse",
+                "4. Configure later",
+                "selection [4]: ",
+            ].join("\n"),
+        )
+    ).toLowerCase();
     if (answer === "1" || answer === "public") {
         while (true) {
-            const value = await readLine("Public base URL (e.g. https://devshell.example, without the Instance MCP path; blank to skip): ");
+            const value = await readLine(
+                "Public base URL (e.g. https://devshell.example, without the Instance MCP path; blank to skip): ",
+            );
             if (value.length === 0) return;
             let url: URL;
             try {
@@ -378,13 +377,27 @@ async function offerRemoteAccess(
                 context.stdout.write("Enter an absolute HTTP(S) base URL.\n");
                 continue;
             }
-            if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-                context.stdout.write("Use an HTTP(S) base URL without credentials, query or fragment.\n");
+            if (
+                !["http:", "https:"].includes(url.protocol) ||
+                url.username ||
+                url.password ||
+                url.search ||
+                url.hash
+            ) {
+                context.stdout.write(
+                    "Use an HTTP(S) base URL without credentials, query or fragment.\n",
+                );
                 continue;
             }
             const base = `${url.origin}${url.pathname}`.replace(/\/+$/u, "");
-            if (/\/mcp(?:\/(?:openai-session|explicit|agy-session|stateless))?$/u.test(url.pathname.replace(/\/+$/u, ""))) {
-                context.stdout.write(`Enter the base URL without the Instance endpoint ${endpointPath}.\n`);
+            if (
+                /\/mcp(?:\/(?:openai-session|explicit|agy-session|stateless))?$/u.test(
+                    url.pathname.replace(/\/+$/u, ""),
+                )
+            ) {
+                context.stdout.write(
+                    `Enter the base URL without the Instance endpoint ${endpointPath}.\n`,
+                );
                 continue;
             }
             await context.clients.config.update({ mcp: { publicBaseUrl: base } });
@@ -405,10 +418,8 @@ async function offerRemoteAccess(
             return;
         }
     }
-    if (answer === "2" || answer === "cloudflare")
-        await runAccessCommand(context, ["cloudflare"]);
-    if (answer === "3" || answer === "ssh")
-        await runAccessCommand(context, ["ssh"]);
+    if (answer === "2" || answer === "cloudflare") await runAccessCommand(context, ["cloudflare"]);
+    if (answer === "3" || answer === "ssh") await runAccessCommand(context, ["ssh"]);
     if (
         client !== undefined &&
         (answer === "2" || answer === "cloudflare" || answer === "3" || answer === "ssh")
@@ -416,10 +427,7 @@ async function offerRemoteAccess(
         try {
             const updated = await readConfig(context);
             if (updated.mcp.publicBaseUrl !== undefined) {
-                const configuredEndpoint = joinEndpoint(
-                    updated.mcp.publicBaseUrl,
-                    endpointPath,
-                );
+                const configuredEndpoint = joinEndpoint(updated.mcp.publicBaseUrl, endpointPath);
                 context.stdout.write(
                     `\n${renderClientSnippet(
                         buildClientSnippet(client, configuredEndpoint, instanceName),
@@ -454,9 +462,7 @@ async function runAccessCommand(
 
 async function hasAccessCommand(context: CliDispatchContext): Promise<boolean> {
     try {
-        return (await context.clients.cli.commands()).some(
-            (command) => command.id === "access",
-        );
+        return (await context.clients.cli.commands()).some((command) => command.id === "access");
     } catch {
         return false;
     }
@@ -464,8 +470,6 @@ async function hasAccessCommand(context: CliDispatchContext): Promise<boolean> {
 
 function isInteractive(context: CliDispatchContext): boolean {
     return (
-        context.outputFormat === "text" &&
-        "isTTY" in context.stdin &&
-        context.stdin.isTTY === true
+        context.outputFormat === "text" && "isTTY" in context.stdin && context.stdin.isTTY === true
     );
 }

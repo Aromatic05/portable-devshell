@@ -17,11 +17,7 @@ export class CliRenderError extends Error {
     readonly details?: JsonValue;
     readonly retryable?: boolean;
 
-    constructor(
-        code: string,
-        message: string,
-        options: CliRenderErrorOptions = {},
-    ) {
+    constructor(code: string, message: string, options: CliRenderErrorOptions = {}) {
         super(message);
         this.name = "CliRenderError";
         this.code = code;
@@ -83,9 +79,7 @@ export function renderCliError(
     return `${lines.join("\n")}\n`;
 }
 
-function renderDiagnosticSummary(
-    details: Record<string, JsonValue> | undefined,
-): string[] {
+function renderDiagnosticSummary(details: Record<string, JsonValue> | undefined): string[] {
     if (details === undefined) {
         return [];
     }
@@ -123,21 +117,13 @@ function renderVerboseDetails(
     return lines;
 }
 
-function pushLine(
-    lines: string[],
-    label: string,
-    value: JsonValue | undefined,
-): void {
+function pushLine(lines: string[], label: string, value: JsonValue | undefined): void {
     if (typeof value === "string" || typeof value === "number") {
         lines.push(`${label}: ${value}`);
     }
 }
 
-function pushTail(
-    lines: string[],
-    label: string,
-    value: JsonValue | undefined,
-): void {
+function pushTail(lines: string[], label: string, value: JsonValue | undefined): void {
     if (typeof value !== "string" || value.length === 0) {
         return;
     }
@@ -162,18 +148,11 @@ function readErrorBody(error: unknown): RemoteErrorBody | undefined {
             retryable?: boolean;
         };
 
-        if (
-            typeof candidate.code === "string" &&
-            typeof candidate.message === "string"
-        ) {
+        if (typeof candidate.code === "string" && typeof candidate.message === "string") {
             return {
                 code: candidate.code,
-                ...(candidate.causeBody === undefined
-                    ? {}
-                    : { cause: candidate.causeBody }),
-                ...(candidate.details === undefined
-                    ? {}
-                    : { details: candidate.details }),
+                ...(candidate.causeBody === undefined ? {} : { cause: candidate.causeBody }),
+                ...(candidate.details === undefined ? {} : { details: candidate.details }),
                 message: candidate.message,
                 retryable: candidate.retryable === true,
             };

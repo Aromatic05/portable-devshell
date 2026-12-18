@@ -3,11 +3,12 @@ import type { InstanceName } from "@portable-devshell/shared";
 import type { AuditSequenceStore } from "../RecordStore.js";
 import type { InstanceLogEntry, LogQuery } from "../Api.js";
 
-
 export class LogStoreInstance {
     readonly #instanceName: InstanceName;
     readonly #store: AuditSequenceStore<InstanceLogEntry>;
-    readonly #readForCall?: (query: LogQuery & { callId: string; ctxId: string }) => InstanceLogEntry[];
+    readonly #readForCall?: (
+        query: LogQuery & { callId: string; ctxId: string },
+    ) => InstanceLogEntry[];
     #appendTail: Promise<void> = Promise.resolve();
     #initialized = false;
     #closing = false;
@@ -37,21 +38,11 @@ export class LogStoreInstance {
             this.#initialize();
             const entry: InstanceLogEntry = {
                 at,
-                ...(context.callId === undefined
-                    ? {}
-                    : { callId: context.callId }),
-                ...(context.requestId === undefined
-                    ? {}
-                    : { requestId: context.requestId }),
-                ...(context.ctxId === undefined
-                    ? {}
-                    : { ctxId: context.ctxId }),
-                ...(context.source === undefined
-                    ? {}
-                    : { source: context.source }),
-                ...(context.toolName === undefined
-                    ? {}
-                    : { toolName: context.toolName }),
+                ...(context.callId === undefined ? {} : { callId: context.callId }),
+                ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
+                ...(context.ctxId === undefined ? {} : { ctxId: context.ctxId }),
+                ...(context.source === undefined ? {} : { source: context.source }),
+                ...(context.toolName === undefined ? {} : { toolName: context.toolName }),
                 instanceName: this.#instanceName,
                 message,
                 seq: this.#lastSeq + 1,
@@ -74,9 +65,10 @@ export class LogStoreInstance {
                 throw new TypeError("A Context and supported ToolCall lookup are required.");
             return this.#readForCall({ ...query, callId: query.callId, ctxId: query.ctxId });
         }
-        const records = query.fromSeq === undefined && query.limit !== undefined
-            ? this.#store.readTail(query.limit, query.maxDecodedBytes)
-            : this.#store.readFromSeq(query.fromSeq ?? 1, query.limit, query.maxDecodedBytes);
+        const records =
+            query.fromSeq === undefined && query.limit !== undefined
+                ? this.#store.readTail(query.limit, query.maxDecodedBytes)
+                : this.#store.readFromSeq(query.fromSeq ?? 1, query.limit, query.maxDecodedBytes);
         return applyDecodedByteBudget(records, query.maxDecodedBytes, query.fromSeq === undefined);
     }
 
@@ -91,10 +83,7 @@ export class LogStoreInstance {
         }
 
         const records = this.#store.readTail(1);
-        this.#lastSeq = Math.max(
-            records.at(-1)?.seq ?? 0,
-            this.#store.readHighWater(),
-        );
+        this.#lastSeq = Math.max(records.at(-1)?.seq ?? 0, this.#store.readHighWater());
         this.#initialized = true;
     }
 }

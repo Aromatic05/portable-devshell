@@ -1,19 +1,9 @@
 import type { ApprovalRuntimeOptions, ApprovalRuntime } from "./Api.js";
 
-
-
-
-
 import { ApprovalService } from "./execution/Service.js";
 import { InstanceApprovalStore } from "./Store.js";
 
-
-
-
-
-export function createApprovalRuntime(
-    options: ApprovalRuntimeOptions,
-): ApprovalRuntime {
+export function createApprovalRuntime(options: ApprovalRuntimeOptions): ApprovalRuntime {
     const service = new ApprovalService({
         events: {
             append: options.appendEvent,

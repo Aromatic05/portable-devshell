@@ -54,9 +54,7 @@ export interface InstanceEventStreamSlice {
 
 export interface InstanceEventSource {
     cursor(): number;
-    subscribe(
-        fromSeq?: number,
-    ): InstanceEventStreamGap | InstanceEventStreamSlice;
+    subscribe(fromSeq?: number): InstanceEventStreamGap | InstanceEventStreamSlice;
 }
 
 export type StreamMessage<Event> =
@@ -134,9 +132,12 @@ export class EventStreamReader<Event> implements EventStreamPort<Event> {
                     this.#stream.dispose();
                     break;
                 }
-                this.#queue.push(...events.map((event): EventStreamEnvelope => ({
-                    name: "event", payload: event,
-                })));
+                this.#queue.push(
+                    ...events.map((event): EventStreamEnvelope => ({
+                        name: "event",
+                        payload: event,
+                    })),
+                );
                 continue;
             }
             if (envelope.name === "gap") {
@@ -177,15 +178,12 @@ export function readStreamGap(error: unknown): StreamGap | undefined {
     return readStreamGapPayload(candidate.details as JsonValue | undefined);
 }
 
-export function readStreamGapPayload(
-    payload: JsonValue | undefined,
-): StreamGap | undefined {
+export function readStreamGapPayload(payload: JsonValue | undefined): StreamGap | undefined {
     const value = Input.asRecord(payload);
     const fromSeq = readNumber(value, "requestedFromSeq");
     const lastSeq = readNumber(value, "latestSeq");
     const nextSeq = readNumber(value, "oldestAvailableSeq");
-    if (fromSeq === undefined || lastSeq === undefined || nextSeq === undefined)
-        return undefined;
+    if (fromSeq === undefined || lastSeq === undefined || nextSeq === undefined) return undefined;
     return { fromSeq, lastSeq, nextSeq };
 }
 
@@ -198,16 +196,11 @@ function streamError(error: {
     return Object.assign(new Error(error.message), {
         ...(error.code === undefined ? {} : { code: error.code }),
         ...(error.details === undefined ? {} : { details: error.details }),
-        ...(error.retryable === undefined
-            ? {}
-            : { retryable: error.retryable }),
+        ...(error.retryable === undefined ? {} : { retryable: error.retryable }),
     });
 }
 
-function readNumber(
-    value: Record<string, JsonValue> | undefined,
-    key: string,
-): number | undefined {
+function readNumber(value: Record<string, JsonValue> | undefined, key: string): number | undefined {
     return typeof value?.[key] === "number" ? value[key] : undefined;
 }
 // Domain-blind connect/retry/backoff engine for a cursor-resumable event
@@ -216,8 +209,7 @@ function readNumber(
 // onGap (return the cursor to resume from after it has refreshed its
 // authoritative snapshot) and projects its own status.
 
-export type SubscriptionStatus =
-    "connecting" | "live" | "reconnecting" | "stopped";
+export type SubscriptionStatus = "connecting" | "live" | "reconnecting" | "stopped";
 
 export interface EventSubscriptionOptions<Event> {
     onEvent(event: Event): void;
@@ -294,9 +286,7 @@ export class EventSubscription<Event> {
 
     async #run(generation: number): Promise<void> {
         while (this.#current(generation)) {
-            this.#setStatus(
-                this.#attempt === 0 ? "connecting" : "reconnecting",
-            );
+            this.#setStatus(this.#attempt === 0 ? "connecting" : "reconnecting");
             let stream: EventStreamPort<Event>;
             try {
                 stream = await this.#options.open(this.#cursor);
@@ -348,8 +338,7 @@ export class EventSubscription<Event> {
                 }
                 if (message.kind === "gap") {
                     const recovered = await this.#recover(message.gap, generation);
-                    if (!this.#current(generation) || recovered === undefined)
-                        return "retry";
+                    if (!this.#current(generation) || recovered === undefined) return "retry";
                     this.#cursor = recovered;
                     return "reopen";
                 }
@@ -374,10 +363,7 @@ export class EventSubscription<Event> {
 
     #scheduleRetry(generation: number): void {
         if (!this.#current(generation) || this.#retryTimer !== undefined) return;
-        const delay = Math.min(
-            this.#retryBaseMs * 2 ** this.#attempt,
-            this.#retryMaxMs,
-        );
+        const delay = Math.min(this.#retryBaseMs * 2 ** this.#attempt, this.#retryMaxMs);
         this.#attempt += 1;
         this.#retryTimer = setTimeout(() => {
             this.#retryTimer = undefined;
@@ -396,9 +382,8 @@ export class EventSubscription<Event> {
     }
 }
 
-export type InstanceEventStreamPort<
-    Event extends InstanceEventRecord = InstanceEventRecord,
-> = EventStreamPort<Event>;
+export type InstanceEventStreamPort<Event extends InstanceEventRecord = InstanceEventRecord> =
+    EventStreamPort<Event>;
 
 export class InstanceEventStream<
     Event extends InstanceEventRecord = InstanceEventRecord,
@@ -432,10 +417,7 @@ export interface InstanceEventSubscriptionOptions<
 export class InstanceEventSubscription<
     Event extends InstanceEventRecord = InstanceEventRecord,
 > extends EventSubscription<Event> {
-    constructor(
-        fromSeq: number,
-        options: InstanceEventSubscriptionOptions<Event>,
-    ) {
+    constructor(fromSeq: number, options: InstanceEventSubscriptionOptions<Event>) {
         super(fromSeq, {
             ...options,
             eventSeq: (event) => event.seq,
@@ -444,9 +426,7 @@ export class InstanceEventSubscription<
     }
 }
 
-function readInstanceEventRecord(
-    value: JsonValue | undefined,
-): InstanceEventRecord {
+function readInstanceEventRecord(value: JsonValue | undefined): InstanceEventRecord {
     const event = Input.asRecord(value);
     if (
         event === undefined ||

@@ -1,21 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import {
-    chmod,
-    mkdir,
-    readFile,
-    rename,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-    createRemoteError,
-    runtimeErrorCodes,
-    Fs,
-} from "@portable-devshell/shared";
+import { createRemoteError, runtimeErrorCodes, Fs } from "@portable-devshell/shared";
 import { resolveWorkerDevshellHomeDirectory } from "./Home.js";
 
 import type { WorkerTarget } from "./Target.js";
@@ -93,11 +82,7 @@ export class WorkerAssetResolver {
             };
         }
 
-        const releaseAsset = await this.#resolveReleaseAsset(
-            target,
-            searchedPaths,
-            environment,
-        );
+        const releaseAsset = await this.#resolveReleaseAsset(target, searchedPaths, environment);
         if (releaseAsset !== undefined) {
             return releaseAsset;
         }
@@ -141,9 +126,7 @@ export class WorkerAssetResolver {
                 binaryPath: string;
                 source: WorkerAsset["source"];
             }> = [];
-            for (const projectRoot of findPortableDevshellProjectRoots(
-                this.#moduleDir,
-            )) {
+            for (const projectRoot of findPortableDevshellProjectRoots(this.#moduleDir)) {
                 devCandidates.push({
                     binaryPath: resolve(
                         projectRoot,
@@ -187,19 +170,14 @@ export class WorkerAssetResolver {
             }
             devCandidates.sort(
                 (left, right) =>
-                    readableFileMtimeMs(right.binaryPath) -
-                    readableFileMtimeMs(left.binaryPath),
+                    readableFileMtimeMs(right.binaryPath) - readableFileMtimeMs(left.binaryPath),
             );
             yield* devCandidates;
         }
 
         const devshellHome = resolveWorkerDevshellHomeDirectory(environment);
         yield {
-            binaryPath: resolve(
-                devshellHome,
-                "bin",
-                workerInstalledAliasFileName(target),
-            ),
+            binaryPath: resolve(devshellHome, "bin", workerInstalledAliasFileName(target)),
             source: "installed",
         };
     }
@@ -209,8 +187,7 @@ export class WorkerAssetResolver {
         searchedPaths: string[],
         environment: NodeJS.ProcessEnv,
     ): Promise<WorkerAsset | undefined> {
-        const releaseDirectoryUrl =
-            this.#resolveReleaseDirectoryUrl(environment);
+        const releaseDirectoryUrl = this.#resolveReleaseDirectoryUrl(environment);
         const releaseTag = this.#resolveReleaseTag(environment);
 
         if (releaseDirectoryUrl === undefined || releaseTag === undefined) {
@@ -222,25 +199,15 @@ export class WorkerAssetResolver {
         const binaryUrl = `${releaseDirectoryUrl}/${assetBaseName}`;
         searchedPaths.push(shaUrl, binaryUrl);
 
-        const expectedSha = await this.#fetchReleaseSha256(
-            target,
-            shaUrl,
-            searchedPaths,
-        );
+        const expectedSha = await this.#fetchReleaseSha256(target, shaUrl, searchedPaths);
         const cacheDirectory = resolve(
             this.#resolveCacheDirectory(environment),
             releaseTag,
             target.key,
             expectedSha,
         );
-        const binaryPath = resolve(
-            cacheDirectory,
-            workerBinaryFileName(target),
-        );
-        const shaPath = resolve(
-            cacheDirectory,
-            `${workerBinaryFileName(target)}.sha256`,
-        );
+        const binaryPath = resolve(cacheDirectory, workerBinaryFileName(target));
+        const shaPath = resolve(cacheDirectory, `${workerBinaryFileName(target)}.sha256`);
         const cachedSha = await readInstalledSha(binaryPath, shaPath);
 
         if (cachedSha === expectedSha) {
@@ -256,21 +223,12 @@ export class WorkerAssetResolver {
         let cacheWrite = releaseCacheWrites.get(binaryPath);
         if (cacheWrite === undefined) {
             cacheWrite = (async () => {
-                const alreadyInstalledSha = await readInstalledSha(
-                    binaryPath,
-                    shaPath,
-                );
+                const alreadyInstalledSha = await readInstalledSha(binaryPath, shaPath);
                 if (alreadyInstalledSha === expectedSha) return;
 
                 await mkdir(cacheDirectory, { recursive: true, mode: 0o700 });
-                const payload = await this.#fetchReleaseBinary(
-                    target,
-                    binaryUrl,
-                    searchedPaths,
-                );
-                const actualSha = createHash("sha256")
-                    .update(payload)
-                    .digest("hex");
+                const payload = await this.#fetchReleaseBinary(target, binaryUrl, searchedPaths);
+                const actualSha = createHash("sha256").update(payload).digest("hex");
 
                 if (actualSha !== expectedSha) {
                     throw createRemoteError({
@@ -292,10 +250,7 @@ export class WorkerAssetResolver {
                 const tmpShaPath = `${shaPath}.${stagingId}.tmp`;
                 try {
                     await writeFile(tmpBinaryPath, payload, { mode: 0o755 });
-                    await ensureWorkerExecutablePermissions(
-                        tmpBinaryPath,
-                        target,
-                    );
+                    await ensureWorkerExecutablePermissions(tmpBinaryPath, target);
                     await writeFile(tmpShaPath, `${expectedSha}\n`, {
                         mode: 0o600,
                     });
@@ -430,16 +385,13 @@ export class WorkerAssetResolver {
             return explicitBaseUrl.replace(/\/+$/u, "");
         }
 
-        const repository =
-            environment[releaseRepositoryEnvVar] ?? defaultReleaseRepository;
+        const repository = environment[releaseRepositoryEnvVar] ?? defaultReleaseRepository;
         return repository.length > 0
             ? `https://github.com/${repository.replace(/^\/+|\/+$/gu, "")}/releases/download`
             : undefined;
     }
 
-    #resolveReleaseDirectoryUrl(
-        environment: NodeJS.ProcessEnv,
-    ): string | undefined {
+    #resolveReleaseDirectoryUrl(environment: NodeJS.ProcessEnv): string | undefined {
         const hasExplicitReleaseSelection = [
             environment[releaseBaseUrlEnvVar],
             environment[releaseRepositoryEnvVar],
@@ -449,10 +401,7 @@ export class WorkerAssetResolver {
             const installedDirectory = this.#readInstalledManifestField(
                 "workerReleaseDirectoryUrl",
             );
-            if (
-                typeof installedDirectory === "string" &&
-                installedDirectory.length > 0
-            ) {
+            if (typeof installedDirectory === "string" && installedDirectory.length > 0) {
                 return installedDirectory.replace(/\/+$/u, "");
             }
         }
@@ -483,10 +432,7 @@ export class WorkerAssetResolver {
                 }
             }
 
-            const installManifestPath = resolve(
-                probeDir,
-                "portable-devshell-install.json",
-            );
+            const installManifestPath = resolve(probeDir, "portable-devshell-install.json");
             if (Fs.isReadableFile(installManifestPath)) {
                 const version = readJsonField(installManifestPath, "version");
                 if (typeof version === "string" && version.length > 0) {
@@ -503,10 +449,7 @@ export class WorkerAssetResolver {
     #readInstalledManifestField(field: string): unknown {
         let probeDir = this.#moduleDir;
         for (let depth = 0; depth < 12; depth += 1) {
-            const installManifestPath = resolve(
-                probeDir,
-                "portable-devshell-install.json",
-            );
+            const installManifestPath = resolve(probeDir, "portable-devshell-install.json");
             if (Fs.isReadableFile(installManifestPath)) {
                 return readJsonField(installManifestPath, field);
             }
@@ -517,14 +460,9 @@ export class WorkerAssetResolver {
 
     #resolveCacheDirectory(environment: NodeJS.ProcessEnv): string {
         const explicitCacheDirectory = environment[cacheDirectoryEnvVar];
-        return explicitCacheDirectory !== undefined &&
-            explicitCacheDirectory.length > 0
+        return explicitCacheDirectory !== undefined && explicitCacheDirectory.length > 0
             ? explicitCacheDirectory
-            : resolve(
-                  resolveWorkerDevshellHomeDirectory(environment),
-                  "release-cache",
-                  "workers",
-              );
+            : resolve(resolveWorkerDevshellHomeDirectory(environment), "release-cache", "workers");
     }
 
     #supportedEnvVarNames(target: WorkerTarget): string[] {
@@ -536,10 +474,7 @@ function findPortableDevshellProjectRoots(start: string): string[] {
     const roots: string[] = [];
     let probeDir = start;
     for (let depth = 0; depth < 16; depth += 1) {
-        if (
-            readJsonField(resolve(probeDir, "package.json"), "name") ===
-            "portable-devshell"
-        ) {
+        if (readJsonField(resolve(probeDir, "package.json"), "name") === "portable-devshell") {
             roots.push(probeDir);
         }
         const parent = resolve(probeDir, "..");
@@ -564,15 +499,9 @@ function toTargetEnvVarName(target: WorkerTarget): string {
     return `PORTABLE_DEVSHELL_WORKER_${target.key.replaceAll("-", "_").toUpperCase()}_PATH`;
 }
 
-async function readInstalledSha(
-    binaryPath: string,
-    shaPath: string,
-): Promise<string | undefined> {
+async function readInstalledSha(binaryPath: string, shaPath: string): Promise<string | undefined> {
     try {
-        const [binary, sha] = await Promise.all([
-            readFile(binaryPath),
-            readFile(shaPath, "utf8"),
-        ]);
+        const [binary, sha] = await Promise.all([readFile(binaryPath), readFile(shaPath, "utf8")]);
         const actual = createHash("sha256").update(binary).digest("hex");
         return actual === sha.trim() ? actual : undefined;
     } catch {
@@ -582,10 +511,7 @@ async function readInstalledSha(
 
 function readJsonField(path: string, field: string): unknown {
     try {
-        const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<
-            string,
-            unknown
-        >;
+        const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
         return parsed[field];
     } catch {
         return undefined;

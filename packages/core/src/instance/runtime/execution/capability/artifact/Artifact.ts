@@ -1,13 +1,6 @@
-import {
-    createPortClient,
-    type Endpoint,
-    type WorkerArtifactApi,
-} from "@portable-devshell/shared";
+import { createPortClient, type Endpoint, type WorkerArtifactApi } from "@portable-devshell/shared";
 
-export function createWorkerArtifact(
-    endpoint: Endpoint,
-    workerHost: string,
-): WorkerArtifactApi {
+export function createWorkerArtifact(endpoint: Endpoint, workerHost: string): WorkerArtifactApi {
     const port = createPortClient(endpoint, workerHost, "artifact");
     const corePort = createPortClient(endpoint, workerHost, "core");
     return {
@@ -20,12 +13,8 @@ export function createWorkerArtifact(
                 ...(input.removeStaging === undefined
                     ? {}
                     : { removeStaging: input.removeStaging }),
-                ...(input.stagingPath === undefined
-                    ? {}
-                    : { stagingPath: input.stagingPath }),
-                ...(input.ttlSeconds === undefined
-                    ? {}
-                    : { ttlSeconds: input.ttlSeconds }),
+                ...(input.stagingPath === undefined ? {} : { stagingPath: input.stagingPath }),
+                ...(input.ttlSeconds === undefined ? {} : { ttlSeconds: input.ttlSeconds }),
             }),
         inspectDirectory: async (artifactId) => {
             const reply = await port.request<{
@@ -41,11 +30,7 @@ export function createWorkerArtifact(
         },
         retainText: async (text) => await port.request("artifact.result.retainText", { text }),
         openArtifactPayload: async (input, signal) =>
-            await port.request(
-                "artifact.payload.open",
-                input,
-                signal,
-            ),
+            await port.request("artifact.payload.open", input, signal),
         readArtifactPayload: async (input, signal) => {
             const stream = await port.open("payload.read", input, signal);
             const chunks: Uint8Array[] = [];
@@ -54,29 +39,17 @@ export function createWorkerArtifact(
                 const next = await stream.readMessage();
                 if (next.type === "data") {
                     if (next.bytes === undefined)
-                        throw new Error(
-                            "Artifact payload stream returned a message chunk.",
-                        );
+                        throw new Error("Artifact payload stream returned a message chunk.");
                     chunks.push(next.bytes);
                     byteLength += next.bytes.byteLength;
                     continue;
                 }
                 if (next.type !== "close")
-                    throw new Error(
-                        "Artifact payload stream closed without metadata.",
-                    );
-                const result = readObject(
-                    next.message,
-                    "Artifact payload stream metadata",
-                );
-                const returnedBytes = readInteger(
-                    result.returnedBytes,
-                    "returnedBytes",
-                );
+                    throw new Error("Artifact payload stream closed without metadata.");
+                const result = readObject(next.message, "Artifact payload stream metadata");
+                const returnedBytes = readInteger(result.returnedBytes, "returnedBytes");
                 if (returnedBytes !== byteLength)
-                    throw new Error(
-                        "Artifact payload stream byte count is invalid.",
-                    );
+                    throw new Error("Artifact payload stream byte count is invalid.");
                 return {
                     bytes: concat(chunks, byteLength),
                     eof: readBoolean(result.eof, "eof"),
@@ -99,11 +72,7 @@ export function createWorkerArtifact(
             await port.request("artifact.payload.close", { payloadId });
         },
         beginArtifactReceive: async (input, signal) =>
-            await port.request(
-                "artifact.receive.begin",
-                input,
-                signal,
-            ),
+            await port.request("artifact.receive.begin", input, signal),
         writeArtifactReceive: async (input, signal) => {
             const stream = await port.open(
                 "receive.write",
@@ -119,22 +88,11 @@ export function createWorkerArtifact(
                 const next = await stream.readMessage();
                 if (next.type === "data") continue;
                 if (next.type !== "close")
-                    throw new Error(
-                        "Artifact receive stream closed without metadata.",
-                    );
-                const result = readObject(
-                    next.message,
-                    "Artifact receive stream metadata",
-                );
+                    throw new Error("Artifact receive stream closed without metadata.");
+                const result = readObject(next.message, "Artifact receive stream metadata");
                 return {
-                    nextOffsetBytes: readInteger(
-                        result.nextOffsetBytes,
-                        "nextOffsetBytes",
-                    ),
-                    receivedBytes: readInteger(
-                        result.receivedBytes,
-                        "receivedBytes",
-                    ),
+                    nextOffsetBytes: readInteger(result.nextOffsetBytes, "nextOffsetBytes"),
+                    receivedBytes: readInteger(result.receivedBytes, "receivedBytes"),
                     receiveId: readString(result.receiveId, "receiveId"),
                 };
             }
@@ -152,11 +110,7 @@ export function createWorkerArtifact(
             await port.request("artifact.receive.abort", { receiveId });
         },
         openArtifactDirectReceive: async (input, signal) =>
-            await port.request(
-                "artifact.receive.direct.open",
-                input,
-                signal,
-            ),
+            await port.request("artifact.receive.direct.open", input, signal),
         closeArtifactDirectReceive: async (receiverId) => {
             await port.request("artifact.receive.direct.close", { receiverId });
         },
@@ -205,7 +159,6 @@ function readString(value: unknown, name: string): string {
 }
 
 function readBoolean(value: unknown, name: string): boolean {
-    if (typeof value !== "boolean")
-        throw new Error("Artifact " + name + " is invalid.");
+    if (typeof value !== "boolean") throw new Error("Artifact " + name + " is invalid.");
     return value;
 }

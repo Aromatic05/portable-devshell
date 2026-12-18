@@ -22,8 +22,7 @@ test("WorkerInstance wraps start stop and status command failures with diagnosti
     const startFailure = createInstance({
         start: async () => ({
             details: {
-                commandDisplay:
-                    "ssh devbox -- devshell-worker start --instance demo-local",
+                commandDisplay: "ssh devbox -- devshell-worker start --instance demo-local",
                 exitCode: 255,
                 instance: "demo-local",
                 operation: "start",
@@ -38,25 +37,12 @@ test("WorkerInstance wraps start stop and status command failures with diagnosti
 
     await assert.rejects(startFailure.supervision.lifecycle.start(), (error: unknown) => {
         assert.ok(typeof error === "object" && error !== null);
+        assert.equal((error as { code?: string }).code, "core.workerStartFailed");
+        assert.equal((error as { details?: Record<string, unknown> }).details?.provider, "ssh");
+        assert.equal((error as { details?: Record<string, unknown> }).details?.operation, "start");
+        assert.equal((error as { details?: Record<string, unknown> }).details?.exitCode, 255);
         assert.equal(
-            (error as { code?: string }).code,
-            "core.workerStartFailed",
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details?.provider,
-            "ssh",
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details?.operation,
-            "start",
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details?.exitCode,
-            255,
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details
-                ?.stderrTail,
+            (error as { details?: Record<string, unknown> }).details?.stderrTail,
             "Permission denied\n",
         );
         return true;
@@ -81,22 +67,10 @@ test("WorkerInstance wraps start stop and status command failures with diagnosti
 
     await assert.rejects(stopFailure.supervision.lifecycle.stop(), (error: unknown) => {
         assert.ok(typeof error === "object" && error !== null);
-        assert.equal(
-            (error as { code?: string }).code,
-            "core.workerStopFailed",
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details?.provider,
-            "docker",
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details?.operation,
-            "stop",
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details?.exitCode,
-            125,
-        );
+        assert.equal((error as { code?: string }).code, "core.workerStopFailed");
+        assert.equal((error as { details?: Record<string, unknown> }).details?.provider, "docker");
+        assert.equal((error as { details?: Record<string, unknown> }).details?.operation, "stop");
+        assert.equal((error as { details?: Record<string, unknown> }).details?.exitCode, 125);
         return true;
     });
 
@@ -119,22 +93,10 @@ test("WorkerInstance wraps start stop and status command failures with diagnosti
 
     await assert.rejects(statusFailure.supervision.recovery.refreshStatus(), (error: unknown) => {
         assert.ok(typeof error === "object" && error !== null);
-        assert.equal(
-            (error as { code?: string }).code,
-            "core.workerStatusFailed",
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details?.provider,
-            "podman",
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details?.operation,
-            "status",
-        );
-        assert.equal(
-            (error as { details?: Record<string, unknown> }).details?.exitCode,
-            126,
-        );
+        assert.equal((error as { code?: string }).code, "core.workerStatusFailed");
+        assert.equal((error as { details?: Record<string, unknown> }).details?.provider, "podman");
+        assert.equal((error as { details?: Record<string, unknown> }).details?.operation, "status");
+        assert.equal((error as { details?: Record<string, unknown> }).details?.exitCode, 126);
         return true;
     });
 });
@@ -164,14 +126,8 @@ test("WorkerProtocolClient preserves tool-list failures", async () => {
         const worker = new WorkerProtocolClient(client, "worker");
         await assert.rejects(worker.listTools(), (error: unknown) => {
             assert.ok(typeof error === "object" && error !== null);
-            assert.equal(
-                (error as { code?: string }).code,
-                "core.toolSchemaUnavailable",
-            );
-            assert.equal(
-                (error as { message?: string }).message,
-                "catalog-error-fixture",
-            );
+            assert.equal((error as { code?: string }).code, "core.toolSchemaUnavailable");
+            assert.equal((error as { message?: string }).message, "catalog-error-fixture");
             return true;
         });
     } finally {
@@ -230,9 +186,7 @@ function createInstance(
     return new WorkerInstance({
         admission: { active: () => true, enabled: () => true },
         commandClient: {
-            start:
-                commands.start ??
-                (async () => ({ exitCode: 0, stderr: "", stdout: "{}" })),
+            start: commands.start ?? (async () => ({ exitCode: 0, stderr: "", stdout: "{}" })),
             status:
                 commands.status ??
                 (async () => ({
@@ -240,9 +194,7 @@ function createInstance(
                     stderr: "",
                     stdout: '{"state":"stopped"}',
                 })),
-            stop:
-                commands.stop ??
-                (async () => ({ exitCode: 0, stderr: "", stdout: "{}" })),
+            stop: commands.stop ?? (async () => ({ exitCode: 0, stderr: "", stdout: "{}" })),
         } as never,
         config: resolveWorkerInstanceConfig({
             name: instanceName,

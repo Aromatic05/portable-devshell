@@ -50,9 +50,7 @@ for (const descriptorState of ["present", "missing"] as const) {
             async releaseAlerts(path) {
                 releaseAttempts += 1;
                 events.push(
-                    allowAlertsRelease
-                        ? "alerts.release.success"
-                        : "alerts.release.failure",
+                    allowAlertsRelease ? "alerts.release.success" : "alerts.release.failure",
                 );
                 assert.equal(path, workspace);
                 if (!allowAlertsRelease)
@@ -115,14 +113,9 @@ for (const descriptorState of ["present", "missing"] as const) {
         });
         await contexts.initialize();
         const context = await contexts.api.registry.create({ principal: "local" });
-        await contexts.api.environment.prepareLocal(
-            context.ctxId,
-            instanceName,
-            workspace,
-        );
+        await contexts.api.environment.prepareLocal(context.ctxId, instanceName, workspace);
         ready = false;
-        if (descriptorState === "missing")
-            await instances.remove(instanceName);
+        if (descriptorState === "missing") await instances.remove(instanceName);
 
         let currentConfig: ControlConfig = config;
         const engine = new ConfigEngine({
@@ -166,9 +159,10 @@ for (const descriptorState of ["present", "missing"] as const) {
         assert.equal(warnings.length, 1);
         assert.equal(currentConfig.instances.length, 0);
         assert.deepEqual(
-            (await contexts.api.registry.listEnvironmentCleanup()).map(
-                ({ ctxId, cleanup }) => ({ ctxId, cleanup }),
-            ),
+            (await contexts.api.registry.listEnvironmentCleanup()).map(({ ctxId, cleanup }) => ({
+                ctxId,
+                cleanup,
+            })),
             [
                 {
                     ctxId: context.ctxId,
@@ -194,16 +188,12 @@ for (const descriptorState of ["present", "missing"] as const) {
         assert.equal(releaseAttempts, 2);
         assert.equal(factoryCalls, descriptorState === "missing" ? 1 : 0);
         assert.ok(
-            events.indexOf("alerts.release.success") <
-                events.indexOf("worker.retireRuntime"),
+            events.indexOf("alerts.release.success") < events.indexOf("worker.retireRuntime"),
         );
         assert.ok(
             events.indexOf("alerts.release.success") <
                 events.indexOf("worker.retireProviderResources"),
         );
-        assert.ok(
-            events.indexOf("alerts.release.success") <
-                events.indexOf("worker.close"),
-        );
+        assert.ok(events.indexOf("alerts.release.success") < events.indexOf("worker.close"));
     });
 }

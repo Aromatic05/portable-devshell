@@ -47,14 +47,12 @@ export async function connectControlChannel(
     options: ControlChannelOptions = {},
     signal?: AbortSignal,
 ): Promise<Channel> {
-    if (options.connectChannel !== undefined)
-        return await options.connectChannel(signal);
+    if (options.connectChannel !== undefined) return await options.connectChannel(signal);
 
     const environment = options.environment ?? process.env;
     const configuredUrl = options.controlUrl ?? environment[CONTROL_URL_ENV];
     if (configuredUrl !== undefined && configuredUrl.trim().length > 0) {
-        const { WebChannel } =
-            await import("../transport/endpoint/channel/Web.js");
+        const { WebChannel } = await import("../transport/endpoint/channel/Web.js");
         const token = options.controlToken ?? environment[CONTROL_TOKEN_ENV];
         return await WebChannel.connect(
             {
@@ -65,12 +63,10 @@ export async function connectControlChannel(
         );
     }
 
-    const { LocalChannel } =
-        await import("../transport/endpoint/channel/Local.js");
+    const { LocalChannel } = await import("../transport/endpoint/channel/Local.js");
     try {
         return await LocalChannel.connect(
-            options.socketPath ??
-                resolveControlSocketPath(options.xdgRuntimeDir),
+            options.socketPath ?? resolveControlSocketPath(options.xdgRuntimeDir),
             {
                 signal,
                 ...(options.socketFactory === undefined
@@ -99,8 +95,7 @@ function normalizeControlWebSocketUrl(value: string): string {
     url.hash = "";
     const base = url.pathname.replace(/\/+$/u, "");
     if (!base.endsWith(CONTROL_REMOTE_RPC_PATH))
-        url.pathname =
-            `${base}${CONTROL_REMOTE_RPC_PATH}` || CONTROL_REMOTE_RPC_PATH;
+        url.pathname = `${base}${CONTROL_REMOTE_RPC_PATH}` || CONTROL_REMOTE_RPC_PATH;
     return url.href;
 }
 
@@ -109,10 +104,7 @@ export function controlWebSocketProtocols(token?: string): string[] {
         CONTROL_REMOTE_RPC_SUBPROTOCOL,
         ...(token === undefined || token.length === 0
             ? []
-            : [
-                  CONTROL_REMOTE_BEARER_SUBPROTOCOL_PREFIX +
-                      encodeBase64Url(token),
-              ]),
+            : [CONTROL_REMOTE_BEARER_SUBPROTOCOL_PREFIX + encodeBase64Url(token)]),
     ];
 }
 
@@ -124,8 +116,7 @@ function isControlUnavailable(error: unknown): boolean {
 
 function encodeBase64Url(value: string): string {
     const bytes = new TextEncoder().encode(value);
-    const alphabet =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let result = "";
     for (let index = 0; index < bytes.length; index += 3) {
         const first = bytes[index]!;

@@ -132,8 +132,7 @@ test("compactModelInputSchema inlines single-use object $defs and oneOf enums wh
     }) as Record<string, unknown>;
 
     assert.equal(compacted.$defs, undefined);
-    const files = (compacted.properties as Record<string, Record<string, unknown>>)
-        .files!;
+    const files = (compacted.properties as Record<string, Record<string, unknown>>).files!;
     assert.equal(files.minItems, undefined);
     const item = files.items as Record<string, unknown>;
     assert.equal(item.type, "object");
@@ -279,11 +278,7 @@ test("flattenRootObjectUnion merges discriminator const/enum values across varia
     assert.equal(flattened.additionalProperties, false);
     assert.deepEqual(flattened.required, ["command"]);
     assert.equal(flattened.properties?.command?.const, undefined);
-    assert.deepEqual(flattened.properties?.command?.enum, [
-        "list",
-        "create",
-        "close",
-    ]);
+    assert.deepEqual(flattened.properties?.command?.enum, ["list", "create", "close"]);
     assert.equal(flattened.properties?.cwd?.type, "string");
     assert.equal(flattened.properties?.task?.type, "string");
 });

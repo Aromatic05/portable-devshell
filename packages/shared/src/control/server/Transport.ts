@@ -20,15 +20,26 @@ export interface ServerTransport {
     status(options?: { includeMemory?: boolean }): Promise<ControlServerStatus>;
 }
 
-export function createServerTransport(endpoint: Endpoint, options: { clientKind: ControlClientKind }): ServerTransport {
+export function createServerTransport(
+    endpoint: Endpoint,
+    options: { clientKind: ControlClientKind },
+): ServerTransport {
     const port = createPortClient(endpoint, CONTROL_HOST, "server");
     return createObjectTransport<ServerTransport>(
         endpoint,
         "/control/server",
         { createMobilePair: "none", ping: "none", restart: "none", shutdown: "none" },
         (obj) => ({
-            hello: () => port.request("hello", { clientKind: options.clientKind, protocolRange: CONTROL_PROTOCOL_RANGE }),
-            status: (req) => obj.invoke("status", req?.includeMemory === true ? { includeMemory: true } : undefined),
+            hello: () =>
+                port.request("hello", {
+                    clientKind: options.clientKind,
+                    protocolRange: CONTROL_PROTOCOL_RANGE,
+                }),
+            status: (req) =>
+                obj.invoke(
+                    "status",
+                    req?.includeMemory === true ? { includeMemory: true } : undefined,
+                ),
         }),
     );
 }

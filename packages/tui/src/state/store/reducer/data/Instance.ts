@@ -10,9 +10,7 @@ export function reduceTuiStoreReducerInstance(
             const maxEvents = action.maxEvents ?? 100;
             return {
                 ...state,
-                rawEvents: rawEvents.slice(
-                    Math.max(0, rawEvents.length - maxEvents),
-                ),
+                rawEvents: rawEvents.slice(Math.max(0, rawEvents.length - maxEvents)),
             };
         }
     }

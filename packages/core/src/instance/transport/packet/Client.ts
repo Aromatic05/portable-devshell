@@ -1,39 +1,23 @@
-import type { WorkerProtocolRange, WorkerHandshakeParams, WorkerPingResult, WorkerStopResult, WorkerCommandSessionOutputInput, WorkerCommandSessionCompleteInput, WorkerHandshakeResult, WorkerToolsListResult, WorkerWorkspacePrepareResult, WorkerExtensionResourcePrepareInput, WorkerExtensionResourcePrepareResult, WorkerAlertsReadResult } from "../../Api.js";
+import type {
+    WorkerProtocolRange,
+    WorkerHandshakeParams,
+    WorkerPingResult,
+    WorkerStopResult,
+    WorkerCommandSessionOutputInput,
+    WorkerCommandSessionCompleteInput,
+    WorkerHandshakeResult,
+    WorkerToolsListResult,
+    WorkerWorkspacePrepareResult,
+    WorkerExtensionResourcePrepareInput,
+    WorkerExtensionResourcePrepareResult,
+    WorkerAlertsReadResult,
+} from "../../Api.js";
 import {
     Endpoint,
     Rpc,
     type ControlInstanceAlertsConfig,
     type JsonValue,
 } from "@portable-devshell/shared";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 type VerificationConnect = (host: string, port: string) => Awaited<ReturnType<Endpoint["connect"]>>;
 
@@ -75,10 +59,7 @@ export class WorkerProtocolClient {
                 `Unsupported Worker protocol version ${String(result.protocolVersion)}.`,
             );
         }
-        assertNegotiatedWorkerProtocolVersion(
-            result.protocolVersion,
-            params.protocolRange,
-        );
+        assertNegotiatedWorkerProtocolVersion(result.protocolVersion, params.protocolRange);
         return {
             ...result,
             protocolVersion: result.protocolVersion,
@@ -86,9 +67,7 @@ export class WorkerProtocolClient {
     }
 
     async listTools(): Promise<WorkerToolsListResult> {
-        return asObjectResult<WorkerToolsListResult>(
-            await this.#request("tool", "tools.list", {}),
-        );
+        return asObjectResult<WorkerToolsListResult>(await this.#request("tool", "tools.list", {}));
     }
 
     async prepareWorkspace(
@@ -121,9 +100,7 @@ export class WorkerProtocolClient {
         );
     }
 
-    async configureAlerts(
-        config: ControlInstanceAlertsConfig | undefined,
-    ): Promise<void> {
+    async configureAlerts(config: ControlInstanceAlertsConfig | undefined): Promise<void> {
         await this.#request("core", "alerts.configure", {
             config,
         } as unknown as JsonValue);
@@ -149,24 +126,12 @@ export class WorkerProtocolClient {
         await this.#request("tool", "tool.session.close", { sessionId });
     }
 
-    async writeCommandSessionOutput(
-        input: WorkerCommandSessionOutputInput,
-    ): Promise<void> {
-        await this.#request(
-            "core",
-            "devshell.command.output",
-            input as unknown as JsonValue,
-        );
+    async writeCommandSessionOutput(input: WorkerCommandSessionOutputInput): Promise<void> {
+        await this.#request("core", "devshell.command.output", input as unknown as JsonValue);
     }
 
-    async completeCommandSession(
-        input: WorkerCommandSessionCompleteInput,
-    ): Promise<void> {
-        await this.#request(
-            "core",
-            "devshell.command.complete",
-            input as unknown as JsonValue,
-        );
+    async completeCommandSession(input: WorkerCommandSessionCompleteInput): Promise<void> {
+        await this.#request("core", "devshell.command.complete", input as unknown as JsonValue);
     }
 
     async prepareExtensionResource(
@@ -182,9 +147,7 @@ export class WorkerProtocolClient {
     }
 
     async stop(): Promise<WorkerStopResult> {
-        return asObjectResult<WorkerStopResult>(
-            await this.#request("core", "worker.stop", {}),
-        );
+        return asObjectResult<WorkerStopResult>(await this.#request("core", "worker.stop", {}));
     }
 
     async #request(
@@ -196,11 +159,10 @@ export class WorkerProtocolClient {
     ): Promise<JsonValue> {
         const rpc = new Rpc(
             connect?.(this.#workerHost, port) ??
-                await this.#endpoint.connect(this.#workerHost, port, signal),
+                (await this.#endpoint.connect(this.#workerHost, port, signal)),
         );
         try {
-            return ((await rpc.request(method, message, signal)) ??
-                null) as JsonValue;
+            return ((await rpc.request(method, message, signal)) ?? null) as JsonValue;
         } finally {
             rpc.close();
         }
@@ -224,13 +186,8 @@ export function assertNegotiatedWorkerProtocolVersion(
     const selected = parseWorkerProtocolSemVer(version);
     const minimum = parseWorkerProtocolSemVer(range.min);
     const maximum = parseWorkerProtocolSemVer(range.max);
-    if (
-        minimum.major !== maximum.major ||
-        compareWorkerProtocolSemVer(minimum, maximum) > 0
-    ) {
-        throw new TypeError(
-            `Invalid Worker protocol range ${range.min}..${range.max}.`,
-        );
+    if (minimum.major !== maximum.major || compareWorkerProtocolSemVer(minimum, maximum) > 0) {
+        throw new TypeError(`Invalid Worker protocol range ${range.min}..${range.max}.`);
     }
     if (
         selected.major !== minimum.major ||
@@ -245,8 +202,7 @@ export function assertNegotiatedWorkerProtocolVersion(
 
 function parseWorkerProtocolSemVer(value: string): WorkerProtocolSemVer {
     const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.exec(value);
-    if (match === null)
-        throw new TypeError(`Invalid Worker protocol version ${value}.`);
+    if (match === null) throw new TypeError(`Invalid Worker protocol version ${value}.`);
     const major = Number(match[1]);
     const minor = Number(match[2]);
     const patch = Number(match[3]);

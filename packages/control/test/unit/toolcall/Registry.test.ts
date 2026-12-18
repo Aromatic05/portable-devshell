@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createToolCallRuntime, type JsonValue, type ToolDefinition } from "@portable-devshell/shared";
+import {
+    createToolCallRuntime,
+    type JsonValue,
+    type ToolDefinition,
+} from "@portable-devshell/shared";
 import type { Instance } from "@portable-devshell/core";
 import { InstanceRegistry } from "../../../src/instance/Registry.ts";
 import { ObjectRegistry } from "../../../src/object/Public.ts";
@@ -45,26 +49,17 @@ test("ToolCallRegistry overlays global definitions onto each instance", () => {
 test("ToolCallRegistry rejects overlapping duplicate names atomically", () => {
     const registry = createToolCallRegistry();
     registry.registerAll([todoRead]);
-    assert.throws(
-        () => registry.register("local", [todoRead]),
-        /more than once/iu,
-    );
+    assert.throws(() => registry.register("local", [todoRead]), /more than once/iu);
 
     const local = registry.register("local", [bashRun]);
     registry.register("remote", [bashRun]);
     assert.throws(() => local.replace([todoRead]), /more than once/iu);
-    assert.equal(
-        registry.get("local", "bash_run")?.definition.name,
-        "bash_run",
-    );
+    assert.equal(registry.get("local", "bash_run")?.definition.name, "bash_run");
 });
 
 test("ToolCallRegistry validates namespace groups", () => {
     const registry = createToolCallRegistry();
-    assert.throws(
-        () => registry.register("local", [{ ...bashRun, group: "file" }]),
-        /namespace/iu,
-    );
+    assert.throws(() => registry.register("local", [{ ...bashRun, group: "file" }]), /namespace/iu);
 });
 
 test("ToolCallRegistry point lookup preserves scope, catalog visibility and snapshot isolation", () => {
@@ -82,13 +77,22 @@ test("ToolCallRegistry point lookup preserves scope, catalog visibility and snap
     try {
         for (const instance of ["local", "remote"])
             for (const name of [environInfo.name, bashRun.name, fileRead.name, "file_missing"])
-                assert.deepEqual(registry.get(instance, name), registry.list(instance).find((entry) => entry.definition.name === name));
+                assert.deepEqual(
+                    registry.get(instance, name),
+                    registry.list(instance).find((entry) => entry.definition.name === name),
+                );
         const result = registry.get("local", "environ_info")!;
         result.definition.description = "changed";
-        assert.equal(registry.get("local", "environ_info")?.definition.description, environInfo.description);
+        assert.equal(
+            registry.get("local", "environ_info")?.definition.description,
+            environInfo.description,
+        );
         const fallback = registry.get("local", "file_read")!;
         fallback.definition.description = "changed";
-        assert.equal(registry.get("local", "file_read")?.definition.description, fileRead.description);
+        assert.equal(
+            registry.get("local", "file_read")?.definition.description,
+            fileRead.description,
+        );
         source.setMcpEnabled(false);
         assert.equal(registry.get("local", "file_read"), undefined);
         assert.equal(registry.get("local", "bash_run")?.scope, "local");
@@ -192,7 +196,10 @@ test("instance add fails before commit when ToolCall injection conflicts", () =>
             /more than once/iu,
         );
         assert.equal(instances.get("collision"), undefined);
-        assert.deepEqual(conflict.toolDefinitions.list().map((tool) => tool.name), ["environ_info"]);
+        assert.deepEqual(
+            conflict.toolDefinitions.list().map((tool) => tool.name),
+            ["environ_info"],
+        );
     } finally {
         stop();
         definitions.dispose();
@@ -220,12 +227,20 @@ test("instance add rolls back installed tools and hooks when a later initializer
         hooks: registry,
         instances,
     });
-    const stopFailing = instances.onAdding(() => { throw new Error("initializer failed"); });
+    const stopFailing = instances.onAdding(() => {
+        throw new Error("initializer failed");
+    });
     try {
-        assert.throws(() => instances.add(source.instance as unknown as Instance), /initializer failed/u);
+        assert.throws(
+            () => instances.add(source.instance as unknown as Instance),
+            /initializer failed/u,
+        );
         assert.equal(instances.get("rejected"), undefined);
         assert.deepEqual(source.toolDefinitions.list(), []);
-        await assert.rejects(source.runtime.api.call("rejected", "environ_info", {}, { source: "mcp" }), /no execute/iu);
+        await assert.rejects(
+            source.runtime.api.call("rejected", "environ_info", {}, { source: "mcp" }),
+            /no execute/iu,
+        );
         assert.equal(reviews, 0);
     } finally {
         stopFailing();
@@ -259,10 +274,7 @@ test("instance catalog bridge follows MCP enablement and preserves conflicts", (
     changes.publish();
     assert.deepEqual(names(registry, "local"), ["environ_info", "bash_run"]);
 
-    assert.throws(
-        () => source.toolDefinitions.register([environInfo]),
-        /more than once/iu,
-    );
+    assert.throws(() => source.toolDefinitions.register([environInfo]), /more than once/iu);
     assert.deepEqual(names(registry, "local"), ["environ_info", "bash_run"]);
 });
 
@@ -293,11 +305,17 @@ test("control hooks and executes move with an instance generation", async () => 
         assert.equal(await first.runtime.api.call("local", "environ_info", {}, context), "ok");
         current = second.instance;
         changes.publish();
-        await assert.rejects(first.runtime.api.call("local", "environ_info", {}, context), /no execute/iu);
+        await assert.rejects(
+            first.runtime.api.call("local", "environ_info", {}, context),
+            /no execute/iu,
+        );
         assert.equal(await second.runtime.api.call("local", "environ_info", {}, context), "ok");
         assert.equal(reviewed, 2);
         stop();
-        await assert.rejects(second.runtime.api.call("local", "environ_info", {}, context), /no execute/iu);
+        await assert.rejects(
+            second.runtime.api.call("local", "environ_info", {}, context),
+            /no execute/iu,
+        );
         assert.equal(reviewed, 2);
     } finally {
         stop();
@@ -342,20 +360,41 @@ test("global and instance-scoped tools both execute with receiving instance hook
     });
     const context = { requestId: "scope-call", source: "mcp" } as const;
     try {
-        assert.deepEqual(local.toolDefinitions.list().map((tool) => tool.name), ["environ_info", "bash_run"]);
-        assert.deepEqual(remote.toolDefinitions.list().map((tool) => tool.name), ["environ_info"]);
+        assert.deepEqual(
+            local.toolDefinitions.list().map((tool) => tool.name),
+            ["environ_info", "bash_run"],
+        );
+        assert.deepEqual(
+            remote.toolDefinitions.list().map((tool) => tool.name),
+            ["environ_info"],
+        );
         assert.equal(await local.runtime.api.call("local", "environ_info", {}, context), "global");
         assert.equal(await local.runtime.api.call("local", "bash_run", {}, context), "scoped");
-        assert.equal(await remote.runtime.api.call("remote", "environ_info", {}, context), "global");
-        await assert.rejects(remote.runtime.api.call("remote", "bash_run", {}, context), /no execute/iu);
+        assert.equal(
+            await remote.runtime.api.call("remote", "environ_info", {}, context),
+            "global",
+        );
+        await assert.rejects(
+            remote.runtime.api.call("remote", "bash_run", {}, context),
+            /no execute/iu,
+        );
         assert.deepEqual(traces, [
-            "local:inbound:global", "local:inbound:local",
-            "local:inbound:global", "local:inbound:local",
-            "remote:inbound:global", "remote:inbound:global",
+            "local:inbound:global",
+            "local:inbound:local",
+            "local:inbound:global",
+            "local:inbound:local",
+            "remote:inbound:global",
+            "remote:inbound:global",
         ]);
         scoped.replace([fileRead]);
-        assert.deepEqual(local.toolDefinitions.list().map((tool) => tool.name), ["environ_info", "file_read"]);
-        await assert.rejects(local.runtime.api.call("local", "bash_run", {}, context), /no execute/iu);
+        assert.deepEqual(
+            local.toolDefinitions.list().map((tool) => tool.name),
+            ["environ_info", "file_read"],
+        );
+        await assert.rejects(
+            local.runtime.api.call("local", "bash_run", {}, context),
+            /no execute/iu,
+        );
     } finally {
         stop();
         disposeScopedExecute();
@@ -369,10 +408,7 @@ test("global and instance-scoped tools both execute with receiving instance hook
     }
 });
 
-function names(
-    registry: ReturnType<typeof createToolCallRegistry>,
-    instance: string,
-): string[] {
+function names(registry: ReturnType<typeof createToolCallRegistry>, instance: string): string[] {
     return registry.list(instance).map((entry) => entry.definition.name);
 }
 
@@ -387,7 +423,11 @@ function catalogSource(name: string, options: { mcpEnabled?: boolean } = {}) {
         resolveTarget: () => ({
             dispatch: async (request) => {
                 if (request.execute === undefined) throw new Error("no execute registered");
-                return (await request.execute(request.callId, request.value.payload, request.value)) as JsonValue;
+                return (await request.execute(
+                    request.callId,
+                    request.value.payload,
+                    request.value,
+                )) as JsonValue;
             },
         }),
     });
@@ -436,9 +476,9 @@ class TestToolCatalog {
     }
 
     list(): readonly ToolDefinition[] {
-        return [...this.#registrations.values()].flatMap((registration) =>
-            [...registration.values()],
-        );
+        return [...this.#registrations.values()].flatMap((registration) => [
+            ...registration.values(),
+        ]);
     }
 
     onChange(listener: () => void): () => void {
@@ -446,10 +486,7 @@ class TestToolCatalog {
         return () => this.#listeners.delete(listener);
     }
 
-    #assertNoConflicts(
-        candidate: Map<string, ToolDefinition>,
-        replacing?: symbol,
-    ): void {
+    #assertNoConflicts(candidate: Map<string, ToolDefinition>, replacing?: symbol): void {
         for (const [id, registration] of this.#registrations) {
             if (id === replacing) continue;
             for (const name of candidate.keys()) {
@@ -464,15 +501,8 @@ class TestToolCatalog {
     }
 }
 
-function normalizeDefinitions(
-    definitions: readonly ToolDefinition[],
-): Map<string, ToolDefinition> {
-    return new Map(
-        definitions.map((definition) => [
-            definition.name,
-            structuredClone(definition),
-        ]),
-    );
+function normalizeDefinitions(definitions: readonly ToolDefinition[]): Map<string, ToolDefinition> {
+    return new Map(definitions.map((definition) => [definition.name, structuredClone(definition)]));
 }
 
 function changeHub(): {

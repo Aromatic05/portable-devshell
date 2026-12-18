@@ -14,22 +14,10 @@ test("Agent provider runtime separates versioned provider code from stable insta
 
     assert.equal(paths.agentDirectory, rootDirectory);
     assert.equal(paths.providerDirectory, join(rootDirectory, "providers", "pi"));
-    assert.equal(
-        paths.prefixDirectory,
-        join(rootDirectory, "providers", "pi", "prefix", "1.2.3"),
-    );
-    assert.equal(
-        paths.installationDirectory,
-        join(rootDirectory, "providers", "pi", "install"),
-    );
-    assert.equal(
-        paths.stateDirectory,
-        join(rootDirectory, "providers", "pi", "state"),
-    );
-    assert.equal(
-        paths.cacheDirectory,
-        join(rootDirectory, "providers", "pi", "cache"),
-    );
+    assert.equal(paths.prefixDirectory, join(rootDirectory, "providers", "pi", "prefix", "1.2.3"));
+    assert.equal(paths.installationDirectory, join(rootDirectory, "providers", "pi", "install"));
+    assert.equal(paths.stateDirectory, join(rootDirectory, "providers", "pi", "state"));
+    assert.equal(paths.cacheDirectory, join(rootDirectory, "providers", "pi", "cache"));
 
     const upgraded = new AgentProviderRuntimePaths({
         provider: "pi",

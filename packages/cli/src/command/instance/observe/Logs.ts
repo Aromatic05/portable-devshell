@@ -34,9 +34,7 @@ export class CliCommandWatchLogs {
     }
 }
 
-export function renderInstanceLogs(
-    entries: readonly InstanceLogEntry[],
-): string {
+export function renderInstanceLogs(entries: readonly InstanceLogEntry[]): string {
     if (entries.length === 0) {
         return "";
     }
@@ -50,19 +48,15 @@ export async function executeInstanceLogs(
     command: CliParsedCommand,
     context: CliDispatchContext,
 ): Promise<boolean> {
-    if (command.kind !== "instance.logs" && command.kind !== "watch.logs")
-        return false;
+    if (command.kind !== "instance.logs" && command.kind !== "watch.logs") return false;
     const follow = command.kind === "watch.logs" ? true : command.follow;
     if (follow) {
         const outputSignal = context.requireStreamingOutput(
-            command.kind === "watch.logs"
-                ? "watch logs"
-                : "instance logs --follow",
+            command.kind === "watch.logs" ? "watch logs" : "instance logs --follow",
         );
         await new CliCommandWatchLogs().execute(
             context.clients.runtime(command.instance),
-            async (entries) =>
-                context.writeRecords(entries, renderInstanceLogs(entries)),
+            async (entries) => context.writeRecords(entries, renderInstanceLogs(entries)),
             context.followEventLimit,
             outputSignal,
         );

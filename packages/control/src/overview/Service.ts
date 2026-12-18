@@ -1,7 +1,4 @@
-import type {
-    OperationalOverview,
-    OperationalOverviewAlert,
-} from "@portable-devshell/shared";
+import type { OperationalOverview, OperationalOverviewAlert } from "@portable-devshell/shared";
 
 import {
     OperationalOverviewSystemCollector,
@@ -41,8 +38,7 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
         this.#now = options.now ?? (() => new Date());
         this.#oauthApprovals = options.oauthApprovals ?? (() => undefined);
         this.#processId = options.processId ?? (() => process.pid);
-        this.#systemCollector =
-            options.systemCollector ?? new OperationalOverviewSystemCollector();
+        this.#systemCollector = options.systemCollector ?? new OperationalOverviewSystemCollector();
         this.#uptimeSeconds = options.uptimeSeconds ?? (() => process.uptime());
     }
 
@@ -69,10 +65,7 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
                     .list()
                     .map(
                         async (descriptor) =>
-                            await this.#instanceCollector.collect(
-                                descriptor,
-                                now,
-                            ),
+                            await this.#instanceCollector.collect(descriptor, now),
                     ),
             ),
             this.#collectSystem(),
@@ -85,9 +78,7 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
             .sort((left, right) => left.name.localeCompare(right.name));
         const activity = collections
             .flatMap((collection) => collection.activity)
-            .sort((left, right) =>
-                right.startedAt.localeCompare(left.startedAt),
-            )
+            .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
             .slice(0, activityLimit);
         let pendingApprovals = instances.reduce(
             (total, instance) => total + instance.pendingApprovals,
@@ -102,9 +93,7 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
             alerts,
             controller: {
                 pid: this.#processId(),
-                ...(systemResult.system === undefined
-                    ? {}
-                    : { system: systemResult.system }),
+                ...(systemResult.system === undefined ? {} : { system: systemResult.system }),
                 uptimeSeconds: Math.max(0, Math.floor(this.#uptimeSeconds())),
             },
             counts: {
@@ -118,9 +107,7 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
                 instancesCritical: instances.filter((instance) =>
                     isCriticalSnapshot(instance.snapshot),
                 ).length,
-                instancesReady: instances.filter(
-                    (instance) => instance.snapshot.ready,
-                ).length,
+                instancesReady: instances.filter((instance) => instance.snapshot.ready).length,
                 instancesTotal: instances.length,
                 pendingApprovals,
             },
@@ -138,13 +125,7 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
             return await this.#systemCollector.collect();
         } catch (error) {
             return {
-                alerts: [
-                    createCollectionFailure(
-                        undefined,
-                        "controller resources",
-                        error,
-                    ),
-                ],
+                alerts: [createCollectionFailure(undefined, "controller resources", error)],
             };
         }
     }
@@ -178,13 +159,7 @@ export class OperationalOverviewService implements OperationalOverviewRuntime {
             };
         } catch (error) {
             return {
-                alerts: [
-                    createCollectionFailure(
-                        undefined,
-                        "OAuth approvals",
-                        error,
-                    ),
-                ],
+                alerts: [createCollectionFailure(undefined, "OAuth approvals", error)],
                 count: 0,
             };
         }

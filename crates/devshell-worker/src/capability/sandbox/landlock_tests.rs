@@ -7,8 +7,7 @@ fn enforces_landlock_workspace_write_in_pre_exec_when_supported() {
     if probe_landlock_abi().is_err() {
         return;
     }
-    let base =
-        std::env::temp_dir().join(format!("devshell-landlock-test-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("devshell-landlock-test-{}", std::process::id()));
     let ws = base.join("ws");
     let outside = base.join("outside");
     let _ = std::fs::remove_dir_all(&base);

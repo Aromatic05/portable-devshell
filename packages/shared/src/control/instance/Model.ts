@@ -1,7 +1,4 @@
-import type {
-    InstanceListEntry,
-    InstanceSnapshot,
-} from "../../execution/process/Model.js";
+import type { InstanceListEntry, InstanceSnapshot } from "../../execution/process/Model.js";
 import type { ApprovalPolicy } from "../config/Policy.js";
 import type {
     ControlInstanceAdminOperation,

@@ -29,8 +29,7 @@ fn polling_defers_only_incomplete_utf8_until_the_next_boundary() {
     for text in ["Aé", "A中", "A🚀"] {
         for cut in 2..text.len() {
             let first = poll(text.as_bytes(), cut, "running", TaskCursor::default());
-            let cursor =
-                TaskCursor::decode_for(first.cursor.as_deref().unwrap(), task).unwrap();
+            let cursor = TaskCursor::decode_for(first.cursor.as_deref().unwrap(), task).unwrap();
             assert_eq!((cursor.seq, cursor.stdout, first.stdout_bytes), (10, 1, 1));
             assert_eq!(first.stdout, "A");
             let repeat = poll(text.as_bytes(), cut, "running", cursor);

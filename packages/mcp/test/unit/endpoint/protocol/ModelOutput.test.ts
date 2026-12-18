@@ -16,16 +16,23 @@ import {
 } from "@portable-devshell/shared";
 
 function data(value: JsonValue | McpNativeToolResult): Record<string, JsonValue> {
-    return (value instanceof McpNativeToolResult
-        ? value.structuredContent : value) as Record<string, JsonValue>;
+    return (value instanceof McpNativeToolResult ? value.structuredContent : value) as Record<
+        string,
+        JsonValue
+    >;
 }
 
 function size(value: JsonValue | McpNativeToolResult): number {
     const structured = data(value);
     const content = value instanceof McpNativeToolResult ? value.content : [];
-    return Buffer.byteLength(JSON.stringify(structured), "utf8") +
-        content.reduce((total, entry) => total +
-            (entry.type === "text" ? Buffer.byteLength(entry.text, "utf8") : 0), 0);
+    return (
+        Buffer.byteLength(JSON.stringify(structured), "utf8") +
+        content.reduce(
+            (total, entry) =>
+                total + (entry.type === "text" ? Buffer.byteLength(entry.text, "utf8") : 0),
+            0,
+        )
+    );
 }
 
 test("model projection keeps small native results and bypasses MCP App interactions", () => {
@@ -41,17 +48,29 @@ test("model projection keeps small native results and bypasses MCP App interacti
 
 test("bash and task_input compact complete results even below the budget without mutating the source", () => {
     const original = {
-        termination: "exited", exitCode: 0, durationMs: 12, stdout: "hello\n", stderr: "",
-        stdoutBytes: 6, stderrBytes: 0, stdoutTruncated: false, stderrTruncated: false,
+        termination: "exited",
+        exitCode: 0,
+        durationMs: 12,
+        stdout: "hello\n",
+        stderr: "",
+        stdoutBytes: 6,
+        stderrBytes: 0,
+        stdoutTruncated: false,
+        stderrTruncated: false,
         stdoutArtifact: { handle: "hidden", blake3: "hash", sourceBytes: 6 },
         stdoutPath: "/.devshell/tool-results/hidden/stdout",
-        waitMs: 10000, waitReason: "terminal", untilExit: true,
-        task: { id: "task-1", status: "0", pty: false }, cursor: "tc3_done",
+        waitMs: 10000,
+        waitReason: "terminal",
+        untilExit: true,
+        task: { id: "task-1", status: "0", pty: false },
+        cursor: "tc3_done",
     };
     const snapshot = structuredClone(original);
     for (const name of ["bash_run", "task_input"]) {
         assert.deepEqual(data(projectMcpModelOutput(name, original)), {
-            exitCode: 0, durationMs: 12, stdout: "hello\n",
+            exitCode: 0,
+            durationMs: 12,
+            stdout: "hello\n",
         });
     }
     assert.deepEqual(original, snapshot);
@@ -60,38 +79,91 @@ test("bash and task_input compact complete results even below the budget without
 
 test("process projection retains running task continuation, terminal exceptions and recovery", () => {
     const running = {
-        termination: "running", task: { id: "task-1", status: "running", pty: true,
-            humanControl: true, alternateScreen: true },
-        cursor: "tc3_resume", stdout: "", stderr: "", waitReason: "timeout", waitMs: 1000,
-        detached: true, waitError: { code: "wait.registrationFailed", message: "Observe task." },
+        termination: "running",
+        task: {
+            id: "task-1",
+            status: "running",
+            pty: true,
+            humanControl: true,
+            alternateScreen: true,
+        },
+        cursor: "tc3_resume",
+        stdout: "",
+        stderr: "",
+        waitReason: "timeout",
+        waitMs: 1000,
+        detached: true,
+        waitError: { code: "wait.registrationFailed", message: "Observe task." },
         comment: ["User instruction"],
     };
     assert.deepEqual(data(projectMcpModelOutput("bash_run", running)), {
-        task: "task-1", cursor: "tc3_resume", humanControl: true, alternateScreen: true,
-        detached: true, waitError: running.waitError, comment: running.comment,
+        task: "task-1",
+        cursor: "tc3_resume",
+        humanControl: true,
+        alternateScreen: true,
+        detached: true,
+        waitError: running.waitError,
+        comment: running.comment,
     });
-    assert.deepEqual(data(projectMcpModelOutput("task_input", {
-        termination: "signaled", termSignal: 15, task: { id: "task-1", status: "failed", pty: false },
-        cursor: "done", stdout: "", stderr: "killed",
-    })), { termination: "signaled", termSignal: 15, stderr: "killed" });
-    assert.deepEqual(data(projectMcpModelOutput("bash_run", {
-        termination: "timeout", timedOut: true, stdout: "", stderr: "",
-    })), { termination: "timeout" });
-    assert.deepEqual(data(projectMcpModelOutput("bash_run", {
-        termination: "exited", exitCode: 1, stdout: "", stderr: "failed",
-        task: { id: "task-1", status: "1", pty: false }, cursor: "done",
-    })), { exitCode: 1, stderr: "failed" });
-    const error = { error: { code: "process.hostFailed", details: { taskId: "task-1", taskStart: "confirmed" } } };
+    assert.deepEqual(
+        data(
+            projectMcpModelOutput("task_input", {
+                termination: "signaled",
+                termSignal: 15,
+                task: { id: "task-1", status: "failed", pty: false },
+                cursor: "done",
+                stdout: "",
+                stderr: "killed",
+            }),
+        ),
+        { termination: "signaled", termSignal: 15, stderr: "killed" },
+    );
+    assert.deepEqual(
+        data(
+            projectMcpModelOutput("bash_run", {
+                termination: "timeout",
+                timedOut: true,
+                stdout: "",
+                stderr: "",
+            }),
+        ),
+        { termination: "timeout" },
+    );
+    assert.deepEqual(
+        data(
+            projectMcpModelOutput("bash_run", {
+                termination: "exited",
+                exitCode: 1,
+                stdout: "",
+                stderr: "failed",
+                task: { id: "task-1", status: "1", pty: false },
+                cursor: "done",
+            }),
+        ),
+        { exitCode: 1, stderr: "failed" },
+    );
+    const error = {
+        error: {
+            code: "process.hostFailed",
+            details: { taskId: "task-1", taskStart: "confirmed" },
+        },
+    };
     assert.equal(projectMcpModelOutput("bash_run", error), error);
 });
 
 test("model-only clipping retains recovery handles and incomplete artifact information", () => {
     const original = {
-        termination: "exited", exitCode: 0, stdout: "x".repeat(14_000), stderr: "",
-        stdoutBytes: 14_000, stdoutTruncated: false, stderrTruncated: false,
+        termination: "exited",
+        exitCode: 0,
+        stdout: "x".repeat(14_000),
+        stderr: "",
+        stdoutBytes: 14_000,
+        stdoutTruncated: false,
+        stderrTruncated: false,
         stdoutArtifact: { handle: "hidden", artifactTruncated: true, blake3: "hash" },
         stdoutPath: "/.devshell/tool-results/hidden/stdout",
-        task: { id: "task-1", status: "0", pty: false }, cursor: "tc3_done",
+        task: { id: "task-1", status: "0", pty: false },
+        cursor: "tc3_done",
     };
     const output = data(projectMcpModelOutput("bash_run", original));
     assert.equal(output.stdoutTruncated, true);
@@ -139,8 +211,7 @@ test("default 4000-token bash budget preserves ~11 KB of complete source output"
         const leftover = stdoutSize - rows * perRow;
         const stdout = Array.from({ length: rows }, (_, index) => {
             const prefix = "line_" + String(index).padStart(4, "0") + "_";
-            const fill = perRow - prefix.length - 1 +
-                (index === rows - 1 ? leftover : 0);
+            const fill = perRow - prefix.length - 1 + (index === rows - 1 ? leftover : 0);
             return prefix + "x".repeat(fill) + "\n";
         }).join("");
         const result = {
@@ -180,9 +251,10 @@ test("bash projection with smaller custom budget trims the same source output", 
 });
 
 test("native presentation text also consumes the 4000-token bash budget", () => {
-    const stdout = Array.from({ length: 160 }, (_, index) =>
-        "line_" + String(index).padStart(4, "0") + "_" + "x".repeat(56) + "\n")
-        .join("");
+    const stdout = Array.from(
+        { length: 160 },
+        (_, index) => "line_" + String(index).padStart(4, "0") + "_" + "x".repeat(56) + "\n",
+    ).join("");
     const original = {
         stdout,
         stderr: "",
@@ -204,10 +276,10 @@ test("native presentation text also consumes the 4000-token bash budget", () => 
 });
 
 test("file_read preserves file identity and resumes its original paged selector", () => {
-    const content = Array.from({ length: 200 }, (_, i) =>
-        `${i + 1}:${"x".repeat(140)}`).join("\n");
-    const value = { files: [{ path: "/project/src/a.ts", view: "content", content,
-        nextSelector: "201" }] };
+    const content = Array.from({ length: 200 }, (_, i) => `${i + 1}:${"x".repeat(140)}`).join("\n");
+    const value = {
+        files: [{ path: "/project/src/a.ts", view: "content", content, nextSelector: "201" }],
+    };
     const projected = projectMcpModelOutput("file_read", value);
     const file = data(projected).files as Array<Record<string, JsonValue>>;
     assert.equal(size(projected) <= 6_000 * 3, true);
@@ -220,8 +292,15 @@ test("file_read preserves file identity and resumes its original paged selector"
 
 test("MCP truncation preserves a delivered user Comment before appending recovery advice", () => {
     const original = {
-        files: [{ path: "/project/a.ts", content: Array.from({ length: 200 }, (_, i) =>
-            `${i + 1}:${"x".repeat(140)}`).join("\n"), view: "content" }],
+        files: [
+            {
+                path: "/project/a.ts",
+                content: Array.from({ length: 200 }, (_, i) => `${i + 1}:${"x".repeat(140)}`).join(
+                    "\n",
+                ),
+                view: "content",
+            },
+        ],
         comment: ["User instruction: do not change another file"],
     };
     const result = data(projectMcpModelOutput("file_read", original));
@@ -230,10 +309,16 @@ test("MCP truncation preserves a delivered user Comment before appending recover
 });
 
 test("file_read outline previews never fabricate an invalid content selector", () => {
-    const original = { files: [{
-        path: "src/engine.ts", view: "outline", parseStatus: "complete",
-        content: "export function example()\n".repeat(2_000),
-    }] };
+    const original = {
+        files: [
+            {
+                path: "src/engine.ts",
+                view: "outline",
+                parseStatus: "complete",
+                content: "export function example()\n".repeat(2_000),
+            },
+        ],
+    };
     const projected = projectMcpModelOutput("file_read", original);
     const file = (data(projected).files as Array<Record<string, JsonValue>>)[0]!;
     assert.equal(size(projected) <= 6_000 * 3, true);
@@ -244,8 +329,7 @@ test("file_read outline previews never fabricate an invalid content selector", (
 });
 
 test("file_grep keeps exact-file continuation and individual hit identities", () => {
-    const content = Array.from({ length: 180 }, (_, i) =>
-        `*${i + 1}:${"a".repeat(95)}`).join("\n");
+    const content = Array.from({ length: 180 }, (_, i) => `*${i + 1}:${"a".repeat(95)}`).join("\n");
     const projected = projectMcpModelOutput("file_grep", {
         files: [{ path: "src/engine.ts", content, nextLine: 181 }],
         nextCursor: "cursor-123",
@@ -263,8 +347,12 @@ test("file_grep keeps exact-file continuation and individual hit identities", ()
 
 test("file_edit explicitly accounts for omitted applied operations", () => {
     const operations = Array.from({ length: 100 }, (_, i) => ({
-        action: "patch", path: `src/example-${i}.ts`, status: "applied",
-        addedLines: 1, removedLines: 0, diff: "x".repeat(1_000),
+        action: "patch",
+        path: `src/example-${i}.ts`,
+        status: "applied",
+        addedLines: 1,
+        removedLines: 0,
+        diff: "x".repeat(1_000),
     }));
     const projected = projectMcpModelOutput("file_edit", { operations });
     const output = data(projected);
@@ -272,14 +360,24 @@ test("file_edit explicitly accounts for omitted applied operations", () => {
     assert.equal((output.omittedOperations as number) > 0, true);
     const shown = output.operations as Array<Record<string, JsonValue>>;
     assert.equal(shown.length + (output.omittedOperations as number), 100);
-    assert.equal(shown.every((operation) => operation.status === "applied"), true);
-    assert.equal(shown.every((operation) => operation.diff === undefined), true);
+    assert.equal(
+        shown.every((operation) => operation.status === "applied"),
+        true,
+    );
+    assert.equal(
+        shown.every((operation) => operation.diff === undefined),
+        true,
+    );
 });
 
 test("cursor-consuming results are never silently replaced with a preview", () => {
-    const glob = { entries: Array.from({ length: 200 }, (_, i) => ({
-        path: `path/${i}`, type: "file",
-    })), nextCursor: "after-200" };
+    const glob = {
+        entries: Array.from({ length: 200 }, (_, i) => ({
+            path: `path/${i}`,
+            type: "file",
+        })),
+        nextCursor: "after-200",
+    };
     assert.equal(projectMcpModelOutput("file_glob", glob), glob);
 });
 
@@ -310,18 +408,25 @@ test("task_input large output is projected by projectBash and gets recovery hint
     assert.equal((output.stdout as string).startsWith("BEGIN"), true);
     assert.equal((output.stdout as string).endsWith("END"), true);
     assert.equal((output.stdout as string).includes("\uFFFD"), false);
-    assert.match(String((output.comment as string[] | undefined)?.[0]), /stdoutPath or stderrPath/u);
+    assert.match(
+        String((output.comment as string[] | undefined)?.[0]),
+        /stdoutPath or stderrPath/u,
+    );
 });
 
 test("model budgets allow caller-selected sizes without tool-specific minimums", () => {
-    assert.doesNotThrow(() => validateMcpModelOutputBudget({
-        maxTokens: 3_000,
-        byTool: { task_input: 256, file_glob: 512 },
-    }));
-    assert.doesNotThrow(() => validateMcpModelOutputBudget({
-        maxTokens: 40_000,
-        byTool: { file_read: 30_000 },
-    }));
+    assert.doesNotThrow(() =>
+        validateMcpModelOutputBudget({
+            maxTokens: 3_000,
+            byTool: { task_input: 256, file_glob: 512 },
+        }),
+    );
+    assert.doesNotThrow(() =>
+        validateMcpModelOutputBudget({
+            maxTokens: 40_000,
+            byTool: { file_read: 30_000 },
+        }),
+    );
     assert.throws(() => validateMcpModelOutputBudget({ maxTokens: 0 }));
     assert.throws(() => validateMcpModelOutputBudget({ byTool: { bash_run: -1 } }));
     assert.throws(() => validateMcpModelOutputBudget({ defaultTokens: 1.5 }));
@@ -335,17 +440,24 @@ test("explicit defaultTokens overrides per-tool library output presets", () => {
 });
 
 test("oversized read metadata does not turn a successful ToolCall into an error", () => {
-    const original = { files: Array.from({ length: 40 }, (_, i) => ({
-        path: `large-file-${i}`, content: "x".repeat(1_000), view: "content",
-    })) };
+    const original = {
+        files: Array.from({ length: 40 }, (_, i) => ({
+            path: `large-file-${i}`,
+            content: "x".repeat(1_000),
+            view: "content",
+        })),
+    };
     assert.equal(projectMcpModelOutput("file_read", original, { maxTokens: 1 }), original);
 });
 
 test("Control MCP modelOutput survives draft normalization and update patches", () => {
     const base = normalizeConfigGlobalDraft({});
     const parsed = parseConfigMcpPatch({
-        modelOutput: { defaultTokens: 8_000, maxTokens: 12_000,
-            byTool: { bash_run: 6_000, file_read: 10_000 } },
+        modelOutput: {
+            defaultTokens: 8_000,
+            maxTokens: 12_000,
+            byTool: { bash_run: 6_000, file_read: 10_000 },
+        },
     });
     const next = normalizeConfigGlobalDraft({
         mcp: applyConfigMcpPatch(base.mcp, parsed),
@@ -353,11 +465,13 @@ test("Control MCP modelOutput survives draft normalization and update patches", 
     assert.equal(next.mcp.modelOutput?.byTool?.bash_run, 6_000);
     assert.equal(next.mcp.modelOutput?.defaultTokens, 8_000);
     assert.doesNotThrow(() => validateConfigSemantics({ ...next, instances: [] }));
-    assert.doesNotThrow(() => validateConfigSemantics({
-        ...next,
-        instances: [],
-        mcp: { ...next.mcp, modelOutput: { byTool: { task_input: 2_000 } } },
-    }));
+    assert.doesNotThrow(() =>
+        validateConfigSemantics({
+            ...next,
+            instances: [],
+            mcp: { ...next.mcp, modelOutput: { byTool: { task_input: 2_000 } } },
+        }),
+    );
     const cleared = normalizeConfigGlobalDraft({
         mcp: applyConfigMcpPatch(next.mcp, parseConfigMcpPatch({ modelOutput: null })),
     });
@@ -366,12 +480,19 @@ test("Control MCP modelOutput survives draft normalization and update patches", 
 
 test("第 41 项编辑失败的全局摘要在默认模型预算裁剪后仍然可见", () => {
     const operations = Array.from({ length: 41 }, (_, i) => ({
-        action: "write", path: "nested/" + "p".repeat(150) + `/file-${i}.txt`,
+        action: "write",
+        path: "nested/" + "p".repeat(150) + `/file-${i}.txt`,
         status: i === 40 ? "failed" : "applied",
-        ...(i === 40 ? { error: { code: "file.ioError", message: "Permission denied" } } : { addedLines: 1 }),
+        ...(i === 40
+            ? { error: { code: "file.ioError", message: "Permission denied" } }
+            : { addedLines: 1 }),
     }));
     const raw = { operations, revision: "original-revision" };
-    const original = new McpNativeToolResult({ content: [], isError: false, structuredContent: raw });
+    const original = new McpNativeToolResult({
+        content: [],
+        isError: false,
+        structuredContent: raw,
+    });
     const projected = projectMcpModelOutput("file_edit", original);
     const output = data(projected);
     const summary = output.editSummary as Record<string, JsonValue>;
@@ -379,7 +500,10 @@ test("第 41 项编辑失败的全局摘要在默认模型预算裁剪后仍然�
     assert.equal(summary?.failedOperations, 1);
     assert.equal(summary?.partial, true);
     assert.match(JSON.stringify(summary?.failures), /file-40.txt.*Permission denied/u);
-    assert.equal((output.operations as JsonValue[]).length + (output.omittedOperations as number), 41);
+    assert.equal(
+        (output.operations as JsonValue[]).length + (output.omittedOperations as number),
+        41,
+    );
     assert.equal(size(projected) <= 6_000, true);
     assert.equal(raw.operations.length, 41);
     assert.equal(raw.operations[40]?.status, "failed");
@@ -390,10 +514,16 @@ test("第 41 项编辑失败的全局摘要在默认模型预算裁剪后仍然�
 test("模型编辑全失败摘要显式计算被省略的失败，纯成功不变成错误", () => {
     for (const status of ["failed", "applied"]) {
         const operations = Array.from({ length: 41 }, (_, i) => ({
-            path: `src/${i}.ts`, status, diff: "中".repeat(1_000),
+            path: `src/${i}.ts`,
+            status,
+            diff: "中".repeat(1_000),
             ...(status === "failed" ? { error: { message: "conflict" } } : {}),
         }));
-        const original = new McpNativeToolResult({ content: [], structuredContent: { operations }, isError: false });
+        const original = new McpNativeToolResult({
+            content: [],
+            structuredContent: { operations },
+            isError: false,
+        });
         const projected = projectMcpModelOutput("file_edit", original);
         const summary = data(projected).editSummary as Record<string, JsonValue>;
         assert.equal(summary.failedOperations, status === "failed" ? 41 : 0);
@@ -407,21 +537,41 @@ test("模型编辑全失败摘要显式计算被省略的失败，纯成功不�
 
 test("file_read returns an indivisible 20 KB line instead of an empty self-continuation", () => {
     for (const line of [1, 73]) {
-        const original = { files: [{ path: "fixture.json", view: "content",
-            content: `${line}:${"x".repeat(20_000)}`, truncated: false }] };
+        const original = {
+            files: [
+                {
+                    path: "fixture.json",
+                    view: "content",
+                    content: `${line}:${"x".repeat(20_000)}`,
+                    truncated: false,
+                },
+            ],
+        };
         const projected = projectMcpModelOutput("file_read", original);
         const file = (data(projected).files as Array<Record<string, JsonValue>>)[0]!;
         assert.equal(file.content, original.files[0]!.content);
         assert.equal(file.nextSelector, undefined);
-        assert.equal(projectMcpModelOutput("file_read", original, {
-            byTool: { file_read: 10_000 },
-        }), original);
+        assert.equal(
+            projectMcpModelOutput("file_read", original, {
+                byTool: { file_read: 10_000 },
+            }),
+            original,
+        );
     }
 });
 
 test("file_read keeps worker continuation when the next indivisible line exceeds the budget", () => {
-    const original = { files: [{ path: "fixture.json", view: "content",
-        content: `73:${"界".repeat(8_000)}`, truncated: true, nextSelector: "74" }] };
+    const original = {
+        files: [
+            {
+                path: "fixture.json",
+                view: "content",
+                content: `73:${"界".repeat(8_000)}`,
+                truncated: true,
+                nextSelector: "74",
+            },
+        ],
+    };
     const projected = projectMcpModelOutput("file_read", original);
     const file = (data(projected).files as Array<Record<string, JsonValue>>)[0]!;
     assert.equal(file.content, original.files[0]!.content);
@@ -481,7 +631,10 @@ test("task_manage oversized list keeps running/persistent tasks and accounts for
     assert.equal((output.omittedTasks as number) > 0, true);
     assert.equal(kept.length + (output.omittedTasks as number), 34);
     for (const r of running) {
-        assert.equal(kept.some((entry) => entry.id === r.id), true);
+        assert.equal(
+            kept.some((entry) => entry.id === r.id),
+            true,
+        );
     }
 });
 
@@ -521,10 +674,7 @@ test("non-cursor file_glob results are bounded with explicit omittedEntries and 
     assert.equal(output.truncated, true);
     assert.equal((output.omittedEntries as number) > 0, true);
     assert.equal(kept.length + (output.omittedEntries as number), 300);
-    assert.match(
-        String((output.comment as string[] | undefined)?.[0]),
-        /narrower patterns/u,
-    );
+    assert.match(String((output.comment as string[] | undefined)?.[0]), /narrower patterns/u);
 });
 
 test("code_eval eval and describe outputs are bounded within the 4000-token default budget", () => {
@@ -550,15 +700,13 @@ test("code_eval eval and describe outputs are bounded within the 4000-token defa
     const evalMeta = evalOutput.meta as Record<string, JsonValue>;
     assert.equal(size(projectedEval) <= 4_000 * 3, true);
     assert.equal(evalMeta.truncatedValue, true);
-    assert.match(
-        String((evalOutput.comment as string[] | undefined)?.[0]),
-        /filter or summarize/u,
-    );
+    assert.match(String((evalOutput.comment as string[] | undefined)?.[0]), /filter or summarize/u);
 
     const largeDescribe = {
         mode: "describe",
         namespaces: ["file", "bash", "task"],
-        dts: "declare namespace devshell {\n" + "  export const item: string;\n".repeat(1_000) + "}",
+        dts:
+            "declare namespace devshell {\n" + "  export const item: string;\n".repeat(1_000) + "}",
     };
     const projectedDescribe = projectMcpModelOutput("code_eval", largeDescribe);
     const describeOutput = data(projectedDescribe);
@@ -571,14 +719,20 @@ test("code_eval eval and describe outputs are bounded within the 4000-token defa
 });
 
 test("numbered file_read resumes only the exact remaining disjoint ranges", () => {
-    const lines = [...Array.from({ length: 400 }, (_, i) => i + 1),
-        ...Array.from({ length: 11 }, (_, i) => i + 650)];
-    const original = { files: [{
-        path: "/repo/source.ts",
-        view: "content",
-        content: lines.map((n) => `${n}:${"x".repeat(100)}`).join("\n"),
-        rawWindowSelector: "1-400,650-660:raw",
-    }] };
+    const lines = [
+        ...Array.from({ length: 400 }, (_, i) => i + 1),
+        ...Array.from({ length: 11 }, (_, i) => i + 650),
+    ];
+    const original = {
+        files: [
+            {
+                path: "/repo/source.ts",
+                view: "content",
+                content: lines.map((n) => `${n}:${"x".repeat(100)}`).join("\n"),
+                rawWindowSelector: "1-400,650-660:raw",
+            },
+        ],
+    };
     const projected = projectMcpModelOutput("file_read", original);
     const file = (data(projected).files as Array<Record<string, JsonValue>>)[0]!;
     const delivered = (file.content as string).split("\n").map((line) => Number.parseInt(line, 10));
@@ -590,13 +744,15 @@ test("numbered file_read resumes only the exact remaining disjoint ranges", () =
 test("file_read raw clipping keeps disjoint ranges and the following open window", () => {
     const line = "x".repeat(100);
     const original = {
-        files: [{
-            path: "/repo/raw.txt",
-            view: "raw",
-            content: [line, line, ...Array.from({ length: 200 }, () => line)].join("\n"),
-            rawWindowSelector: "1-2,300-499:raw;next=500:raw",
-            nextSelector: "500:raw",
-        }],
+        files: [
+            {
+                path: "/repo/raw.txt",
+                view: "raw",
+                content: [line, line, ...Array.from({ length: 200 }, () => line)].join("\n"),
+                rawWindowSelector: "1-2,300-499:raw;next=500:raw",
+                nextSelector: "500:raw",
+            },
+        ],
     };
     const projected = projectMcpModelOutput("file_read", original, { defaultTokens: 250 });
     const files = data(projected).files as Array<Record<string, JsonValue>>;
@@ -694,7 +850,9 @@ test("file_grep summary modes shed tail files cleanly without fabricating conten
 
 test("code_eval keeps an explicit null result when only logs are truncated", () => {
     const original = {
-        mode: "eval", hasValue: true, value: null,
+        mode: "eval",
+        hasValue: true,
+        value: null,
         logs: [{ level: "log", text: "x".repeat(20_000), timestampMs: 1 }],
         meta: { truncatedLogs: false, truncatedValue: false },
     };
@@ -710,7 +868,9 @@ test("escaped log bytes cannot consume the budget reserved for a small Code Mode
     for (const mirror of [false, true]) {
         for (const value of [null, 42, { success: true }]) {
             const original = {
-                mode: "eval", hasValue: true, value,
+                mode: "eval",
+                hasValue: true,
+                value,
                 logs: [{ level: "log", text: '\n"\\'.repeat(10_000), timestampMs: 1 }],
                 meta: { truncatedLogs: false, truncatedValue: false },
             };

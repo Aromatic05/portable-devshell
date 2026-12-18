@@ -16,9 +16,7 @@ import { TuiAppStore } from "../../../src/state/store/App.ts";
 import { TuiRuntimeExecutionOperations } from "../../../src/app/operation/Execution.ts";
 import { TuiDomainSession } from "../../../src/app/control/Client.ts";
 import { TuiDomainReader } from "../../../src/app/control/Reader.ts";
-import {
-    refreshTuiAudit,
-} from "../../../src/app/control/Refresh.ts";
+import { refreshTuiAudit } from "../../../src/app/control/Refresh.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 function deferred() {
@@ -32,7 +30,10 @@ function harness() {
     const server = new Endpoint({ host: "@control" });
     const protocols: Array<Rpc | Stream> = [
         new Rpc(server.bind("server"), {
-            hello: () => ({ protocolVersion: CONTROL_PROTOCOL_VERSION, capabilities: ["request", "stream"] }),
+            hello: () => ({
+                protocolVersion: CONTROL_PROTOCOL_VERSION,
+                capabilities: ["request", "stream"],
+            }),
         }),
         new Rpc(server.bind("object"), {
             invoke: async (payload) => {
@@ -40,11 +41,13 @@ function harness() {
                 if (path === "/control/server" && method === "status") {
                     return { instanceCount: 2, ok: true };
                 }
-                if (path !== "/extensions/comment/capabilities/message") throw new Error(`Unexpected ${path}`);
+                if (path !== "/extensions/comment/capabilities/message")
+                    throw new Error(`Unexpected ${path}`);
                 const { instance } = (payload as { input: { instance: string } }).input;
                 const key = `${instance}:message:${method}`;
                 started.add(key);
-                const id = identities.get(instance)!, lastSeq = seq;
+                const id = identities.get(instance)!,
+                    lastSeq = seq;
                 const row = {
                     id,
                     ctxId: id,
@@ -55,7 +58,9 @@ function harness() {
                     createdAt: "2026-01-01T00:00:00Z",
                 };
                 await blocked.get(key)?.promise;
-                return method === "listContextMessages" ? { messages: [row], lastSeq } : { entries: [row], lastSeq };
+                return method === "listContextMessages"
+                    ? { messages: [row], lastSeq }
+                    : { entries: [row], lastSeq };
             },
         }),
     ];
@@ -116,8 +121,10 @@ function harness() {
         protocols.push(streams);
         streams.onOpen((stream, method, input, _peer, local) => {
             assert.equal(method, "subscribe");
-            const payload = port === "object" ? (input as { input: { instance: string; fromSeq: number } }).input
-                : { instance: local.host, fromSeq: (input as { fromSeq: number }).fromSeq };
+            const payload =
+                port === "object"
+                    ? (input as { input: { instance: string; fromSeq: number } }).input
+                    : { instance: local.host, fromSeq: (input as { fromSeq: number }).fromSeq };
             const entry = {
                 instance: payload.instance,
                 port: port === "object" ? "message" : port,
@@ -135,13 +142,7 @@ function harness() {
         if (port === "object") continue;
         const rpc = new Rpc(binding);
         protocols.push(rpc);
-        for (const method of [
-            "refresh",
-            "snapshot",
-            "readLogs",
-            "getGoals",
-            "listCalls",
-        ]) {
+        for (const method of ["refresh", "snapshot", "readLogs", "getGoals", "listCalls"]) {
             rpc.handle(method, async (_message, context) => {
                 const instance = context.local.host,
                     id = identities.get(instance)!,
@@ -226,10 +227,14 @@ for (const missing of [false, true]) {
             d.toolCalls.state.instances.beta,
             d.messages.state.instances.beta,
         ];
-        const oldStreams = h.opens.filter(
-            (entry) => entry.instance === "alpha",
-        );
-        assert.deepEqual(oldStreams.map(({ port }) => port).sort(), ["approval", "message", "process", "task", "tool"]);
+        const oldStreams = h.opens.filter((entry) => entry.instance === "alpha");
+        assert.deepEqual(oldStreams.map(({ port }) => port).sort(), [
+            "approval",
+            "message",
+            "process",
+            "task",
+            "tool",
+        ]);
         if (missing) {
             h.identities.delete("alpha");
             await d.instances.refresh();
@@ -261,28 +266,14 @@ for (const missing of [false, true]) {
             beta,
         );
         assert.deepEqual(
-            h.opens
-                .filter((entry) => entry.instance === "beta")
-                .map((entry) => entry.closed),
+            h.opens.filter((entry) => entry.instance === "beta").map((entry) => entry.closed),
             Array(5).fill(false),
         );
         await h.hydrate("alpha");
-        assert.equal(
-            h.domains.goals.state.instances.alpha?.goals[0]?.goalId,
-            "B",
-        );
-        assert.equal(
-            h.domains.toolCalls.state.instances.alpha?.calls[0]?.callId,
-            "B",
-        );
-        assert.equal(
-            h.domains.messages.state.instances.alpha?.messages[0]?.id,
-            "B",
-        );
-        assert.equal(
-            h.domains.messages.state.instances.alpha?.entries[0]?.id,
-            "B",
-        );
+        assert.equal(h.domains.goals.state.instances.alpha?.goals[0]?.goalId, "B");
+        assert.equal(h.domains.toolCalls.state.instances.alpha?.calls[0]?.callId, "B");
+        assert.equal(h.domains.messages.state.instances.alpha?.messages[0]?.id, "B");
+        assert.equal(h.domains.messages.state.instances.alpha?.entries[0]?.id, "B");
         assert.deepEqual(
             h.opens
                 .filter((entry) => entry.instance === "alpha" && !entry.closed)
@@ -361,9 +352,7 @@ test("transient catalog reads, errors and unsupported catalogs retain known iden
     h.setError(new Error("offline"));
     await d.instances.refresh();
     assert.equal(d.runtime("alpha"), initial);
-    h.setError(
-        Object.assign(new Error("unsupported"), { code: "method_not_found" }),
-    );
+    h.setError(Object.assign(new Error("unsupported"), { code: "method_not_found" }));
     await d.instances.refresh();
     assert.equal(d.instances.state.supported, false);
     assert.equal(d.runtime("alpha"), initial);
@@ -393,10 +382,7 @@ test("explicit release clears messages and close unsubscribes the catalog bridge
     assert.equal(release.mock.callCount(), 0);
 });
 
-function stubSessionReads(
-    d: TuiDomainSession,
-    t: import("node:test").TestContext,
-) {
+function stubSessionReads(d: TuiDomainSession, t: import("node:test").TestContext) {
     t.mock.method(d.config, "refresh", async () => {});
     t.mock.method(d.context, "load", async () => {});
     t.mock.method(d.artifact, "load", async () => {});
@@ -438,14 +424,8 @@ for (const method of ["load", "reconnect"] as const) {
         reader.runtime("alpha");
         reader.approval("alpha");
         assert.notEqual(d.runtime("alpha"), old);
-        assert.equal(
-            attached.filter((source) => source === d.runtime("alpha")).length,
-            1,
-        );
-        assert.equal(
-            attached.filter((source) => source === d.approval("alpha")).length,
-            1,
-        );
+        assert.equal(attached.filter((source) => source === d.runtime("alpha")).length, 1);
+        assert.equal(attached.filter((source) => source === d.approval("alpha")).length, 1);
         const before = updates;
         await d.runtime("alpha").refresh();
         assert.ok(updates > before);
@@ -467,10 +447,7 @@ for (const method of ["load", "reconnect"] as const) {
         assert.deepEqual(d.instances.state.instances, []);
         assert.equal(overviewStart.mock.callCount(), 0);
         assert.equal(authStart.mock.callCount(), 0);
-        const connect = t.mock.method(
-            d.server,
-            method === "load" ? "connect" : "reconnect",
-        );
+        const connect = t.mock.method(d.server, method === "load" ? "connect" : "reconnect");
         await d[method]();
         assert.equal(connect.mock.callCount(), 0);
     });
@@ -486,11 +463,7 @@ test("Audit load released by catalog replacement cannot revive old logs", async 
     const gate = deferred();
     h.blocked.set("alpha:process:refresh", gate);
     const pending = refreshTuiAudit(d, "alpha");
-    for (
-        let attempts = 0;
-        attempts < 100 && !h.started.has("alpha:process:refresh");
-        attempts++
-    )
+    for (let attempts = 0; attempts < 100 && !h.started.has("alpha:process:refresh"); attempts++)
         await tick();
     assert.equal(h.started.has("alpha:process:refresh"), true);
     h.identities.set("alpha", "B");
@@ -531,22 +504,14 @@ for (const action of ["start", "stop", "approval"] as const) {
         const start = t.mock.method(runtime, "start"),
             stop = t.mock.method(runtime, "stop"),
             decide = t.mock.method(approval, "decide");
-        const key =
-            action === "approval"
-                ? "alpha:approval:snapshot"
-                : "alpha:process:refresh";
+        const key = action === "approval" ? "alpha:approval:snapshot" : "alpha:process:refresh";
         const gate = deferred();
         h.blocked.set(key, gate);
         const pending =
             action === "approval"
                 ? operations.decideApproval("alpha", "A", "approve")
                 : operations.runInstanceAction(action, "alpha");
-        for (
-            let attempts = 0;
-            attempts < 100 && !h.started.has(key);
-            attempts++
-        )
-            await tick();
+        for (let attempts = 0; attempts < 100 && !h.started.has(key); attempts++) await tick();
         assert.equal(h.started.has(key), true);
         h.identities.set("alpha", "B");
         await d.instances.refresh();
@@ -621,9 +586,7 @@ test("Messages refresh hydrates replacement at its reset cursor and retains beta
         [3],
     );
     assert.deepEqual(
-        h.opens
-            .filter((entry) => entry.instance === "beta")
-            .map((entry) => entry.closed),
+        h.opens.filter((entry) => entry.instance === "beta").map((entry) => entry.closed),
         [false],
     );
 });

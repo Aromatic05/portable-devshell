@@ -14,13 +14,7 @@ export type ToolCallKind = "call" | "error" | "progress" | "result";
 export type ToolCallReviewDecision = "continue" | "reject";
 export type ToolCallSource = "cli" | "extension" | "mcp" | "tui" | "web";
 export type ToolCallStatus =
-    | "queued"
-    | "running"
-    | "completed"
-    | "failed"
-    | "denied"
-    | "queueTimeout"
-    | "cancelled";
+    "queued" | "running" | "completed" | "failed" | "denied" | "queueTimeout" | "cancelled";
 export type ToolCallFailureStage = "postExecution" | "outboundHook";
 export type ToolTermination = "exited" | "signaled" | "timeout" | "running";
 
@@ -86,10 +80,7 @@ export interface ToolCallHistoryRecord {
 /** Read-only access to retained ToolCall history owned by Control/Worker audit. */
 export interface ToolCallHistoryCapability {
     listInstances(): Promise<readonly string[]>;
-    read(
-        instance: string,
-        query?: ToolCallHistoryQuery,
-    ): Promise<readonly ToolCallHistoryRecord[]>;
+    read(instance: string, query?: ToolCallHistoryQuery): Promise<readonly ToolCallHistoryRecord[]>;
 }
 
 export interface ToolCallReviewInvocation {
@@ -151,12 +142,10 @@ export type ToolCallRewriteBinding = (
     context: ToolCallRewriteContext,
 ) => Promise<ToolCallValue> | ToolCallValue;
 
-export const review = defineExtensionPoint<
-    ToolCallExtensionDeclaration,
-    ToolCallReviewBinding
->("toolcall.review");
+export const review = defineExtensionPoint<ToolCallExtensionDeclaration, ToolCallReviewBinding>(
+    "toolcall.review",
+);
 
-export const rewrite = defineExtensionPoint<
-    ToolCallExtensionDeclaration,
-    ToolCallRewriteBinding
->("toolcall.rewrite");
+export const rewrite = defineExtensionPoint<ToolCallExtensionDeclaration, ToolCallRewriteBinding>(
+    "toolcall.rewrite",
+);

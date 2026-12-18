@@ -1,11 +1,5 @@
 import React, { useSyncExternalStore } from "react";
-import {
-    act,
-    fireEvent,
-    render,
-    screen,
-    waitFor,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
     createDefaultControlConfig,
@@ -76,12 +70,7 @@ it("replays remote commit within ConfigViewModel coalescing window: Connections 
         const domains = new WebTestDomains();
         Object.assign(domains.domains, { config: model });
         const store = new WebStore(domains.domains);
-        render(
-            withWebDomains(
-                domains,
-                <Connections disabled={false} store={store} />,
-            ),
-        );
+        render(withWebDomains(domains, <Connections disabled={false} store={store} />));
         const card = screen.getByRole("heading", {
             name: "[Global] MCP listener",
         }).parentElement!;
@@ -139,10 +128,7 @@ it("replays an archived Context detail failure: card Refresh retries its own det
                 async listCalls(query: ToolCallQuery = {}) {
                     if (query.callIds) {
                         detailReads++;
-                        if (failDetail)
-                            throw new Error(
-                                "Transient archived detail failure",
-                            );
+                        if (failDetail) throw new Error("Transient archived detail failure");
                         if (detailReads === 2) await retry.promise;
                         return [
                             {
@@ -153,13 +139,9 @@ it("replays an archived Context detail failure: card Refresh retries its own det
                         ];
                     }
                     const end = query.before
-                        ? records.findIndex(
-                              (call) => call.callId === query.before,
-                          )
+                        ? records.findIndex((call) => call.callId === query.before)
                         : records.length;
-                    return structuredClone(
-                        records.slice(0, end).slice(-(query.limit ?? 200)),
-                    );
+                    return structuredClone(records.slice(0, end).slice(-(query.limit ?? 200)));
                 },
                 async subscribe() {
                     return {
@@ -172,9 +154,7 @@ it("replays an archived Context detail failure: card Refresh retries its own det
     try {
         await model.loadContext("alpha", "ctx-a");
         await model.loadOlderContext("alpha", "ctx-a");
-        const retained = model.state.context!.calls.find(
-            (call) => call.callId === "call-0",
-        );
+        const retained = model.state.context!.calls.find((call) => call.callId === "call-0");
         const domains = new WebTestDomains();
         Object.assign(domains.domains, { toolCalls: model });
         const store = new WebStore(domains.domains);
@@ -183,9 +163,7 @@ it("replays an archived Context detail failure: card Refresh retries its own det
                 (listener) => model.subscribe(listener),
                 () => model.state,
             );
-            const call = state.context!.calls.find(
-                (call) => call.callId === "call-0",
-            )!;
+            const call = state.context!.calls.find((call) => call.callId === "call-0")!;
             return (
                 <ol>
                     <ToolCallEntry
@@ -194,9 +172,7 @@ it("replays an archived Context detail failure: card Refresh retries its own det
                         logs={[]}
                         onLoadImage={vi.fn()}
                         onReviewApproval={vi.fn()}
-                        onLoadDetail={async () =>
-                            (await model.readDetail("alpha", "call-0"))[0]
-                        }
+                        onLoadDetail={async () => (await model.readDetail("alpha", "call-0"))[0]}
                         onRefresh={async () => {
                             await store.refreshToolCall("alpha");
                         }}
@@ -212,9 +188,7 @@ it("replays an archived Context detail failure: card Refresh retries its own det
         expect(screen.queryByRole("alert")).toBeNull();
         expect(model.state.context!.ctxId).toBe("ctx-a");
         await act(async () => retry.resolve());
-        expect(
-            model.state.context!.calls.find((call) => call.callId === "call-0"),
-        ).toBe(retained);
+        expect(model.state.context!.calls.find((call) => call.callId === "call-0")).toBe(retained);
         await screen.findByText(/Recovered archived output/);
         expect(detailReads).toBe(2);
         expect(screen.queryByRole("alert")).toBeNull();

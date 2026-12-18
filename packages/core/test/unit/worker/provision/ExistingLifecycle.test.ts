@@ -7,13 +7,21 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 
-import { asInstanceName, configInstanceRequiresRestart, normalizeConfigInstanceDraft, type ControlInstanceConfig } from "@portable-devshell/shared";
+import {
+    asInstanceName,
+    configInstanceRequiresRestart,
+    normalizeConfigInstanceDraft,
+    type ControlInstanceConfig,
+} from "@portable-devshell/shared";
 import { toWorkerConfig } from "../../../../src/instance/model/Instance.ts";
 import { InstancePaths } from "../../../../src/instance/model/Paths.ts";
 import { WorkerCommandClient } from "../../../../src/instance/runtime/execution/Command.ts";
 import { resolveWorkerInstanceConfig } from "../../../../src/instance/runtime/provision/Config.ts";
 import { WorkerRuntimeFactory } from "../../../../src/instance/runtime/provision/Factory.ts";
-import { ContainerAdoptionStore, containerAdoptionOwner } from "../../../../src/instance/runtime/provision/container/Adoption.ts";
+import {
+    ContainerAdoptionStore,
+    containerAdoptionOwner,
+} from "../../../../src/instance/runtime/provision/container/Adoption.ts";
 import { WorkerInstallerRemote } from "../../../../src/instance/runtime/provision/install/Remote.ts";
 import { WorkerInstanceRetirement } from "../../../../src/instance/runtime/provision/Retirement.ts";
 import { existingId, existingInspect, replacementId, startedAt } from "./ExistingHarness.ts";
@@ -25,9 +33,16 @@ async function fixture(t: TestContext, provider: "docker" | "podman", adoptLifec
     t.after(() => rm(root, { recursive: true, force: true }));
     let container = { id: existingId, status: "stopped", started: startedAt };
     const neighbor = { id: "c".repeat(64), status: "running", started: startedAt };
-    const workerStates = new Map([["adopted", "stopped"], ["neighbor", "running"]]);
+    const workerStates = new Map([
+        ["adopted", "stopped"],
+        ["neighbor", "running"],
+    ]);
     const calls: Array<{ binary: string; args: string[] }> = [];
-    const spawn = (binary: string, args: readonly string[], _options: SpawnOptions): ChildProcess => {
+    const spawn = (
+        binary: string,
+        args: readonly string[],
+        _options: SpawnOptions,
+    ): ChildProcess => {
         calls.push({ binary, args: [...args] });
         const child = new EventEmitter() as ChildProcess;
         const stdoutStream = new PassThrough();
@@ -36,7 +51,9 @@ async function fixture(t: TestContext, provider: "docker" | "podman", adoptLifec
         child.stdout = stdoutStream;
         child.stderr = stderrStream;
         setImmediate(() => {
-            let stdout = "", stderr = "", code = 0;
+            let stdout = "",
+                stderr = "",
+                code = 0;
             const executableIndex = args.indexOf("/worker/bin");
             const target = args[0] === "exec" ? args[executableIndex - 1] : args.at(-1);
             if (target !== "configured" && target !== container.id) {
@@ -59,9 +76,17 @@ async function fixture(t: TestContext, provider: "docker" | "podman", adoptLifec
                         stderr = "native retirement rejected stale daemon state";
                     } else workerStates.delete(instance);
                 }
-                stdout = JSON.stringify(command === "status"
-                    ? { state: workerStates.get(instance) ?? "stopped" }
-                    : { [command === "stop" ? "stopped" : command === "retire" ? "retired" : "started"]: true });
+                stdout = JSON.stringify(
+                    command === "status"
+                        ? { state: workerStates.get(instance) ?? "stopped" }
+                        : {
+                              [command === "stop"
+                                  ? "stopped"
+                                  : command === "retire"
+                                    ? "retired"
+                                    : "started"]: true,
+                          },
+                );
             } else {
                 assert.fail(`Unexpected provider operation: ${args.join(" ")}`);
             }
@@ -73,39 +98,76 @@ async function fixture(t: TestContext, provider: "docker" | "podman", adoptLifec
         return child;
     };
     const create = WorkerRuntimeFactory.create;
-    t.mock.method(WorkerRuntimeFactory, "create", (options: Parameters<typeof create>[0]) => create({ ...options, ...("adoption" in options ? { adoption: { ...options.adoption!, resourceDirectory: join(root, "resources") } } : {}), spawnFunction: spawn }));
+    t.mock.method(WorkerRuntimeFactory, "create", (options: Parameters<typeof create>[0]) =>
+        create({
+            ...options,
+            ...("adoption" in options
+                ? { adoption: { ...options.adoption!, resourceDirectory: join(root, "resources") } }
+                : {}),
+            spawnFunction: spawn,
+        }),
+    );
     t.mock.method(WorkerInstallerRemote.prototype, "ensure", async () => "/worker/bin");
     const instance = normalizeConfigInstanceDraft({
-        name: "adopted", provider,
-        container: { mode: "existingStoppedContainer", containerName: "configured", adoptLifecycle },
+        name: "adopted",
+        provider,
+        container: {
+            mode: "existingStoppedContainer",
+            containerName: "configured",
+            adoptLifecycle,
+        },
         approvalPolicy: { mode: "allow" },
     });
     assert.ok(instance.provider === "docker" || instance.provider === "podman");
-    const adoption = new ContainerAdoptionStore(new InstancePaths(asInstanceName(instance.name), root).containerAdoptionDatabaseFile);
+    const adoption = new ContainerAdoptionStore(
+        new InstancePaths(asInstanceName(instance.name), root).containerAdoptionDatabaseFile,
+    );
     const runtime = (updated: ControlInstanceConfig = instance) => {
         const config = resolveWorkerInstanceConfig(toWorkerConfig(updated, undefined, root));
         assert.ok(config.runtime);
         const client = new WorkerCommandClient(config.runtime, config.name, config.env);
-        return { client, retirement: new WorkerInstanceRetirement({ config, commandClient: client }) };
+        return {
+            client,
+            retirement: new WorkerInstanceRetirement({ config, commandClient: client }),
+        };
     };
     return {
-        instance, runtime, calls, workerStates, neighbor, adoption,
+        instance,
+        runtime,
+        calls,
+        workerStates,
+        neighbor,
+        adoption,
         async seedPreviousOwner(withEvidence = false) {
-            await new ContainerAdoptionStore(join(root, "resources", `${existingId}.sqlite3`)).transaction(async (tx) => tx.clear());
+            await new ContainerAdoptionStore(
+                join(root, "resources", `${existingId}.sqlite3`),
+            ).transaction(async (tx) => tx.clear());
             return await adoption.transaction(async (transaction) => {
                 const record = transaction.read();
                 assert.ok(record);
-                const previous = { ...(withEvidence ? record : {
-                    containerId: record.containerId, startedAt: record.startedAt, generation: record.generation,
-                }), owner: containerAdoptionOwner([
-                    containerAdoptionOwner(instance), provider, provider, instance.container,
-                ]) };
+                const previous = {
+                    ...(withEvidence
+                        ? record
+                        : {
+                              containerId: record.containerId,
+                              startedAt: record.startedAt,
+                              generation: record.generation,
+                          }),
+                    owner: containerAdoptionOwner([
+                        containerAdoptionOwner(instance),
+                        provider,
+                        provider,
+                        instance.container,
+                    ]),
+                };
                 transaction.write(previous);
                 return previous;
             });
         },
         container: () => container,
-        replace(id = replacementId, started = startedAt) { container = { id, status: "running", started }; },
+        replace(id = replacementId, started = startedAt) {
+            container = { id, status: "running", started };
+        },
     };
 }
 
@@ -126,14 +188,31 @@ for (const provider of ["docker", "podman"] as const) {
         assert.equal(f.workerStates.has("adopted"), false);
         assert.equal(f.workerStates.get("neighbor"), "running");
         assert.deepEqual(f.neighbor, { id: "c".repeat(64), status: "running", started: startedAt });
-        assert.deepEqual(f.calls.filter(({ args }) => args[0] !== "inspect").map(({ args }) => args), [
-            ["start", existingId],
-            ...["start", "stop", "status", "start", "status", "stop", "retire"].map((command) =>
-                ["exec", "-i", "-e", "DEVSHELL_WORKER_SECURITY_MODE", existingId, "/worker/bin", command, "--instance", "adopted"]),
-        ]);
+        assert.deepEqual(
+            f.calls.filter(({ args }) => args[0] !== "inspect").map(({ args }) => args),
+            [
+                ["start", existingId],
+                ...["start", "stop", "status", "start", "status", "stop", "retire"].map(
+                    (command) => [
+                        "exec",
+                        "-i",
+                        "-e",
+                        "DEVSHELL_WORKER_SECURITY_MODE",
+                        existingId,
+                        "/worker/bin",
+                        command,
+                        "--instance",
+                        "adopted",
+                    ],
+                ),
+            ],
+        );
         const beforeRefusal = f.calls.length;
         await assert.rejects(f.runtime().client.start(), /already running/u);
-        assert.deepEqual(f.calls.slice(beforeRefusal).map(({ args }) => args[0]), ["inspect"]);
+        assert.deepEqual(
+            f.calls.slice(beforeRefusal).map(({ args }) => args[0]),
+            ["inspect"],
+        );
     });
 
     test(`${provider}: full retirement directly after start stops only the worker and releases adoption`, async (t) => {
@@ -144,11 +223,23 @@ for (const provider of ["docker", "podman"] as const) {
         assert.equal(f.container().status, "running");
         assert.equal(f.workerStates.has("adopted"), false);
         assert.equal(f.workerStates.get("neighbor"), "running");
-        assert.deepEqual(f.calls.filter(({ args }) => args[0] !== "inspect").map(({ args }) => args), [
-            ["start", existingId],
-            ...["start", "stop", "retire"].map((command) =>
-                ["exec", "-i", "-e", "DEVSHELL_WORKER_SECURITY_MODE", existingId, "/worker/bin", command, "--instance", "adopted"]),
-        ]);
+        assert.deepEqual(
+            f.calls.filter(({ args }) => args[0] !== "inspect").map(({ args }) => args),
+            [
+                ["start", existingId],
+                ...["start", "stop", "retire"].map((command) => [
+                    "exec",
+                    "-i",
+                    "-e",
+                    "DEVSHELL_WORKER_SECURITY_MODE",
+                    existingId,
+                    "/worker/bin",
+                    command,
+                    "--instance",
+                    "adopted",
+                ]),
+            ],
+        );
         await assert.rejects(f.runtime().client.status(), /already running/u);
     });
 
@@ -165,14 +256,21 @@ for (const provider of ["docker", "podman"] as const) {
         assert.equal(f.container().id, existingId);
         assert.equal(f.container().status, "running");
         assert.equal(f.workerStates.get("neighbor"), "running");
-        assert.deepEqual(f.calls.filter(({ args }) => args[0] === "start" || args[0] === "stop").map(({ args }) => args), [["start", existingId]]);
+        assert.deepEqual(
+            f.calls
+                .filter(({ args }) => args[0] === "start" || args[0] === "stop")
+                .map(({ args }) => args),
+            [["start", existingId]],
+        );
     });
 
     test(`${provider}: verified previous config ownership migrates in place before hot update and retirement`, async (t) => {
         const f = await fixture(t, provider);
         await f.runtime().client.start();
         const previous = await f.seedPreviousOwner();
-        assert.deepEqual(JSON.parse((await f.runtime().client.status()).stdout), { state: "running" });
+        assert.deepEqual(JSON.parse((await f.runtime().client.status()).stdout), {
+            state: "running",
+        });
         const migrated = await f.adoption.transaction(async (transaction) => transaction.read());
         assert.ok(migrated);
         assert.notEqual(migrated.owner, previous.owner);
@@ -180,9 +278,17 @@ for (const provider of ["docker", "podman"] as const) {
         const updated = f.runtime({ ...f.instance, approvalPolicy: { mode: "ask" } });
         assert.deepEqual(JSON.parse((await updated.client.status()).stdout), { state: "running" });
         await updated.retirement.retire();
-        assert.equal(await f.adoption.transaction(async (transaction) => transaction.read()), undefined);
+        assert.equal(
+            await f.adoption.transaction(async (transaction) => transaction.read()),
+            undefined,
+        );
         assert.equal(f.container().status, "running");
-        assert.deepEqual(f.calls.filter(({ args }) => args[0] === "start" || args[0] === "stop").map(({ args }) => args), [["start", existingId]]);
+        assert.deepEqual(
+            f.calls
+                .filter(({ args }) => args[0] === "start" || args[0] === "stop")
+                .map(({ args }) => args),
+            [["start", existingId]],
+        );
     });
 
     test(`${provider}: previous ownership cannot migrate across a changed resource binding or start identity`, async (t) => {
@@ -191,19 +297,43 @@ for (const provider of ["docker", "podman"] as const) {
         const previous = await f.seedPreviousOwner();
         const changed: ControlInstanceConfig[] = [
             { ...f.instance, name: "other-instance" },
-            { ...f.instance, container: { mode: "existingStoppedContainer", containerName: existingId, adoptLifecycle: false } },
-            { ...f.instance, [provider === "docker" ? "dockerBinary" : "podmanBinary"]: "/other/provider" },
-            normalizeConfigInstanceDraft({ name: f.instance.name, provider: provider === "docker" ? "podman" : "docker", container: f.instance.container }),
+            {
+                ...f.instance,
+                container: {
+                    mode: "existingStoppedContainer",
+                    containerName: existingId,
+                    adoptLifecycle: false,
+                },
+            },
+            {
+                ...f.instance,
+                [provider === "docker" ? "dockerBinary" : "podmanBinary"]: "/other/provider",
+            },
+            normalizeConfigInstanceDraft({
+                name: f.instance.name,
+                provider: provider === "docker" ? "podman" : "docker",
+                container: f.instance.container,
+            }),
         ];
         const beforeRefusal = f.calls.length;
-        for (const config of changed) await assert.rejects(f.runtime(config).client.stop(), /already running/u);
-        assert.deepEqual(await f.adoption.transaction(async (transaction) => transaction.read()), previous);
+        for (const config of changed)
+            await assert.rejects(f.runtime(config).client.stop(), /already running/u);
+        assert.deepEqual(
+            await f.adoption.transaction(async (transaction) => transaction.read()),
+            previous,
+        );
         f.replace(existingId, "2026-10-20T02:00:00Z");
         await assert.rejects(f.runtime().client.retireRuntime(), /already running/u);
-        assert.equal(await f.adoption.transaction(async (transaction) => transaction.read()), undefined);
+        assert.equal(
+            await f.adoption.transaction(async (transaction) => transaction.read()),
+            undefined,
+        );
         f.replace(existingId, previous.startedAt);
         await assert.rejects(f.runtime().client.status(), /already running/u);
-        assert.deepEqual(f.calls.slice(beforeRefusal).map(({ args }) => args[0]), Array(6).fill("inspect"));
+        assert.deepEqual(
+            f.calls.slice(beforeRefusal).map(({ args }) => args[0]),
+            Array(6).fill("inspect"),
+        );
         assert.equal(f.container().status, "running");
     });
 
@@ -212,8 +342,18 @@ for (const provider of ["docker", "podman"] as const) {
         await f.runtime().client.start();
         const changed: ControlInstanceConfig[] = [
             { ...f.instance, name: "other-instance" },
-            { ...f.instance, container: { mode: "existingStoppedContainer", containerName: existingId, adoptLifecycle: false } },
-            { ...f.instance, [provider === "docker" ? "dockerBinary" : "podmanBinary"]: "/other/provider" },
+            {
+                ...f.instance,
+                container: {
+                    mode: "existingStoppedContainer",
+                    containerName: existingId,
+                    adoptLifecycle: false,
+                },
+            },
+            {
+                ...f.instance,
+                [provider === "docker" ? "dockerBinary" : "podmanBinary"]: "/other/provider",
+            },
             normalizeConfigInstanceDraft({
                 name: f.instance.name,
                 provider: provider === "docker" ? "podman" : "docker",
@@ -226,8 +366,13 @@ for (const provider of ["docker", "podman"] as const) {
             await assert.rejects(f.runtime(config).client.stop(), /already running/u);
             await assert.rejects(f.runtime(config).client.retireRuntime(), /already running/u);
         }
-        assert.deepEqual(f.calls.slice(beforeRefusal).map(({ args }) => args[0]), Array(12).fill("inspect"));
-        assert.deepEqual(JSON.parse((await f.runtime().client.status()).stdout), { state: "running" });
+        assert.deepEqual(
+            f.calls.slice(beforeRefusal).map(({ args }) => args[0]),
+            Array(12).fill("inspect"),
+        );
+        assert.deepEqual(JSON.parse((await f.runtime().client.status()).stdout), {
+            state: "running",
+        });
         assert.equal(f.container().status, "running");
     });
 
@@ -245,7 +390,10 @@ for (const provider of ["docker", "podman"] as const) {
         await assert.rejects(stale.client.stop(), /generation changed/u);
         await assert.rejects(stale.client.retireRuntime(), /generation changed/u);
         await stale.retirement.retireProviderResources();
-        assert.deepEqual(f.calls.slice(beforeRefusal).map(({ args }) => args[0]), Array(3).fill("inspect"));
+        assert.deepEqual(
+            f.calls.slice(beforeRefusal).map(({ args }) => args[0]),
+            Array(3).fill("inspect"),
+        );
         assert.deepEqual(JSON.parse((await current.client.status()).stdout), { state: "running" });
         assert.equal(f.container().status, "running");
     });
@@ -259,9 +407,17 @@ for (const provider of ["docker", "podman"] as const) {
         assert.equal(f.container().status, "stopped");
         assert.equal(f.workerStates.has("adopted"), false);
         assert.equal(f.workerStates.get("neighbor"), "running");
-        assert.deepEqual(f.calls.filter(({ args }) => args[0] === "start" || args[0] === "stop").map(({ args }) => args), [
-            ["start", existingId], ["stop", existingId], ["start", existingId], ["stop", existingId],
-        ]);
+        assert.deepEqual(
+            f.calls
+                .filter(({ args }) => args[0] === "start" || args[0] === "stop")
+                .map(({ args }) => args),
+            [
+                ["start", existingId],
+                ["stop", existingId],
+                ["start", existingId],
+                ["stop", existingId],
+            ],
+        );
     });
 
     for (const replacement of ["same-name replacement", "external restart"] as const) {
@@ -270,19 +426,24 @@ for (const provider of ["docker", "podman"] as const) {
             const runtime = f.runtime();
             await runtime.client.start();
             await runtime.client.stop();
-            f.replace(replacement === "same-name replacement" ? replacementId : existingId, "2026-10-20T02:00:00Z");
+            f.replace(
+                replacement === "same-name replacement" ? replacementId : existingId,
+                "2026-10-20T02:00:00Z",
+            );
             const beforeRefusal = f.calls.length;
             await assert.rejects(runtime.client.status(), /already running/u);
             await assert.rejects(f.runtime().client.start(), /already running/u);
             await assert.rejects(f.runtime().client.stop(), /already running/u);
             await assert.rejects(f.runtime().client.retireRuntime(), /already running/u);
-            assert.deepEqual(f.calls.slice(beforeRefusal).map(({ args }) => args[0]), Array(4).fill("inspect"));
+            assert.deepEqual(
+                f.calls.slice(beforeRefusal).map(({ args }) => args[0]),
+                Array(4).fill("inspect"),
+            );
             assert.equal(f.container().status, "running");
             assert.equal(f.workerStates.get("neighbor"), "running");
         });
     }
 }
-
 
 for (const provider of ["docker", "podman"] as const) {
     test(`${provider}: failed native stop during full retirement retains live adoption and permits reconstructed retry`, async (t) => {
@@ -290,7 +451,12 @@ for (const provider of ["docker", "podman"] as const) {
         const runtime = f.runtime();
         await runtime.client.start();
         const provenance = await f.adoption.transaction(async (tx) => tx.read());
-        const failure = t.mock.method(runtime.client, "stop", async () => ({ exitCode: 23, stdout: "", stderr: "transient stop failure", details: {} }));
+        const failure = t.mock.method(runtime.client, "stop", async () => ({
+            exitCode: 23,
+            stdout: "",
+            stderr: "transient stop failure",
+            details: {},
+        }));
         await assert.rejects(runtime.retirement.retire(), /incomplete/u);
         assert.deepEqual(await f.adoption.transaction(async (tx) => tx.read()), provenance);
         assert.equal(f.workerStates.get("adopted"), "running");
@@ -305,7 +471,12 @@ for (const provider of ["docker", "podman"] as const) {
         const f = await fixture(t, provider);
         const runtime = f.runtime();
         await runtime.client.start();
-        const failure = t.mock.method(runtime.client, "retireRuntime", async () => ({ exitCode: 29, stdout: "", stderr: "transient retire failure", details: {} }));
+        const failure = t.mock.method(runtime.client, "retireRuntime", async () => ({
+            exitCode: 29,
+            stdout: "",
+            stderr: "transient retire failure",
+            details: {},
+        }));
         await assert.rejects(runtime.retirement.retire(), /incomplete/u);
         assert.ok(await f.adoption.transaction(async (tx) => tx.read()));
         failure.mock.restore();
@@ -330,11 +501,15 @@ for (const provider of ["docker", "podman"] as const) {
         await f.runtime().retirement.retire();
         assert.equal(f.workerStates.has("adopted"), false);
         assert.equal(f.container().status, "stopped");
-        assert.deepEqual(f.calls.filter(({ args }) => args[0] === "exec").map(({ args }) => args[args.indexOf("/worker/bin") + 1]), ["stop", "retire"]);
+        assert.deepEqual(
+            f.calls
+                .filter(({ args }) => args[0] === "exec")
+                .map(({ args }) => args[args.indexOf("/worker/bin") + 1]),
+            ["stop", "retire"],
+        );
         assert.equal(f.workerStates.get("neighbor"), "running");
     });
 }
-
 
 for (const provider of ["docker", "podman"] as const) {
     test(`${provider}: persisted binding migrates old full-config owner after policy changes before the first read`, async (t) => {
@@ -358,7 +533,10 @@ for (const provider of ["docker", "podman"] as const) {
         const f = await fixture(t, provider);
         await f.runtime().client.start();
         const previous = await f.seedPreviousOwner();
-        await assert.rejects(f.runtime({ ...f.instance, approvalPolicy: { mode: "ask" } }).client.status(), /already running/u);
+        await assert.rejects(
+            f.runtime({ ...f.instance, approvalPolicy: { mode: "ask" } }).client.status(),
+            /already running/u,
+        );
         assert.deepEqual(await f.adoption.transaction(async (tx) => tx.read()), previous);
         assert.equal(f.container().status, "running");
     });

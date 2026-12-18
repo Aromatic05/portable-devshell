@@ -21,7 +21,9 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
 
 function deferred() {
     let resolve!: () => void;
-    const promise = new Promise<void>((done) => { resolve = done; });
+    const promise = new Promise<void>((done) => {
+        resolve = done;
+    });
     return { promise, resolve };
 }
 
@@ -63,22 +65,13 @@ class MemoryShareEndpoint implements WorkerArtifactApi {
         };
     }
 
-    async readArtifactPayload(input: {
-        maxBytes: number;
-        offsetBytes: number;
-        payloadId: string;
-    }) {
-        const chunk = this.#bytes.subarray(
-            input.offsetBytes,
-            input.offsetBytes + input.maxBytes,
-        );
+    async readArtifactPayload(input: { maxBytes: number; offsetBytes: number; payloadId: string }) {
+        const chunk = this.#bytes.subarray(input.offsetBytes, input.offsetBytes + input.maxBytes);
         const nextOffsetBytes = input.offsetBytes + chunk.length;
         return {
             bytes: chunk,
             eof: nextOffsetBytes >= this.#bytes.length,
-            ...(nextOffsetBytes >= this.#bytes.length
-                ? {}
-                : { nextOffsetBytes }),
+            ...(nextOffsetBytes >= this.#bytes.length ? {} : { nextOffsetBytes }),
             offsetBytes: input.offsetBytes,
             payloadId: input.payloadId,
             returnedBytes: chunk.length,
@@ -115,9 +108,7 @@ class BadSecondChunkEndpoint extends MemoryShareEndpoint {
     }) {
         const chunk = await super.readArtifactPayload(input);
         this.#reads += 1;
-        return this.#reads === 2
-            ? { ...chunk, offsetBytes: chunk.offsetBytes + 1 }
-            : chunk;
+        return this.#reads === 2 ? { ...chunk, offsetBytes: chunk.offsetBytes + 1 } : chunk;
     }
 }
 
@@ -127,7 +118,11 @@ class BlockingFinalChunkEndpoint extends MemoryShareEndpoint {
     readonly finishedFinal = deferred();
     #blocked = false;
 
-    override async readArtifactPayload(input: {maxBytes: number; offsetBytes: number; payloadId: string}) {
+    override async readArtifactPayload(input: {
+        maxBytes: number;
+        offsetBytes: number;
+        payloadId: string;
+    }) {
         const chunk = await super.readArtifactPayload(input);
         if (chunk.eof && !this.#blocked) {
             this.#blocked = true;
@@ -147,9 +142,7 @@ async function fixture(
     onGet?: (response: ServerResponse) => void,
 ) {
     const storageDir = await createTestTempDirectory("artifact-http");
-    const endpoint =
-        endpointOverride ??
-        new MemoryShareEndpoint(Buffer.from("0123456789abcdef"));
+    const endpoint = endpointOverride ?? new MemoryShareEndpoint(Buffer.from("0123456789abcdef"));
     const server = new HttpHost({
         auth: { enabled: false, provider: "none" },
         listenHost: "127.0.0.1",
@@ -168,18 +161,23 @@ async function fixture(
     });
     await service.initialize();
     const pendingDownloads = new Set<Promise<void>>();
-    const waitForDownloads = async () => { await Promise.all([...pendingDownloads]); };
+    const waitForDownloads = async () => {
+        await Promise.all([...pendingDownloads]);
+    };
     new ArtifactHttpRoute(service, { publicBaseUrl }).install({
-        registerRawRoute: (method, path, handler) => server.registerRawRoute(method, path, async (request, response) => {
-            if (method !== "get") return await handler(request, response);
-            const done = deferred();
-            pendingDownloads.add(done.promise);
-            onGet?.(response);
-            try { await handler(request, response); } finally {
-                done.resolve();
-                pendingDownloads.delete(done.promise);
-            }
-        }),
+        registerRawRoute: (method, path, handler) =>
+            server.registerRawRoute(method, path, async (request, response) => {
+                if (method !== "get") return await handler(request, response);
+                const done = deferred();
+                pendingDownloads.add(done.promise);
+                onGet?.(response);
+                try {
+                    await handler(request, response);
+                } finally {
+                    done.resolve();
+                    pendingDownloads.delete(done.promise);
+                }
+            }),
     });
     await server.start();
     t.after(async () => {
@@ -214,10 +212,7 @@ test("artifact HTTP route serves GET and HEAD with safe download headers", async
     assert.equal(head.headers.get("cache-control"), "private, no-store");
     assert.equal(head.headers.get("referrer-policy"), "no-referrer");
     assert.equal(head.headers.get("x-content-type-options"), "nosniff");
-    assert.match(
-        String(head.headers.get("content-disposition")),
-        /^attachment;/u,
-    );
+    assert.match(String(head.headers.get("content-disposition")), /^attachment;/u);
     assert.equal(await head.text(), "");
 
     const fromSeq = service.snapshot().lastSeq + 1;
@@ -227,12 +222,7 @@ test("artifact HTTP route serves GET and HEAD with safe download headers", async
 
     await waitForDownloads();
     const events = await readArtifactEvents(service, fromSeq);
-    assert.equal(
-        events.filter(
-            (event) => event.type === "artifact.shareDownloaded",
-        ).length,
-        1,
-    );
+    assert.equal(events.filter((event) => event.type === "artifact.shareDownloaded").length, 1);
 });
 
 async function readArtifactEvents(
@@ -305,9 +295,7 @@ test("artifact HTTP route supports one byte range and rejects invalid or multipl
 });
 
 test("artifact HTTP route aborts a corrupted later chunk without committing the download lease", async (t) => {
-    const endpoint = new BadSecondChunkEndpoint(
-        Buffer.alloc(512 * 1024 + 16, 0x5a),
-    );
+    const endpoint = new BadSecondChunkEndpoint(Buffer.alloc(512 * 1024 + 16, 0x5a));
     const { downloadUrl, service, waitForDownloads } = await fixture(t, undefined, 2, endpoint);
 
     const response = await fetch(downloadUrl);
@@ -324,41 +312,54 @@ test("artifact HTTP route aborts a corrupted later chunk without committing the 
     assert.equal(service.listShares()[0]?.downloadCount, 1);
 });
 
-test("artifact HTTP route releases quota on disconnect while the Worker read is still blocked", { timeout: 10_000 }, async (t) => {
-    const endpoint = new BlockingFinalChunkEndpoint(Buffer.from("complete file"));
-    const closed = deferred();
-    const { downloadUrl, service, waitForDownloads } = await fixture(t, undefined, 1, endpoint, response => response.once("close", () => closed.resolve()));
-    const finish = t.mock.method(service, "finishShareDownload");
-    const abort = new AbortController();
-    const downloading = fetch(downloadUrl, { signal: abort.signal });
-    const rejected = assert.rejects(downloading, { name: "AbortError" });
-    try {
-        await endpoint.readingFinal.promise;
-        abort.abort();
-        await rejected;
-        // Observe the actual ServerResponse close, not just a client-local signal.
-        await closed.promise;
-        assert.equal(service.listShares()[0]?.downloadCount, 0);
-        assert.equal(service.listShares()[0]?.state, "active");
+test(
+    "artifact HTTP route releases quota on disconnect while the Worker read is still blocked",
+    { timeout: 10_000 },
+    async (t) => {
+        const endpoint = new BlockingFinalChunkEndpoint(Buffer.from("complete file"));
+        const closed = deferred();
+        const { downloadUrl, service, waitForDownloads } = await fixture(
+            t,
+            undefined,
+            1,
+            endpoint,
+            (response) => response.once("close", () => closed.resolve()),
+        );
+        const finish = t.mock.method(service, "finishShareDownload");
+        const abort = new AbortController();
+        const downloading = fetch(downloadUrl, { signal: abort.signal });
+        const rejected = assert.rejects(downloading, { name: "AbortError" });
+        try {
+            await endpoint.readingFinal.promise;
+            abort.abort();
+            await rejected;
+            // Observe the actual ServerResponse close, not just a client-local signal.
+            await closed.promise;
+            assert.equal(service.listShares()[0]?.downloadCount, 0);
+            assert.equal(service.listShares()[0]?.state, "active");
 
-        // The first read deliberately ignores cancellation and remains blocked
-        // until after the retry has downloaded and committed the only slot.
-        const retry = await fetch(downloadUrl, { signal: AbortSignal.timeout(5_000) });
-        assert.equal(retry.status, 200);
-        assert.equal(await retry.text(), "complete file");
+            // The first read deliberately ignores cancellation and remains blocked
+            // until after the retry has downloaded and committed the only slot.
+            const retry = await fetch(downloadUrl, { signal: AbortSignal.timeout(5_000) });
+            assert.equal(retry.status, 200);
+            assert.equal(await retry.text(), "complete file");
+            await waitForDownloads();
+            assert.equal(service.listShares()[0]?.downloadCount, 1);
+            assert.equal(service.listShares()[0]?.state, "exhausted");
+        } finally {
+            endpoint.releaseFinal.resolve();
+        }
+        await endpoint.finishedFinal.promise;
+        // Allow the late read result to propagate before checking release calls.
+        await setImmediate();
         await waitForDownloads();
+        assert.deepEqual(
+            finish.mock.calls.map(({ arguments: [, completed] }) => completed),
+            [false, true],
+        );
         assert.equal(service.listShares()[0]?.downloadCount, 1);
-        assert.equal(service.listShares()[0]?.state, "exhausted");
-    } finally {
-        endpoint.releaseFinal.resolve();
-    }
-    await endpoint.finishedFinal.promise;
-    // Allow the late read result to propagate before checking release calls.
-    await setImmediate();
-    await waitForDownloads();
-    assert.deepEqual(finish.mock.calls.map(({ arguments: [, completed] }) => completed), [false, true]);
-    assert.equal(service.listShares()[0]?.downloadCount, 1);
-});
+    },
+);
 
 test("artifact HTTP route enforces maxDownloads while HEAD, invalid ranges, and non-terminal Range chunks do not prematurely exhaust it", async (t) => {
     const { downloadUrl, service, share, waitForDownloads } = await fixture(t, undefined, 2);
@@ -369,11 +370,7 @@ test("artifact HTTP route enforces maxDownloads while HEAD, invalid ranges, and 
     assert.equal(head.status, 200);
     const etag = head.headers.get("etag");
     assert.ok(etag && etag.startsWith('"blake3-'));
-    assert.equal(
-        (await fetch(downloadUrl, { headers: { range: "bytes=99-100" } }))
-            .status,
-        416,
-    );
+    assert.equal((await fetch(downloadUrl, { headers: { range: "bytes=99-100" } })).status, 416);
     assert.equal(service.listShares()[0]?.downloadCount, 0);
 
     // Resumed download across two byte ranges consumes only 1 download upon reaching EOF.

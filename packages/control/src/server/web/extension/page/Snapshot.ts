@@ -1,26 +1,16 @@
 import { Input } from "@portable-devshell/shared";
 import type { WebPageSnapshot } from "@portable-devshell/extension/web";
 
-export function validateWebPageSnapshot(
-    value: WebPageSnapshot,
-    pageId: string,
-): WebPageSnapshot {
+export function validateWebPageSnapshot(value: WebPageSnapshot, pageId: string): WebPageSnapshot {
     if (!Input.isRecord(value) || !Array.isArray(value.tables))
         throw new TypeError(`Web page ${pageId} returned an invalid snapshot.`);
     const tableIds = new Set<string>();
     for (const table of value.tables) {
-        if (
-            !Input.isRecord(table) ||
-            !Array.isArray(table.columns) ||
-            !Array.isArray(table.rows)
-        )
-            throw new TypeError(
-                `Web page ${pageId} returned an invalid table.`,
-            );
+        if (!Input.isRecord(table) || !Array.isArray(table.columns) || !Array.isArray(table.rows))
+            throw new TypeError(`Web page ${pageId} returned an invalid table.`);
         const tableId = readText(table.id, pageId, "table id");
         assertUnique(tableIds, tableId, pageId, "table id");
-        if (table.title !== undefined)
-            readText(table.title, pageId, "table title");
+        if (table.title !== undefined) readText(table.title, pageId, "table title");
 
         const columnIds = new Set<string>();
         for (const column of table.columns) {
@@ -36,8 +26,7 @@ export function validateWebPageSnapshot(
             const rowId = readText(row.id, pageId, "row id");
             assertUnique(rowIds, rowId, pageId, "row id");
             for (const [columnId, cell] of Object.entries(row.cells)) {
-                if (!columnIds.has(columnId))
-                    invalid(pageId, `cell column ${columnId}`);
+                if (!columnIds.has(columnId)) invalid(pageId, `cell column ${columnId}`);
                 validateCell(cell, pageId);
             }
             if (row.actions !== undefined) {
@@ -85,17 +74,11 @@ function validateCell(value: unknown, pageId: string): void {
 }
 
 function readText(value: unknown, pageId: string, label: string): string {
-    if (typeof value === "string" && value.length > 0 && value.trim() === value)
-        return value;
+    if (typeof value === "string" && value.length > 0 && value.trim() === value) return value;
     return invalid(pageId, label);
 }
 
-function assertUnique(
-    values: Set<string>,
-    value: string,
-    pageId: string,
-    label: string,
-): void {
+function assertUnique(values: Set<string>, value: string, pageId: string, label: string): void {
     if (values.has(value)) invalid(pageId, `duplicate ${label}`);
     values.add(value);
 }

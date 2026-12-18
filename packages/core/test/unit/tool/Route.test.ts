@@ -29,13 +29,11 @@ function callHandler(
 ) {
     const module = createToolIngressRouteModule({
         async call(_instance, toolName, input) {
-            const result = await callTool(toolName, input).catch(
-                (error) => {
-                    throw attachToolCallErrorPayload(error, {
-                        comment: [...comments],
-                    });
-                },
-            );
+            const result = await callTool(toolName, input).catch((error) => {
+                throw attachToolCallErrorPayload(error, {
+                    comment: [...comments],
+                });
+            });
             return {
                 ...(result as Record<string, JsonValue>),
                 comment: [...comments],
@@ -43,8 +41,7 @@ function callHandler(
         },
     });
     const operation = module.operations.find((entry) => entry.name === "call");
-    if (operation === undefined)
-        throw new Error("tool.call operation is missing");
+    if (operation === undefined) throw new Error("tool.call operation is missing");
     return operation.handle;
 }
 
@@ -133,15 +130,23 @@ test("control tool route forwards execution metadata but not internal error deta
             },
         });
     });
-    const result = await handle({
-        id: "execution-metadata", name: "call",
-        payload: { input: {}, toolName: "file_edit", workspace: "/workspace" },
-    }, routeContext("result-metadata")) as { error: unknown };
+    const result = (await handle(
+        {
+            id: "execution-metadata",
+            name: "call",
+            payload: { input: {}, toolName: "file_edit", workspace: "/workspace" },
+        },
+        routeContext("result-metadata"),
+    )) as { error: unknown };
     assert.deepEqual(result.error, {
         code: "tool.adapterFailed",
         message: "result adaptation failed",
         retryable: false,
-        details: { callId: "previous-call", executionCompleted: true, failureStage: "postExecution" },
+        details: {
+            callId: "previous-call",
+            executionCompleted: true,
+            failureStage: "postExecution",
+        },
     });
 });
 
@@ -149,16 +154,24 @@ test("control tool route retains the original task handle without forwarding cap
     const taskId = "process-00000000-0000-4000-8000-000000000001";
     const handle = callHandler(async () => {
         throw createRemoteError({
-            code: "process.hostFailed", message: "Read failed after spawn", retryable: false,
+            code: "process.hostFailed",
+            message: "Read failed after spawn",
+            retryable: false,
             details: { taskId, taskStart: "confirmed", stderrTail: "private output" },
         });
     });
-    const result = await handle({
-        id: "recover-task", name: "call",
-        payload: { input: { command: "true" }, toolName: "bash_run", workspace: "/workspace" },
-    }, routeContext("recover-task")) as { error: unknown };
+    const result = (await handle(
+        {
+            id: "recover-task",
+            name: "call",
+            payload: { input: { command: "true" }, toolName: "bash_run", workspace: "/workspace" },
+        },
+        routeContext("recover-task"),
+    )) as { error: unknown };
     assert.deepEqual(result.error, {
-        code: "process.hostFailed", message: "Read failed after spawn", retryable: false,
+        code: "process.hostFailed",
+        message: "Read failed after spawn",
+        retryable: false,
         details: { taskId, taskStart: "confirmed" },
     });
 });
@@ -194,11 +207,8 @@ test("control tool stream forwards progress before completing the unchanged fina
             };
         },
     });
-    const operation = module.streams?.find(
-        (entry) => entry.name === "callStream",
-    );
-    if (operation === undefined)
-        throw new Error("tool.callStream stream is missing");
+    const operation = module.streams?.find((entry) => entry.name === "callStream");
+    if (operation === undefined) throw new Error("tool.callStream stream is missing");
     const streamContext = {
         ...routeContext("pi-stream"),
         sourceHost: "logical-context",
@@ -287,12 +297,8 @@ test("control tool session exposes canonical workspace and releases the connecti
             },
         },
     });
-    const open = module.operations.find(
-        (entry) => entry.name === "openSession",
-    );
-    const close = module.operations.find(
-        (entry) => entry.name === "closeSession",
-    );
+    const open = module.operations.find((entry) => entry.name === "openSession");
+    const close = module.operations.find((entry) => entry.name === "closeSession");
     if (open === undefined || close === undefined)
         throw new Error("tool session operations are missing");
 
@@ -334,16 +340,24 @@ test("control tool route retains cancelled task observation's resume boundary", 
     const cursor = "tc3_resume";
     const handle = callHandler(async () => {
         throw createRemoteError({
-            code: "core.toolCallCancelled", message: "cancelled", retryable: false,
+            code: "core.toolCallCancelled",
+            message: "cancelled",
+            retryable: false,
             details: { taskId, cursor, stdoutTail: "private output" },
         });
     });
-    const result = await handle({
-        id: "resume", name: "call",
-        payload: { input: { task: taskId }, toolName: "task_input", workspace: "/workspace" },
-    }, routeContext("resume")) as { error: unknown };
+    const result = (await handle(
+        {
+            id: "resume",
+            name: "call",
+            payload: { input: { task: taskId }, toolName: "task_input", workspace: "/workspace" },
+        },
+        routeContext("resume"),
+    )) as { error: unknown };
     assert.deepEqual(result.error, {
-        code: "core.toolCallCancelled", message: "cancelled", retryable: false,
+        code: "core.toolCallCancelled",
+        message: "cancelled",
+        retryable: false,
         details: { taskId, cursor },
     });
 });

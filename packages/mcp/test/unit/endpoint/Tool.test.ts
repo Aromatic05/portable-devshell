@@ -71,14 +71,8 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
     });
 
     test("MCP tools expose concise human-readable titles with a safe fallback", () => {
-        assert.equal(
-            mcpToolTitle("resource_read", readOnlyClosedMeta),
-            "Read resource",
-        );
-        assert.equal(
-            mcpToolTitle("progress_report", extensionToolMeta),
-            "Message user",
-        );
+        assert.equal(mcpToolTitle("resource_read", readOnlyClosedMeta), "Read resource");
+        assert.equal(mcpToolTitle("progress_report", extensionToolMeta), "Message user");
         assert.equal(mcpToolTitle("future_unknown"), "Future unknown");
     });
 
@@ -103,11 +97,7 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
     test("McpToolSchemaAdapter rejects missing schema", () => {
         const adapter = new McpToolSchemaAdapter();
         assert.throws(
-            () =>
-                adapter.toMcpTool(
-                    { ...bashRun, inputSchema: undefined } as never,
-                    "Run shell",
-                ),
+            () => adapter.toMcpTool({ ...bashRun, inputSchema: undefined } as never, "Run shell"),
             /Tool schema unavailable/u,
         );
     });
@@ -232,17 +222,12 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
         const canonicalProperties = (
             canonical.inputSchema as { properties?: Record<string, unknown> }
         ).properties;
-        const modelProperties = (
-            model.inputSchema as { properties?: Record<string, unknown> }
-        ).properties;
+        const modelProperties = (model.inputSchema as { properties?: Record<string, unknown> })
+            .properties;
 
         assert.notEqual(canonicalProperties?.line, undefined);
         assert.notEqual(canonicalProperties?.waitMs, undefined);
-        assert.deepEqual(Object.keys(modelProperties ?? {}).sort(), [
-            "input",
-            "pane",
-            "task",
-        ]);
+        assert.deepEqual(Object.keys(modelProperties ?? {}).sort(), ["input", "pane", "task"]);
     });
 
     test("McpToolSchemaAdapter removes model-unsupported composition constraints recursively", () => {
@@ -331,12 +316,11 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
         const item = input.properties?.items?.items;
         assert.notEqual(item, undefined);
         assert.equal(item?.allOf, undefined);
-        assert.deepEqual(
-            Object.keys(
-                (item?.properties as Record<string, unknown>) ?? {},
-            ).sort(),
-            ["detail", "id", "status"],
-        );
+        assert.deepEqual(Object.keys((item?.properties as Record<string, unknown>) ?? {}).sort(), [
+            "detail",
+            "id",
+            "status",
+        ]);
         assert.equal(input.properties?.items?.contains, undefined);
         assert.equal(input.properties?.items?.minContains, undefined);
         assert.equal(input.properties?.items?.maxContains, undefined);
@@ -347,10 +331,7 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
         assert.equal(output.properties?.source?.oneOf, undefined);
         assert.deepEqual(
             Object.keys(
-                (output.properties?.source?.properties as Record<
-                    string,
-                    unknown
-                >) ?? {},
+                (output.properties?.source?.properties as Record<string, unknown>) ?? {},
             ).sort(),
             ["handle", "path"],
         );
@@ -383,8 +364,7 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
                         },
                         mode: { $ref: "#/$defs/Used" },
                         purpose: {
-                            description:
-                                "A deliberately verbose provenance description.",
+                            description: "A deliberately verbose provenance description.",
                             maxLength: 160,
                             type: "string",
                         },
@@ -426,20 +406,29 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
 
     test("MCP model schema expands nested scalar enums and inlines single-use object references", () => {
         const adapter = new McpToolSchemaAdapter();
-        const tool = adapter.toMcpTool({
-            ...bashRun,
-            name: "file_read",
-            inputSchema: {
-                type: "object",
-                properties: { files: { type: "array", items: { $ref: "#/$defs/FileRequest" } } },
-                $defs: {
-                    FileRequest: { type: "object", properties: {
-                        view: { $ref: "#/$defs/View", default: "auto" },
-                    } },
-                    View: { type: "string", enum: ["auto", "content", "metadata", "outline"] },
+        const tool = adapter.toMcpTool(
+            {
+                ...bashRun,
+                name: "file_read",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        files: { type: "array", items: { $ref: "#/$defs/FileRequest" } },
+                    },
+                    $defs: {
+                        FileRequest: {
+                            type: "object",
+                            properties: {
+                                view: { $ref: "#/$defs/View", default: "auto" },
+                            },
+                        },
+                        View: { type: "string", enum: ["auto", "content", "metadata", "outline"] },
+                    },
                 },
             },
-        }, "Read files", { modelFacing: true });
+            "Read files",
+            { modelFacing: true },
+        );
         const schema = tool.inputSchema as {
             $defs?: Record<string, unknown>;
             properties?: {
@@ -450,8 +439,12 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
                 };
             };
         };
-        assert.deepEqual(schema.properties?.files?.items?.properties?.view?.enum,
-            ["auto", "content", "metadata", "outline"]);
+        assert.deepEqual(schema.properties?.files?.items?.properties?.view?.enum, [
+            "auto",
+            "content",
+            "metadata",
+            "outline",
+        ]);
         assert.equal(schema.properties?.files?.items?.properties?.view?.default, "auto");
         assert.equal(schema.$defs, undefined);
     });
@@ -467,7 +460,10 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
                         anyOf: [{ $ref: "#/$defs/WaitMode" }, { type: "null" }],
                     },
                     scope: {
-                        anyOf: [{ type: "string", enum: ["workspace", "instance"] }, { type: "null" }],
+                        anyOf: [
+                            { type: "string", enum: ["workspace", "instance"] },
+                            { type: "null" },
+                        ],
                     },
                     mode: {
                         anyOf: [{ $ref: "#/$defs/Mode" }, { type: "null" }],
@@ -505,13 +501,15 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
         const schema = model.inputSchema as Record<string, Record<string, JsonValue>>;
         const props = schema.properties as Record<string, Record<string, JsonValue>>;
         assert.deepEqual((original.properties.wait as Record<string, JsonValue>).anyOf, [
-            { $ref: "#/$defs/WaitMode" }, { type: "null" },
+            { $ref: "#/$defs/WaitMode" },
+            { type: "null" },
         ]);
         assert.deepEqual(props.wait, { type: "string", enum: ["block", "nonblock"] });
         assert.deepEqual(props.scope, { type: "string", enum: ["workspace", "instance"] });
         assert.deepEqual(props.mode, { type: "string", enum: ["auto", "manual"] });
         assert.deepEqual(props.requiredNullable.anyOf, [
-            { type: "string", enum: ["block", "nonblock"] }, { type: "null" },
+            { type: "string", enum: ["block", "nonblock"] },
+            { type: "null" },
         ]);
         assert.deepEqual(props.complex, {
             type: "object",

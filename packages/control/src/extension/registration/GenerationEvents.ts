@@ -58,9 +58,7 @@ export async function notifyContextEnvironmentRetired(
     if (failures.length > 0) {
         throw new AggregateError(
             failures,
-            "Extensions failed to handle retired Context environment " +
-                input.ctxId +
-                ".",
+            "Extensions failed to handle retired Context environment " + input.ctxId + ".",
         );
     }
 }

@@ -34,8 +34,7 @@ export async function executeTerminalCommand(
         case "terminal.create": {
             const transport = terminalClient(command.instance);
             const workspace =
-                command.workspace ??
-                (await resolveDefaultWorkspace(command.instance, context));
+                command.workspace ?? (await resolveDefaultWorkspace(command.instance, context));
             const stdoutTty = context.stdout as Partial<NodeJS.WriteStream>;
             const stdinTty = context.stdin as Partial<NodeJS.ReadStream>;
             const cols =
@@ -45,14 +44,10 @@ export async function executeTerminalCommand(
                     : 120);
             const rows =
                 command.rows ??
-                (typeof stdoutTty.rows === "number" && stdoutTty.rows >= 1
-                    ? stdoutTty.rows
-                    : 36);
+                (typeof stdoutTty.rows === "number" && stdoutTty.rows >= 1 ? stdoutTty.rows : 36);
             const created = await transport.open({
                 cols,
-                ...(command.command === undefined
-                    ? {}
-                    : { command: command.command }),
+                ...(command.command === undefined ? {} : { command: command.command }),
                 ...(command.cwd === undefined ? {} : { cwd: command.cwd }),
                 ...(command.name === undefined ? {} : { name: command.name }),
                 persistent: !command.ephemeral,
@@ -84,19 +79,14 @@ export async function executeTerminalCommand(
         }
         case "terminal.attach": {
             if (context.outputFormat !== "text") {
-                throw CliRenderError.usage(
-                    "terminal attach supports only text output",
-                );
+                throw CliRenderError.usage("terminal attach supports only text output");
             }
             const stdinTty = context.stdin as Partial<NodeJS.ReadStream>;
             const stdoutTty = context.stdout as Partial<NodeJS.WriteStream>;
             if (stdinTty.isTTY !== true || stdoutTty.isTTY !== true) {
-                throw CliRenderError.usage(
-                    "terminal attach requires an interactive TTY",
-                );
+                throw CliRenderError.usage("terminal attach requires an interactive TTY");
             }
-            const instance =
-                command.instance ?? (await resolveDefaultTerminalInstance(context));
+            const instance = command.instance ?? (await resolveDefaultTerminalInstance(context));
             const transport = terminalClient(instance);
             const sessions = (await transport.list()).filter(
                 (session) => session.state === "running",
@@ -187,13 +177,9 @@ export function resolveTerminalTarget(
     if (target === undefined || target.length === 0) {
         if (running.length === 1) return running[0]!;
         if (running.length === 0) {
-            throw CliRenderError.usage(
-                "No running terminal sessions found on this instance.",
-            );
+            throw CliRenderError.usage("No running terminal sessions found on this instance.");
         }
-        const candidates = running
-            .map((session) => `  ${formatTargetLabel(session)}`)
-            .join("\n");
+        const candidates = running.map((session) => `  ${formatTargetLabel(session)}`).join("\n");
         throw CliRenderError.usage(
             `Multiple running terminals found; specify a target ID or name:\n${candidates}`,
         );
@@ -214,9 +200,7 @@ export function resolveTerminalTarget(
         const bare = session.terminalId.startsWith("process-")
             ? session.terminalId.slice("process-".length)
             : session.terminalId;
-        return (
-            session.terminalId.startsWith(target) || bare.startsWith(target)
-        );
+        return session.terminalId.startsWith(target) || bare.startsWith(target);
     });
     if (prefixMatches.length === 1) return prefixMatches[0]!;
     if (prefixMatches.length > 1) {
@@ -228,25 +212,17 @@ export function resolveTerminalTarget(
     throw CliRenderError.usage(`Terminal "${target}" was not found.`);
 }
 
-export function renderTerminalTable(
-    sessions: readonly TerminalSessionDescriptor[],
-): string {
+export function renderTerminalTable(sessions: readonly TerminalSessionDescriptor[]): string {
     if (sessions.length === 0) return "No terminal sessions.\n";
     const rows = sessions.map((session) => {
         const isPipe = session.pty === false;
         return {
-            ctrl: isPipe
-                ? "read-only"
-                : session.humanControl
-                  ? "human"
-                  : "model",
+            ctrl: isPipe ? "read-only" : session.humanControl ? "human" : "model",
             detail: session.command ?? session.cwd ?? "",
             id: shortId(session.terminalId),
             name: session.name ?? "-",
             size: isPipe ? "pipe" : `${session.cols}x${session.rows}`,
-            state: session.persistent
-                ? `${session.state}*`
-                : session.state,
+            state: session.persistent ? `${session.state}*` : session.state,
         };
     });
     const header = {
@@ -262,10 +238,7 @@ export function renderTerminalTable(
         id: Math.max(header.id.length, ...rows.map((r) => r.id.length)),
         name: Math.max(header.name.length, ...rows.map((r) => r.name.length)),
         size: Math.max(header.size.length, ...rows.map((r) => r.size.length)),
-        state: Math.max(
-            header.state.length,
-            ...rows.map((r) => r.state.length),
-        ),
+        state: Math.max(header.state.length, ...rows.map((r) => r.state.length)),
     };
     const formatRow = (row: typeof header) =>
         `${row.id.padEnd(widths.id)}  ${row.name.padEnd(widths.name)}  ${row.state.padEnd(widths.state)}  ${row.size.padEnd(widths.size)}  ${row.ctrl.padEnd(widths.ctrl)}  ${row.detail}`.trimEnd();
@@ -296,9 +269,7 @@ function formatTargetLabel(session: TerminalSessionDescriptor): string {
         : session.terminalId;
 }
 
-async function resolveDefaultTerminalInstance(
-    context: CliDispatchContext,
-): Promise<string> {
+async function resolveDefaultTerminalInstance(context: CliDispatchContext): Promise<string> {
     const listed = await context.clients.instance.listInstances();
     const candidates = listed.filter((entry) => entry.enabled);
     const ready = candidates.filter((entry) => entry.snapshot.ready);

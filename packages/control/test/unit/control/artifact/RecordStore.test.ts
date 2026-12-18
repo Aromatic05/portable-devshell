@@ -24,5 +24,8 @@ test("artifact record store persists and reloads shares in SQLite", async (t) =>
     registry.dispose();
     const reopened = new ArtifactRecordStore(createTestObjectRegistry(t, database));
     const shares = await reopened.loadShares();
-    assert.deepEqual(shares.map((s) => s.result.shareId), ["s1"]);
+    assert.deepEqual(
+        shares.map((s) => s.result.shareId),
+        ["s1"],
+    );
 });

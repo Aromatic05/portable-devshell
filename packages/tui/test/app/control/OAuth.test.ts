@@ -15,12 +15,12 @@ import {
     type MessageStream,
 } from "@portable-devshell/shared";
 import { TestMcpHost } from "../../../../mcp/test/ContextRuntime.ts";
-import { modernRpcHeaders, modernRpcRequest } from "../../../../mcp/test/integration/ModernProtocol.ts";
-import { createTestIpcPath } from "../../../../../test/TestPlatformSupport.ts";
 import {
-    requireTcpPort,
-    startLoopbackHttpProxy,
-} from "../../../../../test/TestHttpSupport.ts";
+    modernRpcHeaders,
+    modernRpcRequest,
+} from "../../../../mcp/test/integration/ModernProtocol.ts";
+import { createTestIpcPath } from "../../../../../test/TestPlatformSupport.ts";
+import { requireTcpPort, startLoopbackHttpProxy } from "../../../../../test/TestHttpSupport.ts";
 import { TuiRuntime } from "../../../src/app/Runtime.ts";
 import {
     createTuiDomainSession,
@@ -46,18 +46,21 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         };
         const adapterDir = join(directory, "oauth", "adapter");
         await mkdir(adapterDir, { recursive: true });
-        await writeFile(join(adapterDir, "Client.json"), JSON.stringify({
-            [client.client_id]: {
-                payload: {
-                    ...client,
-                    client_name: "TUI keyboard acceptance client",
-                    grant_types: ["authorization_code", "refresh_token"],
-                    response_types: ["code"],
-                    scope: "openid offline_access mcp",
-                    token_endpoint_auth_method: "none",
+        await writeFile(
+            join(adapterDir, "Client.json"),
+            JSON.stringify({
+                [client.client_id]: {
+                    payload: {
+                        ...client,
+                        client_name: "TUI keyboard acceptance client",
+                        grant_types: ["authorization_code", "refresh_token"],
+                        response_types: ["code"],
+                        scope: "openid offline_access mcp",
+                        token_endpoint_auth_method: "none",
+                    },
                 },
-            },
-        }));
+            }),
+        );
         const host = new TestMcpHost({
             instances: [
                 {
@@ -127,33 +130,53 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                         // Endpoint. Missing Artifact subscription routes used
                         // to race startup with the OAuth keyboard workflow and
                         // leak a foreign route failure into its confirmation.
-                        createMockObjectPort({
-                            "/artifacts:snapshot": () => ({ lastSeq: 0, shares: [], transfers: [] }),
-                            "/control/server:status": () => ({ instanceCount: 0, ok: true, pid: process.pid }),
-                            "/control/server:ping": () => ({ pong: true }),
-                            "/config:snapshot": () => ({ revision: 1, view: configView }),
-                            "/instances:snapshotInstances": () => ({
-                                instances: [{ enabled: true, homeDirectory: "/workspace/demo", mcpEnabled: true, name: "demo" }],
-                                revision: 1,
-                            }),
-                            "/contexts:snapshot": () => ({ contexts: [], revision: 1 }),
-                        }, {
-                            objects: {
-                                "/control/auth": createAuthControlObject({
-                                    approvals: () => host.oauthApprovals,
-                                    status: () => {
-                                        const status = host.status();
-                                        return {
-                                            authMode: status.authMode,
-                                            oauthReady: status.oauthReady,
-                                            running: status.running,
-                                            ...(status.publicBaseUrl === undefined ? {} : { publicBaseUrl: status.publicBaseUrl }),
-                                        };
-                                    },
+                        createMockObjectPort(
+                            {
+                                "/artifacts:snapshot": () => ({
+                                    lastSeq: 0,
+                                    shares: [],
+                                    transfers: [],
                                 }),
+                                "/control/server:status": () => ({
+                                    instanceCount: 0,
+                                    ok: true,
+                                    pid: process.pid,
+                                }),
+                                "/control/server:ping": () => ({ pong: true }),
+                                "/config:snapshot": () => ({ revision: 1, view: configView }),
+                                "/instances:snapshotInstances": () => ({
+                                    instances: [
+                                        {
+                                            enabled: true,
+                                            homeDirectory: "/workspace/demo",
+                                            mcpEnabled: true,
+                                            name: "demo",
+                                        },
+                                    ],
+                                    revision: 1,
+                                }),
+                                "/contexts:snapshot": () => ({ contexts: [], revision: 1 }),
                             },
-                            subscribe: emptySubscription,
-                        }),
+                            {
+                                objects: {
+                                    "/control/auth": createAuthControlObject({
+                                        approvals: () => host.oauthApprovals,
+                                        status: () => {
+                                            const status = host.status();
+                                            return {
+                                                authMode: status.authMode,
+                                                oauthReady: status.oauthReady,
+                                                running: status.running,
+                                                ...(status.publicBaseUrl === undefined
+                                                    ? {}
+                                                    : { publicBaseUrl: status.publicBaseUrl }),
+                                            };
+                                        },
+                                    }),
+                                },
+                                subscribe: emptySubscription,
+                            },
+                        ),
                     ],
                 },
             ],
@@ -179,19 +202,12 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
 
         const running = runtime.run();
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSelectedInstance("demo");
-            await waitUntil(
-                () => runtime.reader.mcp.status?.authMode === "oauth2",
-            );
+            await waitUntil(() => runtime.reader.mcp.status?.authMode === "oauth2");
             await openOAuthPage(runtime, terminal);
 
-            const metadataResponse = await fetch(
-                `${origin}/.well-known/openid-configuration`,
-            );
+            const metadataResponse = await fetch(`${origin}/.well-known/openid-configuration`);
             assert.equal(metadataResponse.status, 200);
             const metadata = (await metadataResponse.json()) as {
                 authorization_endpoint: string;
@@ -200,9 +216,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             assert.equal("registration_endpoint" in metadata, false);
 
             const verifier = randomBytes(32).toString("base64url");
-            const challenge = createHash("sha256")
-                .update(verifier)
-                .digest("base64url");
+            const challenge = createHash("sha256").update(verifier).digest("base64url");
             const redirectUri = client.redirect_uris[0]!;
             const authorizationUrl = new URL(metadata.authorization_endpoint);
             authorizationUrl.searchParams.set("client_id", client.client_id);
@@ -266,15 +280,11 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         terminal: ReturnType<typeof createTerminal>,
     ): Promise<void> {
         terminal.write("3");
-        await waitUntil(
-            () => runtime.store.getState().ui.selectedPage === "connections",
-        );
+        await waitUntil(() => runtime.store.getState().ui.selectedPage === "connections");
         await enterMainBoxes(runtime);
         await focusWithDownArrow(
             runtime,
-            (focus) =>
-                focus.kind === "box" &&
-                focus.id === "connections:oauth:default",
+            (focus) => focus.kind === "box" && focus.id === "connections:oauth:default",
         );
         terminal.write("\r");
         await waitUntil(() => {
@@ -292,51 +302,36 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         await waitUntil(
             () =>
                 runtime.reader.mcp.approvals.some(
-                    (approval) =>
-                        approval.kind === kind &&
-                        approval.status === "pending",
+                    (approval) => approval.kind === kind && approval.status === "pending",
                 ),
             15_000,
         );
         const pending = runtime.reader.mcp.approvals.find(
-            (approval) =>
-                approval.kind === kind && approval.status === "pending",
+            (approval) => approval.kind === kind && approval.status === "pending",
         );
         assert.ok(pending);
         const boxId = `oauth-approval-${pending.approvalId}`;
 
         await enterMainBoxes(runtime);
-        await focusWithDownArrow(
-            runtime,
-            (focus) => focus.kind === "box" && focus.id === boxId,
-        );
+        await focusWithDownArrow(runtime, (focus) => focus.kind === "box" && focus.id === boxId);
         terminal.write(" ");
         await waitUntil(
             () =>
-                selectMainScreenModel(
-                    runtime.store.getState(),
-                    runtime.reader,
-                ).boxes.find((box) => box.id === boxId)?.expanded === true,
+                selectMainScreenModel(runtime.store.getState(), runtime.reader).boxes.find(
+                    (box) => box.id === boxId,
+                )?.expanded === true,
         );
         await focusWithDownArrow(
             runtime,
             (focus) =>
-                focus.kind === "line" &&
-                focus.id.endsWith(`oauth.approve:${pending.approvalId}`),
+                focus.kind === "line" && focus.id.endsWith(`oauth.approve:${pending.approvalId}`),
         );
         terminal.write("\r");
-        await waitUntil(
-            () => runtime.store.getState().interaction.focusScope === "confirm",
-        );
+        await waitUntil(() => runtime.store.getState().interaction.focusScope === "confirm");
         terminal.write("\u001B[C");
         await waitUntil(() => {
-            const overlay = topTuiOverlay(
-                runtime.store.getState().interaction.overlays,
-            );
-            return (
-                overlay?.kind === "confirmation" &&
-                overlay.selectedAction === "confirm"
-            );
+            const overlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
+            return overlay?.kind === "confirmation" && overlay.selectedAction === "confirm";
         });
         terminal.write("\r");
 
@@ -361,32 +356,23 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         // The persisted approval can be visible before Ink dismisses its
         // confirmation modal. A subsequent keyboard approval must not enter
         // while that modal still owns the focus.
-        await waitUntil(() =>
-            runtime.store.getState().interaction.focusScope !== "confirm",
-        );
+        await waitUntil(() => runtime.store.getState().interaction.focusScope !== "confirm");
     }
 
     async function enterMainBoxes(runtime: TuiRuntime): Promise<void> {
         for (let attempt = 0; attempt < 4; attempt += 1) {
-            if (
-                runtime.store.getState().interaction.focusScope === "mainBoxes"
-            ) {
+            if (runtime.store.getState().interaction.focusScope === "mainBoxes") {
                 return;
             }
             await runtime.handleInput("", { tab: true });
         }
-        assert.equal(
-            runtime.store.getState().interaction.focusScope,
-            "mainBoxes",
-        );
+        assert.equal(runtime.store.getState().interaction.focusScope, "mainBoxes");
     }
 
     async function focusWithDownArrow(
         runtime: TuiRuntime,
         predicate: (
-            focus: NonNullable<
-                ReturnType<TuiRuntime["focusManager"]["currentFocus"]>
-            >,
+            focus: NonNullable<ReturnType<TuiRuntime["focusManager"]["currentFocus"]>>,
         ) => boolean,
     ): Promise<void> {
         for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -455,8 +441,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         const cookies = new Map<string, string>();
         for (const entry of existing.split(/;\s*/u).filter(Boolean)) {
             const [name, value] = entry.split("=", 2);
-            if (name !== undefined && value !== undefined)
-                cookies.set(name, value);
+            if (name !== undefined && value !== undefined) cookies.set(name, value);
         }
         const headers = response.headers as Headers & {
             getSetCookie?: () => string[];
@@ -470,12 +455,9 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         for (const header of entries) {
             const [pair] = header.split(";", 1);
             const [name, value] = pair.split("=", 2);
-            if (name !== undefined && value !== undefined)
-                cookies.set(name, value);
+            if (name !== undefined && value !== undefined) cookies.set(name, value);
         }
-        return [...cookies.entries()]
-            .map(([name, value]) => `${name}=${value}`)
-            .join("; ");
+        return [...cookies.entries()].map(([name, value]) => `${name}=${value}`).join("; ");
     }
 
     async function authorizeThroughTuiKeyboard(
@@ -492,17 +474,12 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         for (let step = 0; step < 20; step += 1) {
             const response: Response = await fetch(currentUrl, {
                 body:
-                    method === "POST"
-                        ? new URLSearchParams({ submit: "1" }).toString()
-                        : undefined,
+                    method === "POST" ? new URLSearchParams({ submit: "1" }).toString() : undefined,
                 headers: {
-                    ...(cookieHeader.length === 0
-                        ? {}
-                        : { cookie: cookieHeader }),
+                    ...(cookieHeader.length === 0 ? {} : { cookie: cookieHeader }),
                     ...(method === "POST"
                         ? {
-                              "content-type":
-                                  "application/x-www-form-urlencoded",
+                              "content-type": "application/x-www-form-urlencoded",
                           }
                         : {}),
                 },
@@ -515,32 +492,20 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
                 const html = await response.text();
                 assert.match(html, /interaction-form/u);
                 if (html.includes("window.location.reload()")) {
-                    await approvePendingWithKeyboard(
-                        runtime, terminal, approvals, "registration",
-                    );
+                    await approvePendingWithKeyboard(runtime, terminal, approvals, "registration");
                     approvalKind = "authorization";
                     method = "GET";
                     continue;
                 }
                 if (html.includes("Waiting for administrator approval.")) {
-                    await approvePendingWithKeyboard(
-                        runtime,
-                        terminal,
-                        approvals,
-                        approvalKind,
-                    );
+                    await approvePendingWithKeyboard(runtime, terminal, approvals, approvalKind);
                 }
                 method = "POST";
                 continue;
             }
 
             if (response.status === 409) {
-                await approvePendingWithKeyboard(
-                    runtime,
-                    terminal,
-                    approvals,
-                    approvalKind,
-                );
+                await approvePendingWithKeyboard(runtime, terminal, approvals, approvalKind);
                 method = "POST";
                 continue;
             }
@@ -561,9 +526,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
             currentUrl = nextUrl.href;
             method = "GET";
         }
-        throw new Error(
-            "OAuth authorization did not reach the client callback.",
-        );
+        throw new Error("OAuth authorization did not reach the client callback.");
     }
 
     async function waitUntil(
@@ -573,9 +536,7 @@ import { createMockObjectPort } from "../../../../../test/TestObjectRoute.ts";
         const deadline = Date.now() + timeoutMs;
         while (!(await predicate())) {
             if (Date.now() >= deadline) {
-                throw new Error(
-                    "Timed out waiting for OAuth acceptance state.",
-                );
+                throw new Error("Timed out waiting for OAuth acceptance state.");
             }
             await new Promise<void>((resolve) => setImmediate(resolve));
         }

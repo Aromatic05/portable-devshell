@@ -6,7 +6,10 @@ import {
     strictObj,
     type CapabilityMethodSpec,
 } from "@portable-devshell/extension/capability";
-import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
+import type {
+    CodeObjectBinding,
+    CodeObjectInvocationContext,
+} from "@portable-devshell/extension/code";
 
 import type { AgentHostRecord } from "./host/AgentHost.js";
 import type { AgentProviderManagementRecord } from "./provider/AgentProviderManager.js";
@@ -19,7 +22,10 @@ export interface AgentCapabilityRuntimePort {
     list(): AgentHostRecord[];
     prompt(value: ExtensionJsonValue | undefined): Promise<void>;
     reload(value: ExtensionJsonValue | undefined): Promise<void>;
-    start(value: ExtensionJsonValue | undefined, options?: { ctxId?: string }): Promise<AgentHostRecord>;
+    start(
+        value: ExtensionJsonValue | undefined,
+        options?: { ctxId?: string },
+    ): Promise<AgentHostRecord>;
     steer(value: ExtensionJsonValue | undefined): Promise<void>;
     stop(value: ExtensionJsonValue | undefined): Promise<AgentHostRecord>;
     waitForIdle(value: ExtensionJsonValue | undefined): Promise<void>;
@@ -68,7 +74,8 @@ export const agentCapability = defineCapabilityObject({
             input: strictObj({ provider: optStr, target: optStr }),
             mutating: true,
             name: "start",
-            summary: "Start an Agent session on a target instance/workspace (or current model Context).",
+            summary:
+                "Start an Agent session on a target instance/workspace (or current model Context).",
         },
         {
             name: "list",
@@ -100,7 +107,11 @@ export const agentCapability = defineCapabilityObject({
             summary: "Steer an active Agent session with a high-priority message.",
         },
         {
-            cli: { aliases: ["follow-up"], positionals: ["agentId", "message"], variadicPositional: true },
+            cli: {
+                aliases: ["follow-up"],
+                positionals: ["agentId", "message"],
+                variadicPositional: true,
+            },
             input: messageInput,
             mutating: true,
             name: "followUp",
@@ -146,11 +157,31 @@ export const agentCapability = defineCapabilityObject({
             name: "providerDefault",
             summary: "Get or set the default Agent provider.",
         },
-        ownerProviderMethod("providerInstall", "install", "Install an Agent provider (local owner only)."),
-        ownerProviderMethod("providerUpdate", "update", "Update an installed Agent provider (local owner only)."),
-        ownerProviderMethod("providerEnable", "enable", "Enable an Agent provider (local owner only)."),
-        ownerProviderMethod("providerDisable", "disable", "Disable an Agent provider (local owner only)."),
-        ownerProviderMethod("providerRemove", "remove", "Remove an Agent provider (local owner only)."),
+        ownerProviderMethod(
+            "providerInstall",
+            "install",
+            "Install an Agent provider (local owner only).",
+        ),
+        ownerProviderMethod(
+            "providerUpdate",
+            "update",
+            "Update an installed Agent provider (local owner only).",
+        ),
+        ownerProviderMethod(
+            "providerEnable",
+            "enable",
+            "Enable an Agent provider (local owner only).",
+        ),
+        ownerProviderMethod(
+            "providerDisable",
+            "disable",
+            "Disable an Agent provider (local owner only).",
+        ),
+        ownerProviderMethod(
+            "providerRemove",
+            "remove",
+            "Remove an Agent provider (local owner only).",
+        ),
     ],
     requiresWorkspace: false,
     scopeLevel: "control",
@@ -195,7 +226,9 @@ export function createAgentCapabilityBinding(
     ): Promise<ExtensionJsonValue> => {
         ctx.signal.throwIfAborted();
         requireNativeLocalOwner(ctx);
-        return providerRecordToJson(await providers[op](requireTrimmed(args.id, "provider id is required")));
+        return providerRecordToJson(
+            await providers[op](requireTrimmed(args.id, "provider id is required")),
+        );
     };
 
     return agentCapability.bind({
@@ -204,14 +237,20 @@ export function createAgentCapabilityBinding(
         list: (_args, ctx) => {
             ctx.signal.throwIfAborted();
             const records = runtime.list();
-            return (ctx.audience === "model" ? records.filter((r) => inScope(r, ctx)) : records).map(recordToJson);
+            return (
+                ctx.audience === "model" ? records.filter((r) => inScope(r, ctx)) : records
+            ).map(recordToJson);
         },
         providerDefault: async (args, ctx) => {
             ctx.signal.throwIfAborted();
             requireNative(ctx);
             if (args.id === undefined) return { provider: (await providers.getDefault()) ?? null };
             requireNativeLocalOwner(ctx);
-            return { provider: await providers.setDefault(requireTrimmed(args.id, "provider id is required")) };
+            return {
+                provider: await providers.setDefault(
+                    requireTrimmed(args.id, "provider id is required"),
+                ),
+            };
         },
         providerDisable: (args, ctx) => mutateProvider("disable", args, ctx),
         providerEnable: (args, ctx) => mutateProvider("enable", args, ctx),
@@ -237,26 +276,38 @@ export function createAgentCapabilityBinding(
         },
         start: async (args, ctx) => {
             ctx.signal.throwIfAborted();
-            const provider = args.provider === undefined ? undefined : requireTrimmed(args.provider, "agent --provider requires <id>");
+            const provider =
+                args.provider === undefined
+                    ? undefined
+                    : requireTrimmed(args.provider, "agent --provider requires <id>");
             if (ctx.audience === "model") {
                 if (args.target !== undefined) {
-                    throw new TypeError("Model agent start does not accept an explicit target; it is scoped to the current model Context.");
+                    throw new TypeError(
+                        "Model agent start does not accept an explicit target; it is scoped to the current model Context.",
+                    );
                 }
                 if (!ctx.instance || !ctx.workspace) {
                     throw new Error("Model agent start requires an active Instance and Workspace.");
                 }
                 const record = await runtime.start(
-                    { ...(provider === undefined ? {} : { provider }), target: `${ctx.instance}:${ctx.workspace}` },
+                    {
+                        ...(provider === undefined ? {} : { provider }),
+                        target: `${ctx.instance}:${ctx.workspace}`,
+                    },
                     ctx.ctxId === undefined ? undefined : { ctxId: ctx.ctxId },
                 );
                 if (!inScope(record, ctx)) {
                     await runtime.stop({ agentId: record.agentId }).catch(() => undefined);
-                    throw new Error("Agent runtime returned a target outside the authoritative model Context.");
+                    throw new Error(
+                        "Agent runtime returned a target outside the authoritative model Context.",
+                    );
                 }
                 return withWeb(record);
             }
             const target = requireTrimmed(args.target, "agent requires <instance:/workspace>");
-            return withWeb(await runtime.start({ ...(provider === undefined ? {} : { provider }), target }));
+            return withWeb(
+                await runtime.start({ ...(provider === undefined ? {} : { provider }), target }),
+            );
         },
         steer: (args, ctx) => deliverMessage("steer", args, ctx),
         stop: async (args, ctx) => {
@@ -345,7 +396,9 @@ function providerRecordToJson(record: AgentProviderManagementRecord): ExtensionJ
         enabled: record.enabled,
         ...(record.error === undefined ? {} : { error: record.error }),
         id: record.id,
-        ...(record.installedVersion === undefined ? {} : { installedVersion: record.installedVersion }),
+        ...(record.installedVersion === undefined
+            ? {}
+            : { installedVersion: record.installedVersion }),
         ...(record.name === undefined ? {} : { name: record.name }),
         state: record.state,
         ...(record.version === undefined ? {} : { version: record.version }),

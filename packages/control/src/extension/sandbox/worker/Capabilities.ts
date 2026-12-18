@@ -12,9 +12,15 @@ import type {
     ExtensionArtifactShareInput,
     ExtensionArtifactTransferInput,
 } from "@portable-devshell/extension/artifact";
-import type { ExtensionAssetCapability, ExtensionAssetProjectionInput } from "@portable-devshell/extension/asset";
+import type {
+    ExtensionAssetCapability,
+    ExtensionAssetProjectionInput,
+} from "@portable-devshell/extension/asset";
 import type { ExtensionCoreConfigCapability } from "@portable-devshell/extension/config";
-import type { ExtensionContextObserveCapability, ExtensionContextQuery } from "@portable-devshell/extension/context";
+import type {
+    ExtensionContextObserveCapability,
+    ExtensionContextQuery,
+} from "@portable-devshell/extension/context";
 import type {
     ExtensionInstanceEvent,
     ExtensionInstanceEventPublishCapability,
@@ -23,9 +29,15 @@ import type {
     ExtensionInstanceManageCapability,
     ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
-import type { ExtensionObjectCapability, ExtensionObjectInvokeInput } from "@portable-devshell/extension/object";
+import type {
+    ExtensionObjectCapability,
+    ExtensionObjectInvokeInput,
+} from "@portable-devshell/extension/object";
 import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
-import type { ToolCallHistoryCapability, ToolCallHistoryQuery } from "@portable-devshell/extension/toolcall";
+import type {
+    ToolCallHistoryCapability,
+    ToolCallHistoryQuery,
+} from "@portable-devshell/extension/toolcall";
 import type {
     ExtensionWorkerCapability,
     ExtensionWorkerProcessCapability,
@@ -56,25 +68,36 @@ export function createSandboxWorkerCapabilityClients(options: {
     const workerSessionClosures = new Map<string, () => void>();
     const request = options.requestCapability;
 
-    const capabilities: ExtensionCapabilities = projectExtensionCapabilities(options.declaredCapabilities, {
-        artifacts: () => createArtifactCapability(request),
-        assets: () => createAssetCapability(request),
-        configCore: () => createConfigClient("configCore", request, configCoreListeners),
-        contextObserve: () => Object.freeze({ list: async (query?: ExtensionContextQuery) => await request("contextObserve.list", query) }) as ExtensionContextObserveCapability,
-        database: () => createSandboxDatabaseCapability(request),
-        instanceEventPublish: () => createInstanceEventPublishCapability(request),
-        instanceManage: () => createInstanceManageCapability(request),
-        instanceObserve: () => createInstanceObserveCapability(request),
-        objects: () => createObjectCapability(request),
-        processes: () => options.processRuntime.createCapability(request),
-        secrets: () => createSecretCapability(request),
-        toolCallHistory: () => createToolCallHistoryCapability(request),
-        workerDelegate: () => createWorkerCapability("workerDelegate", request, workerSessionClosures),
-        workerExecute: () => createWorkerCapability("workerExecute", request, workerSessionClosures),
-        workerProcesses: () => createWorkerProcessCapability(request),
-    });
+    const capabilities: ExtensionCapabilities = projectExtensionCapabilities(
+        options.declaredCapabilities,
+        {
+            artifacts: () => createArtifactCapability(request),
+            assets: () => createAssetCapability(request),
+            configCore: () => createConfigClient("configCore", request, configCoreListeners),
+            contextObserve: () =>
+                Object.freeze({
+                    list: async (query?: ExtensionContextQuery) =>
+                        await request("contextObserve.list", query),
+                }) as ExtensionContextObserveCapability,
+            database: () => createSandboxDatabaseCapability(request),
+            instanceEventPublish: () => createInstanceEventPublishCapability(request),
+            instanceManage: () => createInstanceManageCapability(request),
+            instanceObserve: () => createInstanceObserveCapability(request),
+            objects: () => createObjectCapability(request),
+            processes: () => options.processRuntime.createCapability(request),
+            secrets: () => createSecretCapability(request),
+            toolCallHistory: () => createToolCallHistoryCapability(request),
+            workerDelegate: () =>
+                createWorkerCapability("workerDelegate", request, workerSessionClosures),
+            workerExecute: () =>
+                createWorkerCapability("workerExecute", request, workerSessionClosures),
+            workerProcesses: () => createWorkerProcessCapability(request),
+        },
+    );
 
-    const config = options.hasConfig ? createConfigClient("config", request, configListeners) : undefined;
+    const config = options.hasConfig
+        ? createConfigClient("config", request, configListeners)
+        : undefined;
 
     return {
         capabilities,
@@ -111,25 +134,40 @@ function createConfigClient(
     });
 }
 
-function createArtifactCapability(request: SandboxCapabilityRequester): ExtensionArtifactCapability {
+function createArtifactCapability(
+    request: SandboxCapabilityRequester,
+): ExtensionArtifactCapability {
     return Object.freeze({
         commitDirectory: async (input: ExtensionArtifactDirectoryCommitInput) =>
             await request("artifacts.commitDirectory", {
                 ...input,
-                ...(input.entries === undefined ? {} : { entries: input.entries.map((entry) => ({ ...entry })) }),
+                ...(input.entries === undefined
+                    ? {}
+                    : { entries: input.entries.map((entry) => ({ ...entry })) }),
             }),
-        inspectDirectory: async (instance: string, artifactId: string) => await request("artifacts.inspectDirectory", { artifactId, instance }),
-        listDirectories: async (instance: string) => await request("artifacts.listDirectories", { instance }),
-        retainText: async (instance: string, text: string) => await request("artifacts.retainText", { instance, text }),
-        cancelTransfer: async (transferId: string) => await request("artifacts.cancelTransfer", { transferId }),
-        createShare: async (input: ExtensionArtifactShareInput) => await request("artifacts.createShare", { ...input, source: { ...input.source } }),
-        getTransfer: async (transferId: string) => await request("artifacts.getTransfer", { transferId }),
+        inspectDirectory: async (instance: string, artifactId: string) =>
+            await request("artifacts.inspectDirectory", { artifactId, instance }),
+        listDirectories: async (instance: string) =>
+            await request("artifacts.listDirectories", { instance }),
+        retainText: async (instance: string, text: string) =>
+            await request("artifacts.retainText", { instance, text }),
+        cancelTransfer: async (transferId: string) =>
+            await request("artifacts.cancelTransfer", { transferId }),
+        createShare: async (input: ExtensionArtifactShareInput) =>
+            await request("artifacts.createShare", { ...input, source: { ...input.source } }),
+        getTransfer: async (transferId: string) =>
+            await request("artifacts.getTransfer", { transferId }),
         listShares: async () => await request("artifacts.listShares"),
         listTransfers: async () => await request("artifacts.listTransfers"),
         revokeShare: async (shareId: string) => await request("artifacts.revokeShare", { shareId }),
         startTransfer: async (input: ExtensionArtifactTransferInput) =>
-            await request("artifacts.startTransfer", { ...input, source: { ...input.source }, target: { ...input.target } }),
-        waitForTransfer: async (transferId: string) => await request("artifacts.waitForTransfer", { transferId }),
+            await request("artifacts.startTransfer", {
+                ...input,
+                source: { ...input.source },
+                target: { ...input.target },
+            }),
+        waitForTransfer: async (transferId: string) =>
+            await request("artifacts.waitForTransfer", { transferId }),
     });
 }
 
@@ -150,41 +188,72 @@ function createObjectCapability(request: SandboxCapabilityRequester): ExtensionO
                 input.context === undefined
                     ? undefined
                     : {
-                          ...(input.context.allowedExtensions === undefined ? {} : { allowedExtensions: [...input.context.allowedExtensions] }),
-                          ...(input.context.ctxId === undefined ? {} : { ctxId: input.context.ctxId }),
-                          ...(input.context.instance === undefined ? {} : { instance: input.context.instance }),
-                          ...(input.context.requestId === undefined ? {} : { requestId: input.context.requestId }),
-                          ...(input.context.workspace === undefined ? {} : { workspace: input.context.workspace }),
+                          ...(input.context.allowedExtensions === undefined
+                              ? {}
+                              : { allowedExtensions: [...input.context.allowedExtensions] }),
+                          ...(input.context.ctxId === undefined
+                              ? {}
+                              : { ctxId: input.context.ctxId }),
+                          ...(input.context.instance === undefined
+                              ? {}
+                              : { instance: input.context.instance }),
+                          ...(input.context.requestId === undefined
+                              ? {}
+                              : { requestId: input.context.requestId }),
+                          ...(input.context.workspace === undefined
+                              ? {}
+                              : { workspace: input.context.workspace }),
                       };
             return await request(
                 "objects.invoke",
-                { ...(context === undefined ? {} : { context }), ...(input.input === undefined ? {} : { input: input.input }), method: input.method, path: input.path },
+                {
+                    ...(context === undefined ? {} : { context }),
+                    ...(input.input === undefined ? {} : { input: input.input }),
+                    method: input.method,
+                    path: input.path,
+                },
                 input.context?.signal === undefined ? undefined : { signal: input.context.signal },
             );
         },
     });
 }
 
-function createInstanceManageCapability(request: SandboxCapabilityRequester): ExtensionInstanceManageCapability {
+function createInstanceManageCapability(
+    request: SandboxCapabilityRequester,
+): ExtensionInstanceManageCapability {
     return Object.freeze({
-        create: async (draft: ExtensionJsonValue) => await request("instanceManage.create", { draft }),
+        create: async (draft: ExtensionJsonValue) =>
+            await request("instanceManage.create", { draft }),
         createSchema: async () => await request("instanceManage.createSchema"),
-        delete: async (name: string) => { await request("instanceManage.delete", { name }); },
-        disable: async (name: string) => { await request("instanceManage.disable", { name }); },
-        enable: async (name: string) => { await request("instanceManage.enable", { name }); },
+        delete: async (name: string) => {
+            await request("instanceManage.delete", { name });
+        },
+        disable: async (name: string) => {
+            await request("instanceManage.disable", { name });
+        },
+        enable: async (name: string) => {
+            await request("instanceManage.enable", { name });
+        },
         start: async (name: string) => await request("instanceManage.start", { name }),
         stop: async (name: string) => await request("instanceManage.stop", { name }),
-        validateCreate: async (draft: ExtensionJsonValue) => await request("instanceManage.validateCreate", { draft }),
+        validateCreate: async (draft: ExtensionJsonValue) =>
+            await request("instanceManage.validateCreate", { draft }),
     });
 }
 
-function createInstanceObserveCapability(request: SandboxCapabilityRequester): ExtensionInstanceObserveCapability {
+function createInstanceObserveCapability(
+    request: SandboxCapabilityRequester,
+): ExtensionInstanceObserveCapability {
     return Object.freeze({
         list: async () => await request("instanceObserve.list"),
         listEnvs: async () => await request("instanceObserve.listEnvs"),
-        resolveEnv: async (instance: string, workspace: string) => (await request("instanceObserve.resolveEnv", { instance, workspace })) ?? undefined,
+        resolveEnv: async (instance: string, workspace: string) =>
+            (await request("instanceObserve.resolveEnv", { instance, workspace })) ?? undefined,
         readLogs: async (name: string, query?: ExtensionInstanceLogQuery) =>
-            await request("instanceObserve.readLogs", { name, ...(query === undefined ? {} : { query: { ...query } }) }),
+            await request("instanceObserve.readLogs", {
+                name,
+                ...(query === undefined ? {} : { query: { ...query } }),
+            }),
         refresh: async (name: string) => await request("instanceObserve.refresh", { name }),
         snapshot: async (name: string) => await request("instanceObserve.snapshot", { name }),
         watchEvents: async (name: string, watch: ExtensionInstanceEventWatch) => {
@@ -196,7 +265,9 @@ function createInstanceObserveCapability(request: SandboxCapabilityRequester): E
                 await request(
                     "instanceObserve.watchEvents",
                     {
-                        ...(watch.eventTypes === undefined ? {} : { eventTypes: [...watch.eventTypes] }),
+                        ...(watch.eventTypes === undefined
+                            ? {}
+                            : { eventTypes: [...watch.eventTypes] }),
                         fromSeq: watch.fromSeq,
                         seed: watch.onSeed !== undefined,
                         name,
@@ -204,9 +275,12 @@ function createInstanceObserveCapability(request: SandboxCapabilityRequester): E
                     {
                         onProgress: (progress) => {
                             delivery = delivery
-                                .then(async () => { await deliverInstanceWatchProgress(watch, progress); })
+                                .then(async () => {
+                                    await deliverInstanceWatchProgress(watch, progress);
+                                })
                                 .catch((error: unknown) => {
-                                    deliveryFailure ??= error instanceof Error ? error : new Error(String(error));
+                                    deliveryFailure ??=
+                                        error instanceof Error ? error : new Error(String(error));
                                     deliveryAbort.abort(deliveryFailure);
                                 });
                         },
@@ -224,35 +298,55 @@ function createInstanceObserveCapability(request: SandboxCapabilityRequester): E
     });
 }
 
-function createInstanceEventPublishCapability(request: SandboxCapabilityRequester): ExtensionInstanceEventPublishCapability {
+function createInstanceEventPublishCapability(
+    request: SandboxCapabilityRequester,
+): ExtensionInstanceEventPublishCapability {
     return Object.freeze({
         appendEvent: async (name: string, type: string, data?: ExtensionJsonValue) => {
-            await request("instanceEventPublish.appendEvent", { ...(data === undefined ? {} : { data }), name, type });
+            await request("instanceEventPublish.appendEvent", {
+                ...(data === undefined ? {} : { data }),
+                name,
+                type,
+            });
         },
     });
 }
 
-function createToolCallHistoryCapability(request: SandboxCapabilityRequester): ToolCallHistoryCapability {
+function createToolCallHistoryCapability(
+    request: SandboxCapabilityRequester,
+): ToolCallHistoryCapability {
     return Object.freeze({
         listInstances: async () => await request("toolCallHistory.listInstances"),
         read: async (instance: string, query?: ToolCallHistoryQuery) =>
-            await request("toolCallHistory.read", { instance, ...(query === undefined ? {} : { query }) }),
+            await request("toolCallHistory.read", {
+                instance,
+                ...(query === undefined ? {} : { query }),
+            }),
     });
 }
 
 function createAssetCapability(request: SandboxCapabilityRequester): ExtensionAssetCapability {
     return Object.freeze({
-        installBundle: async (sourcePath: string) => await request("assets.installBundle", { sourcePath }),
-        installDirectory: async (sourcePath: string) => await request("assets.installDirectory", { sourcePath }),
+        installBundle: async (sourcePath: string) =>
+            await request("assets.installBundle", { sourcePath }),
+        installDirectory: async (sourcePath: string) =>
+            await request("assets.installDirectory", { sourcePath }),
         listBundles: async () => await request("assets.listBundles"),
         projectBundle: async (input: ExtensionAssetProjectionInput) =>
             await request(
                 "assets.projectBundle",
-                { generation: input.generation, ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }), target: { ...input.target } },
+                {
+                    generation: input.generation,
+                    ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
+                    target: { ...input.target },
+                },
                 { signal: input.signal },
             ),
-        removeBundle: async (generation: string) => { await request("assets.removeBundle", { generation }); },
-        resolveBundle: async (generation: string) => await request("assets.resolveBundle", { generation }),
+        removeBundle: async (generation: string) => {
+            await request("assets.removeBundle", { generation });
+        },
+        resolveBundle: async (generation: string) =>
+            await request("assets.resolveBundle", { generation }),
     });
 }
 
@@ -267,13 +361,20 @@ function createWorkerCapability(
             const tools = opened.tools.map((tool) => Object.freeze({ ...tool }));
             let closed = false;
             let resolveClosed!: () => void;
-            const closedPromise = new Promise<void>((resolve) => { resolveClosed = resolve; });
+            const closedPromise = new Promise<void>((resolve) => {
+                resolveClosed = resolve;
+            });
             workerSessionClosures.set(opened.sessionId, resolveClosed);
             const session: ExtensionWorkerSession = {
                 closed: closedPromise,
-                environment: Object.freeze({ ...opened.environment, platform: Object.freeze({ ...opened.environment.platform }) }),
+                environment: Object.freeze({
+                    ...opened.environment,
+                    platform: Object.freeze({ ...opened.environment.platform }),
+                }),
                 instance: opened.instance,
-                ...(opened.modelExtensions === undefined ? {} : { modelExtensions: Object.freeze([...opened.modelExtensions]) }),
+                ...(opened.modelExtensions === undefined
+                    ? {}
+                    : { modelExtensions: Object.freeze([...opened.modelExtensions]) }),
                 ...(opened.remoteAccess === undefined ? {} : { remoteAccess: opened.remoteAccess }),
                 workspace: opened.workspace,
                 callTool: async (toolName, toolInput, options = {}) =>
@@ -281,7 +382,9 @@ function createWorkerCapability(
                         `${capability}.callTool`,
                         {
                             input: toolInput,
-                            ...(options.operationId === undefined ? {} : { operationId: options.operationId }),
+                            ...(options.operationId === undefined
+                                ? {}
+                                : { operationId: options.operationId }),
                             sessionId: opened.sessionId,
                             toolName,
                         },
@@ -291,7 +394,9 @@ function createWorkerCapability(
                     if (closed) return;
                     closed = true;
                     try {
-                        await request(`${capability}.closeSession`, { sessionId: opened.sessionId });
+                        await request(`${capability}.closeSession`, {
+                            sessionId: opened.sessionId,
+                        });
                     } finally {
                         workerSessionClosures.delete(opened.sessionId);
                         resolveClosed();
@@ -304,7 +409,9 @@ function createWorkerCapability(
     });
 }
 
-function createWorkerProcessCapability(request: SandboxCapabilityRequester): ExtensionWorkerProcessCapability {
+function createWorkerProcessCapability(
+    request: SandboxCapabilityRequester,
+): ExtensionWorkerProcessCapability {
     return {
         async start(input, signal) {
             const processId = await request("workerProcesses.start", input, { signal });
@@ -314,7 +421,10 @@ function createWorkerProcessCapability(request: SandboxCapabilityRequester): Ext
                     return typeof result === "string" ? Buffer.from(result, "base64") : undefined;
                 },
                 async write(bytes) {
-                    await request("workerProcesses.write", { data: Buffer.from(bytes).toString("base64"), processId });
+                    await request("workerProcesses.write", {
+                        data: Buffer.from(bytes).toString("base64"),
+                        processId,
+                    });
                 },
                 async finish() {
                     await request("workerProcesses.finish", { processId });
@@ -327,16 +437,28 @@ function createWorkerProcessCapability(request: SandboxCapabilityRequester): Ext
     };
 }
 
-async function deliverInstanceWatchProgress(watch: ExtensionInstanceEventWatch, progress: ExtensionJsonValue): Promise<void> {
+async function deliverInstanceWatchProgress(
+    watch: ExtensionInstanceEventWatch,
+    progress: ExtensionJsonValue,
+): Promise<void> {
     if (!Input.isRecord(progress)) {
         throw new TypeError("Extension sandbox Instance watch progress must be an object.");
     }
     if (progress.kind === "seed") {
         const seed = progress.seed;
-        if (!Input.isRecord(seed) || !Array.isArray(seed.events) || typeof seed.lastSeq !== "number" || !Number.isSafeInteger(seed.lastSeq) || seed.lastSeq < 0) {
+        if (
+            !Input.isRecord(seed) ||
+            !Array.isArray(seed.events) ||
+            typeof seed.lastSeq !== "number" ||
+            !Number.isSafeInteger(seed.lastSeq) ||
+            seed.lastSeq < 0
+        ) {
             throw new TypeError("Extension sandbox Instance watch seed is invalid.");
         }
-        await watch.onSeed?.({ events: seed.events.map(readInstanceWatchEvent), lastSeq: seed.lastSeq });
+        await watch.onSeed?.({
+            events: seed.events.map(readInstanceWatchEvent),
+            lastSeq: seed.lastSeq,
+        });
         return;
     }
     if (progress.kind === "event") {
@@ -345,7 +467,11 @@ async function deliverInstanceWatchProgress(watch: ExtensionInstanceEventWatch, 
     }
     if (progress.kind === "gap") {
         const gap = progress.gap;
-        if (!Input.isRecord(gap) || !Number.isSafeInteger(gap.lastSeq) || !Number.isSafeInteger(gap.nextSeq)) {
+        if (
+            !Input.isRecord(gap) ||
+            !Number.isSafeInteger(gap.lastSeq) ||
+            !Number.isSafeInteger(gap.nextSeq)
+        ) {
             throw new TypeError("Extension sandbox Instance watch gap is invalid.");
         }
         await watch.onGap?.({ lastSeq: gap.lastSeq as number, nextSeq: gap.nextSeq as number });

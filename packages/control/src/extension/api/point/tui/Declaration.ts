@@ -7,6 +7,7 @@ import { createTuiPageSandboxBinding, validateTuiPageBinding } from "./Sandbox.j
 export const tuiPagesExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
     createSandboxBinding: createTuiPageSandboxBinding,
     id: pages.id,
-    parseDeclaration: (declaration: ExtensionPointDeclaration) => parseTitledPointDeclaration(declaration, pages.id),
+    parseDeclaration: (declaration: ExtensionPointDeclaration) =>
+        parseTitledPointDeclaration(declaration, pages.id),
     validateBinding: validateTuiPageBinding,
 });

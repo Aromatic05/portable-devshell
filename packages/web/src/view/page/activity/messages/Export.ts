@@ -11,12 +11,7 @@ export function buildMessageMarkdown({
     instance: string;
     title: string;
 }): string {
-    const lines = [
-        `# ${title}`,
-        "",
-        `- Instance: \`${instance}\``,
-        `- Context: \`${ctxId}\``,
-    ];
+    const lines = [`# ${title}`, "", `- Instance: \`${instance}\``, `- Context: \`${ctxId}\``];
 
     lines.push(
         `- Exported messages: ${entries.length}`,
@@ -37,11 +32,7 @@ export function buildMessageMarkdown({
     return `${lines.join("\n")}\n`;
 }
 
-export function markdownExportFilename(
-    title: string,
-    instance: string,
-    ctxId: string,
-): string {
+export function markdownExportFilename(title: string, instance: string, ctxId: string): string {
     const stem = `${title}-${instance}-${ctxId}`
         .replace(/[<>:"/\\|?*]+/g, "-")
         .replace(/\s+/g, "-")
@@ -52,9 +43,7 @@ export function markdownExportFilename(
 }
 
 export function downloadMarkdown(filename: string, markdown: string): void {
-    const url = URL.createObjectURL(
-        new Blob([markdown], { type: "text/markdown;charset=utf-8" }),
-    );
+    const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
     const link = document.createElement("a");
     link.download = filename;
     link.href = url;

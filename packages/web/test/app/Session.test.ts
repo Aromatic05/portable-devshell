@@ -12,10 +12,9 @@ describe("BrowserWebSession", () => {
         const request = vi
             .fn<typeof fetch>()
             .mockResolvedValueOnce(
-                new Response(
-                    JSON.stringify({ auth: "none", authenticated: false }),
-                    { status: 200 },
-                ),
+                new Response(JSON.stringify({ auth: "none", authenticated: false }), {
+                    status: 200,
+                }),
             )
             .mockResolvedValueOnce(
                 new Response(JSON.stringify({ authenticated: true }), {
@@ -83,16 +82,14 @@ describe("BrowserWebSession", () => {
         const request = vi
             .fn<typeof fetch>()
             .mockResolvedValueOnce(
-                new Response(
-                    JSON.stringify({ auth: "oauth2", authenticated: false }),
-                    { status: 200 },
-                ),
+                new Response(JSON.stringify({ auth: "oauth2", authenticated: false }), {
+                    status: 200,
+                }),
             )
             .mockResolvedValueOnce(
-                new Response(
-                    JSON.stringify({ auth: "token", authenticated: false }),
-                    { status: 200 },
-                ),
+                new Response(JSON.stringify({ auth: "token", authenticated: false }), {
+                    status: 200,
+                }),
             )
             .mockResolvedValueOnce(new Response(null, { status: 204 }));
         const session = new BrowserWebSession(request);
@@ -137,9 +134,7 @@ describe("BrowserWebSession", () => {
 
         expect(returnTo).toBe("/devshell/web/agent/?session=ag-1");
         expect(await session.establish("token")).toBe(true);
-        expect(navigate).toHaveBeenCalledWith(
-            "/devshell/web/agent/?session=ag-1",
-        );
+        expect(navigate).toHaveBeenCalledWith("/devshell/web/agent/?session=ag-1");
 
         navigate.mockClear();
         session.startOAuth();

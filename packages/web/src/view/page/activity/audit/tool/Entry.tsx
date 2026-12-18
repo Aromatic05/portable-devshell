@@ -9,13 +9,13 @@ import {
     Format,
 } from "@portable-devshell/shared";
 
-import {
-    formatToolValue,
-    resolveToolCallOutput,
-    toolCallDuration,
-} from "./Model.js";
+import { formatToolValue, resolveToolCallOutput, toolCallDuration } from "./Model.js";
 import { toolCallResult } from "./Model.js";
-import { ApprovalActions, ApprovalInput, type ApprovalReviewSelection } from "../approval/Review.js";
+import {
+    ApprovalActions,
+    ApprovalInput,
+    type ApprovalReviewSelection,
+} from "../approval/Review.js";
 import { CheckIcon, CopyIcon } from "../../../../component/Icons.js";
 import { copyToClipboard } from "../../../../../app/Clipboard.js";
 
@@ -67,16 +67,22 @@ export function ToolCallEntry({
         setLoading(false);
         if (!open || hasPayload) return;
         setLoading(true);
-        void loadDetail.current().then((next) => {
-            if (epoch !== detailEpoch.current) return;
-            if (next?.instance === instance && next.callId === callId) setDetail({ source: detailKey, value: next });
-            setLoading(false);
-        }, (error: unknown) => {
-            if (epoch !== detailEpoch.current) return;
-            setLoadFailure(errorMessage(error, "Tool Call detail could not be loaded."));
-            setLoading(false);
-        });
-        return () => { detailEpoch.current += 1; };
+        void loadDetail.current().then(
+            (next) => {
+                if (epoch !== detailEpoch.current) return;
+                if (next?.instance === instance && next.callId === callId)
+                    setDetail({ source: detailKey, value: next });
+                setLoading(false);
+            },
+            (error: unknown) => {
+                if (epoch !== detailEpoch.current) return;
+                setLoadFailure(errorMessage(error, "Tool Call detail could not be loaded."));
+                setLoading(false);
+            },
+        );
+        return () => {
+            detailEpoch.current += 1;
+        };
     }, [detailKey, instance, callId, hasPayload, open, detailRetry]);
     const currentDetail = detail?.source === detailKey ? detail.value : undefined;
     const visibleCall = {
@@ -101,18 +107,14 @@ export function ToolCallEntry({
                                 <span className={`result ${toolCallResult(call)}`}>
                                     {call.status}
                                 </span>
-                                <time
-                                    dateTime={call.startedAt}
-                                    title={call.startedAt}
-                                >
+                                <time dateTime={call.startedAt} title={call.startedAt}>
                                     {Format.relativeTime(call.startedAt, now)}
                                 </time>
                             </span>
                         </div>
                         <div className="tool-call-summary-sub">
                             <span>
-                                {Format.workspaceName(call.workspace)} ·{" "}
-                                {call.instance}
+                                {Format.workspaceName(call.workspace)} · {call.instance}
                             </span>
                             <span className="tool-call-summary-sep" aria-hidden="true">
                                 ·
@@ -167,7 +169,6 @@ export function ToolCallEntry({
                     />
                 ) : null}
             </details>
-
         </li>
     );
 }
@@ -188,9 +189,7 @@ function ToolCallDetails({
     const output = resolveToolCallOutput(call, logs);
     const imageItems = auditImageMetadataList(call);
     const imageRefsKey = imageItems.map((item) => item.imageRef).join("\n");
-    const [images, setImages] = useState<
-        Readonly<Record<string, ArtifactImageContent>>
-    >({});
+    const [images, setImages] = useState<Readonly<Record<string, ArtifactImageContent>>>({});
     const [imageFailure, setImageFailure] = useState<string>();
     const [imageLoading, setImageLoading] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
@@ -217,10 +216,7 @@ function ToolCallDetails({
                 if (entry.status === "fulfilled") {
                     loaded.push(entry.value);
                 } else if (firstFailure === undefined) {
-                    firstFailure = errorMessage(
-                        entry.reason,
-                        "Image preview could not be loaded.",
-                    );
+                    firstFailure = errorMessage(entry.reason, "Image preview could not be loaded.");
                 }
             }
             setImages(Object.fromEntries(loaded));
@@ -237,9 +233,7 @@ function ToolCallDetails({
         try {
             await onRefresh();
         } catch (error) {
-            setRefreshFailure(
-                errorMessage(error, "Tool Call could not be refreshed."),
-            );
+            setRefreshFailure(errorMessage(error, "Tool Call could not be refreshed."));
         } finally {
             setRefreshing(false);
         }
@@ -254,10 +248,7 @@ function ToolCallDetails({
                 <section className="tool-call-section tool-call-error-section">
                     <div className="payload-heading">
                         <h3>Error</h3>
-                        <CopyPayloadButton
-                            label="Copy error"
-                            text={call.error}
-                        />
+                        <CopyPayloadButton label="Copy error" text={call.error} />
                     </div>
                     <pre className="error">{call.error}</pre>
                 </section>
@@ -266,14 +257,12 @@ function ToolCallDetails({
                 <div className="tool-call-rationale">
                     {call.purpose === undefined ? null : (
                         <p>
-                            <strong>Purpose</strong>{" "}
-                            <span>{call.purpose}</span>
+                            <strong>Purpose</strong> <span>{call.purpose}</span>
                         </p>
                     )}
                     {call.explanation === undefined ? null : (
                         <p>
-                            <strong>Explanation</strong>{" "}
-                            <span>{call.explanation}</span>
+                            <strong>Explanation</strong> <span>{call.explanation}</span>
                         </p>
                     )}
                 </div>
@@ -282,10 +271,7 @@ function ToolCallDetails({
                 <div className="payload-heading">
                     <h3>Input</h3>
                     {hasInput ? (
-                        <CopyPayloadButton
-                            label="Copy input"
-                            text={inputText}
-                        />
+                        <CopyPayloadButton label="Copy input" text={inputText} />
                     ) : (
                         <span className="payload-empty">Empty</span>
                     )}
@@ -296,10 +282,7 @@ function ToolCallDetails({
                 <div className="payload-heading">
                     <h3>Output</h3>
                     {hasOutput ? (
-                        <CopyPayloadButton
-                            label="Copy output"
-                            text={outputText}
-                        />
+                        <CopyPayloadButton label="Copy output" text={outputText} />
                     ) : (
                         <span className="payload-empty">Empty</span>
                     )}
@@ -340,13 +323,9 @@ function ToolCallDetails({
             )}
             <details className="tool-call-meta-disclosure">
                 <summary className="tool-call-meta-summary">
-                    <span className="tool-call-meta-label">
-                        Details &amp; metadata
-                    </span>
+                    <span className="tool-call-meta-label">Details &amp; metadata</span>
                     <span className="tool-call-meta-chips">
-                        <span className="meta-chip">
-                            {toolCallDuration(call)}
-                        </span>
+                        <span className="meta-chip">{toolCallDuration(call)}</span>
                         {call.exitCode === undefined ? null : (
                             <span
                                 className={`meta-chip${call.exitCode === 0 ? "" : " tone-error"}`}
@@ -355,15 +334,11 @@ function ToolCallDetails({
                             </span>
                         )}
                         {call.termination === undefined ? null : (
-                            <span className="meta-chip">
-                                {call.termination}
-                            </span>
+                            <span className="meta-chip">{call.termination}</span>
                         )}
                         <span className="meta-chip">{call.source}</span>
                         {call.extensionId === undefined ? null : (
-                            <span className="meta-chip">
-                                ext {call.extensionId}
-                            </span>
+                            <span className="meta-chip">ext {call.extensionId}</span>
                         )}
                     </span>
                 </summary>
@@ -438,9 +413,7 @@ function ToolCallDetails({
     );
 }
 
-function auditImageMetadataList(
-    call: ToolCallRecord,
-): Array<{ imageRef: string; name: string }> {
+function auditImageMetadataList(call: ToolCallRecord): Array<{ imageRef: string; name: string }> {
     if (!Input.isRecord(call.output)) return [];
     if (call.toolName === "artifact_viewImage") {
         const imageRef = call.output.imageRef;
@@ -466,10 +439,7 @@ function auditImageMetadataList(
             if (!Input.isRecord(imageValue)) continue;
             const imageRef = imageValue.imageRef;
             if (typeof imageRef !== "string" || imageRef.length === 0) continue;
-            const page =
-                typeof imageValue.page === "number"
-                    ? ` (page ${imageValue.page})`
-                    : "";
+            const page = typeof imageValue.page === "number" ? ` (page ${imageValue.page})` : "";
             const label =
                 typeof imageValue.label === "string" && imageValue.label.length > 0
                     ? ` (${imageValue.label})`
@@ -480,13 +450,7 @@ function auditImageMetadataList(
     return items;
 }
 
-function CopyPayloadButton({
-    label,
-    text,
-}: {
-    label: string;
-    text: string;
-}) {
+function CopyPayloadButton({ label, text }: { label: string; text: string }) {
     const [copied, setCopied] = useState(false);
     return (
         <button
@@ -509,7 +473,5 @@ function CopyPayloadButton({
 }
 
 function errorMessage(error: unknown, fallback: string): string {
-    return error instanceof Error && error.message.length > 0
-        ? error.message
-        : fallback;
+    return error instanceof Error && error.message.length > 0 ? error.message : fallback;
 }

@@ -23,14 +23,14 @@ function fixture(stdin: Readable) {
     const current = createDefaultControlConfig();
     const saved: unknown[] = [];
     const endpoint = new Endpoint({ host: "test-cli" });
-    endpoint.connect = async (host, port) =>
-        endpoint.bind(port).connect(host, port);
+    endpoint.connect = async (host, port) => endpoint.bind(port).connect(host, port);
     const server = new Stream(endpoint.bind("extension", "@control"));
     server.onOpen((stream, name, request: unknown) => {
         void (async () => {
             assert.equal(name, "cliCommandStream");
             try {
-                const cliCommand = projectCapabilityObjectToCli(accessCapability.descriptor, 
+                const cliCommand = projectCapabilityObjectToCli(
+                    accessCapability.descriptor,
                     createAccessCapabilityBinding({
                         async upsert(value: unknown) {
                             saved.push(value);
@@ -39,35 +39,34 @@ function fixture(stdin: Readable) {
                     } as never),
                     "native",
                 );
-                const result = await cliCommand(
-                    (request as { argv: string[] }).argv,
-                    {
-                        localOwner: true,
-                        signal: new AbortController().signal,
-                        io: {
-                            async requestInput(options?: { raw?: boolean }) {
-                                await stream.send({
-                                    name: "terminal",
-                                    payload: { raw: options?.raw === true },
-                                });
-                            },
-                            async writeStderr() {},
-                            async writeStdout() {},
-                            async readInput() {
-                                const next = await stream.readMessage();
-                                if (next.type !== "data") return undefined;
-                                const message = next.message as {
-                                    name?: string;
-                                    payload?: { data?: string };
-                                } | undefined;
-                                if (message?.name === "eof") return undefined;
-                                const data = message?.payload?.data;
-                                assert.ok(typeof data === "string");
-                                return Buffer.from(data, "base64");
-                            },
+                const result = await cliCommand((request as { argv: string[] }).argv, {
+                    localOwner: true,
+                    signal: new AbortController().signal,
+                    io: {
+                        async requestInput(options?: { raw?: boolean }) {
+                            await stream.send({
+                                name: "terminal",
+                                payload: { raw: options?.raw === true },
+                            });
                         },
-                    } as never,
-                );
+                        async writeStderr() {},
+                        async writeStdout() {},
+                        async readInput() {
+                            const next = await stream.readMessage();
+                            if (next.type !== "data") return undefined;
+                            const message = next.message as
+                                | {
+                                      name?: string;
+                                      payload?: { data?: string };
+                                  }
+                                | undefined;
+                            if (message?.name === "eof") return undefined;
+                            const data = message?.payload?.data;
+                            assert.ok(typeof data === "string");
+                            return Buffer.from(data, "base64");
+                        },
+                    },
+                } as never);
                 await stream.close(result as never);
             } catch (error) {
                 await stream.cancel({ message: (error as Error).message });

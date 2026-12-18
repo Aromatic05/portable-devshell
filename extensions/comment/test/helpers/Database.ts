@@ -10,9 +10,7 @@ import type {
 } from "@portable-devshell/extension/database";
 
 /** Real SQLite using the same async capability contract, without Control imports. */
-export function databaseConnection(
-    filePath: string,
-): Promise<ExtensionDatabaseConnection> {
+export function databaseConnection(filePath: string): Promise<ExtensionDatabaseConnection> {
     mkdirSync(dirname(filePath), { recursive: true });
     const database = new DatabaseSync(filePath, { timeout: 5_000 });
     let closed = false;
@@ -40,9 +38,7 @@ export function databaseConnection(
         async run(sql: string, values: readonly ExtensionSqlValue[] = []) {
             return Number(database.prepare(sql).run(...values).changes);
         },
-        async transaction<T>(
-            work: (db: ExtensionDatabaseConnection) => Promise<T>,
-        ) {
+        async transaction<T>(work: (db: ExtensionDatabaseConnection) => Promise<T>) {
             database.exec("BEGIN IMMEDIATE");
             try {
                 const result = await work(connection);
@@ -57,9 +53,7 @@ export function databaseConnection(
     return Promise.resolve(connection);
 }
 
-export function databaseCapability(
-    resolve: (name: string) => string,
-): ExtensionDatabaseCapability {
+export function databaseCapability(resolve: (name: string) => string): ExtensionDatabaseCapability {
     return {
         open: async (name: string) => await databaseConnection(resolve(name)),
     };

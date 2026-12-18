@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use ureq::Agent;
 use url::Url;
 
-use crate::capability::rpc::path::protocol_path;
 use super::status::local_hostname;
+use crate::capability::rpc::path::protocol_path;
 use crate::daemon::process::{self, DaemonState};
 use crate::host::lifecycle::install::{install_current_binary, start_installed_worker};
 use crate::host::lifecycle::service::{self, ServiceStatus};
@@ -131,7 +131,10 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
     }
 
     if options.enroll_only && invite_code.is_some() {
-        return Err("--enroll-only requires a Device Code; Invite enrollment must start the Worker".to_string());
+        return Err(
+            "--enroll-only requires a Device Code; Invite enrollment must start the Worker"
+                .to_string(),
+        );
     }
 
     eprintln!("[1/5] Checking local prerequisites and installing worker binary...");
@@ -419,7 +422,13 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
             ),
         });
     }
-    finish_enrollment(&options, &installed_binary, instance, paths, !options.enroll_only)
+    finish_enrollment(
+        &options,
+        &installed_binary,
+        instance,
+        paths,
+        !options.enroll_only,
+    )
 }
 
 fn invite_error_code(body: &str) -> Option<String> {

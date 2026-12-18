@@ -17,32 +17,18 @@ export class ControlPathHome {
     readonly instancesDir: string;
     readonly oauthDir: string;
 
-    constructor(
-        homeDirectory?: string,
-        environment: NodeJS.ProcessEnv = process.env,
-    ) {
+    constructor(homeDirectory?: string, environment: NodeJS.ProcessEnv = process.env) {
         const configured = environment.PORTABLE_DEVSHELL_HOME;
         const devshellHome =
-            homeDirectory === undefined &&
-            configured !== undefined &&
-            configured.length > 0
+            homeDirectory === undefined && configured !== undefined && configured.length > 0
                 ? configured
                 : join(homeDirectory ?? homedir(), ".devshell");
         this.controlHomeDir = join(devshellHome, "control");
         this.artifactsDir = join(this.controlHomeDir, "artifacts");
         this.configFile = join(this.controlHomeDir, "config.toml");
-        this.messagePreferencesFile = join(
-            this.controlHomeDir,
-            "message-preferences.json",
-        );
-        this.toolProvenanceFile = join(
-            this.controlHomeDir,
-            "tool-call-provenance.jsonl",
-        );
-        this.mcpAppLeasesFile = join(
-            this.controlHomeDir,
-            "workspace-app-leases.json",
-        );
+        this.messagePreferencesFile = join(this.controlHomeDir, "message-preferences.json");
+        this.toolProvenanceFile = join(this.controlHomeDir, "tool-call-provenance.jsonl");
+        this.mcpAppLeasesFile = join(this.controlHomeDir, "workspace-app-leases.json");
         this.instancesDir = join(this.controlHomeDir, "instances");
         this.oauthDir = join(this.controlHomeDir, "oauth");
     }
@@ -80,16 +66,8 @@ export class ControlPathRuntime {
         platform = process.platform,
         environment: NodeJS.ProcessEnv = process.env,
     ) {
-        this.runtimeDir = resolveControlRuntimeDirectory(
-            xdgRuntimeDir,
-            platform,
-            environment,
-        );
-        this.socketFile = resolveControlSocketPath(
-            xdgRuntimeDir,
-            platform,
-            environment,
-        );
+        this.runtimeDir = resolveControlRuntimeDirectory(xdgRuntimeDir, platform, environment);
+        this.socketFile = resolveControlSocketPath(xdgRuntimeDir, platform, environment);
     }
 }
 
@@ -110,11 +88,7 @@ export class ControlSocketFile implements ControlSocketFilePort {
         platform = process.platform,
         environment: NodeJS.ProcessEnv = process.env,
     ) {
-        const paths = new ControlPathRuntime(
-            xdgRuntimeDir,
-            platform,
-            environment,
-        );
+        const paths = new ControlPathRuntime(xdgRuntimeDir, platform, environment);
         this.runtimeDir = paths.runtimeDir;
         this.path = paths.socketFile;
         this.#platform = platform;
@@ -174,11 +148,7 @@ export function resolveControlSocketPath(
     return platform === "win32"
         ? `${windowsPipePrefix}${normalizeIdentity(environment.USERNAME ?? environment.USER ?? "user")}`
         : posix.join(
-              resolveControlRuntimeDirectory(
-                  xdgRuntimeDir,
-                  platform,
-                  environment,
-              ),
+              resolveControlRuntimeDirectory(xdgRuntimeDir, platform, environment),
               "control.sock",
           );
 }
@@ -201,10 +171,7 @@ export async function removeControlIpcEndpoint(
     }
 }
 
-function shortUnixRuntimeDirectory(
-    candidate: string,
-    environment: NodeJS.ProcessEnv,
-): string {
+function shortUnixRuntimeDirectory(candidate: string, environment: NodeJS.ProcessEnv): string {
     const identity = resolveUnixUserIdentity(environment);
     const digest = createHash("sha256")
         .update(`${identity}\0${candidate}`)
@@ -214,10 +181,7 @@ function shortUnixRuntimeDirectory(
         typeof environment.TMPDIR === "string" && environment.TMPDIR.length > 0
             ? environment.TMPDIR
             : "/tmp";
-    return posix.join(
-        base,
-        `pds-control-${normalizeIdentity(identity).slice(0, 16)}-${digest}`,
-    );
+    return posix.join(base, `pds-control-${normalizeIdentity(identity).slice(0, 16)}-${digest}`);
 }
 
 function resolveUnixUserIdentity(environment: NodeJS.ProcessEnv): string {

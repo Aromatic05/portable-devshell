@@ -3,10 +3,7 @@ import type {
     InstanceContainerMountConfig,
 } from "@portable-devshell/shared";
 
-import {
-    type ContainerProvision,
-    type ContainerProvisionOperations,
-} from "./Provision.js";
+import { type ContainerProvision, type ContainerProvisionOperations } from "./Provision.js";
 
 type ManagedContainerConfig = Extract<
     InstanceContainerConfig,
@@ -32,9 +29,7 @@ export class ContainerProvisionManaged implements ContainerProvision {
 
     async ensureReady(): Promise<void> {
         const image = await this.#resolveImage();
-        const status = await this.#operations.readContainerStatus(
-            this.#config.containerName,
-        );
+        const status = await this.#operations.readContainerStatus(this.#config.containerName);
 
         if (status === "missing") {
             await this.#operations.runProviderCommand(
@@ -58,9 +53,7 @@ export class ContainerProvisionManaged implements ContainerProvision {
 
     async isAvailable(): Promise<boolean> {
         return (
-            (await this.#operations.readContainerStatus(
-                this.#config.containerName,
-            )) === "running"
+            (await this.#operations.readContainerStatus(this.#config.containerName)) === "running"
         );
     }
 
@@ -80,9 +73,7 @@ export class ContainerProvisionManaged implements ContainerProvision {
 
     async retire(): Promise<void> {
         if (
-            (await this.#operations.readContainerStatus(
-                this.#config.containerName,
-            )) === "missing"
+            (await this.#operations.readContainerStatus(this.#config.containerName)) === "missing"
         ) {
             return;
         }
@@ -93,15 +84,12 @@ export class ContainerProvisionManaged implements ContainerProvision {
         ]);
     }
 
-
-
     async #resolveImage(): Promise<string> {
         if (this.#config.mode !== "dockerfile") {
             return this.#config.image;
         }
 
-        const tag =
-            this.#config.build.tag ?? `${this.#config.containerName}:latest`;
+        const tag = this.#config.build.tag ?? `${this.#config.containerName}:latest`;
         const result = await this.#operations.runProviderCommand(
             "inspectImage",
             ["image", "inspect", tag],
@@ -130,19 +118,13 @@ export class ContainerProvisionManaged implements ContainerProvision {
             "--name",
             this.#config.containerName,
             ...(this.#keepIdUserNamespace ? ["--userns=keep-id"] : []),
-            ...(this.#config.user === undefined
-                ? []
-                : ["--user", this.#config.user]),
-            ...(this.#config.network === undefined
-                ? []
-                : ["--network", this.#config.network]),
-            ...Object.entries(this.#config.env ?? {}).flatMap(
-                ([key, value]) => ["-e", `${key}=${value}`],
-            ),
-            ...this.#containerMounts().flatMap((mount) => [
-                "-v",
-                renderContainerMount(mount),
+            ...(this.#config.user === undefined ? [] : ["--user", this.#config.user]),
+            ...(this.#config.network === undefined ? [] : ["--network", this.#config.network]),
+            ...Object.entries(this.#config.env ?? {}).flatMap(([key, value]) => [
+                "-e",
+                `${key}=${value}`,
             ]),
+            ...this.#containerMounts().flatMap((mount) => ["-v", renderContainerMount(mount)]),
             image,
             "sh",
             "-lc",
@@ -151,9 +133,7 @@ export class ContainerProvisionManaged implements ContainerProvision {
     }
 }
 
-export function renderContainerMount(
-    mount: InstanceContainerMountConfig,
-): string {
+export function renderContainerMount(mount: InstanceContainerMountConfig): string {
     const segments = [mount.source, mount.target, mount.mode];
 
     if (mount.selinux === "shared") {

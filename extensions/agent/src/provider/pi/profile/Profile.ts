@@ -30,17 +30,13 @@ export function parsePiAgentProfile(
 ): PiAgentProfile | undefined {
     const { body, frontmatter } = parseFrontmatter<ProfileFrontmatter>(content);
     const name =
-        typeof frontmatter.name === "string"
-            ? frontmatter.name.trim()
-            : options.fallbackName;
+        typeof frontmatter.name === "string" ? frontmatter.name.trim() : options.fallbackName;
     if (!isPiAgentName(name)) return undefined;
     const prompt = body.trim();
     if (prompt.length === 0) return undefined;
     const readOnly = frontmatter.readOnly === true;
     return {
-        candidateModels: parseCandidateModels(
-            frontmatter.models ?? frontmatter.model,
-        ),
+        candidateModels: parseCandidateModels(frontmatter.models ?? frontmatter.model),
         filePath: options.filePath,
         name,
         prompt,
@@ -50,11 +46,7 @@ export function parsePiAgentProfile(
 }
 
 function parseCandidateModels(value: unknown): string[] {
-    const values = Array.isArray(value)
-        ? value
-        : typeof value === "string"
-          ? value.split(",")
-          : [];
+    const values = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
     return [
         ...new Set(
             values

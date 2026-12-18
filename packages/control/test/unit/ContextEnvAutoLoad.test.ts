@@ -50,12 +50,7 @@ test("environ_info auto-loads workspace env peers, respects ACL/mask, and report
 
         const attached: Array<{ handle: string; workspace?: string }> = [];
         let executeEnvironInfo:
-            | ((
-                  callId: string,
-                  input: unknown,
-                  context: unknown,
-              ) => Promise<unknown>)
-            | undefined;
+            ((callId: string, input: unknown, context: unknown) => Promise<unknown>) | undefined;
 
         const hooks: ToolCallRegistration = {
             registerToolName: () => () => undefined,
@@ -140,8 +135,7 @@ test("environ_info auto-loads workspace env peers, respects ACL/mask, and report
                 }) as never,
             workspaceEnv: {
                 isRemoteAllowed: (_entry, target) => target !== "blocked-host",
-                resolve: async (instance, workspace) =>
-                    await store.resolve(instance, workspace),
+                resolve: async (instance, workspace) => await store.resolve(instance, workspace),
             },
         });
 

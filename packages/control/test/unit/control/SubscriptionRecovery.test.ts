@@ -33,59 +33,95 @@ test("Artifact stream replay emits a gap for a cursor from the previous Control 
 
 test("all four Control subscriptions end remote streams after send failure", async () => {
     const cases = [
-        { name: "config", create: () => {
-            const registry = new ObjectRegistry();
-            return {
-                route: createConfigControlObject(
-                    { getConfigView: () => ({}) } as never,
-                    {
-                        get revision() { return registry.revision; },
-                        subscribe: (stream, fromRevision) => attachObjectChangeStream(
-                            stream, registry, fromRevision,
-                            (change) => change.kind === "config",
-                            (change) => ({ paths: ["system.test"], revision: change.revision }),
+        {
+            name: "config",
+            create: () => {
+                const registry = new ObjectRegistry();
+                return {
+                    route: createConfigControlObject({ getConfigView: () => ({}) } as never, {
+                        get revision() {
+                            return registry.revision;
+                        },
+                        subscribe: (stream, fromRevision) =>
+                            attachObjectChangeStream(
+                                stream,
+                                registry,
+                                fromRevision,
+                                (change) => change.kind === "config",
+                                (change) => ({ paths: ["system.test"], revision: change.revision }),
+                            ),
+                    }),
+                    publish: () => registry.notify("config", { paths: ["system.test"] }, "/config"),
+                };
+            },
+        },
+        {
+            name: "context",
+            create: () => {
+                const objectRegistry = new ObjectRegistry();
+                return {
+                    route: createContextControlObject({ registry: { objectRegistry } } as never),
+                    publish: () =>
+                        objectRegistry.notify("context", { ctxIds: ["ctx"] }, "/contexts"),
+                };
+            },
+        },
+        {
+            name: "extension",
+            create: () => {
+                const objectRegistry = new ObjectRegistry();
+                return {
+                    route: createExtensionControlObject(
+                        {} as never,
+                        { objectRegistry, snapshot: async () => ({}) } as never,
+                    ),
+                    publish: () =>
+                        objectRegistry.notify(
+                            "extension",
+                            { extensionIds: ["extension.test"] },
+                            "/extensions",
                         ),
-                    },
-                ),
-                publish: () => registry.notify("config", { paths: ["system.test"] }, "/config"),
-            };
-        } },
-        { name: "context", create: () => {
-            const objectRegistry = new ObjectRegistry();
-            return {
-                route: createContextControlObject({ registry: { objectRegistry } } as never),
-                publish: () => objectRegistry.notify("context", { ctxIds: ["ctx"] }, "/contexts"),
-            };
-        } },
-        { name: "extension", create: () => {
-            const objectRegistry = new ObjectRegistry();
-            return {
-                route: createExtensionControlObject({} as never, { objectRegistry, snapshot: async () => ({}) } as never),
-                publish: () => objectRegistry.notify("extension", { extensionIds: ["extension.test"] }, "/extensions"),
-            };
-        } },
-        { name: "instance", create: () => {
-            const objectRegistry = new ObjectRegistry();
-            return {
-                route: createInstanceConfigControlObject({ objectRegistry } as never),
-                publish: () => objectRegistry.notify("instance", "registry"),
-            };
-        } },
+                };
+            },
+        },
+        {
+            name: "instance",
+            create: () => {
+                const objectRegistry = new ObjectRegistry();
+                return {
+                    route: createInstanceConfigControlObject({ objectRegistry } as never),
+                    publish: () => objectRegistry.notify("instance", "registry"),
+                };
+            },
+        },
     ];
     for (const scenario of cases) {
         const { route, publish } = scenario.create();
         const handle = route.subscribe;
         assert.ok(handle, `${scenario.name}: missing subscription`);
-        let failSend = false, sent = 0, closed = 0;
+        let failSend = false,
+            sent = 0,
+            closed = 0;
         const stream = {
-            async send() { sent += 1; if (failSend) throw new Error("send failed"); },
-            async close() { closed += 1; },
+            async send() {
+                sent += 1;
+                if (failSend) throw new Error("send failed");
+            },
+            async close() {
+                closed += 1;
+            },
             onClose: () => () => undefined,
             onCancel: () => () => undefined,
         } as unknown as MessageStream;
-        await handle(stream, {
-            id: "test", name: "subscribe", payload: { fromRevision: 1 },
-        } as never, { subject: { id: "local", kind: "local-owner" } } as never);
+        await handle(
+            stream,
+            {
+                id: "test",
+                name: "subscribe",
+                payload: { fromRevision: 1 },
+            } as never,
+            { subject: { id: "local", kind: "local-owner" } } as never,
+        );
         await tick();
         failSend = true;
         publish();
@@ -122,7 +158,9 @@ test("Artifact service stops a live remote subscription before leaving its strea
     let closes = 0;
     const stream = {
         async send() {},
-        async close() { closes += 1; },
+        async close() {
+            closes += 1;
+        },
         onClose: () => () => undefined,
         onCancel: () => () => undefined,
     } as unknown as MessageStream;
@@ -134,5 +172,7 @@ test("Artifact service stops a live remote subscription before leaving its strea
         await serving;
         await tick();
         assert.equal(closes, 1);
-    } finally { await service.stop(); }
+    } finally {
+        await service.stop();
+    }
 });

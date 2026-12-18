@@ -15,10 +15,7 @@ export class PiToolExposureController {
     readonly #surface: PiToolExposureSurface;
     #expanded = false;
 
-    constructor(
-        surface: PiToolExposureSurface,
-        domain: PiToolExposureDomain,
-    ) {
+    constructor(surface: PiToolExposureSurface, domain: PiToolExposureDomain) {
         this.#surface = surface;
         this.#domain = domain;
         this.#controlledTools = new Set(domain.expanded);

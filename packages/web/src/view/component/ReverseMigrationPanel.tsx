@@ -4,16 +4,9 @@ import type { ReverseMigrationDirective } from "@portable-devshell/shared";
 import type { WebStore } from "../../state/Store.js";
 import { ConfirmationDialog } from "./Confirm.js";
 
-export function ReverseMigrationPanel({
-    disabled,
-    store,
-}: {
-    disabled: boolean;
-    store: WebStore;
-}) {
+export function ReverseMigrationPanel({ disabled, store }: { disabled: boolean; store: WebStore }) {
     const [open, setOpen] = useState(false);
-    const [migration, setMigration] =
-        useState<ReverseMigrationDirective | null>();
+    const [migration, setMigration] = useState<ReverseMigrationDirective | null>();
     const [target, setTarget] = useState("");
     const [pin, setPin] = useState("");
     const [error, setError] = useState<string>();
@@ -97,10 +90,9 @@ export function ReverseMigrationPanel({
             {open && (
                 <>
                     <p className="hint">
-                        Move registered Reverse workers to another address of
-                        this Control. Keep the old address available until
-                        devices confirm the new address. Offline devices receive
-                        the directive when they reconnect.
+                        Move registered Reverse workers to another address of this Control. Keep the
+                        old address available until devices confirm the new address. Offline devices
+                        receive the directive when they reconnect.
                     </p>
                     {error && confirm === undefined ? (
                         <p role="alert" className="error">
@@ -117,11 +109,7 @@ export function ReverseMigrationPanel({
                                 <dt>New address</dt>
                                 <dd>{migration.controllerUrl}</dd>
                                 <dt>Started</dt>
-                                <dd>
-                                    {new Date(
-                                        migration.createdAt,
-                                    ).toLocaleString()}
-                                </dd>
+                                <dd>{new Date(migration.createdAt).toLocaleString()}</dd>
                                 <dt>Confirmed</dt>
                                 <dd>
                                     {completed.length}
@@ -130,36 +118,26 @@ export function ReverseMigrationPanel({
                                         : ` / ${migration.targetInstances.length}`}
                                 </dd>
                                 <dt>Pending</dt>
-                                <dd>
-                                    {pending?.length ??
-                                        "Unknown (legacy directive)"}
-                                </dd>
+                                <dd>{pending?.length ?? "Unknown (legacy directive)"}</dd>
                                 <dt>Failed</dt>
                                 <dd>{Object.keys(failures).length}</dd>
                             </dl>
-                            {completed.length > 0 && (
-                                <p>Confirmed: {completed.join(", ")}</p>
-                            )}
+                            {completed.length > 0 && <p>Confirmed: {completed.join(", ")}</p>}
                             {pending !== undefined && pending.length > 0 && (
-                                <p>
-                                    Awaiting confirmation: {pending.join(", ")}
-                                </p>
+                                <p>Awaiting confirmation: {pending.join(", ")}</p>
                             )}
                             {Object.keys(failures).length > 0 && (
                                 <ul>
-                                    {Object.entries(failures).map(
-                                        ([name, reason]) => (
-                                            <li key={name}>
-                                                {name}: {reason}
-                                            </li>
-                                        ),
-                                    )}
+                                    {Object.entries(failures).map(([name, reason]) => (
+                                        <li key={name}>
+                                            {name}: {reason}
+                                        </li>
+                                    ))}
                                 </ul>
                             )}
                             <p className="hint">
-                                Cancel stops future migration attempts; it does
-                                not move devices that already changed address
-                                back.
+                                Cancel stops future migration attempts; it does not move devices
+                                that already changed address back.
                             </p>
                             <button
                                 disabled={disabled || busy}
@@ -183,9 +161,7 @@ export function ReverseMigrationPanel({
                                 <input
                                     value={target}
                                     placeholder="https://control.example"
-                                    onChange={(event) =>
-                                        setTarget(event.target.value)
-                                    }
+                                    onChange={(event) => setTarget(event.target.value)}
                                 />
                             </label>
                             <label className="form-field">
@@ -193,12 +169,11 @@ export function ReverseMigrationPanel({
                                 <input
                                     value={pin}
                                     placeholder="sha256/... or 64-char hex"
-                                    onChange={(event) =>
-                                        setPin(event.target.value)
-                                    }
+                                    onChange={(event) => setPin(event.target.value)}
                                 />
                                 <small className="hint">
-                                    Optional TLS public-key pin for self-signed or private CA targets. Leave blank for standard public HTTPS certificates.
+                                    Optional TLS public-key pin for self-signed or private CA
+                                    targets. Leave blank for standard public HTTPS certificates.
                                 </small>
                             </label>
                             <button
@@ -224,9 +199,7 @@ export function ReverseMigrationPanel({
                     {confirm !== undefined && (
                         <ConfirmationDialog
                             actionLabel={
-                                confirm === "start"
-                                    ? "Start migration"
-                                    : "Cancel migration"
+                                confirm === "start" ? "Start migration" : "Cancel migration"
                             }
                             busy={busy}
                             disabled={disabled}

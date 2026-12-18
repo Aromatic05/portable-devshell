@@ -1,7 +1,4 @@
-import type {
-    ContextMessageRecord,
-    MessageEntry,
-} from "@portable-devshell/shared";
+import type { ContextMessageRecord, MessageEntry } from "@portable-devshell/shared";
 
 import type { BoxModel } from "../../../../layout/Box.js";
 import type { TuiAppState } from "../../../../state/store/Model.js";
@@ -21,9 +18,7 @@ export function buildAuditMessageBoxes(
     const delivered = (reader.messages.instances[instance]?.entries ?? [])
         .filter(
             (entry) =>
-                entry.ctxId === ctxId &&
-                entry.kind === "comment" &&
-                entry.status === "delivered",
+                entry.ctxId === ctxId && entry.kind === "comment" && entry.status === "delivered",
         )
         .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     const pending = messages.filter(
@@ -32,15 +27,9 @@ export function buildAuditMessageBoxes(
     const failed = messages.filter((message) => message.status === "failed");
 
     return [
-        ...delivered.map((entry) =>
-            deliveredCommentBox(state, reader, instance, entry),
-        ),
-        ...(failed.length === 0
-            ? []
-            : [failedCommentBox(state, instance, failed)]),
-        ...(pending.length === 0
-            ? []
-            : [pendingCommentBox(state, instance, pending)]),
+        ...delivered.map((entry) => deliveredCommentBox(state, reader, instance, entry)),
+        ...(failed.length === 0 ? [] : [failedCommentBox(state, instance, failed)]),
+        ...(pending.length === 0 ? [] : [pendingCommentBox(state, instance, pending)]),
         composerBox(state, instance, ctxId),
     ];
 }
@@ -56,8 +45,7 @@ function deliveredCommentBox(
     );
     const callId = entry.callId ?? entry.id;
     const toolName = call?.toolName ?? "-";
-    const completedAt =
-        call?.completedAt ?? entry.deliveredAt ?? entry.createdAt;
+    const completedAt = call?.completedAt ?? entry.deliveredAt ?? entry.createdAt;
     const comment = entry.text;
     return makeBox(state, "audit", instance, {
         detailLines: [
@@ -70,11 +58,7 @@ function deliveredCommentBox(
         searchText: `${callId} ${toolName} ${comment}`,
         status: "ready",
         summaryLines: [
-            compactSummary(
-                ["call", callId],
-                ["tool", toolName],
-                ["completed", completedAt],
-            ),
+            compactSummary(["call", callId], ["tool", toolName], ["completed", completedAt]),
             comment,
         ],
         title: `Comment · ${toolName}`,
@@ -98,10 +82,7 @@ function pendingCommentBox(
         searchText: `pending next call ${comment}`,
         status: "pending",
         summaryLines: [
-            compactSummary(
-                ["target", "next call"],
-                ["comments", String(messages.length)],
-            ),
+            compactSummary(["target", "next call"], ["comments", String(messages.length)]),
             comment,
         ],
         title: "Comment · next call",
@@ -114,38 +95,26 @@ function failedCommentBox(
     messages: readonly ContextMessageRecord[],
 ): BoxModel {
     const comment = mergeCommentText(messages);
-    const errors = [
-        ...new Set(messages.flatMap((message) => message.error ?? [])),
-    ].join("; ");
+    const errors = [...new Set(messages.flatMap((message) => message.error ?? []))].join("; ");
     return makeBox(state, "audit", instance, {
         detailLines: [
             formatField("Target", "next tool call"),
             formatField("Comments", String(messages.length)),
             formatField("Comment", comment),
-            formatField(
-                "Error",
-                errors.length === 0 ? "delivery failed" : errors,
-            ),
+            formatField("Error", errors.length === 0 ? "delivery failed" : errors),
         ],
         id: "message-failed",
         searchText: `failed ${comment} ${errors}`,
         status: "failed",
         summaryLines: [
-            compactSummary(
-                ["delivery", "failed"],
-                ["comments", String(messages.length)],
-            ),
+            compactSummary(["delivery", "failed"], ["comments", String(messages.length)]),
             `${comment}  error=${errors.length === 0 ? "delivery failed" : errors}`,
         ],
         title: "Comment · failed",
     });
 }
 
-function composerBox(
-    state: TuiAppState,
-    instance: string,
-    ctxId: string,
-): BoxModel {
+function composerBox(state: TuiAppState, instance: string, ctxId: string): BoxModel {
     const draft = readContextMessageDraft(state, instance, ctxId);
     const prefix = "Draft              ";
     const display = draft.length === 0 ? "<empty>" : draft;

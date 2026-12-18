@@ -14,21 +14,13 @@ import {
     type AccessTargetKind,
 } from "./Config.js";
 import { resolveAccessTarget } from "./Target.js";
-import type {
-    AccessProvider,
-    AccessProviderSession,
-} from "./provider/AccessProvider.js";
+import type { AccessProvider, AccessProviderSession } from "./provider/AccessProvider.js";
 import { CloudflaredProvider } from "./provider/CloudflaredProvider.js";
 import { FrpProvider } from "./provider/FrpProvider.js";
 import { SshReverseProvider } from "./provider/SshReverseProvider.js";
 import { AccessWebServer } from "./AccessWeb.js";
 
-export type AccessEndpointState =
-    | "disabled"
-    | "error"
-    | "running"
-    | "starting"
-    | "waiting";
+export type AccessEndpointState = "disabled" | "error" | "running" | "starting" | "waiting";
 
 export interface AccessEndpointRecord {
     readonly enabled: boolean;
@@ -93,13 +85,11 @@ export class AccessRuntime {
             processes,
             runtimeDirectory: context.paths.runtimeDirectory,
         };
-        const providers =
-            options.providers ??
-            [
-                new CloudflaredProvider(providerContext, binaries),
-                new FrpProvider(providerContext, binaries),
-                new SshReverseProvider(providerContext, binaries),
-            ];
+        const providers = options.providers ?? [
+            new CloudflaredProvider(providerContext, binaries),
+            new FrpProvider(providerContext, binaries),
+            new SshReverseProvider(providerContext, binaries),
+        ];
         const mapped = new Map<AccessProviderKind, AccessProvider>();
         for (const provider of providers) {
             if (mapped.has(provider.kind))
@@ -108,15 +98,10 @@ export class AccessRuntime {
         }
         this.#providers = mapped;
         const unsubscribeOwned = config.onChange((change) => {
-            if (change.paths.some((path) => path.startsWith("access.")))
-                this.#scheduleReconcile(0);
+            if (change.paths.some((path) => path.startsWith("access."))) this.#scheduleReconcile(0);
         });
         const unsubscribeCore = coreConfig.onChange((change) => {
-            if (
-                change.paths.some(
-                    (path) => path.startsWith("mcp.") || path.startsWith("web."),
-                )
-            )
+            if (change.paths.some((path) => path.startsWith("mcp.") || path.startsWith("web.")))
                 this.#scheduleReconcile(0);
         });
         this.#unsubscribeConfig = () => {
@@ -163,8 +148,7 @@ export class AccessRuntime {
         this.#assertOpen();
         const endpoints = [...(await this.#readConfig()).endpoints];
         const next = endpoints.filter((endpoint) => endpoint.id !== id);
-        if (next.length === endpoints.length)
-            throw new Error(`Access endpoint not found: ${id}.`);
+        if (next.length === endpoints.length) throw new Error(`Access endpoint not found: ${id}.`);
         await this.#writeEndpoints(next);
         await this.reconcile();
         return { id, removed: true };
@@ -187,9 +171,7 @@ export class AccessRuntime {
         const index = endpoints.findIndex((endpoint) => endpoint.id === id);
         if (index === -1) throw new Error(`Access endpoint not found: ${id}.`);
         const endpoint = parseAccessConfig({
-            endpoints: [
-                endpointToJson({ ...endpoints[index]!, publicUrl } as AccessEndpoint),
-            ],
+            endpoints: [endpointToJson({ ...endpoints[index]!, publicUrl } as AccessEndpoint)],
         }).endpoints[0]!;
         endpoints[index] = endpoint;
         await this.#writeEndpoints(endpoints);
@@ -274,10 +256,7 @@ export class AccessRuntime {
             await this.#reconcileEndpoint(endpoint, forceRetries);
     }
 
-    async #reconcileEndpoint(
-        endpoint: AccessEndpoint,
-        forceRetries: boolean,
-    ): Promise<void> {
+    async #reconcileEndpoint(endpoint: AccessEndpoint, forceRetries: boolean): Promise<void> {
         let active = this.#records.get(endpoint.id);
         if (active === undefined) {
             active = {
@@ -289,11 +268,7 @@ export class AccessRuntime {
             this.#records.set(endpoint.id, active);
         }
         if (!endpoint.enabled) {
-            if (
-                !active.record.enabled &&
-                this.#deferRetry(active, forceRetries)
-            )
-                return;
+            if (!active.record.enabled && this.#deferRetry(active, forceRetries)) return;
             const stopFailure = await this.#stopActive(active);
             if (stopFailure !== undefined) {
                 this.#recordStopFailure(active, endpoint, stopFailure);
@@ -341,10 +316,7 @@ export class AccessRuntime {
             return;
         }
         const nextFingerprint = fingerprint(endpoint, resolved.target.origin.href);
-        if (
-            active.session !== undefined &&
-            active.fingerprint === nextFingerprint
-        ) {
+        if (active.session !== undefined && active.fingerprint === nextFingerprint) {
             active.record = {
                 ...active.record,
                 origin: resolved.target.origin.href,
@@ -406,19 +378,12 @@ export class AccessRuntime {
             active.record = {
                 ...this.#initialRecord(endpoint),
                 origin: resolved.target.origin.href,
-                ...(session.publicUrl() === undefined
-                    ? {}
-                    : { publicUrl: session.publicUrl() }),
+                ...(session.publicUrl() === undefined ? {} : { publicUrl: session.publicUrl() }),
                 state: "running",
             };
             const initialPublicUrl = session.publicUrl();
             if (initialPublicUrl !== undefined)
-                await this.#publishPublicUrl(
-                    endpoint,
-                    active,
-                    token,
-                    initialPublicUrl,
-                );
+                await this.#publishPublicUrl(endpoint, active, token, initialPublicUrl);
             void session.closed.then(() => this.#sessionClosed(endpoint.id, token));
         } catch (error) {
             if (active.token !== token || this.#disposed) return;
@@ -467,23 +432,23 @@ export class AccessRuntime {
         if (this.#disposed) return;
         const deadline = Date.now() + Math.max(0, delay);
         if (this.#reconcileTimer !== undefined) {
-            if (
-                this.#reconcileDeadline !== undefined &&
-                this.#reconcileDeadline <= deadline
-            )
+            if (this.#reconcileDeadline !== undefined && this.#reconcileDeadline <= deadline)
                 return;
             clearTimeout(this.#reconcileTimer);
         }
         this.#reconcileDeadline = deadline;
-        this.#reconcileTimer = setTimeout(() => {
-            this.#reconcileTimer = undefined;
-            this.#reconcileDeadline = undefined;
-            void this.#queueReconcile(false).catch((error: unknown) =>
-                this.#context.logger.error("Access reconcile failed.", {
-                    error: toError(error).message,
-                }),
-            );
-        }, Math.max(0, deadline - Date.now()));
+        this.#reconcileTimer = setTimeout(
+            () => {
+                this.#reconcileTimer = undefined;
+                this.#reconcileDeadline = undefined;
+                void this.#queueReconcile(false).catch((error: unknown) =>
+                    this.#context.logger.error("Access reconcile failed.", {
+                        error: toError(error).message,
+                    }),
+                );
+            },
+            Math.max(0, deadline - Date.now()),
+        );
         this.#reconcileTimer.unref?.();
     }
 
@@ -507,11 +472,7 @@ export class AccessRuntime {
         }
     }
 
-    #recordStopFailure(
-        active: ActiveEndpoint,
-        endpoint: AccessEndpoint,
-        failure: Error,
-    ): void {
+    #recordStopFailure(active: ActiveEndpoint, endpoint: AccessEndpoint, failure: Error): void {
         active.fingerprint = "";
         active.record = {
             ...this.#initialRecord(endpoint),
@@ -596,32 +557,19 @@ function isEquivalentLocalBaseUrl(
     } catch {
         return false;
     }
-    if (
-        left.protocol !== right.protocol ||
-        effectivePort(left) !== effectivePort(right)
-    )
+    if (left.protocol !== right.protocol || effectivePort(left) !== effectivePort(right))
         return false;
     return equivalentLocalHost(left.hostname, right.hostname);
 }
 
 function effectivePort(url: URL): string {
     if (url.port.length > 0) return url.port;
-    return url.protocol === "https:"
-        ? "443"
-        : url.protocol === "http:"
-          ? "80"
-          : "";
+    return url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : "";
 }
 
 function equivalentLocalHost(left: string, right: string): boolean {
     if (left === right) return true;
-    const local = new Set([
-        "0.0.0.0",
-        "127.0.0.1",
-        "::",
-        "::1",
-        "localhost",
-    ]);
+    const local = new Set(["0.0.0.0", "127.0.0.1", "::", "::1", "localhost"]);
     return local.has(left) && local.has(right);
 }
 

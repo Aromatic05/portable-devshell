@@ -50,9 +50,7 @@ const USAGE = [
     "  -h, --help                 Show this help",
 ].join("\n");
 
-export function parseMcpBridgeCliArgs(
-    argv: readonly string[],
-): ParsedMcpBridgeCliArgs {
+export function parseMcpBridgeCliArgs(argv: readonly string[]): ParsedMcpBridgeCliArgs {
     let codeMode: boolean | undefined;
     let controlToken: string | undefined;
     let controlUrl: string | undefined;
@@ -181,20 +179,14 @@ export async function runMcpBridgeCli(argv: readonly string[]): Promise<void> {
 
     const shim = await ExplicitMcpShim.create({
         ...(parsed.codeMode === undefined ? {} : { codeMode: parsed.codeMode }),
-        ...(parsed.controlToken === undefined
-            ? {}
-            : { controlToken: parsed.controlToken }),
-        ...(parsed.controlUrl === undefined
-            ? {}
-            : { controlUrl: parsed.controlUrl }),
+        ...(parsed.controlToken === undefined ? {} : { controlToken: parsed.controlToken }),
+        ...(parsed.controlUrl === undefined ? {} : { controlUrl: parsed.controlUrl }),
         ...(parsed.instance === undefined ? {} : { instance: parsed.instance }),
         ...(parsed.remoteManagement === undefined
             ? {}
             : { remoteManagement: parsed.remoteManagement }),
         ...(parsed.target === undefined ? {} : { target: parsed.target }),
-        ...(parsed.workspace === undefined
-            ? {}
-            : { workspace: parsed.workspace }),
+        ...(parsed.workspace === undefined ? {} : { workspace: parsed.workspace }),
     });
 
     let handle: ExplicitMcpShimHandle | undefined;
@@ -250,14 +242,11 @@ export async function runMcpBridgeCli(argv: readonly string[]): Promise<void> {
 }
 
 const isDirectEntry =
-    process.argv[1] !== undefined &&
-    import.meta.url === pathToFileURL(process.argv[1]).href;
+    process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isDirectEntry) {
     void runMcpBridgeCli(process.argv.slice(2)).catch((error: unknown) => {
-        process.stderr.write(
-            `${error instanceof Error ? error.message : String(error)}\n`,
-        );
+        process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
         process.exit(1);
     });
 }

@@ -164,9 +164,7 @@ it("falls back to the action label for unknown actions", () => {
         />,
     );
 
-    expect(
-        screen.getByRole("button", { name: "Cancel transfer…" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel transfer…" })).toBeInTheDocument();
 });
 
 it("uses an explicit busy label for multi-word actions", () => {

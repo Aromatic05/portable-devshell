@@ -56,10 +56,7 @@ test("self-managed worker execution rejects controller start and stop", () => {
                 (error as { code?: string }).code,
                 runtimeErrorCodes.reverseSelfManagedLifecycle,
             );
-            assert.match(
-                (error as Error).message,
-                /self-managed.*remote machine/iu,
-            );
+            assert.match((error as Error).message, /self-managed.*remote machine/iu);
             return true;
         });
     }
@@ -191,10 +188,7 @@ test("retiring a live terminal attachment drains its lease without killing the P
     await Promise.race([
         Promise.all([instance.retire(), holding]),
         new Promise<never>((_resolve, reject) =>
-            setTimeout(
-                () => reject(new Error("terminal retirement failed to drain")),
-                2000,
-            ),
+            setTimeout(() => reject(new Error("terminal retirement failed to drain")), 2000),
         ),
     ]);
     assert.equal(instance.lifecycle.phase, "retired");
@@ -301,13 +295,7 @@ test("retiring a backpressured terminal attachment releases its lease without wa
     await Promise.race([
         Promise.all([instance.retire(), attached]),
         new Promise<never>((_resolve, reject) =>
-            setTimeout(
-                () =>
-                    reject(
-                        new Error("retirement waited on blocked terminal send"),
-                    ),
-                500,
-            ),
+            setTimeout(() => reject(new Error("retirement waited on blocked terminal send")), 500),
         ),
     ]);
     assert.equal(instance.lifecycle.phase, "retired");
@@ -336,9 +324,7 @@ test("failed instance retirement can retry without reopening admission", async (
     assert.equal(prepareCalls, 2);
 });
 
-function createRuntime(
-    runWorkerCommand: WorkerRuntime["runWorkerCommand"],
-): WorkerRuntime {
+function createRuntime(runWorkerCommand: WorkerRuntime["runWorkerCommand"]): WorkerRuntime {
     return {
         async connectChannel() {
             throw new Error("lifecycle tests do not open worker channels.");
@@ -514,18 +500,16 @@ test("lifecycle forwards the interactive session and still serializes it", async
         releaseStart = resolve;
     });
     let startCount = 0;
-    const runtime = createRuntime(
-        async (command, _options, interactiveSession) => {
-            commands.push(command);
-            sessions.push(interactiveSession);
-            startCount += 1;
-            if (startCount === 1) {
-                startEntered();
-                await gate;
-            }
-            return { exitCode: 0, stderr: "", stdout: "" };
-        },
-    );
+    const runtime = createRuntime(async (command, _options, interactiveSession) => {
+        commands.push(command);
+        sessions.push(interactiveSession);
+        startCount += 1;
+        if (startCount === 1) {
+            startEntered();
+            await gate;
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+    });
     const { lifecycle } = createLifecycleHarness(runtime);
     const session = {
         readInput: async () => undefined,
@@ -561,13 +545,9 @@ test("lifecycle accepts the next operation after a failed operation", async () =
     await assert.rejects(
         lifecycle.start(),
         (error: unknown) =>
-            (error as { code?: string }).code ===
-            runtimeErrorCodes.workerStartFailed,
+            (error as { code?: string }).code === runtimeErrorCodes.workerStartFailed,
     );
-    assert.equal(
-        state.snapshot().lastErrorCode,
-        runtimeErrorCodes.workerStartFailed,
-    );
+    assert.equal(state.snapshot().lastErrorCode, runtimeErrorCodes.workerStartFailed);
 
     const stopped = await lifecycle.stop();
 

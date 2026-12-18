@@ -48,11 +48,14 @@ export class ContextSecretStore implements ContextSecretStoreApi {
     constructor(options: ContextSecretStoreOptions = {}) {
         const entryCap = options.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES;
         if (!Number.isInteger(entryCap) || entryCap < 1 || entryCap > MAX_ALLOWED_ENTRY_BYTES) {
-            throw new RangeError(`maxEntryBytes must be an integer between 1 and ${MAX_ALLOWED_ENTRY_BYTES}.`);
+            throw new RangeError(
+                `maxEntryBytes must be an integer between 1 and ${MAX_ALLOWED_ENTRY_BYTES}.`,
+            );
         }
         this.#registry = options.objectRegistry ?? new ObjectRegistry();
         this.#maxEntryBytes = entryCap;
-        this.#maxEntriesPerContext = options.maxEntriesPerContext ?? DEFAULT_MAX_ENTRIES_PER_CONTEXT;
+        this.#maxEntriesPerContext =
+            options.maxEntriesPerContext ?? DEFAULT_MAX_ENTRIES_PER_CONTEXT;
         this.#maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
         this.#now = options.now ?? (() => Date.now());
     }
@@ -69,7 +72,11 @@ export class ContextSecretStore implements ContextSecretStoreApi {
             });
         }
         if (input.ttlSec !== undefined && (!Number.isFinite(input.ttlSec) || input.ttlSec <= 0)) {
-            throw createRemoteError({ code: "secret.invalidTtl", message: "Secret TTL must be a positive number of seconds.", retryable: false });
+            throw createRemoteError({
+                code: "secret.invalidTtl",
+                message: "Secret TTL must be a positive number of seconds.",
+                retryable: false,
+            });
         }
         const now = this.#now();
         for (const ctxId of [...this.#buckets.keys()]) this.#prune(ctxId, now);
@@ -98,7 +105,9 @@ export class ContextSecretStore implements ContextSecretStoreApi {
         const entry: StoredSecret = {
             bytes: copy,
             createdAtMs: now,
-            ...(input.ttlSec === undefined ? {} : { expiresAtMs: now + Math.round(input.ttlSec * 1000) }),
+            ...(input.ttlSec === undefined
+                ? {}
+                : { expiresAtMs: now + Math.round(input.ttlSec * 1000) }),
             ...(input.instance === undefined ? {} : { instance: input.instance }),
             key: input.key,
             once: input.once === true,
@@ -114,7 +123,9 @@ export class ContextSecretStore implements ContextSecretStoreApi {
             copy.fill(0);
             throw error;
         }
-        const targetBucket = this.#buckets.get(input.ctxId) ?? this.#buckets.set(input.ctxId, new Map()).get(input.ctxId)!;
+        const targetBucket =
+            this.#buckets.get(input.ctxId) ??
+            this.#buckets.set(input.ctxId, new Map()).get(input.ctxId)!;
         targetBucket.set(input.key, entry);
         this.#totalBytes += copy.byteLength;
         return toSummary(entry);
@@ -123,7 +134,9 @@ export class ContextSecretStore implements ContextSecretStoreApi {
     list(ctxId: string): readonly ContextSecretSummary[] {
         validateContextId(ctxId);
         const bucket = this.#prune(ctxId, this.#now());
-        return bucket ? [...bucket.values()].sort((a, b) => a.key.localeCompare(b.key)).map(toSummary) : [];
+        return bucket
+            ? [...bucket.values()].sort((a, b) => a.key.localeCompare(b.key)).map(toSummary)
+            : [];
     }
 
     delete(ctxId: string, key: string): boolean {
@@ -136,7 +149,8 @@ export class ContextSecretStore implements ContextSecretStoreApi {
     clearContext(ctxId: string): void {
         const bucket = this.#buckets.get(ctxId);
         if (!bucket) return;
-        for (const key of [...bucket.keys()]) this.#registry.removeControlObject(secretPathOf(ctxId, key));
+        for (const key of [...bucket.keys()])
+            this.#registry.removeControlObject(secretPathOf(ctxId, key));
     }
 
     clearAll(): void {
@@ -144,13 +158,18 @@ export class ContextSecretStore implements ContextSecretStoreApi {
         this.#totalBytes = 0;
     }
 
-    resolveForRewrite(ctxId: string, key: string, instance?: string): ResolvedContextSecret | undefined {
+    resolveForRewrite(
+        ctxId: string,
+        key: string,
+        instance?: string,
+    ): ResolvedContextSecret | undefined {
         const entry = this.#lookup(ctxId, key, instance);
         return entry ? toResolved(entry) : undefined;
     }
 
     consumeOnce(ctxId: string, key: string): void {
-        if (this.#buckets.get(ctxId)?.get(key)?.once) this.#registry.removeControlObject(secretPathOf(ctxId, key));
+        if (this.#buckets.get(ctxId)?.get(key)?.once)
+            this.#registry.removeControlObject(secretPathOf(ctxId, key));
     }
 
     readBytes(ctxId: string, key: string, instance?: string): ResolvedContextSecret | undefined {
@@ -165,7 +184,10 @@ export class ContextSecretStore implements ContextSecretStoreApi {
         const bucket = this.#prune(ctxId, this.#now());
         if (!bucket) return [];
         return [...bucket.values()]
-            .filter((e) => e.instance === undefined || instance === undefined || e.instance === instance)
+            .filter(
+                (e) =>
+                    e.instance === undefined || instance === undefined || e.instance === instance,
+            )
             .map(toResolved);
     }
 
@@ -173,7 +195,9 @@ export class ContextSecretStore implements ContextSecretStoreApi {
         if (!ctxId) return undefined;
         const entry = this.#prune(ctxId, this.#now())?.get(key);
         if (!entry) return undefined;
-        return entry.instance !== undefined && instance !== undefined && entry.instance !== instance ? undefined : entry;
+        return entry.instance !== undefined && instance !== undefined && entry.instance !== instance
+            ? undefined
+            : entry;
     }
 
     #prune(ctxId: string, now: number): Map<string, StoredSecret> | undefined {
@@ -202,7 +226,8 @@ export function validateSecretKey(key: string): void {
         throw createRemoteError({
             code: "secret.invalidKey",
             details: { key },
-            message: "Secret key must match ^[A-Za-z0-9_.-]{1,64}$ and cannot contain braces or whitespace.",
+            message:
+                "Secret key must match ^[A-Za-z0-9_.-]{1,64}$ and cannot contain braces or whitespace.",
             retryable: false,
         });
     }
@@ -212,28 +237,34 @@ function validateContextId(ctxId: string): void {
     if (typeof ctxId !== "string" || ctxId.trim().length === 0) {
         throw createRemoteError({
             code: "secret.contextRequired",
-            message: "Context-scoped secret operations require an active ctxId (unavailable in /stateless mode).",
+            message:
+                "Context-scoped secret operations require an active ctxId (unavailable in /stateless mode).",
             retryable: false,
         });
     }
 }
 
-const toSummary = (entry: StoredSecret): ContextSecretSummary => Object.freeze({
-    bytes: entry.bytes.byteLength,
-    createdAtMs: entry.createdAtMs,
-    ...(entry.expiresAtMs === undefined ? {} : { expiresAtMs: entry.expiresAtMs }),
-    ...(entry.instance === undefined ? {} : { instance: entry.instance }),
-    key: entry.key,
-    once: entry.once,
-    source: entry.source,
-});
+const toSummary = (entry: StoredSecret): ContextSecretSummary =>
+    Object.freeze({
+        bytes: entry.bytes.byteLength,
+        createdAtMs: entry.createdAtMs,
+        ...(entry.expiresAtMs === undefined ? {} : { expiresAtMs: entry.expiresAtMs }),
+        ...(entry.instance === undefined ? {} : { instance: entry.instance }),
+        key: entry.key,
+        once: entry.once,
+        source: entry.source,
+    });
 
 function toResolved(entry: StoredSecret): ResolvedContextSecret {
     const copy = new Uint8Array(entry.bytes.byteLength);
     copy.set(entry.bytes);
     let utf8: string | undefined;
     if (!copy.includes(0)) {
-        try { utf8 = STRICT_UTF8_DECODER.decode(copy); } catch { utf8 = undefined; }
+        try {
+            utf8 = STRICT_UTF8_DECODER.decode(copy);
+        } catch {
+            utf8 = undefined;
+        }
     }
     return Object.freeze({
         base64: Buffer.from(copy).toString("base64"),

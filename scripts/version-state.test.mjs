@@ -40,16 +40,11 @@ async function createRepository(version, releaseTag) {
     const hooksPath = join(root, ".git-hooks-empty");
     await mkdir(hooksPath);
     execFileSync("git", ["config", "core.hooksPath", hooksPath], { cwd: root });
-    execFileSync(
-        "git",
-        ["config", "user.email", "version-test@example.invalid"],
-        { cwd: root },
-    );
+    execFileSync("git", ["config", "user.email", "version-test@example.invalid"], { cwd: root });
     execFileSync("git", ["config", "user.name", "Version Test"], { cwd: root });
     execFileSync("git", ["add", "."], { cwd: root });
     execFileSync("git", ["commit", "-qm", "fixture"], { cwd: root });
-    if (releaseTag !== undefined)
-        execFileSync("git", ["tag", releaseTag], { cwd: root });
+    if (releaseTag !== undefined) execFileSync("git", ["tag", releaseTag], { cwd: root });
     return root;
 }
 
@@ -80,38 +75,25 @@ test("set keeps app, worker, and android-container versions synchronized", async
     try {
         assert.equal(run(root, "set", "0.4.3").status, 0);
         assert.equal(
-            JSON.parse(await readFile(join(root, "package.json"), "utf8"))
-                .version,
+            JSON.parse(await readFile(join(root, "package.json"), "utf8")).version,
             "0.4.3",
         );
         assert.match(
-            await readFile(
-                join(root, "crates/devshell-worker/Cargo.toml"),
-                "utf8",
-            ),
+            await readFile(join(root, "crates/devshell-worker/Cargo.toml"), "utf8"),
             /version = "0\.4\.3"/u,
         );
         assert.match(
-            await readFile(
-                join(root, "crates/devshell-android-container/Cargo.toml"),
-                "utf8",
-            ),
+            await readFile(join(root, "crates/devshell-android-container/Cargo.toml"), "utf8"),
             /version = "0\.4\.3"/u,
         );
         const lockText = await readFile(join(root, "Cargo.lock"), "utf8");
-        assert.match(
-            lockText,
-            /\[\[package\]\]\nname = "devshell-worker"\nversion = "0\.4\.3"/u,
-        );
+        assert.match(lockText, /\[\[package\]\]\nname = "devshell-worker"\nversion = "0\.4\.3"/u);
         assert.match(
             lockText,
             /\[\[package\]\]\nname = "devshell-android-container"\nversion = "0\.4\.3"/u,
         );
         assert.match(
-            await readFile(
-                join(root, "scripts/install-local.test.mjs"),
-                "utf8",
-            ),
+            await readFile(join(root, "scripts/install-local.test.mjs"), "utf8"),
             /CURRENT_DEVELOPMENT_VERSION = "0\.4\.3"/u,
         );
     } finally {
@@ -172,15 +154,11 @@ test("release check requires an exact tag and post-release advance bumps one min
         assert.equal(run(root, "check-release", "v0.4.3").status, 1);
         assert.equal(run(root, "advance-after-release", "v0.4.2").status, 0);
         assert.equal(
-            JSON.parse(await readFile(resolve(root, "package.json"), "utf8"))
-                .version,
+            JSON.parse(await readFile(resolve(root, "package.json"), "utf8")).version,
             "0.5.0",
         );
         assert.match(
-            await readFile(
-                join(root, "crates/devshell-android-container/Cargo.toml"),
-                "utf8",
-            ),
+            await readFile(join(root, "crates/devshell-android-container/Cargo.toml"), "utf8"),
             /version = "0\.5\.0"/u,
         );
         assert.match(
@@ -189,8 +167,7 @@ test("release check requires an exact tag and post-release advance bumps one min
         );
         assert.equal(run(root, "advance-after-release", "v0.4.2").status, 0);
         assert.equal(
-            JSON.parse(await readFile(resolve(root, "package.json"), "utf8"))
-                .version,
+            JSON.parse(await readFile(resolve(root, "package.json"), "utf8")).version,
             "0.5.0",
         );
     } finally {
@@ -200,15 +177,27 @@ test("release check requires an exact tag and post-release advance bumps one min
 
 test("prerelease ordering follows SemVer precedence without treating alpha as stable", () => {
     const ordered = [
-        "0.7.10", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.2",
-        "1.0.0-alpha.10", "1.0.0-beta", "1.0.0-rc.1", "1.0.0",
+        "0.7.10",
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.2",
+        "1.0.0-alpha.10",
+        "1.0.0-beta",
+        "1.0.0-rc.1",
+        "1.0.0",
     ];
     for (let index = 1; index < ordered.length; index += 1) {
         assert.equal(compareVersions(ordered[index - 1], ordered[index]), -1);
         assert.equal(compareVersions(ordered[index], ordered[index - 1]), 1);
     }
     assert.equal(compareVersions("1.0.0-alpha.1", "1.0.0-alpha.1"), 0);
-    for (const invalid of ["v1.0.0-alpha", "1.0.0-alpha.01", "1.0.0-", "1.0.0+meta", "1.0.0-alpha..2"]) {
+    for (const invalid of [
+        "v1.0.0-alpha",
+        "1.0.0-alpha.01",
+        "1.0.0-",
+        "1.0.0+meta",
+        "1.0.0-alpha..2",
+    ]) {
         assert.throws(() => parseVersion(invalid));
     }
 });

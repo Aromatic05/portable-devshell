@@ -29,11 +29,7 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
     readonly #handles = new Map<string, Handle>();
     #closed = false;
 
-    constructor(options: {
-        allowed: boolean;
-        dataDirectory: string;
-        extensionId: string;
-    }) {
+    constructor(options: { allowed: boolean; dataDirectory: string; extensionId: string }) {
         this.#allowed = options.allowed;
         this.#dataDirectory = options.dataDirectory;
         this.#extensionId = options.extensionId;
@@ -70,8 +66,7 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
                     action === constants.SQLITE_ATTACH ||
                     action === constants.SQLITE_DETACH ||
                     action === constants.SQLITE_SAVEPOINT ||
-                    (action === constants.SQLITE_TRANSACTION &&
-                        !handle.allowTransaction)
+                    (action === constants.SQLITE_TRANSACTION && !handle.allowTransaction)
                 )
                     return constants.SQLITE_DENY;
                 return constants.SQLITE_OK;
@@ -93,35 +88,25 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
     ): ExtensionSqlRow | ExtensionSqlRow[] | { changes: number } | null {
         const handle = this.#requireHandle(id);
         if (handle.transaction !== transaction)
-            throw new Error(
-                "Database transaction lease is not owned by this request.",
-            );
+            throw new Error("Database transaction lease is not owned by this request.");
         if (typeof command?.sql !== "string" || command.sql.length === 0)
             throw new TypeError("Database SQL must be a non-empty string.");
         const values = checkedValues(command.parameters);
         switch (command.mode) {
             case "exec":
                 if (values.length !== 0)
-                    throw new TypeError(
-                        "Database exec does not accept parameters.",
-                    );
+                    throw new TypeError("Database exec does not accept parameters.");
                 handle.database.exec(command.sql);
                 return null;
             case "run": {
-                const result = handle.database
-                    .prepare(command.sql)
-                    .run(...values);
+                const result = handle.database.prepare(command.sql).run(...values);
                 const changes = Number(result.changes);
                 if (!Number.isSafeInteger(changes))
-                    throw new RangeError(
-                        "Database affected-row count exceeds safe integer range.",
-                    );
+                    throw new RangeError("Database affected-row count exceeds safe integer range.");
                 return { changes };
             }
             case "get":
-                return readRow(
-                    handle.database.prepare(command.sql).get(...values),
-                );
+                return readRow(handle.database.prepare(command.sql).get(...values));
             case "all":
                 return handle.database
                     .prepare(command.sql)
@@ -178,8 +163,7 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
         const handle = this.#requireHandle(id);
         this.#handles.delete(id);
         try {
-            if (handle.transaction !== undefined)
-                this.#transactionSql(handle, "ROLLBACK");
+            if (handle.transaction !== undefined) this.#transactionSql(handle, "ROLLBACK");
         } finally {
             handle.database.close();
         }
@@ -218,18 +202,14 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
 
     #requireAvailable(): void {
         if (!this.#allowed)
-            throw new Error(
-                `Extension ${this.#extensionId} has no database capability.`,
-            );
-        if (this.#closed)
-            throw new Error("Extension database generation is closed.");
+            throw new Error(`Extension ${this.#extensionId} has no database capability.`);
+        if (this.#closed) throw new Error("Extension database generation is closed.");
     }
 
     #requireHandle(id: string): Handle {
         this.#requireAvailable();
         const handle = this.#handles.get(id);
-        if (handle === undefined)
-            throw new Error("Unknown or retired Extension database handle.");
+        if (handle === undefined) throw new Error("Unknown or retired Extension database handle.");
         return handle;
     }
 
@@ -240,15 +220,9 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
             name.length > 200 ||
             name
                 .split("/")
-                .some(
-                    (part) =>
-                        !/^[a-zA-Z0-9_%][a-zA-Z0-9_.%-]*$/u.test(part) ||
-                        part === "..",
-                )
+                .some((part) => !/^[a-zA-Z0-9_%][a-zA-Z0-9_.%-]*$/u.test(part) || part === "..")
         ) {
-            throw new TypeError(
-                "Extension database name must contain safe relative segments.",
-            );
+            throw new TypeError("Extension database name must contain safe relative segments.");
         }
         const root = await realpath(this.#dataDirectory);
         const parent = join(root, ...name.split("/").slice(0, -1));
@@ -256,11 +230,9 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
         let directory = root;
         for (const part of parts.slice(0, -1)) {
             directory = join(directory, part);
-            await mkdir(directory, { mode: 0o700 }).catch(
-                (error: NodeJS.ErrnoException) => {
-                    if (error.code !== "EEXIST") throw error;
-                },
-            );
+            await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "EEXIST") throw error;
+            });
             await Fs.assertPlainDirectory(
                 directory,
                 "Extension database directory",
@@ -268,35 +240,32 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
             );
         }
         if (parent !== root && !parent.startsWith(root + sep))
-            throw new Error(
-                "Extension database path escapes its data directory.",
-            );
+            throw new Error("Extension database path escapes its data directory.");
         const file = join(parent, parts.at(-1)! + ".sqlite3");
         const existing = await lstat(file).catch((error: unknown) => {
             if (Errors.isEnoent(error)) return undefined;
             throw error;
         });
-        if (
-            existing !== undefined &&
-            (!existing.isFile() || existing.isSymbolicLink())
-        )
+        if (existing !== undefined && (!existing.isFile() || existing.isSymbolicLink()))
             throw new Error("Extension database file is not a plain file.");
         return file;
     }
 }
 
 const isSafeFiniteNumber = (value: unknown): value is number =>
-    typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    Math.abs(value) <= Number.MAX_SAFE_INTEGER;
 
-function checkedValues(
-    input: readonly ExtensionSqlValue[] | undefined,
-): SQLInputValue[] {
+function checkedValues(input: readonly ExtensionSqlValue[] | undefined): SQLInputValue[] {
     if (input === undefined) return [];
     if (!Array.isArray(input) || input.length > 4096)
         throw new TypeError("Database parameters must be a bounded array.");
     return input.map((value) => {
         if (value === null || typeof value === "string" || isSafeFiniteNumber(value)) return value;
-        throw new TypeError("Database parameter must be a finite safe-range number, string, or null.");
+        throw new TypeError(
+            "Database parameter must be a finite safe-range number, string, or null.",
+        );
     });
 }
 
@@ -306,8 +275,10 @@ function readRow(input: unknown): ExtensionSqlRow | null {
         throw new TypeError("Invalid SQLite row.");
     const row: ExtensionSqlRow = {};
     for (const [key, value] of Object.entries(input)) {
-        if (value === null || typeof value === "string" || isSafeFiniteNumber(value)) row[key] = value;
-        else if (typeof value === "bigint" && Number.isSafeInteger(Number(value))) row[key] = Number(value);
+        if (value === null || typeof value === "string" || isSafeFiniteNumber(value))
+            row[key] = value;
+        else if (typeof value === "bigint" && Number.isSafeInteger(Number(value)))
+            row[key] = Number(value);
         else throw new TypeError(`Unsupported SQLite result in column ${key}.`);
     }
     return row;
@@ -327,18 +298,32 @@ function connectionFacade(
         tail = result.catch(() => undefined);
         return result;
     };
-    const cmd = (mode: "all" | "get" | "run", sql: string, parameters?: readonly ExtensionSqlValue[]): ExtensionSqlCommand =>
+    const cmd = (
+        mode: "all" | "get" | "run",
+        sql: string,
+        parameters?: readonly ExtensionSqlValue[],
+    ): ExtensionSqlCommand =>
         parameters === undefined ? { mode, sql } : { mode, parameters, sql };
     const queries = (token?: string): ExtensionDatabaseConnection => ({
-        all: async <T extends ExtensionSqlRow>(sql: string, parameters?: readonly ExtensionSqlValue[]) =>
-            direct(cmd("all", sql, parameters), token) as T[],
-        close: async () => { throw new Error("Cannot close a transaction-bound database connection."); },
-        exec: async (sql: string) => { direct({ mode: "exec", sql }, token); },
-        get: async <T extends ExtensionSqlRow>(sql: string, parameters?: readonly ExtensionSqlValue[]) =>
-            (direct(cmd("get", sql, parameters), token) as T | null) ?? undefined,
+        all: async <T extends ExtensionSqlRow>(
+            sql: string,
+            parameters?: readonly ExtensionSqlValue[],
+        ) => direct(cmd("all", sql, parameters), token) as T[],
+        close: async () => {
+            throw new Error("Cannot close a transaction-bound database connection.");
+        },
+        exec: async (sql: string) => {
+            direct({ mode: "exec", sql }, token);
+        },
+        get: async <T extends ExtensionSqlRow>(
+            sql: string,
+            parameters?: readonly ExtensionSqlValue[],
+        ) => (direct(cmd("get", sql, parameters), token) as T | null) ?? undefined,
         run: async (sql: string, parameters?: readonly ExtensionSqlValue[]) =>
             (direct(cmd("run", sql, parameters), token) as { changes: number }).changes,
-        transaction: async () => { throw new Error("Nested database transactions are not supported."); },
+        transaction: async () => {
+            throw new Error("Nested database transactions are not supported.");
+        },
     });
     const base = queries();
     return {
@@ -353,7 +338,8 @@ function connectionFacade(
         exec: (sql: string) => serial(() => base.exec(sql)),
         get: <T extends ExtensionSqlRow>(sql: string, params?: readonly ExtensionSqlValue[]) =>
             serial(() => base.get<T>(sql, params)),
-        run: (sql: string, params?: readonly ExtensionSqlValue[]) => serial(() => base.run(sql, params)),
+        run: (sql: string, params?: readonly ExtensionSqlValue[]) =>
+            serial(() => base.run(sql, params)),
         transaction: <T>(operation: (database: ExtensionDatabaseConnection) => Promise<T>) =>
             serial(async () => {
                 const token = runtime.begin(id);

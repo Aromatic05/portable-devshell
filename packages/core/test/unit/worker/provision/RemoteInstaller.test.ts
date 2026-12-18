@@ -19,17 +19,17 @@ import { RemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
 
 import type { WorkerConnection } from "../../../../src/instance/transport/endpoint/channel/worker/index.ts";
 import { WorkerInstallerRemote } from "../../../../src/instance/runtime/provision/install/Remote.ts";
-import { getWorkerTargetByKey, probeLocalWorkerTarget } from "../../../../src/instance/runtime/provision/Target.ts";
+import {
+    getWorkerTargetByKey,
+    probeLocalWorkerTarget,
+} from "../../../../src/instance/runtime/provision/Target.ts";
 import type { WorkerAsset } from "../../../../src/instance/runtime/provision/Asset.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
 test(
     "WorkerInstallerRemote verifies remote bytes, repairs corruption, and preserves active alias on switch failure",
     {
-        skip:
-            process.platform === "win32"
-                ? "requires POSIX shell and symlinks"
-                : false,
+        skip: process.platform === "win32" ? "requires POSIX shell and symlinks" : false,
     },
     async (t) => {
         const remoteHome = await createTestTempDirectory("remote-worker-home");
@@ -40,12 +40,7 @@ test(
         });
         const target = probeLocalWorkerTarget("test-remote");
         const first = await writeAsset(assets, "worker-v1", target);
-        const firstInstaller = createInstaller(
-            remoteHome,
-            first,
-            target,
-            process.env.PATH ?? "",
-        );
+        const firstInstaller = createInstaller(remoteHome, first, target, process.env.PATH ?? "");
         const executable = await firstInstaller.ensure("devshell-worker");
         const previousTarget = await readlink(executable);
 
@@ -102,15 +97,10 @@ test(
 test(
     "WorkerInstallerRemote prunes stale sha generations after install and current-worker inspection",
     {
-        skip:
-            process.platform === "win32"
-                ? "requires POSIX shell and symlinks"
-                : false,
+        skip: process.platform === "win32" ? "requires POSIX shell and symlinks" : false,
     },
     async (t) => {
-        const remoteHome = await createTestTempDirectory(
-            "remote-worker-gc-home",
-        );
+        const remoteHome = await createTestTempDirectory("remote-worker-gc-home");
         const assets = await createTestTempDirectory("remote-worker-gc-assets");
         t.after(async () => {
             await rm(remoteHome, { recursive: true, force: true });
@@ -118,12 +108,7 @@ test(
         });
 
         const target = probeLocalWorkerTarget("test-remote");
-        const generations = join(
-            remoteHome,
-            ".devshell",
-            "workers",
-            target.key,
-        );
+        const generations = join(remoteHome, ".devshell", "workers", target.key);
         const staleInstall = join(generations, "a".repeat(64));
         const recent = join(generations, "b".repeat(64));
         const unknown = join(generations, "manual-backup");
@@ -133,18 +118,10 @@ test(
             mkdir(unknown, { recursive: true }),
         ]);
         const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1_000);
-        await Promise.all([
-            utimes(staleInstall, old, old),
-            utimes(unknown, old, old),
-        ]);
+        await Promise.all([utimes(staleInstall, old, old), utimes(unknown, old, old)]);
 
         const asset = await writeAsset(assets, "worker-current", target);
-        const installer = createInstaller(
-            remoteHome,
-            asset,
-            target,
-            process.env.PATH ?? "",
-        );
+        const installer = createInstaller(remoteHome, asset, target, process.env.PATH ?? "");
         await installer.ensure("devshell-worker");
 
         await assert.rejects(access(staleInstall));
@@ -162,12 +139,9 @@ test(
         await utimes(currentGeneration, old, old);
         await installer.ensure("devshell-worker");
         const next = await writeAsset(assets, "worker-next", target);
-        await createInstaller(
-            remoteHome,
-            next,
-            target,
-            process.env.PATH ?? "",
-        ).ensure("devshell-worker");
+        await createInstaller(remoteHome, next, target, process.env.PATH ?? "").ensure(
+            "devshell-worker",
+        );
         await assert.doesNotReject(access(currentGeneration));
     },
 );
@@ -184,23 +158,37 @@ test(
         });
         const target = probeLocalWorkerTarget("test-remote");
         const first = await writeAsset(assets, "worker-before-interruption", target);
-        const executable = await createInstaller(remoteHome, first, target, process.env.PATH ?? "").ensure("devshell-worker");
+        const executable = await createInstaller(
+            remoteHome,
+            first,
+            target,
+            process.env.PATH ?? "",
+        ).ensure("devshell-worker");
         const previousTarget = await readlink(executable);
         const realMv = spawnSync("sh", ["-c", "command -v mv"], { encoding: "utf8" }).stdout.trim();
         assert.notEqual(realMv, "");
         const fakeBin = join(remoteHome, "fake-bin");
         await mkdir(fakeBin);
         const fakeMv = join(fakeBin, "mv");
-        await writeFile(fakeMv, [
-            "#!/bin/sh",
-            'case "$*" in',
-            '  *.next.*) echo interrupted-activation >&2; kill -TERM "$PPID"; exit 143 ;;',
-            "esac",
-            `exec '${realMv.replaceAll("'", `'\\''`)}' "$@"`,
-            "",
-        ].join("\n"), { mode: 0o755 });
+        await writeFile(
+            fakeMv,
+            [
+                "#!/bin/sh",
+                'case "$*" in',
+                '  *.next.*) echo interrupted-activation >&2; kill -TERM "$PPID"; exit 143 ;;',
+                "esac",
+                `exec '${realMv.replaceAll("'", `'\\''`)}' "$@"`,
+                "",
+            ].join("\n"),
+            { mode: 0o755 },
+        );
         const next = await writeAsset(assets, "worker-after-interruption", target);
-        const installer = createInstaller(remoteHome, next, target, `${fakeBin}:${process.env.PATH ?? ""}`);
+        const installer = createInstaller(
+            remoteHome,
+            next,
+            target,
+            `${fakeBin}:${process.env.PATH ?? ""}`,
+        );
 
         await assert.rejects(installer.ensure("devshell-worker"), (error: unknown) => {
             assert.ok(error instanceof RemoteError);
@@ -212,14 +200,23 @@ test(
         assert.equal(await readlink(executable), previousTarget);
         assert.equal(await readFile(executable, "utf8"), "worker-before-interruption");
         const generation = join(remoteHome, ".devshell", "workers", target.key, next.sha256);
-        assert.equal(await readFile(join(generation, "devshell-worker"), "utf8"), "worker-after-interruption");
-        assert.deepEqual((await readdir(generation)).sort(), ["devshell-worker", "devshell-worker.sha256"]);
+        assert.equal(
+            await readFile(join(generation, "devshell-worker"), "utf8"),
+            "worker-after-interruption",
+        );
+        assert.deepEqual((await readdir(generation)).sort(), [
+            "devshell-worker",
+            "devshell-worker.sha256",
+        ]);
         assert.deepEqual(await readdir(join(remoteHome, ".devshell", "bin")), ["devshell-worker"]);
 
         await rm(fakeMv);
         assert.equal(await installer.ensure("devshell-worker"), executable);
         assert.equal(await readFile(executable, "utf8"), "worker-after-interruption");
-        assert.equal(await readlink(executable), `../workers/${target.key}/${next.sha256}/devshell-worker`);
+        assert.equal(
+            await readlink(executable),
+            `../workers/${target.key}/${next.sha256}/devshell-worker`,
+        );
         assert.deepEqual(await readdir(join(remoteHome, ".devshell", "bin")), ["devshell-worker"]);
     },
 );
@@ -237,9 +234,10 @@ function createInstaller(
             async runCommand(operation, command, options) {
                 // This fake connection has no OS login account; a macOS login
                 // shell would reset the fixture HOME to the real runner home.
-                const args = command[0] === "sh" && command[1] === "-lc"
-                    ? ["-c", ...command.slice(2)]
-                    : command.slice(1);
+                const args =
+                    command[0] === "sh" && command[1] === "-lc"
+                        ? ["-c", ...command.slice(2)]
+                        : command.slice(1);
                 const child = spawn(command[0]!, args, {
                     env: { ...process.env, HOME: home, PATH: path },
                     stdio: ["pipe", "pipe", "pipe"],
@@ -254,8 +252,7 @@ function createInstaller(
                 child.stderr.on("data", (chunk: string) => {
                     stderr += chunk;
                 });
-                if (options?.input !== undefined)
-                    child.stdin.end(options.input);
+                if (options?.input !== undefined) child.stdin.end(options.input);
                 else child.stdin.end();
                 return await new Promise((resolve, reject) => {
                     child.once("error", reject);
@@ -267,12 +264,8 @@ function createInstaller(
                                 operation,
                                 provider: "test-remote",
                                 ...(signal === null ? {} : { signal }),
-                                ...(stderr.length === 0
-                                    ? {}
-                                    : { stderrTail: stderr }),
-                                ...(stdout.length === 0
-                                    ? {}
-                                    : { stdoutTail: stdout }),
+                                ...(stderr.length === 0 ? {} : { stderrTail: stderr }),
+                                ...(stdout.length === 0 ? {} : { stdoutTail: stdout }),
                                 exitCode,
                             },
                             exitCode,

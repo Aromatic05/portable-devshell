@@ -12,33 +12,74 @@ const MAX_LEASE_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 type CleanupFn = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Debug)]
-pub struct ResourceLeaseBinding { pub lease_id: String, pub registration_id: u64, pub owner: Option<RpcOwner> }
+pub struct ResourceLeaseBinding {
+    pub lease_id: String,
+    pub registration_id: u64,
+    pub owner: Option<RpcOwner>,
+}
 pub type ResourceLeaseBindings = Arc<Mutex<HashMap<String, ResourceLeaseBinding>>>;
 
-pub fn new_resource_lease_bindings() -> ResourceLeaseBindings { Arc::new(Mutex::new(HashMap::new())) }
-
-pub fn resolve_lease_params(id: Option<String>, ttl: Option<u64>, ctx: Option<&RpcRequestContext>) -> (Option<String>, u64) {
-    (id.or_else(|| ctx.and_then(|c| c.operation_lease_id.clone())), ttl.or_else(|| ctx.and_then(|c| c.lease_ttl_ms)).unwrap_or(DEFAULT_OPERATION_LEASE_TTL_MS))
+pub fn new_resource_lease_bindings() -> ResourceLeaseBindings {
+    Arc::new(Mutex::new(HashMap::new()))
 }
 
-pub fn lookup_owned_binding(bindings: &ResourceLeaseBindings, id: &str, owner: Option<&RpcOwner>) -> Result<Option<ResourceLeaseBinding>, RpcError> {
-    let bound = bindings.lock().map_err(|_| poison_error())?.get(id).cloned();
-    if bound.as_ref().is_some_and(|b| b.owner.as_ref() != owner) { return Err(permission_denied_error()); }
+pub fn resolve_lease_params(
+    id: Option<String>,
+    ttl: Option<u64>,
+    ctx: Option<&RpcRequestContext>,
+) -> (Option<String>, u64) {
+    (
+        id.or_else(|| ctx.and_then(|c| c.operation_lease_id.clone())),
+        ttl.or_else(|| ctx.and_then(|c| c.lease_ttl_ms))
+            .unwrap_or(DEFAULT_OPERATION_LEASE_TTL_MS),
+    )
+}
+
+pub fn lookup_owned_binding(
+    bindings: &ResourceLeaseBindings,
+    id: &str,
+    owner: Option<&RpcOwner>,
+) -> Result<Option<ResourceLeaseBinding>, RpcError> {
+    let bound = bindings
+        .lock()
+        .map_err(|_| poison_error())?
+        .get(id)
+        .cloned();
+    if bound.as_ref().is_some_and(|b| b.owner.as_ref() != owner) {
+        return Err(permission_denied_error());
+    }
     Ok(bound)
 }
 
 fn remove_binding(bindings: &ResourceLeaseBindings, id: &str, reg_id: u64) {
-    if let Ok(mut map) = bindings.lock() && map.get(id).is_some_and(|b| b.registration_id == reg_id) { map.remove(id); }
+    if let Ok(mut map) = bindings.lock()
+        && map.get(id).is_some_and(|b| b.registration_id == reg_id)
+    {
+        map.remove(id);
+    }
 }
 
-struct LeaseEntry { owner: Option<RpcOwner>, expires_at: Instant, revoked: bool, on_expire: Vec<(u64, CleanupFn)> }
+struct LeaseEntry {
+    owner: Option<RpcOwner>,
+    expires_at: Instant,
+    revoked: bool,
+    on_expire: Vec<(u64, CleanupFn)>,
+}
 
 #[derive(Default)]
-struct LeaseState { next_registration_id: u64, active: HashMap<String, LeaseEntry>, revoked_or_expired: HashSet<String> }
+struct LeaseState {
+    next_registration_id: u64,
+    active: HashMap<String, LeaseEntry>,
+    revoked_or_expired: HashSet<String>,
+}
 
 impl LeaseState {
     fn drain_expired(&mut self, now: Instant) -> Vec<CleanupFn> {
-        let ids: Vec<String> = self.active.iter().filter_map(|(id, e)| (e.revoked || now >= e.expires_at).then(|| id.clone())).collect();
+        let ids: Vec<String> = self
+            .active
+            .iter()
+            .filter_map(|(id, e)| (e.revoked || now >= e.expires_at).then(|| id.clone()))
+            .collect();
         let mut cbs = Vec::new();
         for id in ids {
             if let Some(mut e) = self.active.remove(&id) {
@@ -51,12 +92,22 @@ impl LeaseState {
     }
 }
 
-struct LeaseInner { state: Mutex<LeaseState>, wake: Condvar, shutdown: Arc<AtomicBool> }
-pub struct OperationLeaseRegistry { inner: Arc<LeaseInner> }
+struct LeaseInner {
+    state: Mutex<LeaseState>,
+    wake: Condvar,
+    shutdown: Arc<AtomicBool>,
+}
+pub struct OperationLeaseRegistry {
+    inner: Arc<LeaseInner>,
+}
 
 impl OperationLeaseRegistry {
     pub fn new(shutdown: Arc<AtomicBool>) -> Arc<Self> {
-        let inner = Arc::new(LeaseInner { state: Mutex::new(LeaseState::default()), wake: Condvar::new(), shutdown });
+        let inner = Arc::new(LeaseInner {
+            state: Mutex::new(LeaseState::default()),
+            wake: Condvar::new(),
+            shutdown,
+        });
         let bg = Arc::clone(&inner);
         std::thread::spawn(move || reaper_loop(bg));
         Arc::new(Self { inner })
@@ -66,21 +117,47 @@ impl OperationLeaseRegistry {
         self.inner.shutdown.store(true, Ordering::SeqCst);
         self.inner.wake.notify_all();
     }
-    fn lock(&self) -> Result<MutexGuard<'_, LeaseState>, RpcError> { self.inner.state.lock().map_err(|_| poison_error()) }
+    fn lock(&self) -> Result<MutexGuard<'_, LeaseState>, RpcError> {
+        self.inner.state.lock().map_err(|_| poison_error())
+    }
 
-    fn with_live<T>(&self, lease_id: &str, ttl_ms: u64, owner: Option<&RpcOwner>, op: impl FnOnce(&mut LeaseState, Instant, u64) -> Result<T, RpcError>) -> Result<T, RpcError> {
+    fn with_live<T>(
+        &self,
+        lease_id: &str,
+        ttl_ms: u64,
+        owner: Option<&RpcOwner>,
+        op: impl FnOnce(&mut LeaseState, Instant, u64) -> Result<T, RpcError>,
+    ) -> Result<T, RpcError> {
         validate_lease_id(lease_id)?;
-        if ttl_ms == 0 { return Err(RpcError::new("rpc.invalidParams", "ttlMs must be greater than zero")); }
+        if ttl_ms == 0 {
+            return Err(RpcError::new(
+                "rpc.invalidParams",
+                "ttlMs must be greater than zero",
+            ));
+        }
         let ttl_ms = ttl_ms.min(MAX_LEASE_TTL_MS);
         let expired = {
             let mut s = self.lock()?;
-            if s.revoked_or_expired.contains(lease_id) { return Err(expired_error()); }
+            if s.revoked_or_expired.contains(lease_id) {
+                return Err(expired_error());
+            }
             let now = Instant::now();
-            if s.active.get(lease_id).is_some_and(|e| e.revoked || now >= e.expires_at) {
-                let cbs = s.active.remove(lease_id).map(|e| e.on_expire.into_iter().map(|(_, cb)| cb).collect()).unwrap_or_default();
+            if s.active
+                .get(lease_id)
+                .is_some_and(|e| e.revoked || now >= e.expires_at)
+            {
+                let cbs = s
+                    .active
+                    .remove(lease_id)
+                    .map(|e| e.on_expire.into_iter().map(|(_, cb)| cb).collect())
+                    .unwrap_or_default();
                 s.revoked_or_expired.insert(lease_id.to_string());
                 cbs
-            } else if s.active.get(lease_id).is_some_and(|e| e.owner.as_ref() != owner) {
+            } else if s
+                .active
+                .get(lease_id)
+                .is_some_and(|e| e.owner.as_ref() != owner)
+            {
                 return Err(permission_denied_error());
             } else {
                 return op(&mut s, now, ttl_ms);
@@ -90,11 +167,22 @@ impl OperationLeaseRegistry {
         Err(expired_error())
     }
 
-    pub fn ensure_registerable(&self, lease_id: &str, ttl_ms: u64, owner: Option<&RpcOwner>) -> Result<(), RpcError> {
+    pub fn ensure_registerable(
+        &self,
+        lease_id: &str,
+        ttl_ms: u64,
+        owner: Option<&RpcOwner>,
+    ) -> Result<(), RpcError> {
         self.with_live(lease_id, ttl_ms, owner, |_, _, _| Ok(()))
     }
 
-    pub fn register(&self, lease_id: &str, ttl_ms: u64, owner: Option<&RpcOwner>, on_expire: impl FnOnce() + Send + 'static) -> Result<u64, RpcError> {
+    pub fn register(
+        &self,
+        lease_id: &str,
+        ttl_ms: u64,
+        owner: Option<&RpcOwner>,
+        on_expire: impl FnOnce() + Send + 'static,
+    ) -> Result<u64, RpcError> {
         self.with_live(lease_id, ttl_ms, owner, |s, now, ttl_ms| {
             s.next_registration_id = s.next_registration_id.wrapping_add(1).max(1);
             let reg_id = s.next_registration_id;
@@ -106,16 +194,27 @@ impl OperationLeaseRegistry {
                     self.inner.wake.notify_one();
                 }
             } else {
-                s.active.insert(lease_id.to_string(), LeaseEntry {
-                    owner: owner.cloned(), expires_at: candidate, revoked: false, on_expire: vec![(reg_id, Box::new(on_expire))],
-                });
+                s.active.insert(
+                    lease_id.to_string(),
+                    LeaseEntry {
+                        owner: owner.cloned(),
+                        expires_at: candidate,
+                        revoked: false,
+                        on_expire: vec![(reg_id, Box::new(on_expire))],
+                    },
+                );
                 self.inner.wake.notify_one();
             }
             Ok(reg_id)
         })
     }
 
-    pub fn renew(&self, lease_id: &str, ttl_ms: u64, owner: Option<&RpcOwner>) -> Result<u64, RpcError> {
+    pub fn renew(
+        &self,
+        lease_id: &str,
+        ttl_ms: u64,
+        owner: Option<&RpcOwner>,
+    ) -> Result<u64, RpcError> {
         self.with_live(lease_id, ttl_ms, owner, |s, now, ttl_ms| {
             let entry = s.active.get_mut(lease_id).ok_or_else(expired_error)?;
             entry.expires_at = now + Duration::from_millis(ttl_ms);
@@ -128,8 +227,12 @@ impl OperationLeaseRegistry {
         validate_lease_id(lease_id)?;
         let cbs = {
             let mut s = self.lock()?;
-            let Some(entry) = s.active.get(lease_id) else { return Ok(false); };
-            if entry.owner.as_ref() != owner { return Err(permission_denied_error()); }
+            let Some(entry) = s.active.get(lease_id) else {
+                return Ok(false);
+            };
+            if entry.owner.as_ref() != owner {
+                return Err(permission_denied_error());
+            }
             let mut entry = s.active.remove(lease_id).expect("checked active lease");
             entry.revoked = true;
             s.revoked_or_expired.insert(lease_id.to_string());
@@ -142,14 +245,25 @@ impl OperationLeaseRegistry {
 
     pub fn is_valid(&self, lease_id: &str, owner: Option<&RpcOwner>) -> bool {
         self.inner.state.lock().ok().is_some_and(|s| {
-            s.active.get(lease_id).is_some_and(|e| e.owner.as_ref() == owner && !e.revoked && Instant::now() < e.expires_at)
+            s.active.get(lease_id).is_some_and(|e| {
+                e.owner.as_ref() == owner && !e.revoked && Instant::now() < e.expires_at
+            })
         })
     }
 
-    pub fn release_registration(&self, lease_id: &str, owner: Option<&RpcOwner>, registration_id: u64) -> Result<bool, RpcError> {
+    pub fn release_registration(
+        &self,
+        lease_id: &str,
+        owner: Option<&RpcOwner>,
+        registration_id: u64,
+    ) -> Result<bool, RpcError> {
         let mut s = self.lock()?;
-        let Some(entry) = s.active.get_mut(lease_id) else { return Ok(false); };
-        if entry.owner.as_ref() != owner { return Err(permission_denied_error()); }
+        let Some(entry) = s.active.get_mut(lease_id) else {
+            return Ok(false);
+        };
+        if entry.owner.as_ref() != owner {
+            return Err(permission_denied_error());
+        }
         let before = entry.on_expire.len();
         entry.on_expire.retain(|(id, _)| *id != registration_id);
         let removed = entry.on_expire.len() != before;
@@ -160,17 +274,39 @@ impl OperationLeaseRegistry {
         Ok(removed)
     }
 
-    pub fn bind_resource(&self, bindings: &ResourceLeaseBindings, resource_id: String, lease_id: &str, ttl_ms: u64, owner: Option<&RpcOwner>, on_expire: impl FnOnce() + Send + 'static, on_rollback: impl FnOnce()) -> Result<(), RpcError> {
+    pub fn bind_resource(
+        &self,
+        bindings: &ResourceLeaseBindings,
+        resource_id: String,
+        lease_id: &str,
+        ttl_ms: u64,
+        owner: Option<&RpcOwner>,
+        on_expire: impl FnOnce() + Send + 'static,
+        on_rollback: impl FnOnce(),
+    ) -> Result<(), RpcError> {
         let (cb_bindings, cb_id) = (Arc::clone(bindings), resource_id.clone());
         let registration_id = match self.register(lease_id, ttl_ms, owner, move || {
-            if let Ok(mut map) = cb_bindings.lock() { map.remove(&cb_id); }
+            if let Ok(mut map) = cb_bindings.lock() {
+                map.remove(&cb_id);
+            }
             on_expire();
         }) {
             Ok(id) => id,
-            Err(error) => { on_rollback(); return Err(error); }
+            Err(error) => {
+                on_rollback();
+                return Err(error);
+            }
         };
-        let binding = ResourceLeaseBinding { lease_id: lease_id.to_string(), registration_id, owner: owner.cloned() };
-        if bindings.lock().map(|mut m| m.insert(resource_id.clone(), binding)).is_err() {
+        let binding = ResourceLeaseBinding {
+            lease_id: lease_id.to_string(),
+            registration_id,
+            owner: owner.cloned(),
+        };
+        if bindings
+            .lock()
+            .map(|mut m| m.insert(resource_id.clone(), binding))
+            .is_err()
+        {
             let _ = self.release_registration(lease_id, owner, registration_id);
             on_rollback();
             return Err(poison_error());
@@ -183,25 +319,48 @@ impl OperationLeaseRegistry {
         Ok(())
     }
 
-    pub fn unbind_resource(&self, bindings: &ResourceLeaseBindings, resource_id: &str, binding: &ResourceLeaseBinding) {
+    pub fn unbind_resource(
+        &self,
+        bindings: &ResourceLeaseBindings,
+        resource_id: &str,
+        binding: &ResourceLeaseBinding,
+    ) {
         remove_binding(bindings, resource_id, binding.registration_id);
-        let _ = self.release_registration(&binding.lease_id, binding.owner.as_ref(), binding.registration_id);
+        let _ = self.release_registration(
+            &binding.lease_id,
+            binding.owner.as_ref(),
+            binding.registration_id,
+        );
     }
 }
 
-impl Drop for OperationLeaseRegistry { fn drop(&mut self) { self.shutdown(); } }
+impl Drop for OperationLeaseRegistry {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
 
 fn reaper_loop(inner: Arc<LeaseInner>) {
     loop {
         let cbs = {
-            let Ok(mut s) = inner.state.lock() else { return; };
+            let Ok(mut s) = inner.state.lock() else {
+                return;
+            };
             loop {
-                if inner.shutdown.load(Ordering::SeqCst) { return; }
+                if inner.shutdown.load(Ordering::SeqCst) {
+                    return;
+                }
                 let now = Instant::now();
                 let expired = s.drain_expired(now);
-                if !expired.is_empty() { break expired; }
+                if !expired.is_empty() {
+                    break expired;
+                }
                 let next = match s.active.values().map(|e| e.expires_at).min() {
-                    Some(dl) => inner.wake.wait_timeout(s, dl.saturating_duration_since(now)).ok().map(|r| r.0),
+                    Some(dl) => inner
+                        .wake
+                        .wait_timeout(s, dl.saturating_duration_since(now))
+                        .ok()
+                        .map(|r| r.0),
                     None => inner.wake.wait(s).ok(),
                 };
                 let Some(ns) = next else { return };
@@ -213,17 +372,46 @@ fn reaper_loop(inner: Arc<LeaseInner>) {
 }
 
 fn run_callbacks(callbacks: Vec<CleanupFn>) {
-    for cb in callbacks { let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb)); }
+    for cb in callbacks {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb));
+    }
 }
 
 fn validate_lease_id(lease_id: &str) -> Result<(), RpcError> {
-    if lease_id.trim().is_empty() { Err(RpcError::new("rpc.invalidParams", "leaseId must not be empty")) } else { Ok(()) }
+    if lease_id.trim().is_empty() {
+        Err(RpcError::new(
+            "rpc.invalidParams",
+            "leaseId must not be empty",
+        ))
+    } else {
+        Ok(())
+    }
 }
 
-fn poison_error() -> RpcError { RpcError::new("worker.leaseRegistryFailed", "Lease registry lock poisoned.") }
-fn expired_error() -> RpcError { RpcError::new("worker.leaseExpired", "Operation lease has expired or been revoked.") }
-fn permission_denied_error() -> RpcError { RpcError::new("permission_denied", "Operation lease is owned by another caller.") }
-fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
+fn poison_error() -> RpcError {
+    RpcError::new(
+        "worker.leaseRegistryFailed",
+        "Lease registry lock poisoned.",
+    )
+}
+fn expired_error() -> RpcError {
+    RpcError::new(
+        "worker.leaseExpired",
+        "Operation lease has expired or been revoked.",
+    )
+}
+fn permission_denied_error() -> RpcError {
+    RpcError::new(
+        "permission_denied",
+        "Operation lease is owned by another caller.",
+    )
+}
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 #[cfg(test)]
 #[path = "lease_tests.rs"]

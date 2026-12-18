@@ -12,12 +12,7 @@ const MAX_LIMIT = 1_000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_DISCOVERED_FILES = 20_000;
 const MAX_DISCOVERY_ENTRIES = 50_000;
-const FALLBACK_SKIP_DIRECTORIES = new Set([
-    ".git",
-    ".hg",
-    ".svn",
-    "node_modules",
-]);
+const FALLBACK_SKIP_DIRECTORIES = new Set([".git", ".hg", ".svn", "node_modules"]);
 
 interface DiscoveryResult {
     files: string[];
@@ -32,8 +27,7 @@ const SECRET_PATTERNS: ReadonlyArray<{ pattern: RegExp; type: string }> = [
         type: "private_key",
     },
     {
-        pattern:
-            /(token|secret|password|passwd|api_key|apikey)\s*[:=]\s*['"][^'"]{8,}['"]/giu,
+        pattern: /(token|secret|password|passwd|api_key|apikey)\s*[:=]\s*['"][^'"]{8,}['"]/giu,
         type: "generic_assignment",
     },
 ];
@@ -60,8 +54,7 @@ export function scanSecretText(
     for (const { pattern, type } of SECRET_PATTERNS) {
         pattern.lastIndex = 0;
         for (const match of text.matchAll(pattern)) {
-            if (type === "generic_assignment" && isPlaceholder(match[0]))
-                continue;
+            if (type === "generic_assignment" && isPlaceholder(match[0])) continue;
             findings.push({ line: lineAt(text, match.index), path, type });
             if (findings.length >= maximum) return findings;
         }
@@ -76,17 +69,13 @@ export interface SecretScanOptions {
     signal?: AbortSignal;
 }
 
-export async function scanSecrets(
-    options: SecretScanOptions,
-): Promise<SecretScanResult> {
+export async function scanSecrets(options: SecretScanOptions): Promise<SecretScanResult> {
     options.signal?.throwIfAborted();
     const limit = normalizeLimit(options.limit);
     const base = resolve(options.cwd);
     const baseStat = await stat(base);
     if (!baseStat.isDirectory())
-        throw new TypeError(
-            `secret scan path must be a directory: ${options.cwd}`,
-        );
+        throw new TypeError(`secret scan path must be a directory: ${options.cwd}`);
 
     const discovery = await discoverFiles(base, options.signal);
     const findings: SecretScanFinding[] = [];
@@ -95,11 +84,7 @@ export async function scanSecrets(
     for (const candidate of discovery.files) {
         options.signal?.throwIfAborted();
         const displayPath = normalizePath(candidate);
-        if (
-            options.glob !== undefined &&
-            !matchesGlob(displayPath, options.glob)
-        )
-            continue;
+        if (options.glob !== undefined && !matchesGlob(displayPath, options.glob)) continue;
         const read = await readCandidate(resolve(base, candidate));
         if (read === undefined) continue;
         if (read.truncated) truncatedFiles += 1;
@@ -120,10 +105,7 @@ function normalizeLimit(limit: number | undefined): number {
     return Math.min(value, MAX_LIMIT);
 }
 
-async function discoverFiles(
-    base: string,
-    signal?: AbortSignal,
-): Promise<DiscoveryResult> {
+async function discoverFiles(base: string, signal?: AbortSignal): Promise<DiscoveryResult> {
     const files: string[] = [];
     const state = { scanned: 0, truncated: false };
     await walk(base, base, files, [], state, signal);
@@ -142,10 +124,7 @@ async function walk(
     signal?.throwIfAborted();
     if (state.truncated) return;
     const localScope = await readIgnoreScope(directory);
-    const scopes =
-        localScope === undefined
-            ? inheritedScopes
-            : [...inheritedScopes, localScope];
+    const scopes = localScope === undefined ? inheritedScopes : [...inheritedScopes, localScope];
     for (const entry of await readdir(directory, { withFileTypes: true })) {
         signal?.throwIfAborted();
         state.scanned += 1;
@@ -164,8 +143,7 @@ async function walk(
             }
             continue;
         }
-        if (!entry.isFile() || ignoredBySecretScopes(path, false, scopes))
-            continue;
+        if (!entry.isFile() || ignoredBySecretScopes(path, false, scopes)) continue;
         files.push(displayPath);
         if (files.length >= MAX_DISCOVERED_FILES) {
             state.truncated = true;
@@ -174,17 +152,11 @@ async function walk(
     }
 }
 
-async function readIgnoreScope(
-    directory: string,
-): Promise<SecretIgnoreScope | undefined> {
+async function readIgnoreScope(directory: string): Promise<SecretIgnoreScope | undefined> {
     const rules = [];
     for (const name of [".gitignore", ".ignore"]) {
         try {
-            rules.push(
-                ...parseSecretIgnore(
-                    await readFile(resolve(directory, name), "utf8"),
-                ),
-            );
+            rules.push(...parseSecretIgnore(await readFile(resolve(directory, name), "utf8")));
         } catch (error) {
             if (!isEnoent(error)) throw error;
         }
@@ -215,21 +187,14 @@ async function readCandidate(
 
 function isPlaceholder(text: string): boolean {
     const lowered = text.toLowerCase();
-    return [
-        "${",
-        "dev-",
-        "dummy",
-        "example",
-        "fixture",
-        "recent-token",
-        "stale-token",
-    ].some((marker) => lowered.includes(marker));
+    return ["${", "dev-", "dummy", "example", "fixture", "recent-token", "stale-token"].some(
+        (marker) => lowered.includes(marker),
+    );
 }
 
 function lineAt(text: string, offset: number): number {
     let line = 1;
-    for (let index = 0; index < offset; index += 1)
-        if (text.charCodeAt(index) === 10) line += 1;
+    for (let index = 0; index < offset; index += 1) if (text.charCodeAt(index) === 10) line += 1;
     return line;
 }
 
@@ -239,9 +204,6 @@ function normalizePath(path: string): string {
 
 function isEnoent(error: unknown): boolean {
     return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
+        typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
     );
 }

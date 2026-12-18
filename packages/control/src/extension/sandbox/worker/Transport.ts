@@ -3,10 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { MessagePort } from "node:worker_threads";
 
-import type {
-    ExtensionConfigChange,
-    ExtensionJsonValue,
-} from "@portable-devshell/extension";
+import type { ExtensionConfigChange, ExtensionJsonValue } from "@portable-devshell/extension";
 import type { ExtensionProcessExit } from "@portable-devshell/extension/process";
 
 import {
@@ -40,10 +37,7 @@ interface PendingInterfaceRequest {
 export interface SandboxWorkerMessageHandlers {
     onConfigChange(change: ExtensionConfigChange): void;
     onConfigCoreChange(change: ExtensionConfigChange): void;
-    onInvoke(
-        id: string,
-        operation: ExtensionSandboxInvokeOperation,
-    ): Promise<void>;
+    onInvoke(id: string, operation: ExtensionSandboxInvokeOperation): Promise<void>;
     onProcessClosed(processId: string, exit: ExtensionProcessExit): void;
     onProcessMessage(processId: string, message: ExtensionJsonValue): void;
     onProcessStderr(processId: string, chunk: string): void;
@@ -65,18 +59,15 @@ export class SandboxWorkerTransport {
     ): void {
         this.#postToHost = port.postMessage.bind(port);
         port.on("message", (message: ExtensionHostToSandboxMessage) => {
-            void this.#acceptHostMessage(message, handlers).catch(
-                (error: unknown) => onFatal(error),
+            void this.#acceptHostMessage(message, handlers).catch((error: unknown) =>
+                onFatal(error),
             );
         });
         port.start();
     }
 
     send(message: ExtensionSandboxToHostMessage): void {
-        assertExtensionSandboxMessage(
-            message,
-            "Extension sandbox outbound message",
-        );
+        assertExtensionSandboxMessage(message, "Extension sandbox outbound message");
         if (this.#postToHost === undefined) {
             throw new Error("Extension sandbox private channel is unavailable.");
         }
@@ -95,30 +86,24 @@ export class SandboxWorkerTransport {
         }
     }
 
-    readonly requestCapability: SandboxCapabilityRequester = async <
-        Op extends SandboxCapabilityOp,
-    >(
+    readonly requestCapability: SandboxCapabilityRequester = async <Op extends SandboxCapabilityOp>(
         operation: Op,
         ...args: undefined extends SandboxCapabilityInput<Op>
-            ? [
-                  input?: SandboxCapabilityInput<Op>,
-                  options?: SandboxCapabilityRequestOptions,
-              ]
-            : [
-                  input: SandboxCapabilityInput<Op>,
-                  options?: SandboxCapabilityRequestOptions,
-              ]
+            ? [input?: SandboxCapabilityInput<Op>, options?: SandboxCapabilityRequestOptions]
+            : [input: SandboxCapabilityInput<Op>, options?: SandboxCapabilityRequestOptions]
     ): Promise<SandboxCapabilityOutput<Op>> => {
         const [input, options = {}] = args;
         options.signal?.throwIfAborted();
         const id = randomUUID();
         const value = await new Promise<unknown>((resolve, reject) => {
-            const cleanup = () =>
-                options.signal?.removeEventListener("abort", abort);
+            const cleanup = () => options.signal?.removeEventListener("abort", abort);
             const abort = () => {
                 if (!this.#capabilityRequests.delete(id)) return;
                 cleanup();
-                const error = Errors.abort(options.signal, "Extension sandbox request was aborted.");
+                const error = Errors.abort(
+                    options.signal,
+                    "Extension sandbox request was aborted.",
+                );
                 this.send({
                     error: serializeSandboxError(error),
                     id,
@@ -129,9 +114,7 @@ export class SandboxWorkerTransport {
             const invocationToken = this.#invocationTokens.getStore();
             this.#capabilityRequests.set(id, {
                 ...(invocationToken === undefined ? {} : { invocationToken }),
-                ...(options.onProgress === undefined
-                    ? {}
-                    : { onProgress: options.onProgress }),
+                ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
                 reject: (error) => {
                     cleanup();
                     reject(error);
@@ -153,9 +136,7 @@ export class SandboxWorkerTransport {
             } catch (error) {
                 this.#capabilityRequests.delete(id);
                 options.signal?.removeEventListener("abort", abort);
-                reject(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                reject(error instanceof Error ? error : new Error(String(error)));
             }
         });
         return value as SandboxCapabilityOutput<Op>;
@@ -169,46 +150,39 @@ export class SandboxWorkerTransport {
     ): Promise<ExtensionJsonValue | undefined> {
         signal.throwIfAborted();
         const id = randomUUID();
-        return await new Promise<ExtensionJsonValue | undefined>(
-            (resolve, reject) => {
-                const cleanup = () =>
-                    signal.removeEventListener("abort", abort);
-                const abort = () => {
-                    if (!this.#interfaceRequests.delete(id)) return;
+        return await new Promise<ExtensionJsonValue | undefined>((resolve, reject) => {
+            const cleanup = () => signal.removeEventListener("abort", abort);
+            const abort = () => {
+                if (!this.#interfaceRequests.delete(id)) return;
+                cleanup();
+                reject(Errors.abort(signal, "Extension sandbox request was aborted."));
+            };
+            this.#interfaceRequests.set(id, {
+                invocationId,
+                reject: (error) => {
                     cleanup();
-                    reject(Errors.abort(signal, "Extension sandbox request was aborted."));
-                };
-                this.#interfaceRequests.set(id, {
+                    reject(error);
+                },
+                resolve: (value) => {
+                    cleanup();
+                    resolve(value);
+                },
+            });
+            signal.addEventListener("abort", abort, { once: true });
+            try {
+                this.send({
+                    id,
+                    ...(input === undefined ? {} : { input }),
                     invocationId,
-                    reject: (error) => {
-                        cleanup();
-                        reject(error);
-                    },
-                    resolve: (value) => {
-                        cleanup();
-                        resolve(value);
-                    },
+                    operation,
+                    type: "interfaceRequest",
                 });
-                signal.addEventListener("abort", abort, { once: true });
-                try {
-                    this.send({
-                        id,
-                        ...(input === undefined ? {} : { input }),
-                        invocationId,
-                        operation,
-                        type: "interfaceRequest",
-                    });
-                } catch (error) {
-                    this.#interfaceRequests.delete(id);
-                    cleanup();
-                    reject(
-                        error instanceof Error
-                            ? error
-                            : new Error(String(error)),
-                    );
-                }
-            },
-        );
+            } catch (error) {
+                this.#interfaceRequests.delete(id);
+                cleanup();
+                reject(error instanceof Error ? error : new Error(String(error)));
+            }
+        });
     }
 
     async runInvocation(
@@ -325,10 +299,7 @@ export class SandboxWorkerTransport {
         }
     }
 
-    #rejectInvocationInterfaceRequests(
-        invocationId: string,
-        error: Error,
-    ): void {
+    #rejectInvocationInterfaceRequests(invocationId: string, error: Error): void {
         for (const [id, pending] of this.#interfaceRequests) {
             if (pending.invocationId !== invocationId) continue;
             this.#interfaceRequests.delete(id);

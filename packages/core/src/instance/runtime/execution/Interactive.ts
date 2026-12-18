@@ -31,10 +31,7 @@ export class ProcessInteractiveSession implements WorkerCommandInteractiveSessio
                 retryable: false,
             });
         }
-        if (
-            !Input.isRecord(event.payload) ||
-            typeof event.payload.data !== "string"
-        ) {
+        if (!Input.isRecord(event.payload) || typeof event.payload.data !== "string") {
             throw createRemoteError({
                 code: controlErrorCodes.invalidTarget,
                 message: "process.input requires base64 data.",
@@ -52,9 +49,7 @@ export class ProcessInteractiveSession implements WorkerCommandInteractiveSessio
         if (this.#closed) {
             return undefined;
         }
-        return await new Promise<Buffer | undefined>((resolve) =>
-            this.#waiters.push(resolve),
-        );
+        return await new Promise<Buffer | undefined>((resolve) => this.#waiters.push(resolve));
     }
 
     async writeOutput(chunk: string): Promise<void> {

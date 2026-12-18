@@ -9,11 +9,10 @@
 
     /* MD3 Typography */
     --md-sys-typescale-font-plain:
-        "Inter", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI",
-        system-ui, sans-serif;
+        "Inter", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --md-sys-typescale-font-mono:
-        "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "PureNerdFont",
-        ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "PureNerdFont", ui-monospace,
+        SFMono-Regular, Menlo, Consolas, monospace;
 
     --md-sys-typescale-headline-small-size: 1.5rem;
     --md-sys-typescale-headline-small-line: 2rem;
@@ -120,12 +119,9 @@
     --md-terminal-bar-bg: #13171f;
 
     /* MD3 Elevation Shadows (Dark) */
-    --md-sys-elevation-1:
-        0 1px 2px rgb(0 0 0 / 34%), 0 1px 3px 1px rgb(0 0 0 / 22%);
-    --md-sys-elevation-2:
-        0 2px 6px 2px rgb(0 0 0 / 34%), 0 1px 2px rgb(0 0 0 / 42%);
-    --md-sys-elevation-3:
-        0 6px 16px 4px rgb(0 0 0 / 42%), 0 2px 6px rgb(0 0 0 / 48%);
+    --md-sys-elevation-1: 0 1px 2px rgb(0 0 0 / 34%), 0 1px 3px 1px rgb(0 0 0 / 22%);
+    --md-sys-elevation-2: 0 2px 6px 2px rgb(0 0 0 / 34%), 0 1px 2px rgb(0 0 0 / 42%);
+    --md-sys-elevation-3: 0 6px 16px 4px rgb(0 0 0 / 42%), 0 2px 6px rgb(0 0 0 / 48%);
     --md-sys-header-backdrop: rgb(15 18 24 / 88%);
 }
 
@@ -193,12 +189,9 @@
     --md-sys-color-purple-container: #ece2ff;
     --md-sys-color-on-purple-container: #2e1758;
 
-    --md-sys-elevation-1:
-        0 1px 2px rgb(15 23 42 / 8%), 0 1px 3px 1px rgb(15 23 42 / 6%);
-    --md-sys-elevation-2:
-        0 2px 6px 2px rgb(15 23 42 / 10%), 0 1px 2px rgb(15 23 42 / 8%);
-    --md-sys-elevation-3:
-        0 8px 24px 4px rgb(15 23 42 / 14%), 0 2px 6px rgb(15 23 42 / 10%);
+    --md-sys-elevation-1: 0 1px 2px rgb(15 23 42 / 8%), 0 1px 3px 1px rgb(15 23 42 / 6%);
+    --md-sys-elevation-2: 0 2px 6px 2px rgb(15 23 42 / 10%), 0 1px 2px rgb(15 23 42 / 8%);
+    --md-sys-elevation-3: 0 8px 24px 4px rgb(15 23 42 / 14%), 0 2px 6px rgb(15 23 42 / 10%);
     --md-sys-header-backdrop: rgb(246 248 252 / 88%);
 }
 

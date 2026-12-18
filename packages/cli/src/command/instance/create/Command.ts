@@ -42,8 +42,7 @@ export class CliCommandInstanceCreate {
             // look like a failed operation that should be retried.
             return {
                 ...result,
-                enrollmentError:
-                    error instanceof Error ? error.message : String(error),
+                enrollmentError: error instanceof Error ? error.message : String(error),
             };
         }
     }
@@ -62,13 +61,9 @@ export async function executeInstanceCreate(
         context.clients.reverse,
         new CliWizardInstanceCreate({
             input: context.stdin,
-            output:
-                context.outputFormat === "text"
-                    ? context.stdout
-                    : context.stderr,
+            output: context.outputFormat === "text" ? context.stdout : context.stderr,
         }),
     );
-    if (result !== undefined)
-        context.writeValue(result, renderInstanceCreateResult(result));
+    if (result !== undefined) context.writeValue(result, renderInstanceCreateResult(result));
     return true;
 }

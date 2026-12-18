@@ -102,7 +102,8 @@ fn android_arch_recovers_offline_and_replaces_only_the_daemon_on_apk_change() {
         let mut cmd = env.std_command_for(binary);
         cmd.env("DEVSHELL_ANDROID_CONTAINER", "1")
             .env("PORTABLE_DEVSHELL_DISABLE_SELF_UPDATE", "1")
-            .arg("_android-arch").args(args);
+            .arg("_android-arch")
+            .args(args);
         let out = run(cmd);
         assert!(out.status.success(), "{out:?}");
         serde_json::from_slice(&out.stdout).unwrap()
@@ -121,16 +122,30 @@ fn android_arch_recovers_offline_and_replaces_only_the_daemon_on_apk_change() {
     // A second APK build with the same package version but distinct executable bytes.
     let next = env.workspace().join("new-worker");
     fs::copy(&worker, &next).unwrap();
-    fs::OpenOptions::new().append(true).open(&next).unwrap().write_all(b"build-2").unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&next)
+        .unwrap()
+        .write_all(b"build-2")
+        .unwrap();
     let updated = arch(&next, &inspect);
     assert_eq!(updated["instance"], name);
     assert_ne!(updated["pid"], original["pid"]);
     assert_ne!(updated["workerSha256"], original["workerSha256"]);
     assert_eq!(arch(&next, &start)["pid"], updated["pid"]);
-    assert_eq!(env.json_command(&["stop", "--instance", name])["stopped"], true);
+    assert_eq!(
+        env.json_command(&["stop", "--instance", name])["stopped"],
+        true
+    );
     assert_eq!(arch(&next, &inspect)["running"], false);
-    let config: toml::Table = fs::read_to_string(env.instance_root(name).join("config.toml")).unwrap().parse().unwrap();
-    assert_eq!(config["reverse"]["deviceToken"].as_str(), Some("contract-token"));
+    let config: toml::Table = fs::read_to_string(env.instance_root(name).join("config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        config["reverse"]["deviceToken"].as_str(),
+        Some("contract-token")
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -141,7 +156,8 @@ fn android_arch_discovery_does_not_treat_corrupt_config_as_empty() {
     fs::create_dir_all(&path).unwrap();
     fs::write(path.join("config.toml"), "deviceToken = 'private-data").unwrap();
     let mut cmd = env.std_command();
-    cmd.env("DEVSHELL_ANDROID_CONTAINER", "1").arg("_android-arch");
+    cmd.env("DEVSHELL_ANDROID_CONTAINER", "1")
+        .arg("_android-arch");
     let out = run(cmd);
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stderr).contains("private-data"));
@@ -520,10 +536,7 @@ printf '{"DEVSHELL_WORKER_TEST_FAIL_AFTER_BIND":null}'
         for suffix in [b"old daemon P".as_slice(), b"", b"other instance U"] {
             let (binary, sha) = stage(directory.path(), &base, suffix);
             assert!(identities.insert(sha.clone()));
-            assert_eq!(
-                sha256_hex(&fs::read(&binary).unwrap()),
-                sha
-            );
+            assert_eq!(sha256_hex(&fs::read(&binary).unwrap()), sha);
             let output = Command::new(binary).arg("--version").output().unwrap();
             assert!(output.status.success(), "{output:?}");
             assert!(String::from_utf8_lossy(&output.stdout).contains(env!("CARGO_PKG_VERSION")));

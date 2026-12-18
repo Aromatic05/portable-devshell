@@ -2,10 +2,7 @@ import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
 import { Check, type XSchema } from "typebox/schema";
 
-import type {
-    CodeMethodDescriptor,
-    CodeObjectDescriptor,
-} from "../Api.js";
+import type { CodeMethodDescriptor, CodeObjectDescriptor } from "../Api.js";
 
 const MAX_TYPE_DEPTH = 6;
 
@@ -34,7 +31,8 @@ export function schemaToTsType(
 
     const { allOf, anyOf, oneOf, ...base } = schema;
     if (Array.isArray(allOf) || Array.isArray(anyOf) || Array.isArray(oneOf)) {
-        const render = (branch: JsonValue) => schemaToTsType(branch, depth + 1, rootSchema, seenRefs);
+        const render = (branch: JsonValue) =>
+            schemaToTsType(branch, depth + 1, rootSchema, seenRefs);
         const parts = [schemaToTsType(base, depth, rootSchema, seenRefs)];
         if (Array.isArray(allOf)) parts.push(...allOf.map(render));
         for (const variants of [anyOf, oneOf]) {
@@ -42,7 +40,7 @@ export function schemaToTsType(
         }
         const constraints = parts.filter((part) => part !== "unknown");
         if (constraints.length <= 1) return constraints[0] ?? "unknown";
-        return constraints.map((part) => part.includes(" | ") ? `(${part})` : part).join(" & ");
+        return constraints.map((part) => (part.includes(" | ") ? `(${part})` : part)).join(" & ");
     }
 
     if (Array.isArray(schema.enum) && schema.enum.length > 0) {
@@ -76,7 +74,9 @@ export function schemaToTsType(
         if (!Array.isArray(prefix)) return `${element(rest)}[]`;
         const min = typeof schema.minItems === "number" ? schema.minItems : 0;
         const max = typeof schema.maxItems === "number" ? schema.maxItems : Infinity;
-        const slots = prefix.slice(0, max).map((item, index) => `${element(item)}${index < min ? "" : "?"}`);
+        const slots = prefix
+            .slice(0, max)
+            .map((item, index) => `${element(item)}${index < min ? "" : "?"}`);
         if (rest !== false && max > prefix.length) slots.push(`...${element(rest)}[]`);
         return `[${slots.join(", ")}]`;
     }
@@ -99,9 +99,7 @@ export function schemaToTsType(
         }
         const fields = entries.map(([key, propSchema]) => {
             const opt = required.has(key) ? "" : "?";
-            const safeKey = /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(key)
-                ? key
-                : JSON.stringify(key);
+            const safeKey = /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(key) ? key : JSON.stringify(key);
             return `${safeKey}${opt}: ${schemaToTsType(propSchema, depth + 1, rootSchema, seenRefs)}`;
         });
         return `{ ${fields.join("; ")} }`;
@@ -110,25 +108,22 @@ export function schemaToTsType(
     return "unknown";
 }
 
-export function formatMethodSignature(
-    method: CodeMethodDescriptor,
-    prefix?: string,
-): string {
+export function formatMethodSignature(method: CodeMethodDescriptor, prefix?: string): string {
     const input = formatInputParam(method.inputSchema);
     const output =
-        method.outputSchema === undefined
-            ? "unknown"
-            : schemaToTsType(method.outputSchema);
+        method.outputSchema === undefined ? "unknown" : schemaToTsType(method.outputSchema);
     const name = prefix === undefined ? method.name : `${prefix}.${method.name}`;
     return `${name}(${input}): Promise<${output}>`;
 }
 
 // A property can be named `delete`, but a function declaration cannot.
-const reservedNames = new Set((
-    "await break case catch class const continue debugger default delete do else enum export extends " +
-    "false finally for function if implements import in instanceof interface let new null package private " +
-    "protected public return static super switch this throw true try typeof var void while with yield"
-).split(" "));
+const reservedNames = new Set(
+    (
+        "await break case catch class const continue debugger default delete do else enum export extends " +
+        "false finally for function if implements import in instanceof interface let new null package private " +
+        "protected public return static super switch this throw true try typeof var void while with yield"
+    ).split(" "),
+);
 
 function namespaceMethod(method: CodeMethodDescriptor, descriptor: CodeObjectDescriptor): string {
     if (!reservedNames.has(method.name)) return `export function ${formatMethodSignature(method)};`;
@@ -142,16 +137,21 @@ export function emitMethodDts(
     method: CodeMethodDescriptor,
 ): string {
     const onHandle = descriptor.handleMethods?.includes(method) === true;
-    const lines = [onHandle
-        ? `interface ${handleInterfaceName(descriptor.id)} {`
-        : `declare namespace devshell.${descriptor.id} {`];
+    const lines = [
+        onHandle
+            ? `interface ${handleInterfaceName(descriptor.id)} {`
+            : `declare namespace devshell.${descriptor.id} {`,
+    ];
     const doc = method.description ?? method.summary;
     if (doc.length > 0) {
         for (const commentLine of formatJsDocLines(doc)) {
             lines.push(`  ${commentLine}`);
         }
     }
-    lines.push(`  ${onHandle ? `${formatMethodSignature(method)};` : namespaceMethod(method, descriptor)}`, "}");
+    lines.push(
+        `  ${onHandle ? `${formatMethodSignature(method)};` : namespaceMethod(method, descriptor)}`,
+        "}",
+    );
     if (method.example !== undefined && method.example.length > 0) {
         lines.push(`// Example: ${method.example}`);
     }
@@ -169,13 +169,8 @@ function handleInterfaceName(id: string): string {
     return `${id.charAt(0).toUpperCase()}${id.slice(1)}Handle`;
 }
 
-function resolveCallableInterface(
-    descriptor: CodeObjectDescriptor,
-): string | undefined {
-    if (
-        descriptor.callableInterface !== undefined &&
-        descriptor.callableInterface.length > 0
-    ) {
+function resolveCallableInterface(descriptor: CodeObjectDescriptor): string | undefined {
+    if (descriptor.callableInterface !== undefined && descriptor.callableInterface.length > 0) {
         return descriptor.callableInterface;
     }
     if (
@@ -197,25 +192,16 @@ function resolveCallableInterface(
 }
 
 function resolveCallableSignature(descriptor: CodeObjectDescriptor): string {
-    if (
-        descriptor.callableSignature !== undefined &&
-        descriptor.callableSignature.length > 0
-    ) {
+    if (descriptor.callableSignature !== undefined && descriptor.callableSignature.length > 0) {
         return descriptor.callableSignature;
     }
-    if (
-        descriptor.handleMethods !== undefined &&
-        descriptor.handleMethods.length > 0
-    ) {
+    if (descriptor.handleMethods !== undefined && descriptor.handleMethods.length > 0) {
         return `(target?: unknown): ${handleInterfaceName(descriptor.id)}`;
     }
     return "(target: unknown): unknown";
 }
 
-export function emitObjectDts(
-    descriptor: CodeObjectDescriptor,
-    filter?: string,
-): string {
+export function emitObjectDts(descriptor: CodeObjectDescriptor, filter?: string): string {
     const query = filter?.trim().toLowerCase();
     const methods =
         query === undefined || query.length === 0
@@ -258,10 +244,7 @@ export function emitObjectDts(
     return lines.join("\n");
 }
 
-export function emitOverviewDts(
-    objects: readonly CodeObjectDescriptor[],
-    filter?: string,
-): string {
+export function emitOverviewDts(objects: readonly CodeObjectDescriptor[], filter?: string): string {
     const query = filter?.trim().toLowerCase();
     const matched =
         query === undefined || query.length === 0
@@ -296,10 +279,7 @@ export function emitOverviewDts(
     const emittedInterfaces = new Set<string>();
     for (const obj of [...instanceObjects, ...controlObjects]) {
         const callableInterface = resolveCallableInterface(obj);
-        if (
-            callableInterface !== undefined &&
-            !emittedInterfaces.has(callableInterface)
-        ) {
+        if (callableInterface !== undefined && !emittedInterfaces.has(callableInterface)) {
             emittedInterfaces.add(callableInterface);
             lines.push(callableInterface, "");
         }
@@ -314,20 +294,14 @@ export function emitOverviewDts(
     );
     for (const obj of instanceObjects) {
         const names = obj.methods.map((method) => method.name).join(", ");
-        const callableNote =
-            obj.callable === true
-                ? `${resolveCallableSignature(obj)}; `
-                : "";
+        const callableNote = obj.callable === true ? `${resolveCallableSignature(obj)}; ` : "";
         lines.push(`  /** ${sanitizeSingleLineComment(obj.summary)} */`);
         lines.push(`  readonly ${obj.id}: { ${callableNote}/* ${names} */ };`);
     }
     lines.push("}", "", "interface DevShellRoot extends InstanceHandle {");
     for (const obj of controlObjects) {
         const names = obj.methods.map((method) => method.name).join(", ");
-        const callableNote =
-            obj.callable === true
-                ? `${resolveCallableSignature(obj)}; `
-                : "";
+        const callableNote = obj.callable === true ? `${resolveCallableSignature(obj)}; ` : "";
         lines.push(`  /** ${sanitizeSingleLineComment(obj.summary)} */`);
         lines.push(`  readonly ${obj.id}: { ${callableNote}/* ${names} */ };`);
     }
@@ -386,14 +360,19 @@ function collectPropertyDescriptions(
         for (const [key, rawProp] of Object.entries(schema.properties)) {
             const fieldPath = prefix.length === 0 ? key : `${prefix}.${key}`;
             let prop = rawProp;
-            let propDesc = Input.isRecord(prop) && typeof prop.description === "string"
-                ? prop.description.trim()
-                : undefined;
+            let propDesc =
+                Input.isRecord(prop) && typeof prop.description === "string"
+                    ? prop.description.trim()
+                    : undefined;
             if (Input.isRecord(prop) && typeof prop.$ref === "string" && !seenRefs.has(prop.$ref)) {
                 const resolved = resolveJsonPointer(rootSchema, prop.$ref);
                 if (resolved !== undefined) {
                     prop = resolved;
-                    if (propDesc === undefined && Input.isRecord(resolved) && typeof resolved.description === "string") {
+                    if (
+                        propDesc === undefined &&
+                        Input.isRecord(resolved) &&
+                        typeof resolved.description === "string"
+                    ) {
                         propDesc = resolved.description.trim();
                     }
                 }

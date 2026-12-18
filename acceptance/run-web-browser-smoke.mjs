@@ -6,10 +6,7 @@ import { createAcceptanceFixture, runCli } from "./AcceptanceSupport.mjs";
 
 const browserExecutable = resolveChromiumExecutable();
 if (browserExecutable === undefined) {
-    if (
-        process.env.CI !== undefined ||
-        process.env.PORTABLE_DEVSHELL_REQUIRE_BROWSER === "1"
-    ) {
+    if (process.env.CI !== undefined || process.env.PORTABLE_DEVSHELL_REQUIRE_BROWSER === "1") {
         throw new Error(
             "Web browser smoke requires Chromium in CI. Set PORTABLE_DEVSHELL_CHROMIUM to its executable.",
         );
@@ -23,14 +20,17 @@ if (browserExecutable === undefined) {
     try {
         runCli(["start"], fixture.env);
         runCli(["instance", "start", "aromatic-pc"], fixture.env);
-        runCli([
-            "instance",
-            "call",
-            "aromatic-pc",
-            fixture.workspace,
-            "bash_run",
-            JSON.stringify({ command: "printf alpha4-audit-persistence", waitMs: 10_000 }),
-        ], fixture.env);
+        runCli(
+            [
+                "instance",
+                "call",
+                "aromatic-pc",
+                fixture.workspace,
+                "bash_run",
+                JSON.stringify({ command: "printf alpha4-audit-persistence", waitMs: 10_000 }),
+            ],
+            fixture.env,
+        );
         const result = await runTestspaceWebSmoke({
             browserExecutable,
             exerciseAuditReload: true,
@@ -50,7 +50,10 @@ if (browserExecutable === undefined) {
         cleanupFailure = error;
     }
     if (primaryFailure !== undefined && cleanupFailure !== undefined) {
-        throw new AggregateError([primaryFailure, cleanupFailure], "Web browser smoke and fixture cleanup failed.");
+        throw new AggregateError(
+            [primaryFailure, cleanupFailure],
+            "Web browser smoke and fixture cleanup failed.",
+        );
     }
     if (primaryFailure !== undefined) throw primaryFailure;
     if (cleanupFailure !== undefined) throw cleanupFailure;

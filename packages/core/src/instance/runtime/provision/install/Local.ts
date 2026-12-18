@@ -2,18 +2,15 @@ import { createHash, randomUUID } from "node:crypto";
 import * as nodeFs from "node:fs/promises";
 import { resolve } from "node:path";
 
-import {
-    createRemoteError,
-    runtimeErrorCodes,
-} from "@portable-devshell/shared";
+import { createRemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
 
-export interface WorkerInstallAsset { binaryPath: string; sha256: string; target: WorkerTarget; }
+export interface WorkerInstallAsset {
+    binaryPath: string;
+    sha256: string;
+    target: WorkerTarget;
+}
 import type { WorkerTarget } from "../Target.js";
-import {
-    workerBinaryFileName,
-    workerInstalledAliasFileName,
-} from "../Target.js";
-
+import { workerBinaryFileName, workerInstalledAliasFileName } from "../Target.js";
 
 export interface WorkerInstallerLocalResult {
     executablePath: string;
@@ -48,7 +45,10 @@ export class WorkerInstallerLocal {
     readonly #retentionMs: number;
 
     constructor(
-        options: { fileSystem?: Partial<WorkerInstallerLocalFileSystem>; retentionMs?: number } = {},
+        options: {
+            fileSystem?: Partial<WorkerInstallerLocalFileSystem>;
+            retentionMs?: number;
+        } = {},
     ) {
         this.#retentionMs = options.retentionMs ?? 7 * 24 * 60 * 60 * 1_000;
         this.#fs = {
@@ -72,9 +72,7 @@ export class WorkerInstallerLocal {
         asset: WorkerInstallAsset,
         target: WorkerTarget,
     ): Promise<string> {
-        return (
-            await this.ensureInstalled(devshellHomeDirectory, asset, target)
-        ).executablePath;
+        return (await this.ensureInstalled(devshellHomeDirectory, asset, target)).executablePath;
     }
 
     async ensureInstalled(
@@ -89,16 +87,13 @@ export class WorkerInstallerLocal {
                     assetTargetKey: asset.target.key,
                     targetKey: target.key,
                 },
-                message:
-                    "Resolved worker asset target does not match install target.",
+                message: "Resolved worker asset target does not match install target.",
                 retryable: false,
             });
         }
 
         const source = await this.#fs.readFile(asset.binaryPath);
-        const actualSourceSha = createHash("sha256")
-            .update(source)
-            .digest("hex");
+        const actualSourceSha = createHash("sha256").update(source).digest("hex");
         if (actualSourceSha !== asset.sha256) {
             throw createRemoteError({
                 code: runtimeErrorCodes.workerProvisionFailed,
@@ -107,8 +102,7 @@ export class WorkerInstallerLocal {
                     expectedSha256: asset.sha256,
                     source: asset.binaryPath,
                 },
-                message:
-                    "Resolved worker bundle checksum does not match its manifest.",
+                message: "Resolved worker bundle checksum does not match its manifest.",
                 retryable: false,
             });
         }
@@ -116,37 +110,20 @@ export class WorkerInstallerLocal {
         const layout = installLayout(devshellHomeDirectory, asset, target);
         await this.#fs.mkdir(
             layout.installDir,
-            target.os === "windows"
-                ? { recursive: true }
-                : { recursive: true, mode: 0o700 },
+            target.os === "windows" ? { recursive: true } : { recursive: true, mode: 0o700 },
         );
         await this.#fs.mkdir(
             layout.binDir,
-            target.os === "windows"
-                ? { recursive: true }
-                : { recursive: true, mode: 0o700 },
+            target.os === "windows" ? { recursive: true } : { recursive: true, mode: 0o700 },
         );
 
         if (
-            (await readInstalledSha(
-                this.#fs,
-                layout.binaryPath,
-                layout.shaPath,
-            )) !== asset.sha256
+            (await readInstalledSha(this.#fs, layout.binaryPath, layout.shaPath)) !== asset.sha256
         ) {
-            await this.#installAsset(
-                layout,
-                source,
-                asset.sha256,
-                target.os === "windows",
-            );
+            await this.#installAsset(layout, source, asset.sha256, target.os === "windows");
         }
         if (
-            (await readInstalledSha(
-                this.#fs,
-                layout.binaryPath,
-                layout.shaPath,
-            )) !== asset.sha256
+            (await readInstalledSha(this.#fs, layout.binaryPath, layout.shaPath)) !== asset.sha256
         ) {
             throw createRemoteError({
                 code: runtimeErrorCodes.workerProvisionFailed,
@@ -159,19 +136,15 @@ export class WorkerInstallerLocal {
             });
         }
         const activatedAt = new Date();
-        await this.#fs
-            .utimes(layout.installDir, activatedAt, activatedAt)
-            .catch(() => undefined);
+        await this.#fs.utimes(layout.installDir, activatedAt, activatedAt).catch(() => undefined);
 
         const installed =
             target.os === "windows"
                 ? await this.#finishWindows(layout, asset)
                 : await this.#finishUnix(layout, asset, target);
-        await this.#pruneOldGenerations(
-            devshellHomeDirectory,
-            target,
-            asset.sha256,
-        ).catch(() => undefined);
+        await this.#pruneOldGenerations(devshellHomeDirectory, target, asset.sha256).catch(
+            () => undefined,
+        );
         return installed;
     }
 
@@ -185,24 +158,14 @@ export class WorkerInstallerLocal {
         const tmpBinaryPath = `${layout.binaryPath}${suffix}`;
         const tmpShaPath = `${layout.shaPath}${suffix}`;
         try {
-            await this.#fs.writeFile(
-                tmpBinaryPath,
-                bytes,
-                windows ? undefined : { mode: 0o755 },
-            );
+            await this.#fs.writeFile(tmpBinaryPath, bytes, windows ? undefined : { mode: 0o755 });
             if (!windows) await this.#fs.chmod(tmpBinaryPath, 0o755);
-            await this.#fs.writeFile(
-                tmpShaPath,
-                `${sha256}\n`,
-                windows ? "utf8" : { mode: 0o600 },
-            );
+            await this.#fs.writeFile(tmpShaPath, `${sha256}\n`, windows ? "utf8" : { mode: 0o600 });
             await this.#replaceFile(tmpBinaryPath, layout.binaryPath);
             await this.#replaceFile(tmpShaPath, layout.shaPath);
         } finally {
             await Promise.all([
-                this.#fs
-                    .rm(tmpBinaryPath, { force: true })
-                    .catch(() => undefined),
+                this.#fs.rm(tmpBinaryPath, { force: true }).catch(() => undefined),
                 this.#fs.rm(tmpShaPath, { force: true }).catch(() => undefined),
             ]);
         }
@@ -212,9 +175,7 @@ export class WorkerInstallerLocal {
         layout: InstallLayout,
         asset: WorkerInstallAsset,
     ): Promise<WorkerInstallerLocalResult> {
-        const currentAlias = await this.#fs
-            .readFile(layout.aliasPath)
-            .catch(() => undefined);
+        const currentAlias = await this.#fs.readFile(layout.aliasPath).catch(() => undefined);
         if (
             currentAlias !== undefined &&
             createHash("sha256").update(currentAlias).digest("hex") === asset.sha256
@@ -226,9 +187,7 @@ export class WorkerInstallerLocal {
             await this.#fs.copyFile(layout.binaryPath, stagedAlias);
             await this.#replaceFile(stagedAlias, layout.aliasPath);
         } finally {
-            await this.#fs
-                .rm(stagedAlias, { force: true })
-                .catch(() => undefined);
+            await this.#fs.rm(stagedAlias, { force: true }).catch(() => undefined);
         }
         return { executablePath: layout.binaryPath, sha256: asset.sha256 };
     }
@@ -242,11 +201,7 @@ export class WorkerInstallerLocal {
         // The stable default alias points at the target-specific alias. Ensure it
         // exists before switching the target-specific alias so a failed switch
         // cannot strand the previous active worker.
-        await refreshSymlink(
-            this.#fs,
-            defaultAliasPath,
-            workerInstalledAliasFileName(target),
-        );
+        await refreshSymlink(this.#fs, defaultAliasPath, workerInstalledAliasFileName(target));
         await refreshSymlink(
             this.#fs,
             layout.aliasPath,
@@ -264,11 +219,7 @@ export class WorkerInstallerLocal {
         target: WorkerTarget,
         activeSha256: string,
     ): Promise<void> {
-        const targetDirectory = resolve(
-            devshellHomeDirectory,
-            "workers",
-            target.key,
-        );
+        const targetDirectory = resolve(devshellHomeDirectory, "workers", target.key);
         const entries = await this.#fs.readdir(targetDirectory, {
             withFileTypes: true,
         });
@@ -282,14 +233,9 @@ export class WorkerInstallerLocal {
                 )
                     return;
                 const path = resolve(targetDirectory, entry.name);
-                const metadata = await this.#fs
-                    .stat(path)
-                    .catch(() => undefined);
-                if (metadata === undefined || metadata.mtimeMs >= cutoff)
-                    return;
-                await this.#fs
-                    .rm(path, { force: true, recursive: true })
-                    .catch(() => undefined);
+                const metadata = await this.#fs.stat(path).catch(() => undefined);
+                if (metadata === undefined || metadata.mtimeMs >= cutoff) return;
+                await this.#fs.rm(path, { force: true, recursive: true }).catch(() => undefined);
             }),
         );
     }
@@ -301,12 +247,7 @@ function installLayout(
     target: WorkerTarget,
 ): InstallLayout {
     const binaryName = workerBinaryFileName(target);
-    const installDir = resolve(
-        devshellHomeDirectory,
-        "workers",
-        target.key,
-        asset.sha256,
-    );
+    const installDir = resolve(devshellHomeDirectory, "workers", target.key, asset.sha256);
     const binDir = resolve(devshellHomeDirectory, "bin");
     return {
         aliasPath: resolve(binDir, workerInstalledAliasFileName(target)),

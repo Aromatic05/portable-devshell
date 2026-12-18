@@ -10,7 +10,10 @@ import {
 } from "./Registry.js";
 
 export interface ConfigDomainStatePort {
-    read(): Promise<Readonly<Record<string, JsonValue>> | undefined> | Readonly<Record<string, JsonValue>> | undefined;
+    read():
+        | Promise<Readonly<Record<string, JsonValue>> | undefined>
+        | Readonly<Record<string, JsonValue>>
+        | undefined;
     write(value: Readonly<Record<string, JsonValue>>): Promise<void> | void;
 }
 
@@ -85,10 +88,7 @@ export class ConfigDomainController {
 
     #assertCurrentOwner(): void {
         const current = this.#registry.get(this.#definition.id);
-        if (
-            current === undefined ||
-            !sameConfigOwner(current.owner, this.#definition.owner)
-        ) {
+        if (current === undefined || !sameConfigOwner(current.owner, this.#definition.owner)) {
             throw new Error(
                 `Config domain ${this.#definition.id} is not writable by this generation.`,
             );

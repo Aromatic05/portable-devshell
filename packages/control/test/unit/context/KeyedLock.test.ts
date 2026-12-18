@@ -2,7 +2,6 @@ import { KeyedMutex, KeyedReadWriteLock } from "@portable-devshell/shared";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-
 test("KeyedMutex serializes operations per key, runs distinct keys concurrently, and recovers after rejection", async () => {
     const mutex = new KeyedMutex();
     const trace: string[] = [];
@@ -32,12 +31,7 @@ test("KeyedMutex serializes operations per key, runs distinct keys concurrently,
     releaseFirst();
     await assert.rejects(first, /boom/u);
     assert.equal(await second, 42);
-    assert.deepEqual(trace, [
-        "k1-first-start",
-        "k2-concurrent",
-        "k1-first-end",
-        "k1-second",
-    ]);
+    assert.deepEqual(trace, ["k1-first-start", "k2-concurrent", "k1-first-end", "k1-second"]);
 });
 
 test("KeyedReadWriteLock allows concurrent readers, enforces exclusive writers, and prevents writer starvation", async () => {

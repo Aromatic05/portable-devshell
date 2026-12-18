@@ -144,10 +144,7 @@ test("network WebRTC udpPortMin/udpPortMax and iceCandidates parse, normalize, a
         /less than or equal/u,
     );
     // Out-of-bounds port is rejected.
-    assert.throws(
-        () => makeConfig({ udpPortMax: 70000, udpPortMin: 41000 }),
-        /1 and 65535/u,
-    );
+    assert.throws(() => makeConfig({ udpPortMax: 70000, udpPortMin: 41000 }), /1 and 65535/u);
     // URL scheme or path in iceCandidates is rejected.
     assert.throws(
         () => makeConfig({ iceCandidates: ["https://203.0.113.10:41000"] }),

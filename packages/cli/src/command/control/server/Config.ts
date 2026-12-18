@@ -1,7 +1,4 @@
-import type {
-    ConfigBatchUpdateRequest,
-    ConfigDraft,
-} from "@portable-devshell/shared";
+import type { ConfigBatchUpdateRequest, ConfigDraft } from "@portable-devshell/shared";
 import type { CliParsedCommand } from "../../Parse.js";
 import type { CliDispatchContext } from "../../Dispatch.js";
 
@@ -16,10 +13,7 @@ export async function executeConfigCommand(
         case "config.validate":
             context.writeJson(
                 await context.clients.config.validate(
-                    (await context.readJson(
-                        command.draftSource,
-                        "config draft",
-                    )) as ConfigDraft,
+                    (await context.readJson(command.draftSource, "config draft")) as ConfigDraft,
                 ),
             );
             return true;

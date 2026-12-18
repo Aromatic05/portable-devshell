@@ -4,16 +4,31 @@ import { readFile, rm } from "node:fs/promises";
 import test from "node:test";
 
 import { parseExtensionManifest, type ExtensionJsonValue } from "@portable-devshell/extension";
-import type { CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
-import type { CodeObjectAudience, CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
+import type {
+    CliModelCommandInvocationContext,
+    CliNativeCommandInvocationContext,
+} from "@portable-devshell/extension/cli";
+import type {
+    CodeObjectAudience,
+    CodeObjectBinding,
+    CodeObjectInvocationContext,
+} from "@portable-devshell/extension/code";
 
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
-import { createMcpCapabilityBinding, mcpCapability, mcpCapabilityDescriptor } from "../../src/builtin/McpCapability.ts";
+import {
+    createMcpCapabilityBinding,
+    mcpCapability,
+    mcpCapabilityDescriptor,
+} from "../../src/builtin/McpCapability.ts";
 import type { McpClientFactory, McpClientPort } from "../../src/builtin/McpClientRuntime.ts";
 import { McpProfileStore } from "../../src/builtin/McpProfileStore.ts";
 import { activate, deactivate } from "../../src/builtin/index.ts";
 
-const codeCtx = (overrides?: { audience?: CodeObjectAudience; localOwner?: boolean; signal?: AbortSignal }): CodeObjectInvocationContext =>
+const codeCtx = (overrides?: {
+    audience?: CodeObjectAudience;
+    localOwner?: boolean;
+    signal?: AbortSignal;
+}): CodeObjectInvocationContext =>
     Object.freeze({
         audience: overrides?.audience ?? "native",
         localOwner: overrides?.localOwner ?? true,
@@ -29,7 +44,11 @@ const nativeCliCtx = (localOwner = true): CliNativeCommandInvocationContext => (
 });
 
 const modelCliCtx = (): CliModelCommandInvocationContext => ({
-    context: { async instanceReference() { return { current: true }; } },
+    context: {
+        async instanceReference() {
+            return { current: true };
+        },
+    },
     instance: "local-test",
     requestId: "req-model",
     signal: new AbortController().signal,
@@ -37,7 +56,11 @@ const modelCliCtx = (): CliModelCommandInvocationContext => ({
 });
 
 interface FakeClientRecord {
-    readonly calls: Array<{ readonly input: Record<string, ExtensionJsonValue>; readonly name: string; readonly signal: AbortSignal }>;
+    readonly calls: Array<{
+        readonly input: Record<string, ExtensionJsonValue>;
+        readonly name: string;
+        readonly signal: AbortSignal;
+    }>;
     closed: number;
     readonly connectSignal: AbortSignal;
     readonly id: number;
@@ -50,7 +73,11 @@ const DEFAULT_TOOLS: ExtensionJsonValue = {
         {
             description: "List GitHub issues for a repository",
             inputSchema: {
-                properties: { owner: { type: "string" }, repo: { type: "string" }, state: { enum: ["open", "closed"], type: "string" } },
+                properties: {
+                    owner: { type: "string" },
+                    repo: { type: "string" },
+                    state: { enum: ["open", "closed"], type: "string" },
+                },
                 required: ["owner", "repo"],
                 type: "object",
             },
@@ -58,14 +85,26 @@ const DEFAULT_TOOLS: ExtensionJsonValue = {
         },
         {
             description: "Create a pull request",
-            inputSchema: { properties: { draft: { type: "boolean" }, title: { type: "string" } }, required: ["title"], type: "object" },
+            inputSchema: {
+                properties: { draft: { type: "boolean" }, title: { type: "string" } },
+                required: ["title"],
+                type: "object",
+            },
             name: "create-pr",
         },
-        { description: "Return server status", inputSchema: { properties: {}, type: "object" }, name: "ping" },
+        {
+            description: "Return server status",
+            inputSchema: { properties: {}, type: "object" },
+            name: "ping",
+        },
     ],
 };
 
-function createFakeClientFactory(options?: { callDelayMs?: number; toolsPayload?: ExtensionJsonValue; unknownCall?: boolean }): {
+function createFakeClientFactory(options?: {
+    callDelayMs?: number;
+    toolsPayload?: ExtensionJsonValue;
+    unknownCall?: boolean;
+}): {
     readonly clients: FakeClientRecord[];
     readonly factory: McpClientFactory;
 } {
@@ -73,19 +112,35 @@ function createFakeClientFactory(options?: { callDelayMs?: number; toolsPayload?
     const toolsPayload = options?.toolsPayload ?? DEFAULT_TOOLS;
     const factory: McpClientFactory = {
         async connect(profile, connectSignal): Promise<McpClientPort> {
-            const record: FakeClientRecord = { calls: [], closed: 0, connectSignal, id: clients.length + 1, listToolsCalls: 0, profileName: profile.name };
+            const record: FakeClientRecord = {
+                calls: [],
+                closed: 0,
+                connectSignal,
+                id: clients.length + 1,
+                listToolsCalls: 0,
+                profileName: profile.name,
+            };
             clients.push(record);
             return {
                 async callTool(name, input, signal): Promise<ExtensionJsonValue> {
                     signal.throwIfAborted();
                     record.calls.push({ input, name, signal });
-                    if (options?.callDelayMs !== undefined) await new Promise((r) => setTimeout(r, options.callDelayMs));
+                    if (options?.callDelayMs !== undefined)
+                        await new Promise((r) => setTimeout(r, options.callDelayMs));
                     if (options?.unknownCall && name === "call") {
-                        return { content: [{ text: "Unknown tool: call", type: "text" }], isError: true };
+                        return {
+                            content: [{ text: "Unknown tool: call", type: "text" }],
+                            isError: true,
+                        };
                     }
-                    return { clientId: record.id, content: [{ text: `${name}:${JSON.stringify(input)}`, type: "text" }] };
+                    return {
+                        clientId: record.id,
+                        content: [{ text: `${name}:${JSON.stringify(input)}`, type: "text" }],
+                    };
                 },
-                async close() { record.closed += 1; },
+                async close() {
+                    record.closed += 1;
+                },
                 async listTools(signal) {
                     signal.throwIfAborted();
                     record.listToolsCalls += 1;
@@ -98,7 +153,12 @@ function createFakeClientFactory(options?: { callDelayMs?: number; toolsPayload?
 }
 
 test("MCP manifest declares only unified capability.objects matching McpCapability descriptor", async () => {
-    const raw = JSON.parse(await readFile(new URL("../../dist/builtin/devshell-extension.json", import.meta.url), "utf8"));
+    const raw = JSON.parse(
+        await readFile(
+            new URL("../../dist/builtin/devshell-extension.json", import.meta.url),
+            "utf8",
+        ),
+    );
     const manifest = parseExtensionManifest(raw);
     assert.equal(manifest.id, "mcp");
     assert.equal(manifest.apiVersion, "5.0.0");
@@ -110,14 +170,20 @@ test("MCP manifest declares only unified capability.objects matching McpCapabili
     assert.equal(mcpCapabilityDescriptor.scopeLevel, "instance");
     assert.equal(mcpCapabilityDescriptor.requiresWorkspace, false);
     assert.equal(mcpCapabilityDescriptor.callable, true);
-    assert.deepEqual(mcpCapabilityDescriptor.methods.map((m) => m.name), ["list", "get", "add", "remove", "tools", "call"]);
+    assert.deepEqual(
+        mcpCapabilityDescriptor.methods.map((m) => m.name),
+        ["list", "get", "add", "remove", "tools", "call"],
+    );
     for (const name of ["add", "remove"]) {
         const method = mcpCapabilityDescriptor.methods.find((m) => m.name === name)!;
         assert.equal(method.visibility, "owner");
         assert.deepEqual(method.audiences, ["native"]);
     }
     for (const name of ["list", "get", "remove"]) {
-        assert.equal(mcpCapabilityDescriptor.methods.find((m) => m.name === name)!.maintenanceWhenDisabled, true);
+        assert.equal(
+            mcpCapabilityDescriptor.methods.find((m) => m.name === name)!.maintenanceWhenDisabled,
+            true,
+        );
     }
 });
 
@@ -125,32 +191,71 @@ test("McpCapability CRUD, one-shot tools/call, and owner-only add/remove", async
     const root = await createTestTempDirectory("mcp-cap-crud");
     t.after(async () => await rm(root, { force: true, recursive: true }));
     const { clients, factory } = createFakeClientFactory();
-    const { binding } = createMcpCapabilityBinding({ clients: factory, profiles: new McpProfileStore(root) });
+    const { binding } = createMcpCapabilityBinding({
+        clients: factory,
+        profiles: new McpProfileStore(root),
+    });
 
     assert.deepEqual(await binding.invoke("list", {}, codeCtx()), []);
-    assert.deepEqual(await binding.invoke("add", { name: "github", url: "https://example.com/mcp" }, codeCtx()), {
-        name: "github",
-        url: "https://example.com/mcp",
-    });
-    assert.deepEqual(await binding.invoke("list", {}, codeCtx({ audience: "model", localOwner: false })), [
-        { name: "github", url: "https://example.com/mcp" },
-    ]);
-    assert.deepEqual(await binding.invoke("get", { name: "github" }, codeCtx({ audience: "model", localOwner: false })), {
-        name: "github",
-        url: "https://example.com/mcp",
-    });
-    await assert.rejects(async () => await binding.invoke("get", { name: "missing" }, codeCtx()), /does not exist/u);
-    await assert.rejects(async () => await binding.invoke("add", { name: "bad name", url: "https://example.com/mcp" }, codeCtx()), /profile name/u);
+    assert.deepEqual(
+        await binding.invoke("add", { name: "github", url: "https://example.com/mcp" }, codeCtx()),
+        {
+            name: "github",
+            url: "https://example.com/mcp",
+        },
+    );
+    assert.deepEqual(
+        await binding.invoke("list", {}, codeCtx({ audience: "model", localOwner: false })),
+        [{ name: "github", url: "https://example.com/mcp" }],
+    );
+    assert.deepEqual(
+        await binding.invoke(
+            "get",
+            { name: "github" },
+            codeCtx({ audience: "model", localOwner: false }),
+        ),
+        {
+            name: "github",
+            url: "https://example.com/mcp",
+        },
+    );
+    await assert.rejects(
+        async () => await binding.invoke("get", { name: "missing" }, codeCtx()),
+        /does not exist/u,
+    );
+    await assert.rejects(
+        async () =>
+            await binding.invoke(
+                "add",
+                { name: "bad name", url: "https://example.com/mcp" },
+                codeCtx(),
+            ),
+        /profile name/u,
+    );
 
-    for (const badCtx of [codeCtx({ audience: "model", localOwner: true }), codeCtx({ audience: "native", localOwner: false })]) {
-        await assert.rejects(async () => await binding.invoke("add", { name: "x", url: "https://example.com/x" }, badCtx), /native local owner/u);
-        await assert.rejects(async () => await binding.invoke("remove", { name: "github" }, badCtx), /native local owner/u);
+    for (const badCtx of [
+        codeCtx({ audience: "model", localOwner: true }),
+        codeCtx({ audience: "native", localOwner: false }),
+    ]) {
+        await assert.rejects(
+            async () =>
+                await binding.invoke("add", { name: "x", url: "https://example.com/x" }, badCtx),
+            /native local owner/u,
+        );
+        await assert.rejects(
+            async () => await binding.invoke("remove", { name: "github" }, badCtx),
+            /native local owner/u,
+        );
     }
 
     // One-shot tools and call connect per call and always close in finally
     const model = codeCtx({ audience: "model", localOwner: false });
     await binding.invoke("tools", { name: "github" }, model);
-    const called = await binding.invoke("call", { arguments: { owner: "octo", repo: "devshell" }, name: "github", tool: "list_issues" }, model);
+    const called = await binding.invoke(
+        "call",
+        { arguments: { owner: "octo", repo: "devshell" }, name: "github", tool: "list_issues" },
+        model,
+    );
     assert.equal(clients.length, 2);
     assert.equal(clients[0]!.listToolsCalls, 1);
     assert.equal(clients[0]!.closed, 1);
@@ -159,14 +264,35 @@ test("McpCapability CRUD, one-shot tools/call, and owner-only add/remove", async
     assert.deepEqual(clients[1]!.calls[0]!.input, { owner: "octo", repo: "devshell" });
     assert.equal(clients[1]!.calls[0]!.name, "list_issues");
     assert.equal(clients[1]!.calls[0]!.signal, clients[1]!.connectSignal);
-    assert.deepEqual(called, { clientId: 2, content: [{ text: 'list_issues:{"owner":"octo","repo":"devshell"}', type: "text" }] });
+    assert.deepEqual(called, {
+        clientId: 2,
+        content: [{ text: 'list_issues:{"owner":"octo","repo":"devshell"}', type: "text" }],
+    });
 
     // input alias works; combining arguments and input fails
-    await binding.invoke("call", { input: { title: "hi" }, name: "github", tool: "create-pr" }, model);
-    assert.deepEqual(clients[2]!.calls.map(({ input, name }) => ({ input, name })), [{ input: { title: "hi" }, name: "create-pr" }]);
-    await assert.rejects(async () => await binding.invoke("call", { arguments: {}, input: {}, name: "github", tool: "ping" }, model), /cannot combine/u);
+    await binding.invoke(
+        "call",
+        { input: { title: "hi" }, name: "github", tool: "create-pr" },
+        model,
+    );
+    assert.deepEqual(
+        clients[2]!.calls.map(({ input, name }) => ({ input, name })),
+        [{ input: { title: "hi" }, name: "create-pr" }],
+    );
+    await assert.rejects(
+        async () =>
+            await binding.invoke(
+                "call",
+                { arguments: {}, input: {}, name: "github", tool: "ping" },
+                model,
+            ),
+        /cannot combine/u,
+    );
 
-    assert.deepEqual(await binding.invoke("remove", { name: "github" }, codeCtx()), { name: "github", url: "https://example.com/mcp" });
+    assert.deepEqual(await binding.invoke("remove", { name: "github" }, codeCtx()), {
+        name: "github",
+        url: "https://example.com/mcp",
+    });
     assert.deepEqual(await binding.invoke("list", {}, codeCtx()), []);
 });
 
@@ -174,14 +300,20 @@ test("Native and model CLI projections enforce owner-only mutations and parse po
     const root = await createTestTempDirectory("mcp-cap-cli");
     t.after(async () => await rm(root, { force: true, recursive: true }));
     const { clients, factory } = createFakeClientFactory();
-    const { binding } = createMcpCapabilityBinding({ clients: factory, profiles: new McpProfileStore(root) });
+    const { binding } = createMcpCapabilityBinding({
+        clients: factory,
+        profiles: new McpProfileStore(root),
+    });
     const nativeCli = projectCapabilityObjectToCli(mcpCapability.descriptor, binding, "native");
     const modelCli = projectCapabilityObjectToCli(mcpCapability.descriptor, binding, "model");
 
-    assert.deepEqual(await nativeCli(["add", "demo", "https://example.com/mcp"], nativeCliCtx(true)), {
-        kind: "json",
-        value: { name: "demo", url: "https://example.com/mcp" },
-    });
+    assert.deepEqual(
+        await nativeCli(["add", "demo", "https://example.com/mcp"], nativeCliCtx(true)),
+        {
+            kind: "json",
+            value: { name: "demo", url: "https://example.com/mcp" },
+        },
+    );
     assert.deepEqual(await nativeCli(["list"], nativeCliCtx(false)), {
         kind: "json",
         value: [{ name: "demo", url: "https://example.com/mcp" }],
@@ -190,16 +322,34 @@ test("Native and model CLI projections enforce owner-only mutations and parse po
         kind: "json",
         value: { name: "demo", url: "https://example.com/mcp" },
     });
-    assert.deepEqual(await nativeCli(["call", "demo", "list_issues", '{"owner":"octo","repo":"devshell"}'], nativeCliCtx(true)), {
-        kind: "json",
-        value: { clientId: 1, content: [{ text: 'list_issues:{"owner":"octo","repo":"devshell"}', type: "text" }] },
-    });
+    assert.deepEqual(
+        await nativeCli(
+            ["call", "demo", "list_issues", '{"owner":"octo","repo":"devshell"}'],
+            nativeCliCtx(true),
+        ),
+        {
+            kind: "json",
+            value: {
+                clientId: 1,
+                content: [{ text: 'list_issues:{"owner":"octo","repo":"devshell"}', type: "text" }],
+            },
+        },
+    );
     assert.equal(clients[0]!.closed, 1);
 
     // Non-owner native CLI and model CLI cannot mutate profiles
-    await assert.rejects(async () => await nativeCli(["remove", "demo"], nativeCliCtx(false)), /Owner authority/u);
-    await assert.rejects(async () => await modelCli(["remove", "demo"], modelCliCtx()), /Unknown mcp subcommand: remove/u);
-    await assert.rejects(async () => await modelCli(["add", "x", "https://example.com/x"], modelCliCtx()), /Unknown mcp subcommand: add/u);
+    await assert.rejects(
+        async () => await nativeCli(["remove", "demo"], nativeCliCtx(false)),
+        /Owner authority/u,
+    );
+    await assert.rejects(
+        async () => await modelCli(["remove", "demo"], modelCliCtx()),
+        /Unknown mcp subcommand: remove/u,
+    );
+    await assert.rejects(
+        async () => await modelCli(["add", "x", "https://example.com/x"], modelCliCtx()),
+        /Unknown mcp subcommand: add/u,
+    );
 
     // Model CLI can inspect and call tools
     assert.equal((await modelCli(["tools", "demo"], modelCliCtx())).kind, "json");
@@ -220,11 +370,20 @@ test("Scoped handle reuses connection across concurrent calls, renders .d.ts hel
     const { clients, factory } = createFakeClientFactory({ callDelayMs: 5, unknownCall: true });
     const { binding, closeAll } = createMcpCapabilityBinding({ clients: factory, profiles });
 
-    await assert.rejects(async () => await binding.openHandle!("missing", codeCtx()), /does not exist/u);
+    await assert.rejects(
+        async () => await binding.openHandle!("missing", codeCtx()),
+        /does not exist/u,
+    );
     const handleId = await binding.openHandle!("github", codeCtx());
     assert.equal(clients.length, 1);
-    await assert.rejects(async () => await binding.invokeHandle!(handleId, "create-pr", null, codeCtx()), /must be a JSON object/u);
-    await assert.rejects(async () => await binding.invokeHandle!(handleId, "call", {}, codeCtx()), /no tool named "call"/u);
+    await assert.rejects(
+        async () => await binding.invokeHandle!(handleId, "create-pr", null, codeCtx()),
+        /must be a JSON object/u,
+    );
+    await assert.rejects(
+        async () => await binding.invokeHandle!(handleId, "call", {}, codeCtx()),
+        /no tool named "call"/u,
+    );
 
     const [r1, r2, r3] = await Promise.all([
         binding.invokeHandle!(handleId, "list_issues", { owner: "a", repo: "b" }, codeCtx()),
@@ -235,26 +394,43 @@ test("Scoped handle reuses connection across concurrent calls, renders .d.ts hel
     ]);
     assert.equal(clients.length, 1);
     assert.equal(clients[0]!.listToolsCalls, 2);
-    assert.deepEqual([r1, r2, r3].map((r) => (r as { clientId: number }).clientId), [1, 1, 1]);
+    assert.deepEqual(
+        [r1, r2, r3].map((r) => (r as { clientId: number }).clientId),
+        [1, 1, 1],
+    );
 
     const fullDts = (await binding.invokeHandle!(handleId, "help", {}, codeCtx())) as string;
     assert.match(fullDts, /MCP profile "github"/u);
-    assert.match(fullDts, /list_issues\(input: \{ owner: string; repo: string; state\?: "open" \| "closed" \}\): Promise<McpToolResult>;/u);
-    assert.match(fullDts, /"create-pr"\(input: \{ draft\?: boolean; title: string \}\): Promise<McpToolResult>;/u);
+    assert.match(
+        fullDts,
+        /list_issues\(input: \{ owner: string; repo: string; state\?: "open" \| "closed" \}\): Promise<McpToolResult>;/u,
+    );
+    assert.match(
+        fullDts,
+        /"create-pr"\(input: \{ draft\?: boolean; title: string \}\): Promise<McpToolResult>;/u,
+    );
     assert.match(fullDts, /ping\(input\?: Record<string, unknown>\): Promise<McpToolResult>;/u);
 
     const byStr = (await binding.invokeHandle!(handleId, "help", "issue", codeCtx())) as string;
     assert.match(byStr, /list_issues\(/u);
     assert.doesNotMatch(byStr, /"create-pr"\(/u);
 
-    const byObj = (await binding.invokeHandle!(handleId, "describe", { filter: "pull request" }, codeCtx())) as string;
+    const byObj = (await binding.invokeHandle!(
+        handleId,
+        "describe",
+        { filter: "pull request" },
+        codeCtx(),
+    )) as string;
     assert.match(byObj, /"create-pr"\(/u);
     assert.doesNotMatch(byObj, /list_issues\(/u);
 
     await binding.closeHandle!(handleId);
     await binding.closeHandle!(handleId);
     assert.equal(clients[0]!.closed, 1);
-    await assert.rejects(async () => await binding.invokeHandle!(handleId, "ping", {}, codeCtx()), /is not open/u);
+    await assert.rejects(
+        async () => await binding.invokeHandle!(handleId, "ping", {}, codeCtx()),
+        /is not open/u,
+    );
 
     // Object target { name } + closeAll() cleanup
     const hA = await binding.openHandle!({ name: "github" }, codeCtx());
@@ -262,8 +438,14 @@ test("Scoped handle reuses connection across concurrent calls, renders .d.ts hel
     await closeAll();
     assert.equal(clients[1]!.closed, 1);
     assert.equal(clients[2]!.closed, 1);
-    await assert.rejects(async () => await binding.invokeHandle!(hA, "ping", {}, codeCtx()), /is not open/u);
-    await assert.rejects(async () => await binding.invokeHandle!(hB, "ping", {}, codeCtx()), /is not open/u);
+    await assert.rejects(
+        async () => await binding.invokeHandle!(hA, "ping", {}, codeCtx()),
+        /is not open/u,
+    );
+    await assert.rejects(
+        async () => await binding.invokeHandle!(hB, "ping", {}, codeCtx()),
+        /is not open/u,
+    );
 });
 
 test("MCP help directs reserved handle names to devshell.mcp.call", async (t) => {
@@ -272,7 +454,9 @@ test("MCP help directs reserved handle names to devshell.mcp.call", async (t) =>
     const profiles = new McpProfileStore(root);
     await profiles.add({ name: "ops", url: "https://example.com/mcp" });
     const names = ["help", "describe", "tools", "listTools", "then"];
-    const { clients, factory } = createFakeClientFactory({ toolsPayload: { tools: names.map((name) => ({ inputSchema: { type: "object" }, name })) } });
+    const { clients, factory } = createFakeClientFactory({
+        toolsPayload: { tools: names.map((name) => ({ inputSchema: { type: "object" }, name })) },
+    });
     const { binding, closeAll } = createMcpCapabilityBinding({ clients: factory, profiles });
     t.after(closeAll);
 
@@ -280,11 +464,16 @@ test("MCP help directs reserved handle names to devshell.mcp.call", async (t) =>
     const id = await binding.openHandle!("ops", ctx);
     const help = String(await binding.invokeHandle!(id, "help", {}, ctx));
     for (const tool of names) {
-        assert.ok(help.includes(`devshell.mcp.call({ name: "ops", tool: "${tool}", arguments: {} })`));
+        assert.ok(
+            help.includes(`devshell.mcp.call({ name: "ops", tool: "${tool}", arguments: {} })`),
+        );
         assert.ok(!help.includes(`${tool}(input`));
         await binding.invoke("call", { arguments: {}, name: "ops", tool }, ctx);
     }
-    assert.deepEqual(clients.flatMap((c) => c.calls.map((call) => call.name)), names);
+    assert.deepEqual(
+        clients.flatMap((c) => c.calls.map((call) => call.name)),
+        names,
+    );
 });
 
 test("MCP extension activate registers only capability.objects and deactivate cleans up", async (t) => {
@@ -294,14 +483,23 @@ test("MCP extension activate registers only capability.objects and deactivate cl
         await rm(root, { force: true, recursive: true });
     });
 
-    const registrations: Array<{ readonly binding: unknown; readonly id: string; readonly pointId: string }> = [];
+    const registrations: Array<{
+        readonly binding: unknown;
+        readonly id: string;
+        readonly pointId: string;
+    }> = [];
     activate({
         paths: { cacheDirectory: root, dataDirectory: root, stateDirectory: root },
-        register(point: { id: string }, id: string, binding: unknown) { registrations.push({ binding, id, pointId: point.id }); },
+        register(point: { id: string }, id: string, binding: unknown) {
+            registrations.push({ binding, id, pointId: point.id });
+        },
         version: "0.1.0",
     } as unknown as Parameters<typeof activate>[0]);
 
-    assert.deepEqual(registrations.map(({ id, pointId }) => ({ id, pointId })), [{ id: "mcp", pointId: "capability.objects" }]);
+    assert.deepEqual(
+        registrations.map(({ id, pointId }) => ({ id, pointId })),
+        [{ id: "mcp", pointId: "capability.objects" }],
+    );
     const binding = registrations[0]!.binding as CodeObjectBinding;
     assert.equal(typeof binding.invoke, "function");
     assert.equal(typeof binding.openHandle, "function");

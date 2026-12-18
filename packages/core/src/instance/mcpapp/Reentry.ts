@@ -16,7 +16,9 @@ export function installMcpAppReentry(hooks: ToolCallHooks, task: TaskApi): () =>
             throw invalid("MCP App recovery requires a validated Context.");
         const previous = operations.get(ctxId);
         let release!: () => void;
-        const pending = new Promise<void>((resolve) => { release = resolve; });
+        const pending = new Promise<void>((resolve) => {
+            release = resolve;
+        });
         operations.set(ctxId, pending);
         await previous;
         try {
@@ -37,7 +39,9 @@ export function installMcpAppReentry(hooks: ToolCallHooks, task: TaskApi): () =>
                 if (request.intent !== "automatic" && current.status !== "active")
                     return { claimed: false, goal: current } as unknown as JsonValue;
                 return await goal.continuation(ctxId, {
-                    action: "claim", claimId: request.claimId, goalId: request.sourceId,
+                    action: "claim",
+                    claimId: request.claimId,
+                    goalId: request.sourceId,
                     userInitiated: request.intent !== "automatic",
                 });
             }
@@ -49,26 +53,35 @@ export function installMcpAppReentry(hooks: ToolCallHooks, task: TaskApi): () =>
                 // acknowledgement when no claim is pending must not mutate it again.
                 return { reported: request.outcome !== "uncertain" };
             }
-            if ((request.action === "attempt" && current.continuationAttemptedAt !== undefined) ||
-                (request.action === "report" && request.outcome === "uncertain")) {
+            if (
+                (request.action === "attempt" && current.continuationAttemptedAt !== undefined) ||
+                (request.action === "report" && request.outcome === "uncertain")
+            ) {
                 if (current.continuationAttemptedAt === undefined) return { reported: false };
                 // Goal snapshots intentionally omit claim tokens. Ask the serialized
                 // Goal state machine to validate ownership rather than trusting a read.
-                const validation = await goal.continuation(ctxId, {
-                    action: "validate", claimId: request.claimId, goalId: current.goalId,
-                }) as { valid: boolean };
+                const validation = (await goal.continuation(ctxId, {
+                    action: "validate",
+                    claimId: request.claimId,
+                    goalId: current.goalId,
+                })) as { valid: boolean };
                 return request.action === "attempt"
                     ? { attempted: false, ...(validation.valid ? { duplicate: true } : {}) }
-                    : validation.valid ? { uncertain: true } : { reported: false };
+                    : validation.valid
+                      ? { uncertain: true }
+                      : { reported: false };
             }
             const result = await goal.continuation(ctxId, {
                 action: request.action,
                 claimId: request.claimId,
                 goalId: current.goalId,
-                ...(request.action === "report" ? { accepted: request.outcome === "accepted" } : {}),
+                ...(request.action === "report"
+                    ? { accepted: request.outcome === "accepted" }
+                    : {}),
             });
             return request.action === "report"
-                ? { ...(result as Record<string, JsonValue>), reported: true } : result;
+                ? { ...(result as Record<string, JsonValue>), reported: true }
+                : result;
         } finally {
             release();
             if (operations.get(ctxId) === pending) operations.delete(ctxId);
@@ -86,19 +99,30 @@ function readReentry(value: JsonValue): {
     if (!value || typeof value !== "object" || Array.isArray(value))
         throw invalid("Invalid recovery request.");
     const { action, claimId, sourceId, intent, outcome } = value;
-    if (!["claim", "validate", "attempt", "report", "release"].includes(String(action)) ||
-        typeof claimId !== "string" || !claimId || claimId.length > 128 ||
-        (sourceId !== undefined && (typeof sourceId !== "string" || !sourceId || sourceId.length > 256)) ||
-        (intent !== undefined && !["automatic", "goal-resume", "goal-retry"].includes(String(intent))) ||
-        (outcome !== undefined && !["accepted", "rejected", "uncertain"].includes(String(outcome))) ||
-        (action === "report" && outcome === undefined))
+    if (
+        !["claim", "validate", "attempt", "report", "release"].includes(String(action)) ||
+        typeof claimId !== "string" ||
+        !claimId ||
+        claimId.length > 128 ||
+        (sourceId !== undefined &&
+            (typeof sourceId !== "string" || !sourceId || sourceId.length > 256)) ||
+        (intent !== undefined &&
+            !["automatic", "goal-resume", "goal-retry"].includes(String(intent))) ||
+        (outcome !== undefined &&
+            !["accepted", "rejected", "uncertain"].includes(String(outcome))) ||
+        (action === "report" && outcome === undefined)
+    )
         throw invalid("Invalid recovery request.");
     return {
         action: action as "claim" | "validate" | "attempt" | "report" | "release",
         claimId,
         ...(typeof sourceId === "string" ? { sourceId } : {}),
-        ...(typeof intent === "string" ? { intent: intent as "automatic" | "goal-resume" | "goal-retry" } : {}),
-        ...(typeof outcome === "string" ? { outcome: outcome as "accepted" | "rejected" | "uncertain" } : {}),
+        ...(typeof intent === "string"
+            ? { intent: intent as "automatic" | "goal-resume" | "goal-retry" }
+            : {}),
+        ...(typeof outcome === "string"
+            ? { outcome: outcome as "accepted" | "rejected" | "uncertain" }
+            : {}),
     };
 }
 

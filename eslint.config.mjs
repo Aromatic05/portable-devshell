@@ -42,8 +42,7 @@ const apiTypeOnly = {
     },
     create(context) {
         const isTypeDeclaration = (node) =>
-            node?.type === "TSInterfaceDeclaration" ||
-            node?.type === "TSTypeAliasDeclaration";
+            node?.type === "TSInterfaceDeclaration" || node?.type === "TSTypeAliasDeclaration";
         const isTypeExport = (node) =>
             node.exportKind === "type" ||
             (node.specifiers?.length > 0 &&
@@ -53,10 +52,9 @@ const apiTypeOnly = {
                 if (
                     node.importKind === "type" ||
                     (node.specifiers.length > 0 &&
-                        node.specifiers.every(
-                            (specifier) => specifier.importKind === "type",
-                        ))
-                ) return;
+                        node.specifiers.every((specifier) => specifier.importKind === "type"))
+                )
+                    return;
                 context.report({ messageId: "importValue", node });
             },
             ExportNamedDeclaration(node) {
@@ -80,7 +78,8 @@ const apiTypeOnly = {
                         statement.type === "TSInterfaceDeclaration" ||
                         statement.type === "TSTypeAliasDeclaration" ||
                         statement.type === "EmptyStatement"
-                    ) continue;
+                    )
+                        continue;
                     context.report({ messageId: "runtimeValue", node: statement });
                 }
             },
@@ -93,7 +92,8 @@ const publicExplicitExports = {
         type: "problem",
         docs: { description: "require explicit Public.ts exports" },
         messages: {
-            wildcard: "Public.ts must list its public surface explicitly; wildcard exports are forbidden.",
+            wildcard:
+                "Public.ts must list its public surface explicitly; wildcard exports are forbidden.",
         },
         schema: [],
     },
@@ -130,11 +130,11 @@ const publicRuntimeOnly = {
                     node.declaration?.type === "TSInterfaceDeclaration" ||
                     node.declaration?.type === "TSTypeAliasDeclaration" ||
                     node.specifiers?.some((specifier) => specifier.exportKind === "type")
-                ) context.report({ messageId: "typeExport", node });
+                )
+                    context.report({ messageId: "typeExport", node });
             },
             ExportAllDeclaration(node) {
-                if (node.exportKind === "type")
-                    context.report({ messageId: "typeExport", node });
+                if (node.exportKind === "type") context.report({ messageId: "typeExport", node });
             },
         };
     },
@@ -153,10 +153,8 @@ const publicNoIndexImport = {
         return {
             ImportDeclaration(node) {
                 const source = node.source.value;
-                if (
-                    typeof source === "string" &&
-                    /(?:^|\/)index(?:\.[cm]?[jt]sx?)?$/u.test(source)
-                ) context.report({ messageId: "forbidden", node });
+                if (typeof source === "string" && /(?:^|\/)index(?:\.[cm]?[jt]sx?)?$/u.test(source))
+                    context.report({ messageId: "forbidden", node });
             },
         };
     },
@@ -198,22 +196,23 @@ const noTypeImportFromPublic = {
     },
     create(context) {
         const isPublic = (value) =>
-            typeof value === "string" &&
-            /(?:^|\/)Public(?:\.[cm]?[jt]sx?)?$/u.test(value);
+            typeof value === "string" && /(?:^|\/)Public(?:\.[cm]?[jt]sx?)?$/u.test(value);
         return {
             ImportDeclaration(node) {
                 if (!isPublic(node.source.value)) return;
                 if (
                     node.importKind === "type" ||
                     node.specifiers.some((specifier) => specifier.importKind === "type")
-                ) context.report({ messageId: "forbidden", node });
+                )
+                    context.report({ messageId: "forbidden", node });
             },
             ExportNamedDeclaration(node) {
                 if (!isPublic(node.source?.value)) return;
                 if (
                     node.exportKind === "type" ||
                     node.specifiers.some((specifier) => specifier.exportKind === "type")
-                ) context.report({ messageId: "forbidden", node });
+                )
+                    context.report({ messageId: "forbidden", node });
             },
             ExportAllDeclaration(node) {
                 if (isPublic(node.source.value) && node.exportKind === "type")
@@ -221,8 +220,7 @@ const noTypeImportFromPublic = {
             },
             TSImportType(node) {
                 const source = node.argument?.literal?.value ?? node.argument?.value;
-                if (isPublic(source))
-                    context.report({ messageId: "forbidden", node });
+                if (isPublic(source)) context.report({ messageId: "forbidden", node });
             },
         };
     },
@@ -361,19 +359,13 @@ export default [
         },
     },
     {
-        files: [
-            "packages/**/src/**/Api.ts",
-            "extensions/**/src/**/Api.ts",
-        ],
+        files: ["packages/**/src/**/Api.ts", "extensions/**/src/**/Api.ts"],
         rules: {
             "architecture/api-type-only": "error",
         },
     },
     {
-        files: [
-            "packages/**/src/**/Public.ts",
-            "extensions/**/src/**/Public.ts",
-        ],
+        files: ["packages/**/src/**/Public.ts", "extensions/**/src/**/Public.ts"],
         rules: {
             "architecture/public-explicit-exports": "error",
             "architecture/public-no-index-import": "error",
@@ -382,10 +374,7 @@ export default [
         },
     },
     {
-        files: [
-            "**/*.test.{ts,tsx,mts,cts,js,mjs,cjs}",
-            "tests/**/*.{js,mjs,cjs}",
-        ],
+        files: ["**/*.test.{ts,tsx,mts,cts,js,mjs,cjs}", "tests/**/*.{js,mjs,cjs}"],
         rules: {
             "@typescript-eslint/no-unused-vars": "off",
         },

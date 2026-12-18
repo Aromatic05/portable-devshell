@@ -17,17 +17,12 @@ export function WebDomainProvider({
     children: ReactNode;
     domains: WebDomainSession;
 }) {
-    return (
-        <WebDomainContext.Provider value={domains}>
-            {children}
-        </WebDomainContext.Provider>
-    );
+    return <WebDomainContext.Provider value={domains}>{children}</WebDomainContext.Provider>;
 }
 
 export function useWebDomains(): WebDomainSession {
     const domains = useContext(WebDomainContext);
-    if (domains === undefined)
-        throw new Error("WebDomainProvider is not available.");
+    if (domains === undefined) throw new Error("WebDomainProvider is not available.");
     return domains;
 }
 
@@ -36,9 +31,7 @@ export interface DomainObservable<State> {
     subscribe(listener: () => void): () => void;
 }
 
-export function useDomainSnapshot<State>(
-    viewModel: DomainObservable<State>,
-): Readonly<State> {
+export function useDomainSnapshot<State>(viewModel: DomainObservable<State>): Readonly<State> {
     const subscribe = useCallback(
         (listener: () => void) => viewModel.subscribe(listener),
         [viewModel],

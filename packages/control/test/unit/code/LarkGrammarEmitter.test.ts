@@ -31,7 +31,11 @@ const makeDesc = (
     ...opts,
 });
 
-const modelPrincipal = (instance: string, requestId: string, extra: { allowedExtensions?: string[]; workspace?: string } = {}) => ({
+const modelPrincipal = (
+    instance: string,
+    requestId: string,
+    extra: { allowedExtensions?: string[]; workspace?: string } = {},
+) => ({
     audience: "model" as const,
     instance,
     localOwner: false,
@@ -41,7 +45,15 @@ const modelPrincipal = (instance: string, requestId: string, extra: { allowedExt
 
 const mockBox = (name: string, modelExtensions: string[]) =>
     ({
-        config: { enabled: true, mcpEnabled: true, modelExtensions, name, remoteAcl: [], securityMode: "workspace", transport: "local" },
+        config: {
+            enabled: true,
+            mcpEnabled: true,
+            modelExtensions,
+            name,
+            remoteAcl: [],
+            securityMode: "workspace",
+            transport: "local",
+        },
         snapshot: { daemonState: "ready", ready: true },
     }) as never;
 
@@ -55,7 +67,10 @@ test("emitCodeModeLarkGrammar generates llguidance-safe island grammar without l
 
     assert.doesNotMatch(grammar, /\(\?[=!<]/u);
     assert.match(grammar, /"bash" WS\? "\." WS\? \("help" \| "run"\) WS\? "\("/u);
-    assert.match(grammar, /"computer" WS\? \( "\(" \| "\." WS\? \("help" \| "observe" \| "windows"\) WS\? "\(" \)/u);
+    assert.match(
+        grammar,
+        /"computer" WS\? \( "\(" \| "\." WS\? \("help" \| "observe" \| "windows"\) WS\? "\(" \)/u,
+    );
     assert.match(grammar, /"mcp" WS\? \( "\(" \| "\." WS\? \("help" \| "list"\) WS\? "\(" \)/u);
     assert.match(grammar, /"instance" WS\? \( "\(" balanced_parens "\)"/u);
     assert.doesNotMatch(grammar, /^instance_handle_builtin:.*"help"/mu);
@@ -65,11 +80,36 @@ test("emitCodeModeLarkGrammar generates llguidance-safe island grammar without l
     const otherIdent = new RegExp(`^(?:${identMatch[1]})$`, "u");
     assert.equal(otherIdent.test("devshell"), false);
     const allowed = [
-        "d", "D", "Date", "DataView", "Document", "Devshell", "DEVSHELL", "de", "dError", "dev", "deValue",
-        "devs", "devServer", "devsh", "devsHost", "devshe", "devshEnv", "devshel", "devsheList", "devshelLog",
-        "devshell2", "devshell_api", "my_devshell", "desktop", "const", "await", "$var",
+        "d",
+        "D",
+        "Date",
+        "DataView",
+        "Document",
+        "Devshell",
+        "DEVSHELL",
+        "de",
+        "dError",
+        "dev",
+        "deValue",
+        "devs",
+        "devServer",
+        "devsh",
+        "devsHost",
+        "devshe",
+        "devshEnv",
+        "devshel",
+        "devsheList",
+        "devshelLog",
+        "devshell2",
+        "devshell_api",
+        "my_devshell",
+        "desktop",
+        "const",
+        "await",
+        "$var",
     ];
-    for (const token of allowed) assert.equal(otherIdent.test(token), true, `expected OTHER_IDENT to match ${token}`);
+    for (const token of allowed)
+        assert.equal(otherIdent.test(token), true, `expected OTHER_IDENT to match ${token}`);
 
     const firstOtherMatch = grammar.match(/^FIRST_OTHER: \/(.+)\/$/mu);
     assert.ok(firstOtherMatch?.[1]);
@@ -84,41 +124,76 @@ test("CodeService.larkGrammar is global and byte-stable while discovery and runt
     const descriptors: CodeObjectDescriptor[] = [
         makeDesc("bash", ["run"]),
         makeDesc("browser", ["open"], {
-            callable: true, extensionId: "browser", handleMethods: [makeMethod("snapshot")], requiresWorkspace: false,
+            callable: true,
+            extensionId: "browser",
+            handleMethods: [makeMethod("snapshot")],
+            requiresWorkspace: false,
         }),
     ];
     const provider: CodeObjectProvider = {
-        describe: (_p, instance) => descriptors.filter((d) => d.id !== "browser" || instance !== "cli-box" || browserEnabledOnCliBox),
+        describe: (_p, instance) =>
+            descriptors.filter(
+                (d) => d.id !== "browser" || instance !== "cli-box" || browserEnabledOnCliBox,
+            ),
         describeGlobal: () => descriptors,
         invoke: async (objectId, method) => ({ invoked: `${objectId}.${method}` }),
-        invokeHandle: async (objectId, handleId, method) => ({ handleId, invoked: `${objectId}.${method}` }),
+        invokeHandle: async (objectId, handleId, method) => ({
+            handleId,
+            invoked: `${objectId}.${method}`,
+        }),
         openHandle: async () => "h-browser-1",
         owns: (id) => id === "bash" || id === "browser",
     };
 
     const code = new CodeService({ providers: [provider] });
     const grammarBefore = code.larkGrammar();
-    assert.match(grammarBefore, /"browser" WS\? \( "\(" \| "\." WS\? \("help" \| "open"\) WS\? "\(" \)/u);
+    assert.match(
+        grammarBefore,
+        /"browser" WS\? \( "\(" \| "\." WS\? \("help" \| "open"\) WS\? "\(" \)/u,
+    );
     assert.doesNotMatch(grammarBefore, /"opne"/u);
-    assert.deepEqual(code.describe({ instance: "cli-box" }, modelPrincipal("cli-box", "r-before", { allowedExtensions: ["browser"] })).namespaces, ["bash", "browser"]);
+    assert.deepEqual(
+        code.describe(
+            { instance: "cli-box" },
+            modelPrincipal("cli-box", "r-before", { allowedExtensions: ["browser"] }),
+        ).namespaces,
+        ["bash", "browser"],
+    );
 
     browserEnabledOnCliBox = false;
     assert.equal(code.larkGrammar(), grammarBefore);
-    assert.deepEqual(code.describe({ instance: "cli-box" }, modelPrincipal("cli-box", "r-after", { allowedExtensions: ["browser"] })).namespaces, ["bash"]);
-    assert.deepEqual(code.describe({ instance: "gui-box" }, modelPrincipal("gui-box", "r-restricted", { allowedExtensions: [] })).namespaces, ["bash"]);
+    assert.deepEqual(
+        code.describe(
+            { instance: "cli-box" },
+            modelPrincipal("cli-box", "r-after", { allowedExtensions: ["browser"] }),
+        ).namespaces,
+        ["bash"],
+    );
+    assert.deepEqual(
+        code.describe(
+            { instance: "gui-box" },
+            modelPrincipal("gui-box", "r-restricted", { allowedExtensions: [] }),
+        ).namespaces,
+        ["bash"],
+    );
     assert.equal(code.larkGrammar(), grammarBefore);
 
     browserEnabledOnCliBox = true;
     let firstInvoke = true;
     const liveCode = new CodeService({
-        providers: [{
-            ...provider,
-            openHandle: async () => "h-browser-live",
-            invokeHandle: async (objectId, handleId, method) => {
-                if (firstInvoke) { firstInvoke = false; browserEnabledOnCliBox = false; }
-                return { handleId, invoked: `${objectId}.${method}` };
+        providers: [
+            {
+                ...provider,
+                openHandle: async () => "h-browser-live",
+                invokeHandle: async (objectId, handleId, method) => {
+                    if (firstInvoke) {
+                        firstInvoke = false;
+                        browserEnabledOnCliBox = false;
+                    }
+                    return { handleId, invoked: `${objectId}.${method}` };
+                },
             },
-        }],
+        ],
     });
     const evalResult = await liveCode.eval(
         {
@@ -130,24 +205,43 @@ test("CodeService.larkGrammar is global and byte-stable while discovery and runt
                 return { first, secondError };
             `,
         },
-        { principal: modelPrincipal("cli-box", "r-handle-revoke", { allowedExtensions: ["browser"], workspace: "/workspace" }) },
+        {
+            principal: modelPrincipal("cli-box", "r-handle-revoke", {
+                allowedExtensions: ["browser"],
+                workspace: "/workspace",
+            }),
+        },
     );
-    const evalValue = evalResult.value as { first?: { handleId: string; invoked: string }; secondError?: string };
+    const evalValue = evalResult.value as {
+        first?: { handleId: string; invoked: string };
+        secondError?: string;
+    };
     assert.deepEqual(evalValue.first, { handleId: "h-browser-live", invoked: "browser.snapshot" });
     assert.match(String(evalValue.secondError), /not available in this session/u);
 
     const listeners = new Set<() => void>();
-    const registry = new InstanceRegistry([mockBox("gui-box", ["browser"]), mockBox("cli-box", [])]);
+    const registry = new InstanceRegistry([
+        mockBox("gui-box", ["browser"]),
+        mockBox("cli-box", []),
+    ]);
     const toolRegistry = new ToolCallRegistryState();
     const stop = installCodeTools(
         code,
         registry,
-        { onChange: (listener) => { listeners.add(listener); return () => listeners.delete(listener); } },
+        {
+            onChange: (listener) => {
+                listeners.add(listener);
+                return () => listeners.delete(listener);
+            },
+        },
         toolRegistry,
     );
     try {
         const metaOf = (box: string) =>
-            (toolRegistry.get(box, codeEvalToolName)?.definition._meta as { devshell?: { code?: { openaiLarkGrammar?: string } } } | undefined)?.devshell?.code?.openaiLarkGrammar;
+            (
+                toolRegistry.get(box, codeEvalToolName)?.definition._meta as
+                    { devshell?: { code?: { openaiLarkGrammar?: string } } } | undefined
+            )?.devshell?.code?.openaiLarkGrammar;
         const guiGrammar = metaOf("gui-box");
         assert.ok(guiGrammar);
         assert.equal(guiGrammar, metaOf("cli-box"));
@@ -165,30 +259,58 @@ test("real ToolCallRegistryState + ToolCallCodeObjectProvider keeps Lark CFG byt
     const toolRegistry = new ToolCallRegistryState();
     const endpoint = new Endpoint({ host: "solo-worker" });
     const makeTool = (name: string, description: string): ToolDefinition => ({
-        description, group: "file", inputSchema: { type: "object" }, name, outputSchema: { type: "object" }, requiredCapabilities: [],
+        description,
+        group: "file",
+        inputSchema: { type: "object" },
+        name,
+        outputSchema: { type: "object" },
+        requiredCapabilities: [],
     });
-    let workerTools: ToolDefinition[] = [makeTool("file_glob", "Glob files."), makeTool("file_read", "Read file.")];
-    const toolChangeListeners = new Set<() => void>(), instanceChangeListeners = new Set<() => void>();
+    let workerTools: ToolDefinition[] = [
+        makeTool("file_glob", "Glob files."),
+        makeTool("file_read", "Read file."),
+    ];
+    const toolChangeListeners = new Set<() => void>(),
+        instanceChangeListeners = new Set<() => void>();
     const workerInstance = {
         config: { mcpEnabled: true, name: "solo-worker" },
-        toolCallHooks: { registerContributor: () => () => {}, registerExecute: () => () => {}, registerReview: () => () => {} },
+        toolCallHooks: {
+            registerContributor: () => () => {},
+            registerExecute: () => () => {},
+            registerReview: () => () => {},
+        },
         toolDefinitions: {
             list: () => workerTools,
-            onChange: (l: () => void) => { toolChangeListeners.add(l); return () => toolChangeListeners.delete(l); },
+            onChange: (l: () => void) => {
+                toolChangeListeners.add(l);
+                return () => toolChangeListeners.delete(l);
+            },
             register: () => ({ dispose() {}, replace() {} }),
         },
     };
     let activeInstances = [workerInstance];
     const unbind = toolRegistry.bind({
-        changes: { onChange: (l) => { instanceChangeListeners.add(l); return () => instanceChangeListeners.delete(l); } },
+        changes: {
+            onChange: (l) => {
+                instanceChangeListeners.add(l);
+                return () => instanceChangeListeners.delete(l);
+            },
+        },
         instances: { list: () => activeInstances as never, onAdding: () => () => {} },
     });
     try {
-        const code = new CodeService({ providers: [new ToolCallCodeObjectProvider({ endpoint, toolRegistry })] });
+        const code = new CodeService({
+            providers: [new ToolCallCodeObjectProvider({ endpoint, toolRegistry })],
+        });
         const principal = modelPrincipal("solo-worker", "r-worker-online");
         const grammarOnline = code.larkGrammar();
-        assert.match(grammarOnline, /"file" WS\? "\." WS\? \("glob" \| "help" \| "read"\) WS\? "\("/u);
-        assert.deepEqual(code.describe({ instance: "solo-worker" }, principal).namespaces, ["file"]);
+        assert.match(
+            grammarOnline,
+            /"file" WS\? "\." WS\? \("glob" \| "help" \| "read"\) WS\? "\("/u,
+        );
+        assert.deepEqual(code.describe({ instance: "solo-worker" }, principal).namespaces, [
+            "file",
+        ]);
 
         workerTools = [];
         for (const listener of toolChangeListeners) listener();

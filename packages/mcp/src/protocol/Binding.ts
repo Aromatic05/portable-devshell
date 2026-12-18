@@ -1,9 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import {
-    toNodeHandler,
-    type NodeMcpRequestHandler,
-} from "@modelcontextprotocol/node";
+import { toNodeHandler, type NodeMcpRequestHandler } from "@modelcontextprotocol/node";
 import {
     createMcpHandler,
     InMemoryServerEventBus,
@@ -34,12 +31,10 @@ import {
 } from "./call/ModelOutput.js";
 
 function requiresStreamingResponse(body: JsonValue): boolean {
-    if (body === null || typeof body !== "object" || Array.isArray(body))
-        return false;
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
     if (body.method !== "tools/call") return false;
     const params = body.params;
-    if (params === null || typeof params !== "object" || Array.isArray(params))
-        return true;
+    if (params === null || typeof params !== "object" || Array.isArray(params)) return true;
     // Bootstrap is inexpensive. Every other ToolCall may block on Worker,
     // network or Hook, and needs early response headers plus SSE keepalive.
     return params.name !== "environ_info";
@@ -97,18 +92,23 @@ export class McpEndpointBinding {
         response: ServerResponse,
         body: JsonValue,
     ): Promise<void> {
-        await (requiresStreamingResponse(body)
-            ? this.#streamNodeHandler
-            : this.#nodeHandler)(request, response, body);
+        await (requiresStreamingResponse(body) ? this.#streamNodeHandler : this.#nodeHandler)(
+            request,
+            response,
+            body,
+        );
     }
 
     #createServer(): Server {
         const endpoint = this.#endpoint;
         const modePolicy = getMcpModePolicy(endpoint.contextMode);
-        const mirrorStructuredText = modePolicy.resultFormat !== "structured" || !endpoint.hasAppResources();
+        const mirrorStructuredText =
+            modePolicy.resultFormat !== "structured" || !endpoint.hasAppResources();
         // A structured result mirrored as text spends the same budget twice.
-        const grepPageBytes = Math.floor(resolveToolOutputBudget("file_grep", this.#modelOutput).maxBytes /
-            (modePolicy.resultFormat === "structured" && mirrorStructuredText ? 2 : 1));
+        const grepPageBytes = Math.floor(
+            resolveToolOutputBudget("file_grep", this.#modelOutput).maxBytes /
+                (modePolicy.resultFormat === "structured" && mirrorStructuredText ? 2 : 1),
+        );
         const resources = endpoint.listResources();
         const appResources = endpoint.hasAppResources();
         const server = new Server(
@@ -119,9 +119,7 @@ export class McpEndpointBinding {
             {
                 instructions: modePolicy.instructions,
                 capabilities: {
-                    ...(appResources
-                        ? { extensions: { [MCP_APPS_EXTENSION_ID]: {} } }
-                        : {}),
+                    ...(appResources ? { extensions: { [MCP_APPS_EXTENSION_ID]: {} } } : {}),
                     ...(resources.length > 0 ? { resources: {} } : {}),
                     tools: {},
                 },
@@ -134,9 +132,7 @@ export class McpEndpointBinding {
             }));
 
             server.setRequestHandler("resources/read", async (request) => {
-                const content = await endpoint.readResource(
-                    request.params.uri,
-                );
+                const content = await endpoint.readResource(request.params.uri);
                 if (content === undefined) {
                     throw new ProtocolError(
                         ProtocolErrorCode.InvalidParams,
@@ -146,9 +142,7 @@ export class McpEndpointBinding {
                 return {
                     contents: [
                         {
-                            ...(content._meta === undefined
-                                ? {}
-                                : { _meta: content._meta }),
+                            ...(content._meta === undefined ? {} : { _meta: content._meta }),
                             mimeType: content.mimeType,
                             text: content.text,
                             uri: content.uri,
@@ -174,26 +168,25 @@ export class McpEndpointBinding {
                 const progressToken = readProgressToken(requestMeta);
                 let progressSeq = 0;
                 let progressTail = Promise.resolve();
-                const onProgress = progressToken === undefined
-                    ? undefined
-                    : (payload: JsonValue) => {
-                          const progress = ++progressSeq;
-                          const message = formatProgressMessage(payload);
-                          progressTail = progressTail
-                              .then(() =>
-                                  ctx.mcpReq.notify({
-                                      method: "notifications/progress",
-                                      params: {
-                                          progressToken,
-                                          progress,
-                                          ...(message === undefined
-                                              ? {}
-                                              : { message }),
-                                      },
-                                  }),
-                              )
-                              .catch(() => undefined);
-                      };
+                const onProgress =
+                    progressToken === undefined
+                        ? undefined
+                        : (payload: JsonValue) => {
+                              const progress = ++progressSeq;
+                              const message = formatProgressMessage(payload);
+                              progressTail = progressTail
+                                  .then(() =>
+                                      ctx.mcpReq.notify({
+                                          method: "notifications/progress",
+                                          params: {
+                                              progressToken,
+                                              progress,
+                                              ...(message === undefined ? {} : { message }),
+                                          },
+                                      }),
+                                  )
+                                  .catch(() => undefined);
+                          };
                 const context = {
                     ...(request.params.name === "file_grep" ? { grepPageBytes } : {}),
                     principal: readPrincipal(ctx.http?.authInfo),
@@ -215,12 +208,15 @@ export class McpEndpointBinding {
                         this.#modelOutput,
                     );
                 }
-                return toCallToolResult(projectMcpModelOutput(
-                    request.params.name,
-                    result,
-                    this.#modelOutput,
+                return toCallToolResult(
+                    projectMcpModelOutput(
+                        request.params.name,
+                        result,
+                        this.#modelOutput,
+                        mirrorStructuredText,
+                    ),
                     mirrorStructuredText,
-                ), mirrorStructuredText);
+                );
             } catch (error) {
                 throw toMcpError(error);
             }
@@ -241,18 +237,13 @@ function readPrincipal(
 }
 
 function readRequestMeta(meta: unknown): Record<string, unknown> | undefined {
-    if (typeof meta !== "object" || meta === null || Array.isArray(meta))
-        return undefined;
+    if (typeof meta !== "object" || meta === null || Array.isArray(meta)) return undefined;
     return meta as Record<string, unknown>;
 }
 
-function readProgressToken(
-    meta: Record<string, unknown> | undefined,
-): string | number | undefined {
+function readProgressToken(meta: Record<string, unknown> | undefined): string | number | undefined {
     const token = meta?.progressToken;
-    return typeof token === "string" || typeof token === "number"
-        ? token
-        : undefined;
+    return typeof token === "string" || typeof token === "number" ? token : undefined;
 }
 
 function formatProgressMessage(payload: JsonValue): string | undefined {
@@ -260,8 +251,7 @@ function formatProgressMessage(payload: JsonValue): string | undefined {
         const trimmed = payload.trim();
         return trimmed.length > 0 ? trimmed.slice(0, 200) : undefined;
     }
-    if (typeof payload !== "object" || payload === null || Array.isArray(payload))
-        return undefined;
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
     if (typeof payload.message === "string" && payload.message.trim().length > 0)
         return payload.message.trim().slice(0, 200);
     if (payload.termination === "running") {
@@ -294,9 +284,7 @@ function toLightweightCallToolResult(
     result: McpEndpointResult,
     policy: McpModelOutputBudget = {},
 ) {
-    const structured = result instanceof McpNativeToolResult
-        ? result.structuredContent
-        : result;
+    const structured = result instanceof McpNativeToolResult ? result.structuredContent : result;
     const isError =
         (result instanceof McpNativeToolResult && result.isError) ||
         (typeof structured === "object" &&
@@ -307,41 +295,39 @@ function toLightweightCallToolResult(
             !Array.isArray(structured.error));
     const nativeContent = result instanceof McpNativeToolResult ? result.content : [];
     const nonTextContent = nativeContent.filter((item) => item.type !== "text");
-    const { maxBytes: maxCharacters } = resolveToolOutputBudget(
-        toolName,
-        policy,
-    );
+    const { maxBytes: maxCharacters } = resolveToolOutputBudget(toolName, policy);
     const options = { maxCharacters };
     const projected = projectAgentModelToolResult(toolName, structured, options);
     // Native presentation is authoritative after outbound Rewrite. Retain
     // distinct text alongside the compact structured projection, without
     // restoring structuredContent or duplicating an exact JSON mirror.
     const nativeText = nativeContent.flatMap((item) =>
-        item.type === "text" && item.text !== projected &&
-        item.text !== JSON.stringify(structured) ? [item.text] : []);
-    const text = nativeText.length === 0 ? projected : projectAgentModelToolResult(
-        toolName,
-        [structured === null ? "" : projected, ...nativeText].filter(Boolean).join("\n"),
-        options,
+        item.type === "text" && item.text !== projected && item.text !== JSON.stringify(structured)
+            ? [item.text]
+            : [],
     );
+    const text =
+        nativeText.length === 0
+            ? projected
+            : projectAgentModelToolResult(
+                  toolName,
+                  [structured === null ? "" : projected, ...nativeText].filter(Boolean).join("\n"),
+                  options,
+              );
     return {
-        content: [
-            ...(text.length > 0 ? [{ type: "text" as const, text }] : []),
-            ...nonTextContent,
-        ],
+        content: [...(text.length > 0 ? [{ type: "text" as const, text }] : []), ...nonTextContent],
         isError,
     };
 }
 
 function toCallToolResult(result: McpEndpointResult, mirrorStructuredText: boolean) {
-    const structured = result instanceof McpNativeToolResult
-        ? result.structuredContent : result;
-    const originalContent = result instanceof McpNativeToolResult
-        ? result.content : [];
+    const structured = result instanceof McpNativeToolResult ? result.structuredContent : result;
+    const originalContent = result instanceof McpNativeToolResult ? result.content : [];
     const hasText = originalContent.some((entry) => entry.type === "text");
-    const content = mirrorStructuredText && !hasText
-        ? [{ type: "text" as const, text: JSON.stringify(structured) }, ...originalContent]
-        : originalContent;
+    const content =
+        mirrorStructuredText && !hasText
+            ? [{ type: "text" as const, text: JSON.stringify(structured) }, ...originalContent]
+            : originalContent;
     if (result instanceof McpNativeToolResult) {
         return {
             ...(result._meta === undefined ? {} : { _meta: result._meta }),
@@ -396,22 +382,21 @@ function toMcpError(error: unknown): ProtocolError {
     }
 
     if (error instanceof Error) {
-        return new ProtocolError(
-            ProtocolErrorCode.InternalError,
-            error.message,
-            { ...(comment === undefined ? {} : { comment }), ...recovery },
-        );
+        return new ProtocolError(ProtocolErrorCode.InternalError, error.message, {
+            ...(comment === undefined ? {} : { comment }),
+            ...recovery,
+        });
     }
 
-    return new ProtocolError(
-        ProtocolErrorCode.InternalError,
-        "Unknown MCP error.",
-        { ...(comment === undefined ? {} : { comment }), ...recovery },
-    );
+    return new ProtocolError(ProtocolErrorCode.InternalError, "Unknown MCP error.", {
+        ...(comment === undefined ? {} : { comment }),
+        ...recovery,
+    });
 }
 
 function isCorrectableToolError(code: string): boolean {
-    return code === "tool.invalidArguments" ||
+    return (
+        code === "tool.invalidArguments" ||
         code === "rpc.invalidParams" ||
         code === "control.invalidTarget" ||
         code === "control.codeEvalInvalid" ||
@@ -444,25 +429,26 @@ function isCorrectableToolError(code: string): boolean {
         code === "process.stdinClosed" ||
         code === "process.exited" ||
         code === "process.controlOwned" ||
-        code === "process.staleCursor";
+        code === "process.staleCursor"
+    );
 }
 
 function readToolCallRecovery(payload: JsonValue | undefined): Record<string, JsonValue> {
     if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return {};
     return {
         ...(typeof payload.commentPath === "string" ? { commentPath: payload.commentPath } : {}),
-        ...(typeof payload.commentInstance === "string" ? { commentInstance: payload.commentInstance } : {}),
+        ...(typeof payload.commentInstance === "string"
+            ? { commentInstance: payload.commentInstance }
+            : {}),
         ...(typeof payload.commentBytes === "number" ? { commentBytes: payload.commentBytes } : {}),
         ...(typeof payload.commentExpiresAtMs === "number"
-            ? { commentExpiresAtMs: payload.commentExpiresAtMs } : {}),
+            ? { commentExpiresAtMs: payload.commentExpiresAtMs }
+            : {}),
     };
 }
 
-function readToolCallComments(
-    payload: JsonValue | undefined,
-): readonly string[] | undefined {
-    if (typeof payload !== "object" || payload === null || Array.isArray(payload))
-        return undefined;
+function readToolCallComments(payload: JsonValue | undefined): readonly string[] | undefined {
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
     const comment = payload.comment;
     if (!Array.isArray(comment)) return undefined;
     const entries = comment.filter(
@@ -471,9 +457,7 @@ function readToolCallComments(
     return entries.length === 0 ? undefined : entries;
 }
 
-function toProtocolTool(
-    tool: ReturnType<McpEndpoint["listTools"]>[number],
-): Tool {
+function toProtocolTool(tool: ReturnType<McpEndpoint["listTools"]>[number]): Tool {
     if (
         typeof tool.inputSchema !== "object" ||
         tool.inputSchema === null ||
@@ -488,12 +472,8 @@ function toProtocolTool(
 function sanitizeErrorBody(body: RemoteErrorBody): Record<string, JsonValue> {
     return {
         code: body.code,
-        ...(body.cause === undefined
-            ? {}
-            : { cause: sanitizeErrorBody(body.cause) }),
-        ...(body.details === undefined
-            ? {}
-            : { details: sanitizeDetails(body.details) }),
+        ...(body.cause === undefined ? {} : { cause: sanitizeErrorBody(body.cause) }),
+        ...(body.details === undefined ? {} : { details: sanitizeDetails(body.details) }),
         message: body.message,
         retryable: body.retryable,
     };

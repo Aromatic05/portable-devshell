@@ -1,13 +1,13 @@
 import type { WorkerConnection } from "../../../transport/endpoint/channel/worker/index.js";
-import { createCommandContext, createProviderError } from "../../../transport/endpoint/channel/worker/Error.js";
+import {
+    createCommandContext,
+    createProviderError,
+} from "../../../transport/endpoint/channel/worker/Error.js";
 import { buildInspectScript, buildInstallScript, buildRemoteExecutablePath } from "./Script.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-import {
-    RemoteError,
-    runtimeErrorCodes,
-} from "@portable-devshell/shared";
+import { RemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
 
 import { WorkerAssetResolver } from "../Asset.js";
 import { WORKER_GENERATION_RETENTION_DAYS } from "../Config.js";
@@ -33,7 +33,10 @@ export class WorkerInstallerRemote {
         this.#provider = options.provider;
     }
 
-    async ensure(executable: string, interactiveSession?: WorkerCommandInteractiveSession): Promise<string> {
+    async ensure(
+        executable: string,
+        interactiveSession?: WorkerCommandInteractiveSession,
+    ): Promise<string> {
         if (executable !== "devshell-worker") {
             return executable;
         }
@@ -47,8 +50,12 @@ export class WorkerInstallerRemote {
         return await this.#installPromise;
     }
 
-    async #installDefaultWorker(interactiveSession?: WorkerCommandInteractiveSession): Promise<string> {
-        const target = await probeRemoteWorkerTarget(this.#connection, this.#provider, { interactiveSession });
+    async #installDefaultWorker(
+        interactiveSession?: WorkerCommandInteractiveSession,
+    ): Promise<string> {
+        const target = await probeRemoteWorkerTarget(this.#connection, this.#provider, {
+            interactiveSession,
+        });
         const asset = await this.#resolver.resolve(target).catch((error) => {
             if (error instanceof RemoteError) {
                 throw error;
@@ -94,18 +101,15 @@ export class WorkerInstallerRemote {
             asset.sha256,
             WORKER_GENERATION_RETENTION_DAYS,
         );
-        const context = this.#createContext("installWorker", [
-            "sh",
-            "-lc",
-            commandLine,
-        ]);
-        const result = await this.#connection.runCommand(context.operation, context.command, { input: binary, interactiveSession });
+        const context = this.#createContext("installWorker", ["sh", "-lc", commandLine]);
+        const result = await this.#connection.runCommand(context.operation, context.command, {
+            input: binary,
+            interactiveSession,
+        });
         if (result.exitCode !== 0) {
             throw createProviderError(
                 context,
-                new Error(
-                    result.stderr || result.stdout || "worker install failed",
-                ),
+                new Error(result.stderr || result.stdout || "worker install failed"),
                 {
                     errorCode: runtimeErrorCodes.workerProvisionFailed,
                     result,
@@ -128,21 +132,15 @@ export class WorkerInstallerRemote {
             sha256,
             WORKER_GENERATION_RETENTION_DAYS,
         );
-        const context = this.#createContext("installWorker", [
-            "sh",
-            "-lc",
-            commandLine,
-        ]);
-        const result = await this.#connection.runCommand(context.operation, context.command, { interactiveSession });
+        const context = this.#createContext("installWorker", ["sh", "-lc", commandLine]);
+        const result = await this.#connection.runCommand(context.operation, context.command, {
+            interactiveSession,
+        });
 
         if (result.exitCode !== 0) {
             throw createProviderError(
                 context,
-                new Error(
-                    result.stderr ||
-                        result.stdout ||
-                        "worker install check failed",
-                ),
+                new Error(result.stderr || result.stdout || "worker install check failed"),
                 {
                     errorCode: runtimeErrorCodes.workerProvisionFailed,
                     result,
@@ -160,9 +158,7 @@ export class WorkerInstallerRemote {
 
         throw createProviderError(
             context,
-            new Error(
-                `unexpected worker install check result: ${status || "empty"}`,
-            ),
+            new Error(`unexpected worker install check result: ${status || "empty"}`),
             {
                 errorCode: runtimeErrorCodes.workerProvisionFailed,
                 result,
@@ -170,7 +166,9 @@ export class WorkerInstallerRemote {
         );
     }
 
-    async #resolveHomeDirectory(interactiveSession?: WorkerCommandInteractiveSession): Promise<string> {
+    async #resolveHomeDirectory(
+        interactiveSession?: WorkerCommandInteractiveSession,
+    ): Promise<string> {
         if (this.#homeDirectoryPromise !== undefined) {
             return await this.#homeDirectoryPromise;
         }
@@ -185,22 +183,19 @@ export class WorkerInstallerRemote {
         return await promise;
     }
 
-    async #readHomeDirectory(interactiveSession?: WorkerCommandInteractiveSession): Promise<string> {
-        const commandLine =
-            'printf %s "${HOME:?HOME is required to install the worker}"';
-        const context = this.#createContext("installWorker", [
-            "sh",
-            "-lc",
-            commandLine,
-        ]);
-        const result = await this.#connection.runCommand(context.operation, context.command, { interactiveSession });
+    async #readHomeDirectory(
+        interactiveSession?: WorkerCommandInteractiveSession,
+    ): Promise<string> {
+        const commandLine = 'printf %s "${HOME:?HOME is required to install the worker}"';
+        const context = this.#createContext("installWorker", ["sh", "-lc", commandLine]);
+        const result = await this.#connection.runCommand(context.operation, context.command, {
+            interactiveSession,
+        });
 
         if (result.exitCode !== 0) {
             throw createProviderError(
                 context,
-                new Error(
-                    result.stderr || result.stdout || "failed to resolve HOME",
-                ),
+                new Error(result.stderr || result.stdout || "failed to resolve HOME"),
                 { errorCode: runtimeErrorCodes.workerProvisionFailed, result },
             );
         }

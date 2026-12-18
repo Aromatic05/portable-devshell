@@ -23,7 +23,8 @@ for (const foreignName of ["operator_notes.toml", "部署说明.toml"]) {
         assert.equal(await readFile(foreign, "utf8"), "operator-owned unrecognized document");
         config.web.listenPort = 17921;
         const moduleUrl = new URL("../../../../../src/config/store/index.ts", import.meta.url).href;
-        runPersistenceProcess(`
+        runPersistenceProcess(
+            `
             import fs from 'node:fs/promises';
             import { syncBuiltinESMExports } from 'node:module';
             const { home, config, target } = JSON.parse(process.argv[1]);
@@ -36,7 +37,10 @@ for (const foreignName of ["operator_notes.toml", "部署说明.toml"]) {
             const { ControlConfigStore } = await import(${JSON.stringify(moduleUrl)});
             await new ControlConfigStore().write(config, home);
             throw new Error('writer kill boundary not reached');
-        `, { home, config, target: paths.configFile }, true);
+        `,
+            { home, config, target: paths.configFile },
+            true,
+        );
         const recovered = await new ControlConfigStore().readOrCreate(home);
         assert.equal(recovered.web.listenPort, 17920);
         assert.equal(await readFile(foreign, "utf8"), "operator-owned unrecognized document");

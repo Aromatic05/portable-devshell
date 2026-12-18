@@ -40,10 +40,7 @@ export const MessageHistory = memo(function MessageHistory({
             followBottomRef.current = true;
         }
         const end = historyEndRef.current;
-        if (
-            followBottomRef.current &&
-            typeof end?.scrollIntoView === "function"
-        ) {
+        if (followBottomRef.current && typeof end?.scrollIntoView === "function") {
             end.scrollIntoView({ block: "end" });
         }
     }, [latestEntryId, threadKey]);
@@ -60,15 +57,12 @@ export const MessageHistory = memo(function MessageHistory({
             }
             const parent = findScrollParent(el);
             if (parent !== null) {
-                const distance =
-                    parent.scrollHeight - parent.clientHeight - parent.scrollTop;
+                const distance = parent.scrollHeight - parent.clientHeight - parent.scrollTop;
                 followBottomRef.current = distance <= 96;
                 return;
             }
             const distanceFromBottom =
-                document.documentElement.scrollHeight -
-                window.innerHeight -
-                window.scrollY;
+                document.documentElement.scrollHeight - window.innerHeight - window.scrollY;
             followBottomRef.current = distanceFromBottom <= 96;
         };
         container?.addEventListener("scroll", updateFollowBottom, {
@@ -88,13 +82,12 @@ export const MessageHistory = memo(function MessageHistory({
     }, [threadKey]);
 
     return (
-        <div
-            aria-label="Message history"
-            className="message-history"
-            ref={historyRef}
-            role="log"
-        >
-            {error === undefined ? null : <p className="error" role="alert">{error}</p>}
+        <div aria-label="Message history" className="message-history" ref={historyRef} role="log">
+            {error === undefined ? null : (
+                <p className="error" role="alert">
+                    {error}
+                </p>
+            )}
             {entries.length === 0 && error === undefined ? (
                 <p className="empty">No Comments or Reports yet.</p>
             ) : (
@@ -104,46 +97,43 @@ export const MessageHistory = memo(function MessageHistory({
                             ? parseContextMessageDirective(entry.text)
                             : { body: entry.text };
                     return (
-                        <article
-                            className={`message-entry ${entry.kind}`}
-                            key={entry.id}
-                        >
+                        <article className={`message-entry ${entry.kind}`} key={entry.id}>
                             <div className="message-meta">
-                                <strong>
-                                    {entry.kind === "comment" ? "You" : "Agent"}
-                                </strong>
-                                <time dateTime={entry.at}>
-                                    {formatMessageDate(entry.at)}
-                                </time>
+                                <strong>{entry.kind === "comment" ? "You" : "Agent"}</strong>
+                                <time dateTime={entry.at}>{formatMessageDate(entry.at)}</time>
                                 {parsed.directive === undefined ? null : (
                                     <span className="message-control-chip">
                                         #{parsed.directive}
                                     </span>
                                 )}
-                                {entry.kind === "comment" &&
-                                entry.status !== "delivered" ? (
-                                    <span className="result pending">
-                                        {entry.status}
-                                    </span>
+                                {entry.kind === "comment" && entry.status !== "delivered" ? (
+                                    <span className="result pending">{entry.status}</span>
                                 ) : null}
                             </div>
-                            {entry.status === "failed" ? <div className="error" role="alert">
-                                <p>Delivery failed{entry.error === undefined ? "." : `: ${entry.error}`}</p>
-                                {entry.failedAt === undefined ? null : <time dateTime={entry.failedAt}>{formatMessageDate(entry.failedAt)}</time>}
-                                <p>Check that the Context is active and the instance is available before sending again. A disabled Context requires a new Context.</p>
-                            </div> : null}
-                            {parsed.body.length === 0 ? null : (
-                                <p>{parsed.body}</p>
-                            )}
+                            {entry.status === "failed" ? (
+                                <div className="error" role="alert">
+                                    <p>
+                                        Delivery failed
+                                        {entry.error === undefined ? "." : `: ${entry.error}`}
+                                    </p>
+                                    {entry.failedAt === undefined ? null : (
+                                        <time dateTime={entry.failedAt}>
+                                            {formatMessageDate(entry.failedAt)}
+                                        </time>
+                                    )}
+                                    <p>
+                                        Check that the Context is active and the instance is
+                                        available before sending again. A disabled Context requires
+                                        a new Context.
+                                    </p>
+                                </div>
+                            ) : null}
+                            {parsed.body.length === 0 ? null : <p>{parsed.body}</p>}
                         </article>
                     );
                 })
             )}
-            <div
-                aria-hidden="true"
-                className="message-history-end"
-                ref={historyEndRef}
-            />
+            <div aria-hidden="true" className="message-history-end" ref={historyEndRef} />
         </div>
     );
 });
@@ -153,9 +143,7 @@ export function formatMessageDate(value: string, now = new Date()): string {
     if (Number.isNaN(date.getTime())) return value;
     const sameYear = date.getFullYear() === now.getFullYear();
     const sameDay =
-        sameYear &&
-        date.getMonth() === now.getMonth() &&
-        date.getDate() === now.getDate();
+        sameYear && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
     return new Intl.DateTimeFormat(undefined, {
         ...(sameDay
             ? {}

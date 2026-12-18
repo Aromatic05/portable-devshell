@@ -1,16 +1,32 @@
-import { ChannelBase, type Channel, type CommandResult, type PortClient } from "@portable-devshell/shared";
+import {
+    ChannelBase,
+    type Channel,
+    type CommandResult,
+    type PortClient,
+} from "@portable-devshell/shared";
 import type { ChannelCommandOptions, CommandOptions } from "./Command.js";
 
 export interface WorkerConnection {
-    runCommand(operation: string, command: readonly string[], options?: CommandOptions): Promise<CommandResult>;
-    openChannel(operation: string, command: readonly string[], options?: ChannelCommandOptions): Promise<WorkerChannel>;
+    runCommand(
+        operation: string,
+        command: readonly string[],
+        options?: CommandOptions,
+    ): Promise<CommandResult>;
+    openChannel(
+        operation: string,
+        command: readonly string[],
+        options?: ChannelCommandOptions,
+    ): Promise<WorkerChannel>;
 }
 
 export interface WorkerChannel<Connection = WorkerConnection | PortClient> extends Channel {
     getConnection(): Connection;
 }
 
-export class Worker<Connection = WorkerConnection | PortClient> extends ChannelBase implements WorkerChannel<Connection> {
+export class Worker<Connection = WorkerConnection | PortClient>
+    extends ChannelBase
+    implements WorkerChannel<Connection>
+{
     #channel?: Channel;
     readonly #connection: Connection;
     #unsubscribeData?: () => void;
@@ -31,8 +47,8 @@ export class Worker<Connection = WorkerConnection | PortClient> extends ChannelB
             throw new Error("Worker channel cannot attach another communication resource.");
         }
         this.#channel = channel;
-        this.#unsubscribeData = channel.onData(data => this.emitData(data));
-        this.#unsubscribeClose = channel.onClose(error => this.close(error));
+        this.#unsubscribeData = channel.onData((data) => this.emitData(data));
+        this.#unsubscribeClose = channel.onClose((error) => this.close(error));
     }
 
     getConnection(): Connection {
@@ -41,7 +57,8 @@ export class Worker<Connection = WorkerConnection | PortClient> extends ChannelB
 
     write(data: Uint8Array): Promise<void> {
         if (this.closed) return Promise.reject(this.closeError("Worker channel is closed."));
-        if (this.#channel === undefined) return Promise.reject(new Error("Worker channel is not connected."));
+        if (this.#channel === undefined)
+            return Promise.reject(new Error("Worker channel is not connected."));
         return this.#channel.write(data);
     }
 

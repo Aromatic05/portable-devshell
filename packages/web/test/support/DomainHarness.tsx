@@ -100,11 +100,9 @@ export class WebTestDomains {
         }),
         {
             readWebPage: async (_pageId: string) => ({ items: [] }),
-            webAction: async (
-                _pageId: string,
-                _actionId: string,
-                _rowId?: string,
-            ) => ({ items: [] }),
+            webAction: async (_pageId: string, _actionId: string, _rowId?: string) => ({
+                items: [],
+            }),
         },
     );
     readonly instances = Object.assign(
@@ -140,9 +138,8 @@ export class WebTestDomains {
         },
     );
     readonly artifactTransport = {
-        readImage: async (
-            _imageRef: string,
-        ): Promise<ArtifactImageContent | undefined> => undefined,
+        readImage: async (_imageRef: string): Promise<ArtifactImageContent | undefined> =>
+            undefined,
     };
     readonly context = Object.assign(
         new TestDomainSource({
@@ -164,15 +161,24 @@ export class WebTestDomains {
             load: asyncVoid,
             refreshInstance: async (_instance: string) => 0,
             loadContext: async (instance: string, ctxId: string) => {
-                const entries = (this.messages.state.instances[instance]?.entries ?? [])
-                    .filter((entry: any) => entry.ctxId === ctxId);
-                this.messages.patch({ context: {
-                    ctxId, entries, historyExhausted: true, instance, loading: false,
-                } });
+                const entries = (this.messages.state.instances[instance]?.entries ?? []).filter(
+                    (entry: any) => entry.ctxId === ctxId,
+                );
+                this.messages.patch({
+                    context: {
+                        ctxId,
+                        entries,
+                        historyExhausted: true,
+                        instance,
+                        loading: false,
+                    },
+                });
             },
             clearContext: (instance: string, ctxId: string) => {
-                if (this.messages.state.context?.instance === instance &&
-                    this.messages.state.context.ctxId === ctxId)
+                if (
+                    this.messages.state.context?.instance === instance &&
+                    this.messages.state.context.ctxId === ctxId
+                )
                     this.messages.patch({ context: undefined });
             },
             queue: async (instance: string, ctxId: string, text: string) => ({
@@ -210,41 +216,59 @@ export class WebTestDomains {
     readonly toolCalls = Object.assign(
         new TestDomainSource({
             instances: {} as Record<string, any>,
-            context: undefined as {
-                calls: any[];
-                ctxId: string;
-                historyBefore?: string;
-                historyExhausted?: boolean;
-                instance: string;
-                loading: boolean;
-            } | undefined,
+            context: undefined as
+                | {
+                      calls: any[];
+                      ctxId: string;
+                      historyBefore?: string;
+                      historyExhausted?: boolean;
+                      instance: string;
+                      loading: boolean;
+                  }
+                | undefined,
         }),
         {
             load: asyncVoid,
             refresh: asyncVoid,
             loadContext: async (instance: string, ctxId: string) => {
-                this.toolCalls.patch({ context: {
-                    calls: (this.toolCalls.state.instances[instance]?.calls ?? [])
-                        .filter((call: { ctxId?: string }) => call.ctxId === ctxId),
-                    ctxId,
-                    historyExhausted: true,
-                    instance,
-                    loading: false,
-                } });
+                this.toolCalls.patch({
+                    context: {
+                        calls: (this.toolCalls.state.instances[instance]?.calls ?? []).filter(
+                            (call: { ctxId?: string }) => call.ctxId === ctxId,
+                        ),
+                        ctxId,
+                        historyExhausted: true,
+                        instance,
+                        loading: false,
+                    },
+                });
             },
             clearContext: (instance: string, ctxId: string) => {
-                if (this.toolCalls.state.context?.instance === instance &&
-                    this.toolCalls.state.context.ctxId === ctxId)
+                if (
+                    this.toolCalls.state.context?.instance === instance &&
+                    this.toolCalls.state.context.ctxId === ctxId
+                )
                     this.toolCalls.patch({ context: undefined });
             },
             loadOlderContext: async (_instance: string, _ctxId: string) => 0,
-            readDetail: async (_instance: string, _callId: string) =>
-                [] as any[],
+            readDetail: async (_instance: string, _callId: string) => [] as any[],
         },
     );
     readonly reverse = {
-        getMigrationStatus: async (): Promise<{migration: ReverseMigrationDirective | null}> => ({ migration: null }),
-        startMigration: async (input: {controllerUrl: string; spkiSha256?: string}): Promise<ReverseMigrationDirective> => ({ ...input, completedInstances: [], failedInstances: {}, targetInstances: [], createdAt: new Date(0).toISOString(), migrationId: "test-migration" }),
+        getMigrationStatus: async (): Promise<{ migration: ReverseMigrationDirective | null }> => ({
+            migration: null,
+        }),
+        startMigration: async (input: {
+            controllerUrl: string;
+            spkiSha256?: string;
+        }): Promise<ReverseMigrationDirective> => ({
+            ...input,
+            completedInstances: [],
+            failedInstances: {},
+            targetInstances: [],
+            createdAt: new Date(0).toISOString(),
+            migrationId: "test-migration",
+        }),
         cancelMigration: async () => ({ cancelled: true }),
         createCode: async (_instance: string) => ({}),
         revokeToken: asyncVoid,
@@ -275,9 +299,9 @@ export class WebTestDomains {
             reverse: this.reverse,
             runtime: (instance: string) => this.runtime(instance),
             approval: (instance: string) => this.approval(instance),
-            terminalTransport: (instance: string) =>
-                this.terminalTransport(instance),
-            instanceSignal: (_instance: string, signal?: AbortSignal) => signal ?? new AbortController().signal,
+            terminalTransport: (instance: string) => this.terminalTransport(instance),
+            instanceSignal: (_instance: string, signal?: AbortSignal) =>
+                signal ?? new AbortController().signal,
             releaseInstance: (instance: string) => {
                 this.#runtimes.delete(instance);
                 this.#approvals.delete(instance);
@@ -427,35 +451,19 @@ export class WebTestDomains {
 
     setMcp(input: { approvals?: readonly any[]; status?: any }): void {
         this.mcp.patch({
-            ...(input.approvals === undefined
-                ? {}
-                : { approvals: [...input.approvals] }),
+            ...(input.approvals === undefined ? {} : { approvals: [...input.approvals] }),
             ...(input.status === undefined ? {} : { status: input.status }),
         });
     }
 
-    setArtifacts(input: {
-        shares?: readonly any[];
-        transfers?: readonly any[];
-    }): void {
+    setArtifacts(input: { shares?: readonly any[]; transfers?: readonly any[] }): void {
         this.artifact.patch({
-            ...(input.shares === undefined
-                ? {}
-                : { shares: [...input.shares] }),
-            ...(input.transfers === undefined
-                ? {}
-                : { transfers: [...input.transfers] }),
+            ...(input.shares === undefined ? {} : { shares: [...input.shares] }),
+            ...(input.transfers === undefined ? {} : { transfers: [...input.transfers] }),
         });
     }
 }
 
-export function withWebDomains(
-    domains: WebTestDomains,
-    children: ReactNode,
-): ReactNode {
-    return (
-        <WebDomainProvider domains={domains.domains}>
-            {children}
-        </WebDomainProvider>
-    );
+export function withWebDomains(domains: WebTestDomains, children: ReactNode): ReactNode {
+    return <WebDomainProvider domains={domains.domains}>{children}</WebDomainProvider>;
 }

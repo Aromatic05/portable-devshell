@@ -3,10 +3,7 @@ import { databaseConnection, databaseCapability } from "../helpers/Database.ts";
 import { join } from "node:path";
 import test from "node:test";
 
-import {
-    controlErrorCodes,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import { controlErrorCodes, type JsonValue } from "@portable-devshell/shared";
 
 import {
     CommentExtension,
@@ -100,12 +97,8 @@ test("CommentExtension owns instance state, object methods, preferences, and rep
         "Alpha",
     );
 
-
     instances.replace([]);
-    await assert.rejects(
-        extension.listContextMessages("alpha"),
-        /not found or is disabled/u,
-    );
+    await assert.rejects(extension.listContextMessages("alpha"), /not found or is disabled/u);
     await extension.close();
     assert.equal(
         events.some((event) => event.type === "context.message.queued"),
@@ -114,9 +107,7 @@ test("CommentExtension owns instance state, object methods, preferences, and rep
 });
 
 test("CommentExtension preserves state across a transient disable until committed retirement", async () => {
-    const root = await createTestTempDirectory(
-        "comment-extension-disable-rollback",
-    );
+    const root = await createTestTempDirectory("comment-extension-disable-rollback");
     const key = {};
     const messageDatabaseFile = join(root, "message.sqlite3");
     const source = (enabled: boolean): CommentExtensionInstance => ({
@@ -142,7 +133,6 @@ test("CommentExtension preserves state across a transient disable until committe
         text: "Keep this Comment",
     });
 
-
     instances.replace([source(false)]);
     await assert.rejects(
         extension.listMessageEntries("alpha", { ctxId: "ctx-alpha" }),
@@ -161,9 +151,7 @@ test("CommentExtension preserves state across a transient disable until committe
 });
 
 test("CommentExtension fences a captured route before committed retirement drains and closes state", async () => {
-    const root = await createTestTempDirectory(
-        "comment-extension-retire-fence",
-    );
+    const root = await createTestTempDirectory("comment-extension-retire-fence");
     const messageDatabaseFile = join(root, "message.sqlite3");
     let releaseQueued!: () => void;
     const queuedGate = new Promise<void>((resolve) => {
@@ -177,8 +165,7 @@ test("CommentExtension fences a captured route before committed retirement drain
     const instances = new TestCommentInstances([
         {
             appendEvent: async (type) => {
-                if (type !== "context.message.queued" || !holdQueuedEvent)
-                    return;
+                if (type !== "context.message.queued" || !holdQueuedEvent) return;
                 holdQueuedEvent = false;
                 markQueuedStarted();
                 await queuedGate;
@@ -201,7 +188,6 @@ test("CommentExtension fences a captured route before committed retirement drain
     const queue = (input: { ctxId: string; text: string }) =>
         extension.queueContextMessage("alpha", input);
 
-
     const admitted = queue({
         ctxId: "ctx-alpha",
         text: "Already admitted",
@@ -219,10 +205,7 @@ test("CommentExtension fences a captured route before committed retirement drain
                 text: "Must never reopen",
             }),
         (error: unknown) => {
-            assert.equal(
-                (error as { code?: string }).code,
-                controlErrorCodes.instanceNotFound,
-            );
+            assert.equal((error as { code?: string }).code, controlErrorCodes.instanceNotFound);
             return true;
         },
     );
@@ -230,7 +213,10 @@ test("CommentExtension fences a captured route before committed retirement drain
     releaseQueued();
     await admitted;
     await retiring;
-    await assert.rejects(queue({ ctxId: "ctx-alpha", text: "after retirement" }), /not found or is disabled/u);
+    await assert.rejects(
+        queue({ ctxId: "ctx-alpha", text: "after retirement" }),
+        /not found or is disabled/u,
+    );
 
     const store = new MessageStore({
         filePath: messageDatabaseFile,

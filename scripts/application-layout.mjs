@@ -60,10 +60,7 @@ export async function tryReadPackageBinPath(packageRoot, command) {
     try {
         return await readPackageBinPath(packageRoot, command);
     } catch (error) {
-        if (
-            error instanceof ApplicationLayoutError &&
-            error.cause?.code === "ENOENT"
-        ) {
+        if (error instanceof ApplicationLayoutError && error.cause?.code === "ENOENT") {
             return undefined;
         }
         throw error;
@@ -99,15 +96,10 @@ export async function writePortableApplicationManifest(packageRoot, options) {
     const command = options.command ?? "devshell";
     const bin = await readPackageBinPath(packageRoot, command);
     const additionalBins = options.additionalBins ?? {};
-    const version = requireNonEmptyString(
-        options.version,
-        "portable application version",
-    );
+    const version = requireNonEmptyString(options.version, "portable application version");
     const minimumNodeMajor = options.minimumNodeMajor;
     if (!Number.isSafeInteger(minimumNodeMajor) || minimumNodeMajor < 1) {
-        throw new ApplicationLayoutError(
-            "minimumNodeMajor must be a positive integer.",
-        );
+        throw new ApplicationLayoutError("minimumNodeMajor must be a positive integer.");
     }
 
     const manifest = {
@@ -163,14 +155,8 @@ export async function assertPackageBinFile(bin) {
 }
 
 function selectBinEntry(manifest, command) {
-    if (
-        typeof manifest !== "object" ||
-        manifest === null ||
-        Array.isArray(manifest)
-    ) {
-        throw new ApplicationLayoutError(
-            "Application package manifest must be an object.",
-        );
+    if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) {
+        throw new ApplicationLayoutError("Application package manifest must be an object.");
     }
 
     if (typeof manifest.bin === "string") {
@@ -183,42 +169,28 @@ function selectBinEntry(manifest, command) {
         return manifest.bin;
     }
 
-    if (
-        typeof manifest.bin !== "object" ||
-        manifest.bin === null ||
-        Array.isArray(manifest.bin)
-    ) {
-        throw new ApplicationLayoutError(
-            `Application package does not declare bin.${command}.`,
-        );
+    if (typeof manifest.bin !== "object" || manifest.bin === null || Array.isArray(manifest.bin)) {
+        throw new ApplicationLayoutError(`Application package does not declare bin.${command}.`);
     }
 
     const entry = manifest.bin[command];
     if (entry === undefined) {
-        throw new ApplicationLayoutError(
-            `Application package does not declare bin.${command}.`,
-        );
+        throw new ApplicationLayoutError(`Application package does not declare bin.${command}.`);
     }
     return entry;
 }
 
 function normalizeRelativeBinPath(value, command) {
     if (typeof value !== "string" || value.trim().length === 0) {
-        throw new ApplicationLayoutError(
-            `Package bin.${command} must be a non-empty string.`,
-        );
+        throw new ApplicationLayoutError(`Package bin.${command} must be a non-empty string.`);
     }
     if (isAbsolute(value)) {
-        throw new ApplicationLayoutError(
-            `Package bin.${command} must be relative: ${value}`,
-        );
+        throw new ApplicationLayoutError(`Package bin.${command} must be relative: ${value}`);
     }
 
     const normalized = value.replaceAll("\\", "/").replace(/^\.\//u, "");
     if (normalized.length === 0) {
-        throw new ApplicationLayoutError(
-            `Package bin.${command} must be a non-empty string.`,
-        );
+        throw new ApplicationLayoutError(`Package bin.${command} must be a non-empty string.`);
     }
     return normalized;
 }
@@ -235,9 +207,7 @@ function packageCommandName(name) {
 
 function requireNonEmptyString(value, label) {
     if (typeof value !== "string" || value.trim().length === 0) {
-        throw new ApplicationLayoutError(
-            `${label} must be a non-empty string.`,
-        );
+        throw new ApplicationLayoutError(`${label} must be a non-empty string.`);
     }
     return value;
 }

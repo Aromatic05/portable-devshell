@@ -30,12 +30,9 @@ export function detectTerminalImageSupport(
     const program =
         `${environment.TERM_PROGRAM ?? ""} ${environment.LC_TERMINAL ?? ""}`.toLowerCase();
     const disabled =
-        mode === "none" ||
-        environment.DEVSHELL_TUI_GRAPHICS?.trim().toLowerCase() === "none";
+        mode === "none" || environment.DEVSHELL_TUI_GRAPHICS?.trim().toLowerCase() === "none";
     return {
-        iterm2:
-            !disabled &&
-            (program.includes("iterm") || program.includes("wezterm")),
+        iterm2: !disabled && (program.includes("iterm") || program.includes("wezterm")),
         kitty: graphics.kitty,
     };
 }
@@ -67,16 +64,11 @@ export function renderTerminalImageFrame(options: {
     };
 }
 
-export function terminalImageClearSequence(
-    support: TuiTerminalImageSupport,
-): string {
+export function terminalImageClearSequence(support: TuiTerminalImageSupport): string {
     return support.kitty ? `${ESCAPE}7${KITTY_DELETE_ALL}${ESCAPE}8` : "";
 }
 
-function renderKittyPng(
-    image: ArtifactViewImageResult,
-    region: TuiTerminalGraphicRegion,
-): string {
+function renderKittyPng(image: ArtifactViewImageResult, region: TuiTerminalGraphicRegion): string {
     const chunks = chunk(image.content, KITTY_CHUNK_LENGTH);
     let output = `${ESCAPE}7${KITTY_DELETE_ALL}${ESCAPE}[${region.y};${region.x}H`;
     for (let index = 0; index < chunks.length; index += 1) {

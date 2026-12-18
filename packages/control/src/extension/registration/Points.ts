@@ -26,10 +26,7 @@ import {
     webApplicationsExtensionPointDefinition,
     webPagesExtensionPointDefinition,
 } from "../api/point/web/Declaration.js";
-import {
-    webApplicationsSandboxCodec,
-    webPagesSandboxCodec,
-} from "../api/point/web/Sandbox.js";
+import { webApplicationsSandboxCodec, webPagesSandboxCodec } from "../api/point/web/Sandbox.js";
 import { ExtensionSandboxPointCodecRegistry } from "../sandbox/bridge/PointCodec.js";
 import { ExtensionPointRegistry } from "./PointRegistry.js";
 
@@ -45,10 +42,7 @@ export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
         webApplicationsExtensionPointDefinition,
         webPagesExtensionPointDefinition,
     ]);
-    assertControlExtensionPointRegistryParity(
-        points,
-        createControlExtensionSandboxPointRegistry(),
-    );
+    assertControlExtensionPointRegistryParity(points, createControlExtensionSandboxPointRegistry());
     return points;
 }
 

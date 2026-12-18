@@ -308,8 +308,10 @@ impl devshell_worker_core::rpc::RpcDispatcher for RpcRouter {
     fn acquire_tool_permit(
         &self,
         request: &devshell_worker_core::rpc::request::RpcRequest,
-    ) -> Result<devshell_worker_core::rpc::RpcPermit, devshell_worker_core::rpc::error::RpcError> {
-        RpcRouter::acquire_tool_permit(self, request).map(|p| Box::new(p) as devshell_worker_core::rpc::RpcPermit)
+    ) -> Result<devshell_worker_core::rpc::RpcPermit, devshell_worker_core::rpc::error::RpcError>
+    {
+        RpcRouter::acquire_tool_permit(self, request)
+            .map(|p| Box::new(p) as devshell_worker_core::rpc::RpcPermit)
     }
 
     fn dispatch_tool(
@@ -326,8 +328,10 @@ impl devshell_worker_core::rpc::RpcDispatcher for RpcRouter {
     fn acquire_control_permit(
         &self,
         request: &devshell_worker_core::rpc::request::RpcRequest,
-    ) -> Result<devshell_worker_core::rpc::RpcPermit, devshell_worker_core::rpc::error::RpcError> {
-        RpcRouter::acquire_control_permit(self, request).map(|p| Box::new(p) as devshell_worker_core::rpc::RpcPermit)
+    ) -> Result<devshell_worker_core::rpc::RpcPermit, devshell_worker_core::rpc::error::RpcError>
+    {
+        RpcRouter::acquire_control_permit(self, request)
+            .map(|p| Box::new(p) as devshell_worker_core::rpc::RpcPermit)
     }
 
     fn dispatch_cancellable_control(
@@ -364,7 +368,9 @@ impl devshell_worker_core::rpc::RpcDispatcher for RpcRouter {
         &self,
         waker: std::sync::Arc<dyn Fn() + Send + Sync>,
     ) -> Box<dyn Send + Sync> {
-        Box::new(RpcRouter::register_notification_waker(self, move || waker()))
+        Box::new(RpcRouter::register_notification_waker(self, move || {
+            waker()
+        }))
     }
 
     fn try_pop_notification(&self) -> Result<Option<serde_json::Value>, String> {

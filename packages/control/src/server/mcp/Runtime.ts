@@ -16,10 +16,7 @@ export class McpRuntimeFactory {
     readonly #mapper: McpEndpointFactory;
     readonly #serverVersion?: string;
 
-    constructor(options?: {
-        mapper?: McpEndpointFactory;
-        serverVersion?: string;
-    }) {
+    constructor(options?: { mapper?: McpEndpointFactory; serverVersion?: string }) {
         this.#mapper = options?.mapper ?? new McpEndpointFactory();
         this.#serverVersion = options?.serverVersion;
     }
@@ -53,10 +50,7 @@ export class McpRuntimeFactory {
                           throw new Error(
                               `Missing config for MCP instance ${descriptor.config.name}.`,
                           );
-                      return this.#mapper.map(
-                          descriptor,
-                          instance.mcp.auth,
-                      );
+                      return this.#mapper.map(descriptor, instance.mcp.auth);
                   })
             : [];
 
@@ -71,22 +65,18 @@ export class McpRuntimeFactory {
                 listenHost: config.mcp.listenHost,
                 listenPort: config.mcp.listenPort,
                 modelOutput: config.mcp.modelOutput,
-                ...(options?.requestLogger === undefined ? {} : { requestLogger: options.requestLogger }),
+                ...(options?.requestLogger === undefined
+                    ? {}
+                    : { requestLogger: options.requestLogger }),
                 oauthApproval: toMcpOAuthApprovalConfig(config.mcp.oauth2),
                 publicBaseUrl: config.mcp.publicBaseUrl,
-                serverVersion:
-                    this.#serverVersion ??
-                    resolvePortableDevshellApplicationVersion(),
-                ...(options?.storageDir === undefined
-                    ? {}
-                    : { storageDir: options.storageDir }),
+                serverVersion: this.#serverVersion ?? resolvePortableDevshellApplicationVersion(),
+                ...(options?.storageDir === undefined ? {} : { storageDir: options.storageDir }),
                 ...(options?.toolProvenance === undefined
                     ? {}
                     : { toolProvenance: options.toolProvenance }),
                 toolSource: options.toolSource,
-                ...(config.network?.mode === "unified"
-                    ? { trustProxy: true }
-                    : {}),
+                ...(config.network?.mode === "unified" ? { trustProxy: true } : {}),
                 ...(options?.mcpAppLeaseFile === undefined
                     ? {}
                     : {

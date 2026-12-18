@@ -22,11 +22,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
         throw new Error("Access Extension is already active in this generation.");
     const runtime = new AccessRuntime(context);
     activeRuntime = runtime;
-    context.register(
-        capabilityObjects,
-        "access",
-        createAccessCapabilityBinding(runtime),
-    );
+    context.register(capabilityObjects, "access", createAccessCapabilityBinding(runtime));
     context.register(
         applications,
         "access",
@@ -37,11 +33,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
             }),
         }),
     );
-    context.register(
-        webPages,
-        "access",
-        createAccessWebPage(runtime),
-    );
+    context.register(webPages, "access", createAccessWebPage(runtime));
     context.register(tuiPages, "access", createAccessTuiPage(runtime));
 }
 
@@ -74,9 +66,7 @@ function accessTuiItem(record: ReturnType<AccessRuntime["list"]>[number]): TuiPa
             { text: `provider ${record.provider}` },
             { text: `target ${record.target}` },
             ...(record.origin === undefined ? [] : [{ text: `origin ${record.origin}` }]),
-            ...(record.publicUrl === undefined
-                ? []
-                : [{ text: `public ${record.publicUrl}` }]),
+            ...(record.publicUrl === undefined ? [] : [{ text: `public ${record.publicUrl}` }]),
             ...(record.error === undefined
                 ? []
                 : [{ text: `error ${record.error}`, tone: "danger" as const }]),
@@ -126,9 +116,7 @@ function createAccessWebPage(runtime: AccessRuntime): WebPageBinding {
     };
 }
 
-function accessWebRow(
-    record: ReturnType<AccessRuntime["list"]>[number],
-): WebPageRow {
+function accessWebRow(record: ReturnType<AccessRuntime["list"]>[number]): WebPageRow {
     return {
         actions: [
             record.enabled
@@ -158,9 +146,7 @@ function accessWebRow(
                     : { href: record.publicUrl, text: record.publicUrl },
             error: {
                 text: record.error ?? "—",
-                ...(record.error === undefined
-                    ? {}
-                    : { tone: "danger" as const }),
+                ...(record.error === undefined ? {} : { tone: "danger" as const }),
             },
         },
         id: record.id,

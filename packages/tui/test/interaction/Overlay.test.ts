@@ -176,7 +176,11 @@ for (const outcome of ["resolve", "reject"] as const) {
         const harness = dangerHarness();
         const { accepted } = await start(harness);
         harness.store.setSelectedInstance("beta");
-        await harness.dispatcher.dispatch({ type: "textDetail.open", title: "Beta detail", body: "beta" });
+        await harness.dispatcher.dispatch({
+            type: "textDetail.open",
+            title: "Beta detail",
+            body: "beta",
+        });
         const before = harness.store.getState();
         const settle = {
             resolve: () => harness.pending.resolve(),
@@ -214,13 +218,15 @@ for (const outcome of ["resolve", "reject"] as const) {
             const next = { entered: deferred<void>(), pending: deferred<void>() };
             const operations = { alpha: old, beta: next };
             const calls: unknown[] = [];
-            const harness = round4Tui({ onInstanceDangerAction: async (...args) => {
-                calls.push(args);
-                const operation = operations[args[1] as keyof typeof operations];
-                assert.ok(operation);
-                operation.entered.resolve();
-                await operation.pending.promise;
-            } });
+            const harness = round4Tui({
+                onInstanceDangerAction: async (...args) => {
+                    calls.push(args);
+                    const operation = operations[args[1] as keyof typeof operations];
+                    assert.ok(operation);
+                    operation.entered.resolve();
+                    await operation.pending.promise;
+                },
+            });
             await harness.confirm();
             const oldAccepted = harness.dispatcher.dispatch({ type: "confirm.accept" });
             await old.entered.promise;
@@ -260,7 +266,10 @@ for (const outcome of ["resolve", "reject"] as const) {
                 },
             };
             await orders[first]();
-            assert.deepEqual(calls, [["delete", "alpha"], ["delete", "beta"]]);
+            assert.deepEqual(calls, [
+                ["delete", "alpha"],
+                ["delete", "beta"],
+            ]);
             assert.equal(harness.store.getState().ui.selectedInstance, "beta");
             await press(harness, escapes["raw Escape"]!);
             assert.notEqual(harness.top(), replacement);
@@ -273,13 +282,15 @@ test("rejection followed by a keyboard retry clears the old error and serializes
     const second = { entered: deferred<void>(), pending: deferred<void>() };
     const attempts = [first, second];
     const calls: unknown[] = [];
-    const harness = round4Tui({ onInstanceDangerAction: async (...args) => {
-        calls.push(args);
-        const attempt = attempts.shift();
-        assert.ok(attempt);
-        attempt.entered.resolve();
-        await attempt.pending.promise;
-    } });
+    const harness = round4Tui({
+        onInstanceDangerAction: async (...args) => {
+            calls.push(args);
+            const attempt = attempts.shift();
+            assert.ok(attempt);
+            attempt.entered.resolve();
+            await attempt.pending.promise;
+        },
+    });
     harness.store.setFocusScope("sidebarInstances");
     await harness.confirm();
     const initial = press(harness, { input: "", key: { return: true } });
@@ -301,7 +312,10 @@ test("rejection followed by a keyboard retry clears the old error and serializes
     await press(harness, escapes["raw Escape"]!);
     await press(harness, { input: "", key: { return: true } });
     assert.equal(harness.top(), operation);
-    assert.deepEqual(calls, [["delete", "alpha"], ["delete", "alpha"]]);
+    assert.deepEqual(calls, [
+        ["delete", "alpha"],
+        ["delete", "alpha"],
+    ]);
     second.pending.resolve();
     await retry;
     assert.equal(harness.top(), undefined);
@@ -325,7 +339,11 @@ test("a false decision result leaves the owned confirmation retryable and cannot
             assert.ok(attempt);
             return await attempt.promise;
         },
-        focus: new TuiCommandDispatcherFocus({ store: harness.store, projection: harness.domains.projection, mainViewportRows: () => 24 }),
+        focus: new TuiCommandDispatcherFocus({
+            store: harness.store,
+            projection: harness.domains.projection,
+            mainViewportRows: () => 24,
+        }),
         focusManager: harness.focusManager,
         store: harness.store,
     });
@@ -360,22 +378,44 @@ for (const type of ["approval.decide", "approval.confirmDeny"] as const) {
         const entered = deferred<void>();
         const pending = deferred<void>();
         const calls: unknown[] = [];
-        const harness = round4Tui({ onApprovalDecision: async (...args) => {
-            calls.push(args);
-            entered.resolve();
-            await pending.promise;
-        } });
-        await harness.dispatcher.dispatch({ type: "approval.open", instance: "alpha", approvalId: "old" });
-        await harness.confirm("alpha", { type, instance: "alpha", approvalId: "old", decision: "approve" });
+        const harness = round4Tui({
+            onApprovalDecision: async (...args) => {
+                calls.push(args);
+                entered.resolve();
+                await pending.promise;
+            },
+        });
+        await harness.dispatcher.dispatch({
+            type: "approval.open",
+            instance: "alpha",
+            approvalId: "old",
+        });
+        await harness.confirm("alpha", {
+            type,
+            instance: "alpha",
+            approvalId: "old",
+            decision: "approve",
+        });
         const accepted = harness.dispatcher.dispatch({ type: "confirm.accept" });
         await entered.promise;
         harness.store.setSelectedInstance("beta");
-        await harness.dispatcher.dispatch({ type: "approval.open", instance: "beta", approvalId: "new" });
+        await harness.dispatcher.dispatch({
+            type: "approval.open",
+            instance: "beta",
+            approvalId: "new",
+        });
         const before = harness.store.getState();
         pending.resolve();
         await accepted;
         assert.equal(harness.store.getState(), before);
-        assert.deepEqual(harness.top(), { kind: "approval", instance: "beta", approvalId: "new", selectedAction: "back" });
-        assert.deepEqual(calls, [["alpha", "old", type === "approval.decide" ? "approve" : "deny"]]);
+        assert.deepEqual(harness.top(), {
+            kind: "approval",
+            instance: "beta",
+            approvalId: "new",
+            selectedAction: "back",
+        });
+        assert.deepEqual(calls, [
+            ["alpha", "old", type === "approval.decide" ? "approve" : "deny"],
+        ]);
     });
 }

@@ -129,10 +129,7 @@ export class SandboxWatchdog {
     #memoryWatchDelayMs(): number {
         return this.#isActive()
             ? this.#memoryWatchIntervalMs
-            : Math.max(
-                  this.#memoryWatchIntervalMs,
-                  DEFAULT_IDLE_MEMORY_WATCH_INTERVAL_MS,
-              );
+            : Math.max(this.#memoryWatchIntervalMs, DEFAULT_IDLE_MEMORY_WATCH_INTERVAL_MS);
     }
 
     async #checkExternalMemory(): Promise<void> {
@@ -142,12 +139,8 @@ export class SandboxWatchdog {
             const statistics = await this.#getHeapStatistics();
             if (this.#isStopped()) return;
             if (statistics.external_memory > this.#externalMemoryLimitBytes) {
-                const observedMiB = Math.ceil(
-                    statistics.external_memory / (1024 * 1024),
-                );
-                const limitMiB = Math.floor(
-                    this.#externalMemoryLimitBytes / (1024 * 1024),
-                );
+                const observedMiB = Math.ceil(statistics.external_memory / (1024 * 1024));
+                const limitMiB = Math.floor(this.#externalMemoryLimitBytes / (1024 * 1024));
                 this.#onFault(
                     new Error(
                         `Extension sandbox external memory exceeded ${limitMiB} MiB (observed ${observedMiB} MiB).`,
@@ -157,9 +150,7 @@ export class SandboxWatchdog {
             }
         } catch (error) {
             if (!this.#isStopped()) {
-                this.#onFault(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                this.#onFault(error instanceof Error ? error : new Error(String(error)));
             }
             return;
         } finally {

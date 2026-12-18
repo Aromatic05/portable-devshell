@@ -30,9 +30,11 @@ async function initializeMessageSchema(
 ): Promise<void> {
     const userVersion = await readMessageSchemaVersion(database, filePath);
     if (userVersion === MESSAGE_DATABASE_SCHEMA_VERSION) {
-        if (!(await tableExists(database, "message_entries")) ||
+        if (
+            !(await tableExists(database, "message_entries")) ||
             !(await tableExists(database, "message_metadata")) ||
-            !(await tableExists(database, "mailing_notifications"))) {
+            !(await tableExists(database, "mailing_notifications"))
+        ) {
             throw new Error(
                 `Message database schema version ${MESSAGE_DATABASE_SCHEMA_VERSION} is inconsistent: ` +
                     "a required table is missing. Refusing to modify the database.",
@@ -45,8 +47,13 @@ async function initializeMessageSchema(
         if (userVersion === 0) await createCurrentSchema(database);
         else {
             if (userVersion === 1) await migrateVersionOne(database);
-            if (!(await tableExists(database, "message_entries")) || !(await tableExists(database, "message_metadata")))
-                throw new Error(`Message database schema version ${userVersion} is inconsistent; refusing to upgrade`);
+            if (
+                !(await tableExists(database, "message_entries")) ||
+                !(await tableExists(database, "message_metadata"))
+            )
+                throw new Error(
+                    `Message database schema version ${userVersion} is inconsistent; refusing to upgrade`,
+                );
         }
         await database.exec(`
             CREATE TABLE IF NOT EXISTS mailing_notifications (
@@ -62,15 +69,11 @@ async function initializeMessageSchema(
                 PRIMARY KEY(instance, workspace, ctx_id, mail_id, notification_kind)
             ) STRICT;
         `);
-        await database.exec(
-            `PRAGMA user_version = ${MESSAGE_DATABASE_SCHEMA_VERSION}`,
-        );
+        await database.exec(`PRAGMA user_version = ${MESSAGE_DATABASE_SCHEMA_VERSION}`);
     });
 }
 
-async function createCurrentSchema(
-    database: ExtensionDatabaseConnection,
-): Promise<void> {
+async function createCurrentSchema(database: ExtensionDatabaseConnection): Promise<void> {
     await database.exec(`
         CREATE TABLE IF NOT EXISTS message_entries (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -98,9 +101,7 @@ async function createCurrentSchema(
     `);
 }
 
-async function migrateVersionOne(
-    database: ExtensionDatabaseConnection,
-): Promise<void> {
+async function migrateVersionOne(database: ExtensionDatabaseConnection): Promise<void> {
     // @compat comment-message-storage-v1
     // v1 used the old domain noun in table names. Rename in place once.
     if (!(await tableExists(database, "conversation_entries"))) {
@@ -108,13 +109,9 @@ async function migrateVersionOne(
             "Message database schema version 1 is inconsistent: the legacy entries table is missing.",
         );
     }
-    await database.exec(
-        "ALTER TABLE conversation_entries RENAME TO message_entries",
-    );
+    await database.exec("ALTER TABLE conversation_entries RENAME TO message_entries");
     if (await tableExists(database, "conversation_metadata")) {
-        await database.exec(
-            "ALTER TABLE conversation_metadata RENAME TO message_metadata",
-        );
+        await database.exec("ALTER TABLE conversation_metadata RENAME TO message_metadata");
     } else {
         await database.exec(`
             CREATE TABLE message_metadata (
@@ -138,10 +135,7 @@ async function readMessageSchemaVersion(
     database: ExtensionDatabaseConnection,
     filePath: string,
 ): Promise<number> {
-    const row = (await database.get("PRAGMA user_version", [])) as Record<
-        string,
-        number
-    >;
+    const row = (await database.get("PRAGMA user_version", [])) as Record<string, number>;
     const version = Number(Object.values(row)[0] ?? 0);
     if (version > MESSAGE_DATABASE_SCHEMA_VERSION) {
         throw new Error(
@@ -152,10 +146,7 @@ async function readMessageSchemaVersion(
     return version;
 }
 
-async function tableExists(
-    database: ExtensionDatabaseConnection,
-    name: string,
-): Promise<boolean> {
+async function tableExists(database: ExtensionDatabaseConnection, name: string): Promise<boolean> {
     return (
         (await database.get(
             "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?",

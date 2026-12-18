@@ -53,9 +53,7 @@ export class PiChildToolSession implements DevshellPiToolSession {
                 ...(options.skillPolicy.allowedExtensions === undefined
                     ? {}
                     : {
-                          allowedExtensions: [
-                              ...options.skillPolicy.allowedExtensions,
-                          ],
+                          allowedExtensions: [...options.skillPolicy.allowedExtensions],
                       }),
                 ...(options.skillPolicy.remoteAccess === undefined
                     ? {}
@@ -74,10 +72,7 @@ export class PiChildToolSession implements DevshellPiToolSession {
         signal?: AbortSignal,
         onProgress?: (progress: JsonValue) => void,
     ): Promise<JsonValue> {
-        if (this.#closed)
-            throw new Error(
-                `Pi Agent ${this.#agentId} tool session is closed.`,
-            );
+        if (this.#closed) throw new Error(`Pi Agent ${this.#agentId} tool session is closed.`);
         signal?.throwIfAborted();
         const callId = randomUUID();
         const response = new Promise<JsonValue>((resolve, reject) => {
@@ -128,9 +123,7 @@ export class PiChildToolSession implements DevshellPiToolSession {
                     type: "tool.cancel",
                 }),
             ).catch(() => undefined);
-            pending.reject(
-                new Error(`Pi Agent ${this.#agentId} tool session closed.`),
-            );
+            pending.reject(new Error(`Pi Agent ${this.#agentId} tool session closed.`));
         }
         const callId = randomUUID();
         const response = new Promise<JsonValue>((resolve, reject) => {
@@ -149,8 +142,7 @@ export class PiChildToolSession implements DevshellPiToolSession {
     }
 
     accept(message: PiParentMessage): boolean {
-        if (!("agentId" in message) || message.agentId !== this.#agentId)
-            return false;
+        if (!("agentId" in message) || message.agentId !== this.#agentId) return false;
         if (message.type === "tool.progress") {
             this.#acceptProgress(message);
             return true;
@@ -173,9 +165,7 @@ export class PiChildToolSession implements DevshellPiToolSession {
         if (pending === undefined) return;
         this.#pending.delete(message.callId);
         if (!message.ok) {
-            pending.reject(
-                decodePiToolError(message.error, "Pi tool request failed."),
-            );
+            pending.reject(decodePiToolError(message.error, "Pi tool request failed."));
             return;
         }
         pending.resolve(message.result ?? null);
@@ -187,15 +177,11 @@ export class PiChildToolSession implements DevshellPiToolSession {
         try {
             pending.onProgress(message.progress);
         } catch (error) {
-            console.warn(
-                error instanceof Error ? error : new Error(String(error)),
-            );
+            console.warn(error instanceof Error ? error : new Error(String(error)));
         }
     }
 }
 
 function abortError(signal: AbortSignal | undefined): Error {
-    return signal?.reason instanceof Error
-        ? signal.reason
-        : new Error("Pi tool call was aborted.");
+    return signal?.reason instanceof Error ? signal.reason : new Error("Pi tool call was aborted.");
 }

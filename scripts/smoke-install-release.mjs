@@ -7,9 +7,7 @@ import { createTestTempDirectory } from "../test/TestTempDirectory.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 if (process.platform === "win32") {
-    throw new Error(
-        "smoke-install-release.mjs currently validates the Unix release installer.",
-    );
+    throw new Error("smoke-install-release.mjs currently validates the Unix release installer.");
 }
 
 const archive = resolveApplicationSmokeArchive(process.argv.slice(2));
@@ -30,10 +28,7 @@ const environment = {
     PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
     PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
     PORTABLE_DEVSHELL_HOME: devshellHome,
-    PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(
-        /\/$/u,
-        "",
-    ),
+    PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
 };
 // Model an external terminal only inside the fresh, private install fixture.
 // The production installer must still reject Worker-owned self-upgrades.
@@ -63,11 +58,7 @@ try {
         }
     }
 
-    run(
-        "sh",
-        [resolve(repositoryRoot, "scripts", "install-release.sh")],
-        environment,
-    );
+    run("sh", [resolve(repositoryRoot, "scripts", "install-release.sh")], environment);
 
     run(command, ["start"], environment);
     controlStarted = true;

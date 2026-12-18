@@ -6,10 +6,7 @@ import type {
     TerminalSessionDescriptor,
 } from "@portable-devshell/shared";
 
-import {
-    useDomainSnapshot,
-    useWebDomains,
-} from "../../../app/domain/Context.js";
+import { useDomainSnapshot, useWebDomains } from "../../../app/domain/Context.js";
 import type { WebRoute, WebTerminalTab } from "../../../app/Route.js";
 import { getAndroidHost } from "../../../app/android/Bridge.js";
 import {
@@ -42,11 +39,7 @@ function readInitialFontSize(): number {
     try {
         const raw = window.localStorage.getItem(FONT_SIZE_STORAGE_KEY);
         const parsed = raw === null ? Number.NaN : Number.parseInt(raw, 10);
-        if (
-            Number.isInteger(parsed) &&
-            parsed >= MIN_FONT_SIZE &&
-            parsed <= MAX_FONT_SIZE
-        ) {
+        if (Number.isInteger(parsed) && parsed >= MIN_FONT_SIZE && parsed <= MAX_FONT_SIZE) {
             return parsed;
         }
     } catch {
@@ -100,10 +93,7 @@ export function TerminalPage({
 
     useEffect(() => {
         try {
-            window.localStorage.setItem(
-                FONT_SIZE_STORAGE_KEY,
-                String(fontSize),
-            );
+            window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(fontSize));
         } catch {
             // Ignore storage write errors.
         }
@@ -115,8 +105,7 @@ export function TerminalPage({
         session?: TerminalSessionDescriptor;
         nonce: number;
     }>();
-    const [connectionState, setConnectionState] =
-        useState<WebTerminalConnectionState>();
+    const [connectionState, setConnectionState] = useState<WebTerminalConnectionState>();
 
     const xtermRef = useRef<XtermViewHandle>(null);
     const connectionRef = useRef<WebTerminalConnection>();
@@ -131,13 +120,9 @@ export function TerminalPage({
                 setSessionsError(undefined);
             }
             try {
-                const listed = await domains
-                    .terminalTransport(instance)
-                    .list();
+                const listed = await domains.terminalTransport(instance).list();
                 if (epoch !== listEpochRef.current) return;
-                setSessions(
-                    listed.filter((session) => session.state === "running"),
-                );
+                setSessions(listed.filter((session) => session.state === "running"));
                 setSessionsError(undefined);
             } catch (error) {
                 if (epoch !== listEpochRef.current) return;
@@ -156,11 +141,7 @@ export function TerminalPage({
         setSessions([]);
         setSessionsError(undefined);
         setActionError(undefined);
-        if (
-            !interactive ||
-            selectedInstance === undefined ||
-            route.tab !== "sessions"
-        ) {
+        if (!interactive || selectedInstance === undefined || route.tab !== "sessions") {
             setSessionsLoading(false);
             return;
         }
@@ -205,8 +186,7 @@ export function TerminalPage({
                 current !== undefined &&
                 current.instance === selectedInstance &&
                 current.session !== undefined &&
-                (route.terminalId === undefined ||
-                    current.session.terminalId === route.terminalId)
+                (route.terminalId === undefined || current.session.terminalId === route.terminalId)
             ) {
                 return current;
             }
@@ -223,9 +203,7 @@ export function TerminalPage({
         ) {
             return;
         }
-        const match = sessions.find(
-            (candidate) => candidate.terminalId === route.terminalId,
-        );
+        const match = sessions.find((candidate) => candidate.terminalId === route.terminalId);
         if (match === undefined) return;
         setActiveTarget({
             instance: selectedInstance,
@@ -246,9 +224,7 @@ export function TerminalPage({
         }
 
         const workspace =
-            activeTarget.session === undefined
-                ? resolveInstanceHome(selectedEntry)
-                : undefined;
+            activeTarget.session === undefined ? resolveInstanceHome(selectedEntry) : undefined;
         const dims = xtermRef.current?.dimensions() ?? { cols: 80, rows: 24 };
         xtermRef.current?.reset();
 
@@ -284,9 +260,7 @@ export function TerminalPage({
         setActionError(undefined);
         navigate({
             page: "terminal",
-            ...(selectedInstance === undefined
-                ? {}
-                : { instance: selectedInstance }),
+            ...(selectedInstance === undefined ? {} : { instance: selectedInstance }),
             tab,
         });
     };
@@ -300,14 +274,10 @@ export function TerminalPage({
         });
     };
 
-    const attachSession = (
-        session: TerminalSessionDescriptor,
-        mode: WebTerminalMode,
-    ) => {
+    const attachSession = (session: TerminalSessionDescriptor, mode: WebTerminalMode) => {
         if (selectedInstance === undefined) return;
         setActionError(undefined);
-        const effectiveMode: WebTerminalMode =
-            session.pty === false ? "observe" : mode;
+        const effectiveMode: WebTerminalMode = session.pty === false ? "observe" : mode;
         setActiveTarget({
             instance: selectedInstance,
             mode: effectiveMode,
@@ -337,16 +307,11 @@ export function TerminalPage({
         }
     };
 
-    const handleCreatePersistentShell = async (
-        event: React.FormEvent<HTMLFormElement>,
-    ) => {
+    const handleCreatePersistentShell = async (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         if (!interactive || selectedInstance === undefined || creating) return;
         const trimmedName = newShellName.trim();
-        if (
-            trimmedName.length > 0 &&
-            !SESSION_NAME_PATTERN.test(trimmedName)
-        ) {
+        if (trimmedName.length > 0 && !SESSION_NAME_PATTERN.test(trimmedName)) {
             setActionError(
                 "Session name must start with a letter or digit and use only letters, digits, '.', '_', or '-' (max 64 chars).",
             );
@@ -358,9 +323,7 @@ export function TerminalPage({
             contextState.contexts,
         );
         if (workspace === undefined) {
-            setActionError(
-                `Worker workspace directory is unavailable for ${selectedInstance}.`,
-            );
+            setActionError(`Worker workspace directory is unavailable for ${selectedInstance}.`);
             return;
         }
         setCreating(true);
@@ -370,15 +333,13 @@ export function TerminalPage({
                 cols: 120,
                 rows: 36,
             };
-            const created = await domains
-                .terminalTransport(selectedInstance)
-                .open({
-                    cols: dims.cols,
-                    ...(trimmedName.length > 0 ? { name: trimmedName } : {}),
-                    persistent: true,
-                    rows: dims.rows,
-                    workspace,
-                });
+            const created = await domains.terminalTransport(selectedInstance).open({
+                cols: dims.cols,
+                ...(trimmedName.length > 0 ? { name: trimmedName } : {}),
+                persistent: true,
+                rows: dims.rows,
+                workspace,
+            });
             setNewShellName("");
             await refreshSessions(selectedInstance, true);
             attachSession(created, "control");
@@ -463,11 +424,7 @@ export function TerminalPage({
 
     const handleCloseShell = async () => {
         const currentSession = connectionState?.session;
-        if (
-            !interactive ||
-            selectedInstance === undefined ||
-            currentSession === undefined
-        ) {
+        if (!interactive || selectedInstance === undefined || currentSession === undefined) {
             return;
         }
         setClosingId(currentSession.terminalId);
@@ -497,13 +454,8 @@ export function TerminalPage({
         ? "observe"
         : (connectionState?.mode ?? activeTarget?.mode ?? "observe");
     const isConnected = connectionState?.status === "connected";
-    const writable =
-        interactive && isConnected && currentMode === "control" && !isPipe;
-    const modeClass = isPipe
-        ? "pipe"
-        : currentMode === "control"
-          ? "control"
-          : "observe";
+    const writable = interactive && isConnected && currentMode === "control" && !isPipe;
+    const modeClass = isPipe ? "pipe" : currentMode === "control" ? "control" : "observe";
 
     const androidHost = getAndroidHost();
 
@@ -512,7 +464,8 @@ export function TerminalPage({
             {androidHost !== undefined && selectedInstance !== undefined ? (
                 <div className="android-native-terminal-banner">
                     <span>
-                        Use the native Android terminal for JetBrainsMono Nerd Font and mobile extra keys.
+                        Use the native Android terminal for JetBrainsMono Nerd Font and mobile extra
+                        keys.
                     </span>
                     <button
                         disabled={!interactive}
@@ -520,9 +473,7 @@ export function TerminalPage({
                             androidHost.onOpenNativeTerminal?.(
                                 selectedInstance,
                                 selectedEntry?.homeDirectory ?? "/",
-                                activeTarget?.session?.terminalId ??
-                                    route.terminalId ??
-                                    "",
+                                activeTarget?.session?.terminalId ?? route.terminalId ?? "",
                             )
                         }
                         type="button"
@@ -537,9 +488,7 @@ export function TerminalPage({
                         aria-label="Terminal instance"
                         className="terminal-compact-select"
                         disabled={instances.length === 0}
-                        onChange={(event) =>
-                            handleInstanceChange(event.target.value)
-                        }
+                        onChange={(event) => handleInstanceChange(event.target.value)}
                         value={selectedInstance ?? ""}
                     >
                         {instances.length === 0 ? (
@@ -552,16 +501,10 @@ export function TerminalPage({
                             ))
                         )}
                     </select>
-                    <div
-                        aria-label="Terminal mode"
-                        className="terminal-tabs"
-                        role="tablist"
-                    >
+                    <div aria-label="Terminal mode" className="terminal-tabs" role="tablist">
                         <button
                             aria-selected={route.tab === "sessions"}
-                            className={
-                                route.tab === "sessions" ? "selected" : ""
-                            }
+                            className={route.tab === "sessions" ? "selected" : ""}
                             onClick={() => handleTabChange("sessions")}
                             role="tab"
                             type="button"
@@ -570,9 +513,7 @@ export function TerminalPage({
                         </button>
                         <button
                             aria-selected={route.tab === "instances"}
-                            className={
-                                route.tab === "instances" ? "selected" : ""
-                            }
+                            className={route.tab === "instances" ? "selected" : ""}
                             onClick={() => handleTabChange("instances")}
                             role="tab"
                             type="button"
@@ -582,10 +523,7 @@ export function TerminalPage({
                     </div>
                     {showViewport ? (
                         <div className="terminal-active-meta">
-                            <span
-                                aria-hidden="true"
-                                className="terminal-bar-divider"
-                            />
+                            <span aria-hidden="true" className="terminal-bar-divider" />
                             <strong className="terminal-active-title">
                                 {route.tab === "instances"
                                     ? `Shell · ${selectedInstance}`
@@ -612,17 +550,12 @@ export function TerminalPage({
                 <div className="terminal-bar-right">
                     {showViewport ? (
                         <>
-                            <div
-                                aria-label="Font size"
-                                className="terminal-font-controls"
-                            >
+                            <div aria-label="Font size" className="terminal-font-controls">
                                 <button
                                     aria-label="Decrease font size"
                                     disabled={fontSize <= MIN_FONT_SIZE}
                                     onClick={() =>
-                                        setFontSize((size) =>
-                                            Math.max(MIN_FONT_SIZE, size - 1),
-                                        )
+                                        setFontSize((size) => Math.max(MIN_FONT_SIZE, size - 1))
                                     }
                                     title="Decrease font size"
                                     type="button"
@@ -634,9 +567,7 @@ export function TerminalPage({
                                     aria-label="Increase font size"
                                     disabled={fontSize >= MAX_FONT_SIZE}
                                     onClick={() =>
-                                        setFontSize((size) =>
-                                            Math.min(MAX_FONT_SIZE, size + 1),
-                                        )
+                                        setFontSize((size) => Math.min(MAX_FONT_SIZE, size + 1))
                                     }
                                     title="Increase font size"
                                     type="button"
@@ -650,72 +581,46 @@ export function TerminalPage({
                                         currentMode === "observe" ? (
                                             <button
                                                 className="primary"
-                                                disabled={
-                                                    !interactive || controlBusy
-                                                }
-                                                onClick={() =>
-                                                    void handleToggleControl(
-                                                        true,
-                                                    )
-                                                }
+                                                disabled={!interactive || controlBusy}
+                                                onClick={() => void handleToggleControl(true)}
                                                 type="button"
                                             >
-                                                {controlBusy
-                                                    ? "Taking control…"
-                                                    : "Take control"}
+                                                {controlBusy ? "Taking control…" : "Take control"}
                                             </button>
                                         ) : (
                                             <button
-                                                disabled={
-                                                    !interactive || controlBusy
-                                                }
-                                                onClick={() =>
-                                                    void handleToggleControl(
-                                                        false,
-                                                    )
-                                                }
+                                                disabled={!interactive || controlBusy}
+                                                onClick={() => void handleToggleControl(false)}
                                                 type="button"
                                             >
-                                                {controlBusy
-                                                    ? "Releasing…"
-                                                    : "Release to observe"}
+                                                {controlBusy ? "Releasing…" : "Release to observe"}
                                             </button>
                                         )
                                     ) : null}
                                     {activeSession !== undefined &&
                                     activeSession.state === "running" ? (
-                                        confirmCloseId ===
-                                        activeSession.terminalId ? (
+                                        confirmCloseId === activeSession.terminalId ? (
                                             <>
                                                 <button
                                                     className="danger"
                                                     disabled={
                                                         !interactive ||
-                                                        closingId ===
-                                                            activeSession.terminalId
+                                                        closingId === activeSession.terminalId
                                                     }
                                                     onClick={() =>
-                                                        void handleKillSession(
-                                                            activeSession,
-                                                        )
+                                                        void handleKillSession(activeSession)
                                                     }
                                                     type="button"
                                                 >
-                                                    {closingId ===
-                                                    activeSession.terminalId
+                                                    {closingId === activeSession.terminalId
                                                         ? "Closing…"
                                                         : "Confirm close"}
                                                 </button>
                                                 <button
                                                     disabled={
-                                                        closingId ===
-                                                        activeSession.terminalId
+                                                        closingId === activeSession.terminalId
                                                     }
-                                                    onClick={() =>
-                                                        setConfirmCloseId(
-                                                            undefined,
-                                                        )
-                                                    }
+                                                    onClick={() => setConfirmCloseId(undefined)}
                                                     type="button"
                                                 >
                                                     Cancel
@@ -726,27 +631,20 @@ export function TerminalPage({
                                                 className="danger"
                                                 disabled={
                                                     !interactive ||
-                                                    closingId ===
-                                                        activeSession.terminalId
+                                                    closingId === activeSession.terminalId
                                                 }
                                                 onClick={() =>
-                                                    setConfirmCloseId(
-                                                        activeSession.terminalId,
-                                                    )
+                                                    setConfirmCloseId(activeSession.terminalId)
                                                 }
                                                 type="button"
                                             >
-                                                {closingId ===
-                                                activeSession.terminalId
+                                                {closingId === activeSession.terminalId
                                                     ? "Closing…"
                                                     : "Close session"}
                                             </button>
                                         )
                                     ) : null}
-                                    <span
-                                        aria-hidden="true"
-                                        className="terminal-bar-divider"
-                                    />
+                                    <span aria-hidden="true" className="terminal-bar-divider" />
                                     <button
                                         onClick={() => {
                                             setConfirmCloseId(undefined);
@@ -768,18 +666,14 @@ export function TerminalPage({
                                             ? "Restart shell"
                                             : "New shell"}
                                     </button>
-                                    {activeSession !== undefined &&
-                                    isConnected ? (
+                                    {activeSession !== undefined && isConnected ? (
                                         <button
                                             className="danger"
                                             disabled={
                                                 !interactive ||
-                                                closingId ===
-                                                    activeSession.terminalId
+                                                closingId === activeSession.terminalId
                                             }
-                                            onClick={() =>
-                                                void handleCloseShell()
-                                            }
+                                            onClick={() => void handleCloseShell()}
                                             type="button"
                                         >
                                             Close shell
@@ -788,13 +682,10 @@ export function TerminalPage({
                                 </>
                             )}
                         </>
-                    ) : route.tab === "sessions" &&
-                      selectedInstance !== undefined ? (
+                    ) : route.tab === "sessions" && selectedInstance !== undefined ? (
                         <button
                             disabled={!interactive || sessionsLoading}
-                            onClick={() =>
-                                void refreshSessions(selectedInstance, false)
-                            }
+                            onClick={() => void refreshSessions(selectedInstance, false)}
                             type="button"
                         >
                             {sessionsLoading ? "Refreshing…" : "Refresh"}
@@ -824,16 +715,13 @@ export function TerminalPage({
             <div className="terminal-body">
                 {server.status === "offline" ? (
                     <div className="terminal-empty-pane">
-                        <p className="empty">
-                            Terminal sessions are unavailable while offline.
-                        </p>
+                        <p className="empty">Terminal sessions are unavailable while offline.</p>
                     </div>
                 ) : instances.length === 0 || selectedInstance === undefined ? (
                     <div className="terminal-empty-pane">
                         <p className="empty">
-                            No instances are available. Open{" "}
-                            <a href="#/instances">Instances</a> to configure
-                            one.
+                            No instances are available. Open <a href="#/instances">Instances</a> to
+                            configure one.
                         </p>
                     </div>
                 ) : !showViewport ? (
@@ -849,12 +737,8 @@ export function TerminalPage({
                             attachSession(session, mode);
                         }}
                         onCancelClose={() => setConfirmCloseId(undefined)}
-                        onCreatePersistentShell={(event) =>
-                            void handleCreatePersistentShell(event)
-                        }
-                        onKillSession={(session) =>
-                            void handleKillSession(session)
-                        }
+                        onCreatePersistentShell={(event) => void handleCreatePersistentShell(event)}
+                        onKillSession={(session) => void handleKillSession(session)}
                         onNewShellNameChange={setNewShellName}
                         onRequestClose={setConfirmCloseId}
                         selectedInstance={selectedInstance}
@@ -872,12 +756,8 @@ export function TerminalPage({
                                     : `Terminal session ${activeSession?.terminalId ?? ""}`
                             }
                             fontSize={fontSize}
-                            onInput={(data) =>
-                                connectionRef.current?.write(data)
-                            }
-                            onResize={(cols, rows) =>
-                                connectionRef.current?.resize(cols, rows)
-                            }
+                            onInput={(data) => connectionRef.current?.write(data)}
+                            onResize={(cols, rows) => connectionRef.current?.resize(cols, rows)}
                             ref={xtermRef}
                             writable={writable}
                         />
@@ -922,9 +802,7 @@ function sessionLabel(session: TerminalSessionDescriptor): string {
 function formatSessionDetail(session: TerminalSessionDescriptor): string {
     const parts: string[] = [];
     const detail =
-        session.command !== undefined && session.command.length > 0
-            ? session.command
-            : session.cwd;
+        session.command !== undefined && session.command.length > 0 ? session.command : session.cwd;
     if (detail !== undefined && detail.length > 0) parts.push(detail);
     if (
         session.workspace !== undefined &&
@@ -942,9 +820,7 @@ function formatSessionDetail(session: TerminalSessionDescriptor): string {
     return parts.length > 0 ? parts.join(" · ") : session.createdAt;
 }
 
-function resolveInstanceHome(
-    entry: InstanceListEntry | undefined,
-): string | undefined {
+function resolveInstanceHome(entry: InstanceListEntry | undefined): string | undefined {
     const home = entry?.homeDirectory;
     return home !== undefined && home.length > 0 ? home : undefined;
 }

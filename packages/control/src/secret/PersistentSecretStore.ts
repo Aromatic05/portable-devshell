@@ -1,5 +1,13 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { TextDecoder } from "node:util";
 
@@ -27,11 +35,7 @@ const EXTENSION_SCOPE_PATTERN = /^extension:[a-z][a-z0-9-]*$/u;
 const INSTANCE_SCOPE_PATTERN = /^instance:[a-z0-9][a-z0-9-]*$/u;
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
-const VALID_VISIBILITIES = new Set<SecretVisibility>([
-    "model-hidden",
-    "model-blind",
-    "user-only",
-]);
+const VALID_VISIBILITIES = new Set<SecretVisibility>(["model-hidden", "model-blind", "user-only"]);
 
 interface StoredVaultEntry {
     readonly bytes: number;
@@ -114,11 +118,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
 
     constructor(options: PersistentSecretStoreOptions) {
         const entryCap = options.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES;
-        if (
-            !Number.isInteger(entryCap) ||
-            entryCap < 1 ||
-            entryCap > MAX_ALLOWED_ENTRY_BYTES
-        ) {
+        if (!Number.isInteger(entryCap) || entryCap < 1 || entryCap > MAX_ALLOWED_ENTRY_BYTES) {
             throw new RangeError(
                 `maxEntryBytes must be an integer between 1 and ${MAX_ALLOWED_ENTRY_BYTES}.`,
             );
@@ -127,8 +127,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
         this.#keyPath = join(options.directory, "vault.key");
         this.#vaultPath = join(options.directory, "vault.json");
         this.#maxEntryBytes = entryCap;
-        this.#maxEntriesPerScope =
-            options.maxEntriesPerScope ?? DEFAULT_MAX_ENTRIES_PER_SCOPE;
+        this.#maxEntriesPerScope = options.maxEntriesPerScope ?? DEFAULT_MAX_ENTRIES_PER_SCOPE;
         this.#maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
         this.#now = options.now ?? (() => Date.now());
     }
@@ -152,10 +151,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
                 retryable: false,
             });
         }
-        if (
-            input.ttlSec !== undefined &&
-            (!Number.isFinite(input.ttlSec) || input.ttlSec <= 0)
-        ) {
+        if (input.ttlSec !== undefined && (!Number.isFinite(input.ttlSec) || input.ttlSec <= 0)) {
             throw createRemoteError({
                 code: "secret.invalidTtl",
                 message: "Secret TTL must be a positive number of seconds.",
@@ -182,8 +178,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
             });
         }
 
-        const nextTotal =
-            this.#totalBytes - existingBytes + input.bytes.byteLength;
+        const nextTotal = this.#totalBytes - existingBytes + input.bytes.byteLength;
         if (nextTotal > this.#maxTotalBytes) {
             throw createRemoteError({
                 code: "secret.vaultLimitExceeded",
@@ -197,10 +192,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
         const iv = randomBytes(IV_BYTES);
         const cipher = createCipheriv("aes-256-gcm", masterKey, iv);
         cipher.setAAD(Buffer.from(`${scope}\0${input.key}`, "utf8"));
-        const encrypted = Buffer.concat([
-            cipher.update(input.bytes),
-            cipher.final(),
-        ]);
+        const encrypted = Buffer.concat([cipher.update(input.bytes), cipher.final()]);
         const tag = cipher.getAuthTag();
 
         const entry: StoredVaultEntry = {
@@ -253,13 +245,9 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
         const pruned = this.#pruneExpiredAll(now);
         if (pruned) this.#persist();
         const targetScope =
-            options?.scope === undefined
-                ? undefined
-                : validatePersistentSecretScope(options.scope);
+            options?.scope === undefined ? undefined : validatePersistentSecretScope(options.scope);
         const allowedVisibilities =
-            options?.visibilities === undefined
-                ? undefined
-                : new Set(options.visibilities);
+            options?.visibilities === undefined ? undefined : new Set(options.visibilities);
         const out: PersistentSecretSummary[] = [];
         for (const [scope, bucket] of this.#scopes) {
             if (targetScope !== undefined && scope !== targetScope) continue;
@@ -311,17 +299,13 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
         return removed;
     }
 
-    listActiveForMasking(
-        scopes?: readonly string[],
-    ): readonly ResolvedPersistentSecret[] {
+    listActiveForMasking(scopes?: readonly string[]): readonly ResolvedPersistentSecret[] {
         this.#ensureLoaded();
         const now = this.#now();
         const pruned = this.#pruneExpiredAll(now);
         if (pruned) this.#persist();
         const filter =
-            scopes === undefined
-                ? undefined
-                : new Set(scopes.map(validatePersistentSecretScope));
+            scopes === undefined ? undefined : new Set(scopes.map(validatePersistentSecretScope));
         const out: ResolvedPersistentSecret[] = [];
         for (const [scope, bucket] of this.#scopes) {
             if (filter !== undefined && !filter.has(scope)) continue;
@@ -332,11 +316,7 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
         return out;
     }
 
-    #decryptEntry(
-        scope: string,
-        key: string,
-        entry: StoredVaultEntry,
-    ): ResolvedPersistentSecret {
+    #decryptEntry(scope: string, key: string, entry: StoredVaultEntry): ResolvedPersistentSecret {
         const masterKey = this.#requireMasterKey(false);
         const decipher = createDecipheriv(
             "aes-256-gcm",
@@ -396,17 +376,13 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
         if (existsSync(this.#keyPath)) {
             const loaded = readFileSync(this.#keyPath);
             if (loaded.byteLength !== MASTER_KEY_BYTES) {
-                throw new Error(
-                    "Control persistent secret vault master key has invalid length.",
-                );
+                throw new Error("Control persistent secret vault master key has invalid length.");
             }
             this.#masterKey = loaded;
             return loaded;
         }
         if (!createIfMissing) {
-            throw new Error(
-                "Control persistent secret vault master key is missing.",
-            );
+            throw new Error("Control persistent secret vault master key is missing.");
         }
         mkdirSync(this.#directory, { recursive: true, mode: 0o700 });
         try {
@@ -447,17 +423,11 @@ export class PersistentSecretStore implements PersistentSecretStoreApi {
     }
 }
 
-function toSummary(
-    scope: string,
-    key: string,
-    entry: StoredVaultEntry,
-): PersistentSecretSummary {
+function toSummary(scope: string, key: string, entry: StoredVaultEntry): PersistentSecretSummary {
     return Object.freeze({
         bytes: entry.bytes,
         createdAtMs: entry.createdAtMs,
-        ...(entry.expiresAtMs === undefined
-            ? {}
-            : { expiresAtMs: entry.expiresAtMs }),
+        ...(entry.expiresAtMs === undefined ? {} : { expiresAtMs: entry.expiresAtMs }),
         key,
         persistence: "persistent" as const,
         scope,

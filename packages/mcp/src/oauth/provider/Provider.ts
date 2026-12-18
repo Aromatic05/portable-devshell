@@ -69,9 +69,7 @@ export class McpOAuthProviderRuntime {
     // Each Resource URI can be leased by multiple overlapping MCP Host generations.
     // The latest active registration supplies its configuration.
     readonly #registeredResources = new Map<string, Array<{ config: McpOAuth2Config }>>();
-    readonly #revocationListeners = new Set<
-        (revocation: McpOAuthAccessRevocation) => void
-    >();
+    readonly #revocationListeners = new Set<(revocation: McpOAuthAccessRevocation) => void>();
     readonly #storageDir: string;
     readonly #storageSecurity: McpOAuthStorageSecurity;
     readonly #trustProxy: boolean;
@@ -90,8 +88,7 @@ export class McpOAuthProviderRuntime {
         this.#basePath = normalizeBasePath(this.#issuerUrl.pathname);
         this.#fetch = options.fetch;
         this.#storageDir = options.storageDir;
-        this.#storageSecurity =
-            options.storageSecurity ?? createMcpOAuthStorageSecurity();
+        this.#storageSecurity = options.storageSecurity ?? createMcpOAuthStorageSecurity();
         this.#trustProxy = options.trustProxy ?? false;
     }
 
@@ -109,9 +106,7 @@ export class McpOAuthProviderRuntime {
 
     get provider(): Provider {
         if (this.#provider === undefined) {
-            throw new Error(
-                "OIDC provider is not initialized. Call warmup() before use.",
-            );
+            throw new Error("OIDC provider is not initialized. Call warmup() before use.");
         }
         return this.#provider;
     }
@@ -120,12 +115,13 @@ export class McpOAuthProviderRuntime {
         return [...this.#registeredResources.keys()];
     }
 
-    onAccessRevoked(
-        listener: (revocation: McpOAuthAccessRevocation) => void,
-    ): () => void {
+    onAccessRevoked(listener: (revocation: McpOAuthAccessRevocation) => void): () => void {
         this.#revocationListeners.add(listener);
         if (this.#revocationTimer === undefined) {
-            this.#revocationTimer = setInterval(() => this.#checkRevocations(), REVOCATION_POLL_INTERVAL_MS);
+            this.#revocationTimer = setInterval(
+                () => this.#checkRevocations(),
+                REVOCATION_POLL_INTERVAL_MS,
+            );
             this.#revocationTimer.unref?.();
         }
         return () => {
@@ -143,9 +139,13 @@ export class McpOAuthProviderRuntime {
         const registration = { config };
         registrations.push(registration);
         this.#registeredResources.set(uri, registrations);
-        if (this.#provider !== undefined && config.requiredScopes.some((scope) => !this.#supportedScopes.has(scope))) {
-            try { this.#refreshProvider?.(); }
-            catch (error) {
+        if (
+            this.#provider !== undefined &&
+            config.requiredScopes.some((scope) => !this.#supportedScopes.has(scope))
+        ) {
+            try {
+                this.#refreshProvider?.();
+            } catch (error) {
                 registrations.pop();
                 if (registrations.length === 0) this.#registeredResources.delete(uri);
                 throw error;
@@ -195,9 +195,11 @@ export class McpOAuthProviderRuntime {
         )("Client");
         const previous = await adapter.find(clientId);
         if (previous !== undefined) {
-            if (JSON.stringify(previous.redirect_uris) !== JSON.stringify(metadata.redirect_uris)
-                || previous.scope !== metadata.scope
-                || previous.token_endpoint_auth_method !== metadata.token_endpoint_auth_method) {
+            if (
+                JSON.stringify(previous.redirect_uris) !== JSON.stringify(metadata.redirect_uris) ||
+                previous.scope !== metadata.scope ||
+                previous.token_endpoint_auth_method !== metadata.token_endpoint_auth_method
+            ) {
                 throw new Error("Persisted first-party Web OAuth client metadata mismatch.");
             }
             return clientId;
@@ -225,7 +227,7 @@ export class McpOAuthProviderRuntime {
 
     async warmup(): Promise<void> {
         if (this.#provider !== undefined) return;
-        const preparation = this.#preparation ??= this.#initialize();
+        const preparation = (this.#preparation ??= this.#initialize());
         try {
             await preparation;
         } finally {
@@ -234,10 +236,9 @@ export class McpOAuthProviderRuntime {
     }
 
     async #initialize(): Promise<void> {
-        const [{ default: OidcProvider }, { createMcpOAuthOidcAdapterFactory }] = await Promise.all([
-            import("oidc-provider"),
-            import("./Adapter.js"),
-        ]);
+        const [{ default: OidcProvider }, { createMcpOAuthOidcAdapterFactory }] = await Promise.all(
+            [import("oidc-provider"), import("./Adapter.js")],
+        );
         await this.prepareApprovals();
         const jwks = await readOrCreateJwks(this.#storageDir);
         await this.#storageSecurity.secureStorage(this.#storageDir);
@@ -257,130 +258,115 @@ export class McpOAuthProviderRuntime {
             }
         };
         const buildProvider = () => {
-            const provider = new OidcProvider(
-                Protocol.stripTrailingSlash(this.#issuerUrl.href),
-                {
-                    adapter,
-                    clientDefaults: {
-                        grant_types: ["authorization_code", "refresh_token"],
-                        response_types: ["code"],
-                        token_endpoint_auth_method: "none",
-                    },
-                    claims: {
-                        openid: ["sub"],
-                    },
-                    features: {
-                        clientIdMetadataDocument: {
-                            ack: "draft-02",
-                            allowFetch: async (_ctx, clientId) =>
-                                new URL(clientId).search.length === 0,
-                            enabled: true,
-                        },
-                        devInteractions: { enabled: false },
-                        resourceIndicators: {
-                            defaultResource: async (_ctx, _client, oneOf) => {
-                                if (Array.isArray(oneOf) && oneOf.length === 1) {
-                                    return oneOf[0];
-                                }
-                                if (this.#registeredResources.size === 1) {
-                                    return [...this.#registeredResources.keys()][0];
-                                }
-                                throw new Error(
-                                    "Unable to determine a default resource indicator.",
-                                );
-                            },
-                            enabled: true,
-                            getResourceServerInfo: async (
-                                _ctx,
-                                resourceIndicator,
-                            ) => {
-                                const resourceConfig = this.#registeredResources.get(
-                                    resourceIndicator,
-                                )?.at(-1)?.config;
-                                if (resourceConfig === undefined) {
-                                    throw new Error(
-                                        `Unknown resource indicator: ${resourceIndicator}`,
-                                    );
-                                }
-                                return {
-                                    accessTokenFormat: "opaque" as const,
-                                    audience: resourceIndicator,
-                                    scope: resourceConfig.requiredScopes.join(" "),
-                                };
-                            },
-                            useGrantedResource: async () => true,
-                        },
-                        revocation: {
-                            allowedPolicy: async (_ctx, client, token) =>
-                                token.clientId === client.clientId,
-                            enabled: true,
-                        },
-                    },
-                    findAccount: async (_ctx, sub) => {
-                        if (sub !== this.#accountId) {
-                            return undefined;
-                        }
-                        return {
-                            accountId: this.#accountId,
-                            claims: async () => ({ sub: this.#accountId }),
-                        };
-                    },
-                    interactions: {
-                        url: async (_ctx, interaction) => {
-                            return `${this.#basePath}/interaction/${interaction.uid}`;
-                        },
-                    },
-                    issueRefreshToken: async (_ctx, client, code) => {
-                        if (!client.grantTypeAllowed("refresh_token")) {
-                            return false;
-                        }
-                        if (code.scopes.has("offline_access")) {
-                            return true;
-                        }
-                        const resourceScopes =
-                            (code as { resourceScopes?: Record<string, string> })
-                                .resourceScopes;
-                        return (
-                            (resourceScopes !== undefined &&
-                                Object.keys(resourceScopes).length > 0) ||
-                            Boolean(code.resource)
-                        );
-                    },
-                    jwks,
-                    // This issuer revokes the complete grant family, including
-                    // access-token revocation through the OIDC endpoint.
-                    revokeGrantPolicy: () => true,
-                    rotateRefreshToken: true,
-                    routes: {
-                        authorization: "/authorize",
-                        end_session: "/session/end",
-                        jwks: "/jwks",
-                        revocation: "/revoke",
-                        token: "/token",
-                        userinfo: "/userinfo",
-                    },
-                    scopes: [
-                        "openid",
-                        "offline_access",
-                        ...new Set([
-                            ...this.#supportedScopes,
-                            ...this.#config.requiredScopes,
-                            ...this.#resourceConfigs().flatMap(
-                                (resource) => resource.requiredScopes,
-                            ),
-                        ]),
-                    ],
-                    ttl: {
-                        AccessToken: () => ACCESS_TOKEN_TTL_SECONDS,
-                        Grant: () => LONG_LIVED_TTL_SECONDS,
-                        IdToken: () => ID_TOKEN_TTL_SECONDS,
-                        Interaction: () => INTERACTION_TTL_SECONDS,
-                        RefreshToken: () => LONG_LIVED_TTL_SECONDS,
-                        Session: () => LONG_LIVED_TTL_SECONDS,
-                    },
-                    fetch: this.#fetch ?? fetchPublicOAuthDocument,
+            const provider = new OidcProvider(Protocol.stripTrailingSlash(this.#issuerUrl.href), {
+                adapter,
+                clientDefaults: {
+                    grant_types: ["authorization_code", "refresh_token"],
+                    response_types: ["code"],
+                    token_endpoint_auth_method: "none",
                 },
-            );
+                claims: {
+                    openid: ["sub"],
+                },
+                features: {
+                    clientIdMetadataDocument: {
+                        ack: "draft-02",
+                        allowFetch: async (_ctx, clientId) => new URL(clientId).search.length === 0,
+                        enabled: true,
+                    },
+                    devInteractions: { enabled: false },
+                    resourceIndicators: {
+                        defaultResource: async (_ctx, _client, oneOf) => {
+                            if (Array.isArray(oneOf) && oneOf.length === 1) {
+                                return oneOf[0];
+                            }
+                            if (this.#registeredResources.size === 1) {
+                                return [...this.#registeredResources.keys()][0];
+                            }
+                            throw new Error("Unable to determine a default resource indicator.");
+                        },
+                        enabled: true,
+                        getResourceServerInfo: async (_ctx, resourceIndicator) => {
+                            const resourceConfig = this.#registeredResources
+                                .get(resourceIndicator)
+                                ?.at(-1)?.config;
+                            if (resourceConfig === undefined) {
+                                throw new Error(`Unknown resource indicator: ${resourceIndicator}`);
+                            }
+                            return {
+                                accessTokenFormat: "opaque" as const,
+                                audience: resourceIndicator,
+                                scope: resourceConfig.requiredScopes.join(" "),
+                            };
+                        },
+                        useGrantedResource: async () => true,
+                    },
+                    revocation: {
+                        allowedPolicy: async (_ctx, client, token) =>
+                            token.clientId === client.clientId,
+                        enabled: true,
+                    },
+                },
+                findAccount: async (_ctx, sub) => {
+                    if (sub !== this.#accountId) {
+                        return undefined;
+                    }
+                    return {
+                        accountId: this.#accountId,
+                        claims: async () => ({ sub: this.#accountId }),
+                    };
+                },
+                interactions: {
+                    url: async (_ctx, interaction) => {
+                        return `${this.#basePath}/interaction/${interaction.uid}`;
+                    },
+                },
+                issueRefreshToken: async (_ctx, client, code) => {
+                    if (!client.grantTypeAllowed("refresh_token")) {
+                        return false;
+                    }
+                    if (code.scopes.has("offline_access")) {
+                        return true;
+                    }
+                    const resourceScopes = (code as { resourceScopes?: Record<string, string> })
+                        .resourceScopes;
+                    return (
+                        (resourceScopes !== undefined && Object.keys(resourceScopes).length > 0) ||
+                        Boolean(code.resource)
+                    );
+                },
+                jwks,
+                // This issuer revokes the complete grant family, including
+                // access-token revocation through the OIDC endpoint.
+                revokeGrantPolicy: () => true,
+                rotateRefreshToken: true,
+                routes: {
+                    authorization: "/authorize",
+                    end_session: "/session/end",
+                    jwks: "/jwks",
+                    revocation: "/revoke",
+                    token: "/token",
+                    userinfo: "/userinfo",
+                },
+                scopes: [
+                    "openid",
+                    "offline_access",
+                    ...new Set([
+                        ...this.#supportedScopes,
+                        ...this.#config.requiredScopes,
+                        ...this.#resourceConfigs().flatMap((resource) => resource.requiredScopes),
+                    ]),
+                ],
+                ttl: {
+                    AccessToken: () => ACCESS_TOKEN_TTL_SECONDS,
+                    Grant: () => LONG_LIVED_TTL_SECONDS,
+                    IdToken: () => ID_TOKEN_TTL_SECONDS,
+                    Interaction: () => INTERACTION_TTL_SECONDS,
+                    RefreshToken: () => LONG_LIVED_TTL_SECONDS,
+                    Session: () => LONG_LIVED_TTL_SECONDS,
+                },
+                fetch: this.#fetch ?? fetchPublicOAuthDocument,
+            });
             provider.proxy = this.#trustProxy;
             provider.use(async (ctx, next) => {
                 if (ctx.method === "POST" && /^\/(?:token|revoke)\/?$/iu.test(ctx.path)) {
@@ -399,8 +385,12 @@ export class McpOAuthProviderRuntime {
                 }
             });
             this.#provider = provider;
-            for (const scope of ["openid", "offline_access", ...this.#config.requiredScopes,
-                ...this.#resourceConfigs().flatMap((resource) => resource.requiredScopes)])
+            for (const scope of [
+                "openid",
+                "offline_access",
+                ...this.#config.requiredScopes,
+                ...this.#resourceConfigs().flatMap((resource) => resource.requiredScopes),
+            ])
                 this.#supportedScopes.add(scope);
         };
         this.#refreshProvider = buildProvider;
@@ -410,19 +400,15 @@ export class McpOAuthProviderRuntime {
     shouldHandleProviderPath(pathname: string): boolean {
         // Resource metadata belongs to Protocol Route, including a newer Host
         // generation that can share this Provider's HTTP listener.
-        if (pathname === "/.well-known/oauth-protected-resource" ||
-            pathname.startsWith("/.well-known/oauth-protected-resource/")) return false;
+        if (
+            pathname === "/.well-known/oauth-protected-resource" ||
+            pathname.startsWith("/.well-known/oauth-protected-resource/")
+        )
+            return false;
         if (pathname.startsWith("/.well-known/")) {
             return true;
         }
-        const authPrefixes = [
-            "/authorize",
-            "/jwks",
-            "/revoke",
-            "/session",
-            "/token",
-            "/userinfo",
-        ];
+        const authPrefixes = ["/authorize", "/jwks", "/revoke", "/session", "/token", "/userinfo"];
         return authPrefixes.some((prefix) => {
             return pathname.startsWith(`${this.#basePath}${prefix}`);
         });
@@ -438,9 +424,7 @@ export class McpOAuthProviderRuntime {
             resource_documentation: config.documentationUrl,
             resource_name: config.resourceName,
             scopes_supported:
-                config.requiredScopes.length === 0
-                    ? undefined
-                    : [...config.requiredScopes],
+                config.requiredScopes.length === 0 ? undefined : [...config.requiredScopes],
         };
     }
 
@@ -449,9 +433,7 @@ export class McpOAuthProviderRuntime {
         config: McpOAuth2Config = this.#config,
     ): RequestHandler {
         return async (_request: Request, response: Response) => {
-            response.json(
-                this.protectedResourceMetadata(resourceServerUrl, config),
-            );
+            response.json(this.protectedResourceMetadata(resourceServerUrl, config));
         };
     }
 
@@ -461,8 +443,7 @@ export class McpOAuthProviderRuntime {
     ): RequestHandler {
         return requireBearerAuth({
             requiredScopes: config.requiredScopes,
-            resourceMetadataUrl:
-                getOAuthProtectedResourceMetadataUrl(resourceServerUrl),
+            resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceServerUrl),
             verifier: new McpOAuthResourceVerifier(
                 () => this.#readyProvider(),
                 resourceServerUrl,
@@ -476,9 +457,8 @@ export class McpOAuthProviderRuntime {
         token: string,
     ): Promise<McpOAuthAccessTokenVerification> {
         const config =
-            this.#registeredResources.get(
-                resourceUrlFromServerUrl(resourceServerUrl).href,
-            )?.at(-1)?.config ?? this.#config;
+            this.#registeredResources.get(resourceUrlFromServerUrl(resourceServerUrl).href)?.at(-1)
+                ?.config ?? this.#config;
         const verified = await new McpOAuthResourceVerifier(
             () => this.#readyProvider(),
             resourceServerUrl,
@@ -498,8 +478,9 @@ export class McpOAuthProviderRuntime {
     }
 
     #checkRevocations(): void {
-        try { this.#observeRevocations?.(); }
-        catch (error) {
+        try {
+            this.#observeRevocations?.();
+        } catch (error) {
             // A transient read failure must neither close healthy sockets nor
             // fail an OAuth operation. Leave the cursor for the next poll.
             console.warn(error instanceof Error ? error : new Error(String(error)));
@@ -511,9 +492,7 @@ export class McpOAuthProviderRuntime {
             try {
                 listener(revocation);
             } catch (error) {
-                console.warn(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                console.warn(error instanceof Error ? error : new Error(String(error)));
             }
         }
     }
@@ -530,8 +509,7 @@ class McpOAuthResourceVerifier implements OAuthTokenVerifier {
         requiredScopes: readonly string[],
     ) {
         this.#provider = provider;
-        this.#expectedResourceUrl =
-            resourceUrlFromServerUrl(expectedResourceUrl);
+        this.#expectedResourceUrl = resourceUrlFromServerUrl(expectedResourceUrl);
         this.#requiredScopes = requiredScopes;
     }
 
@@ -539,10 +517,7 @@ class McpOAuthResourceVerifier implements OAuthTokenVerifier {
         const provider = await this.#provider();
         const accessToken = await provider.AccessToken.find(token);
         if (accessToken === undefined || accessToken.isValid !== true) {
-            throw new OAuthError(
-                OAuthErrorCode.InvalidToken,
-                "Token is invalid or expired.",
-            );
+            throw new OAuthError(OAuthErrorCode.InvalidToken, "Token is invalid or expired.");
         }
 
         const resources = readTokenResources(accessToken.aud);
@@ -566,9 +541,7 @@ class McpOAuthResourceVerifier implements OAuthTokenVerifier {
         }
 
         const grantedScopes = new Set(accessToken.scopes);
-        const missingScope = this.#requiredScopes.find(
-            (scope) => !grantedScopes.has(scope),
-        );
+        const missingScope = this.#requiredScopes.find((scope) => !grantedScopes.has(scope));
         if (missingScope !== undefined) {
             throw new OAuthError(
                 OAuthErrorCode.InvalidToken,
@@ -576,10 +549,7 @@ class McpOAuthResourceVerifier implements OAuthTokenVerifier {
             );
         }
 
-        if (
-            typeof accessToken.clientId !== "string" ||
-            accessToken.clientId.length === 0
-        ) {
+        if (typeof accessToken.clientId !== "string" || accessToken.clientId.length === 0) {
             throw new OAuthError(
                 OAuthErrorCode.ServerError,
                 "Issued access token does not include a client identifier.",
@@ -591,10 +561,7 @@ class McpOAuthResourceVerifier implements OAuthTokenVerifier {
                 "Issued access token does not include an expiration.",
             );
         }
-        if (
-            typeof accessToken.grantId !== "string" ||
-            accessToken.grantId.length === 0
-        ) {
+        if (typeof accessToken.grantId !== "string" || accessToken.grantId.length === 0) {
             throw new OAuthError(
                 OAuthErrorCode.ServerError,
                 "Issued access token does not include a grant identifier.",
@@ -607,8 +574,7 @@ class McpOAuthResourceVerifier implements OAuthTokenVerifier {
             grantId: accessToken.grantId,
             extra: {
                 subject:
-                    typeof (accessToken as { accountId?: unknown })
-                        .accountId === "string"
+                    typeof (accessToken as { accountId?: unknown }).accountId === "string"
                         ? (accessToken as { accountId: string }).accountId
                         : accessToken.clientId,
             },
@@ -634,15 +600,9 @@ function readLocalAccountId(): string {
     }
 }
 
-function readTokenResources(
-    audience: string | string[] | undefined,
-): URL[] | undefined {
+function readTokenResources(audience: string | string[] | undefined): URL[] | undefined {
     const values =
-        typeof audience === "string"
-            ? [audience]
-            : Array.isArray(audience)
-              ? audience
-              : [];
+        typeof audience === "string" ? [audience] : Array.isArray(audience) ? audience : [];
     if (values.length === 0) {
         return undefined;
     }

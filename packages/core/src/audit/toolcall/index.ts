@@ -20,7 +20,10 @@ export class AuditToolCallStore {
         return this.#store.hasCall(callId);
     }
 
-    readQuery(query: ToolCallQuery = {}, options?: { deferFirstByteLimit: boolean }): ToolCallRecord[] {
+    readQuery(
+        query: ToolCallQuery = {},
+        options?: { deferFirstByteLimit: boolean },
+    ): ToolCallRecord[] {
         return this.#store.readQuery(query, options);
     }
 
@@ -31,5 +34,4 @@ export class AuditToolCallStore {
     close(): void {
         this.#closing = true;
     }
-
 }

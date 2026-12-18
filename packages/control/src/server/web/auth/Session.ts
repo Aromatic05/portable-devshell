@@ -50,30 +50,19 @@ export class ControlWebSessionService {
     constructor(options: ControlWebSessionServiceOptions = {}) {
         this.#auth = options.auth ?? { mode: "none" };
         this.#authFingerprint = computeAuthFingerprint(this.#auth);
-        this.#basePath = Protocol.normalizeBasePath(
-            options.basePath ?? CONTROL_WEB_BASE_PATH,
-        );
+        this.#basePath = Protocol.normalizeBasePath(options.basePath ?? CONTROL_WEB_BASE_PATH);
         this.#maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
         if (!Number.isSafeInteger(this.#maxSessions) || this.#maxSessions < 1) {
-            throw new Error(
-                "Control web maxSessions must be a positive safe integer.",
-            );
+            throw new Error("Control web maxSessions must be a positive safe integer.");
         }
         this.#now = options.now ?? Date.now;
         this.#secureCookie = options.secureCookie ?? false;
         this.#sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
-        if (
-            !Number.isSafeInteger(this.#sessionTtlMs) ||
-            this.#sessionTtlMs < 1
-        ) {
-            throw new Error(
-                "Control web sessionTtlMs must be a positive safe integer.",
-            );
+        if (!Number.isSafeInteger(this.#sessionTtlMs) || this.#sessionTtlMs < 1) {
+            throw new Error("Control web sessionTtlMs must be a positive safe integer.");
         }
         this.#storageFile = options.storageFile;
-        this.#tokenFactory =
-            options.tokenFactory ??
-            (() => randomBytes(32).toString("base64url"));
+        this.#tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
         this.#loadPersistedSessions();
     }
 
@@ -87,43 +76,31 @@ export class ControlWebSessionService {
         }
         this.#installed = true;
         const sessionPath = `${this.#basePath}/session`;
-        const removeCreate = http.registerRawRoute(
-            "post",
-            sessionPath,
-            (request, response) => {
-                if (!this.#authorizeBearer(request)) {
-                    writeJsonError(response, 401, "Unauthorized");
-                    return;
-                }
-                this.#create(response);
-            },
-        );
-        const removeRead = http.registerRawRoute(
-            "get",
-            sessionPath,
-            (request, response) => {
-                if (!this.authorize(request)) {
-                    Http.writeJson(response, 200, {
-                        auth: this.#auth.mode,
-                        authenticated: false,
-                    });
-                    return;
-                }
+        const removeCreate = http.registerRawRoute("post", sessionPath, (request, response) => {
+            if (!this.#authorizeBearer(request)) {
+                writeJsonError(response, 401, "Unauthorized");
+                return;
+            }
+            this.#create(response);
+        });
+        const removeRead = http.registerRawRoute("get", sessionPath, (request, response) => {
+            if (!this.authorize(request)) {
                 Http.writeJson(response, 200, {
                     auth: this.#auth.mode,
-                    authenticated: true,
+                    authenticated: false,
                 });
-            },
-        );
-        const removeDelete = http.registerRawRoute(
-            "delete",
-            sessionPath,
-            (request, response) => {
-                this.#revoke(request);
-                response.setHeader("Set-Cookie", this.#cookie("", 0));
-                writeNoContent(response);
-            },
-        );
+                return;
+            }
+            Http.writeJson(response, 200, {
+                auth: this.#auth.mode,
+                authenticated: true,
+            });
+        });
+        const removeDelete = http.registerRawRoute("delete", sessionPath, (request, response) => {
+            this.#revoke(request);
+            response.setHeader("Set-Cookie", this.#cookie("", 0));
+            writeNoContent(response);
+        });
         const mobilePairRedeemPath = `${this.#basePath}/mobile-pair/redeem`;
         const removeMobileRedeem = http.registerRawRoute(
             "post",
@@ -170,10 +147,7 @@ export class ControlWebSessionService {
 
     createSessionCookie(): string {
         const token = this.#registerSession();
-        return this.#cookie(
-            token,
-            Math.max(1, Math.floor(this.#sessionTtlMs / 1_000)),
-        );
+        return this.#cookie(token, Math.max(1, Math.floor(this.#sessionTtlMs / 1_000)));
     }
 
     #authorizeBearer(request: IncomingMessage): boolean {
@@ -229,10 +203,7 @@ export class ControlWebSessionService {
         this.#pairCodes.clear();
     }
 
-    async #redeemMobilePair(
-        request: IncomingMessage,
-        response: ServerResponse,
-    ): Promise<void> {
+    async #redeemMobilePair(request: IncomingMessage, response: ServerResponse): Promise<void> {
         if (this.#auth.mode === "none") {
             this.setSessionCookie(response);
             Http.writeJson(response, 200, { auth: "none", authenticated: true });
@@ -293,8 +264,7 @@ export class ControlWebSessionService {
     #registerSession(): string {
         this.#prune();
         while (this.#sessions.size >= this.#maxSessions) {
-            const oldest = this.#sessions.keys().next().value as
-                string | undefined;
+            const oldest = this.#sessions.keys().next().value as string | undefined;
             if (oldest === undefined) {
                 break;
             }
@@ -365,9 +335,7 @@ export class ControlWebSessionService {
             try {
                 listener(token);
             } catch (error) {
-                console.warn(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                console.warn(error instanceof Error ? error : new Error(String(error)));
             }
         }
     }
@@ -385,8 +353,7 @@ export class ControlWebSessionService {
             parsed === null ||
             (parsed as { version?: unknown }).version !== 1 ||
             (parsed as { authMode?: unknown }).authMode !== this.#auth.mode ||
-            (parsed as { authFingerprint?: unknown }).authFingerprint !==
-                this.#authFingerprint ||
+            (parsed as { authFingerprint?: unknown }).authFingerprint !== this.#authFingerprint ||
             !Array.isArray((parsed as { sessions?: unknown }).sessions)
         ) {
             return;
@@ -485,10 +452,7 @@ function writeJsonError(
     Http.writeJson(response, statusCode, { error: message, ...extra });
 }
 
-function readLimitedBody(
-    request: IncomingMessage,
-    maxBytes: number,
-): Promise<string> {
+function readLimitedBody(request: IncomingMessage, maxBytes: number): Promise<string> {
     return new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
         let size = 0;

@@ -51,10 +51,7 @@ export interface AuditLogs {
         stream: InstanceLogEntry["stream"],
         message: string,
         at: string,
-        context?: Pick<
-            InstanceLogEntry,
-            "callId" | "requestId" | "ctxId" | "source" | "toolName"
-        >,
+        context?: Pick<InstanceLogEntry, "callId" | "requestId" | "ctxId" | "source" | "toolName">,
     ): Promise<InstanceLogEntry>;
     read(query?: LogQuery): Promise<InstanceLogEntry[]>;
 }
@@ -63,10 +60,7 @@ export interface AuditToolCalls {
     append(record: ToolCallRecord): Promise<void>;
     hasCall(callId: string): boolean;
     readQuery(query?: ToolCallQuery, options?: { deferFirstByteLimit: boolean }): ToolCallRecord[];
-    readFailureSummary(
-        sinceMs: number,
-        untilMs: number,
-    ): AuditToolCallFailureSummary;
+    readFailureSummary(sinceMs: number, untilMs: number): AuditToolCallFailureSummary;
 }
 
 export interface AuditApi {

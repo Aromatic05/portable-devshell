@@ -83,8 +83,7 @@ test("Extension process start rejects when the executable cannot be spawned", as
     await assert.rejects(
         capability.start({ command: `${process.execPath}.missing` }),
         (error: unknown) =>
-            error instanceof Error &&
-            (error as NodeJS.ErrnoException).code === "ENOENT",
+            error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT",
     );
     await capability.closeAll();
 });

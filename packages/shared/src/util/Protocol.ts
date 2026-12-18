@@ -12,23 +12,34 @@ export const Protocol = Object.freeze({
         const a = typeof left === "string" ? Protocol.parseVersion(left) : left;
         const b = typeof right === "string" ? Protocol.parseVersion(right) : right;
         if (a === undefined || b === undefined) {
-            throw new TypeError(`Invalid protocol version: ${a === undefined ? String(left) : String(right)}`);
+            throw new TypeError(
+                `Invalid protocol version: ${a === undefined ? String(left) : String(right)}`,
+            );
         }
         return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
     },
     isLoopbackHost(host: string): boolean {
-        const normalized = host.trim().toLowerCase().replace(/^\[|\]$/gu, "");
+        const normalized = host
+            .trim()
+            .toLowerCase()
+            .replace(/^\[|\]$/gu, "");
         return normalized === "127.0.0.1" || normalized === "::1" || normalized === "localhost";
     },
     normalizeBasePath(
         value: string,
-        options?: { readonly allowRoot?: boolean; readonly label?: string; readonly trim?: boolean },
+        options?: {
+            readonly allowRoot?: boolean;
+            readonly label?: string;
+            readonly trim?: boolean;
+        },
     ): string {
         const normalized = options?.trim ? value.trim() : value;
         const allowRoot = options?.allowRoot ?? false;
         const label = options?.label ?? "Control web basePath";
         if (!normalized.startsWith("/") || (!allowRoot && normalized === "/")) {
-            throw new TypeError(`${label} must be an absolute${allowRoot ? "" : " non-root"} path.`);
+            throw new TypeError(
+                `${label} must be an absolute${allowRoot ? "" : " non-root"} path.`,
+            );
         }
         return normalized === "/" ? "/" : normalized.replace(/\/+$/u, "");
     },

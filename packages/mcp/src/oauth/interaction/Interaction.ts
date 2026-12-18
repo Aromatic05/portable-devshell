@@ -59,25 +59,16 @@ export class McpOAuthInteraction {
 
     install(app: Express): void {
         const parseForm = express.urlencoded({ extended: false });
-        app.get(
-            `${this.#basePath}/oauth/approvals/:approvalId`,
-            async (request, response) => {
-                const approval = await this.#approvals.get(
-                    request.params.approvalId,
-                );
-                response.json({ status: approval?.status ?? "missing" });
-            },
-        );
+        app.get(`${this.#basePath}/oauth/approvals/:approvalId`, async (request, response) => {
+            const approval = await this.#approvals.get(request.params.approvalId);
+            response.json({ status: approval?.status ?? "missing" });
+        });
         app.get(this.interactionRoute, async (request, response) => {
             await this.#renderInteraction(request, response);
         });
-        app.post(
-            this.interactionRoute,
-            parseForm,
-            async (request, response) => {
-                await this.#submitInteraction(request, response);
-            },
-        );
+        app.post(this.interactionRoute, parseForm, async (request, response) => {
+            await this.#submitInteraction(request, response);
+        });
     }
 
     get interactionRoute(): string {
@@ -103,26 +94,24 @@ export class McpOAuthInteraction {
             )
             .join("");
         const localhostOnly =
-            input.redirectUris.length > 0 &&
-            input.redirectUris.every(isLoopbackRedirect);
+            input.redirectUris.length > 0 && input.redirectUris.every(isLoopbackRedirect);
         const waiting = input.approvalStatus === "pending";
         const approvalPath = `${this.#basePath}/oauth/approvals/${input.approvalId}`;
         const approvedAction =
             input.approvalKind === "registration"
                 ? "window.location.reload();"
-                : "document.getElementById(\"interaction-form\").submit();";
+                : 'document.getElementById("interaction-form").submit();';
         const error =
             input.error === undefined
                 ? ""
                 : `<p class="error" role="alert">${escapeHtml(input.error)}</p>`;
-        const approvalUi =
-            !waiting
-                ? `<section class="approval-box">
+        const approvalUi = !waiting
+            ? `<section class="approval-box">
       <p>Approved. Continuing…</p>
       <form id="interaction-form" method="post"></form>
     </section>`
-                : input.approvalMode === "tui"
-                  ? `<section class="approval-box">
+            : input.approvalMode === "tui"
+              ? `<section class="approval-box">
       <p>Approve this OAuth2 request from DevShell:</p>
       <ol>
         <li>Open the DevShell TUI.</li>
@@ -134,8 +123,8 @@ export class McpOAuthInteraction {
       <p id="approval-status">Waiting for approval…</p>
       <form id="interaction-form" method="post"></form>
     </section>`
-                  : input.approvalTokenConfigured
-                    ? `<section class="approval-box">
+              : input.approvalTokenConfigured
+                ? `<section class="approval-box">
       ${error}
       <form id="interaction-form" method="post">
         <label for="approval-token">Approval token</label>
@@ -143,16 +132,15 @@ export class McpOAuthInteraction {
         <button type="submit">Approve</button>
       </form>
     </section>`
-                    : `<section class="approval-box">
+                : `<section class="approval-box">
       <p class="error" role="alert">OAuth2 approval token is not configured.</p>
       <p>Run <code>devshell init</code> to create the initial approval token.</p>
     </section>`;
-        const tuiScript =
-            !waiting
-                ? `<script>${approvedAction}</script>`
-                : input.approvalMode !== "tui"
-                  ? ""
-                  : `<script>
+        const tuiScript = !waiting
+            ? `<script>${approvedAction}</script>`
+            : input.approvalMode !== "tui"
+              ? ""
+              : `<script>
       const status = document.getElementById("approval-status");
       async function checkApproval() {
         const response = await fetch("${escapeHtml(approvalPath)}", { cache: "no-store" });
@@ -209,10 +197,7 @@ export class McpOAuthInteraction {
 </html>`;
     }
 
-    async #renderInteraction(
-        request: Request,
-        response: Response,
-    ): Promise<void> {
+    async #renderInteraction(request: Request, response: Response): Promise<void> {
         const provider = await this.#provider();
         const details = await this.#loadInteractionDetails(provider, request, response);
         if (details === undefined) return;
@@ -226,38 +211,22 @@ export class McpOAuthInteraction {
         }
 
         const client = await resolveProviderClient(provider, details);
-        const approval = await this.#requestAuthorization(
-            response,
-            details,
-            client,
-        );
+        const approval = await this.#requestAuthorization(response, details, client);
         if (approval === undefined) {
             return;
         }
         if (approval.status === "denied" || approval.status === "expired") {
-            await this.#finishDeniedInteraction(
-                provider,
-                request,
-                response,
-                approval.status,
-            );
+            await this.#finishDeniedInteraction(provider, request, response, approval.status);
             return;
         }
 
         response
             .status(200)
             .type("html")
-            .send(
-                this.renderPage(
-                    this.#pageInput(details, approval, client),
-                ),
-            );
+            .send(this.renderPage(this.#pageInput(details, approval, client)));
     }
 
-    async #submitInteraction(
-        request: Request,
-        response: Response,
-    ): Promise<void> {
+    async #submitInteraction(request: Request, response: Response): Promise<void> {
         const provider = await this.#provider();
         const interaction = await this.#loadInteractionDetails(provider, request, response);
         if (interaction === undefined) return;
@@ -268,29 +237,17 @@ export class McpOAuthInteraction {
             session,
         } = interaction;
         if (name !== "login" && name !== "consent") {
-            response
-                .status(501)
-                .type("text/plain")
-                .send(`unsupported interaction prompt: ${name}`);
+            response.status(501).type("text/plain").send(`unsupported interaction prompt: ${name}`);
             return;
         }
 
         const client = await resolveProviderClient(provider, interaction);
-        let approval = await this.#requestAuthorization(
-            response,
-            interaction,
-            client,
-        );
+        let approval = await this.#requestAuthorization(response, interaction, client);
         if (approval === undefined) {
             return;
         }
         if (approval.status === "denied" || approval.status === "expired") {
-            await this.#finishDeniedInteraction(
-                provider,
-                request,
-                response,
-                approval.status,
-            );
+            await this.#finishDeniedInteraction(provider, request, response, approval.status);
             return;
         }
 
@@ -321,11 +278,7 @@ export class McpOAuthInteraction {
                 return;
             }
             if (approval.status === "pending") {
-                approval = await this.#approvals.decide(
-                    approval.approvalId,
-                    "approve",
-                    "web",
-                );
+                approval = await this.#approvals.decide(approval.approvalId, "approve", "web");
             }
             if (approval.kind === "registration") {
                 approval = await this.#approvals.requestAuthorization(
@@ -334,11 +287,7 @@ export class McpOAuthInteraction {
                     toAuthorizationApprovalInput(interaction, client),
                 );
                 if (approval.status === "pending") {
-                    approval = await this.#approvals.decide(
-                        approval.approvalId,
-                        "approve",
-                        "web",
-                    );
+                    approval = await this.#approvals.decide(approval.approvalId, "approve", "web");
                 }
             }
         } else if (approval.kind === "registration") {
@@ -357,12 +306,7 @@ export class McpOAuthInteraction {
                     .send("Administrator approval is still pending.");
                 return;
             }
-            await this.#finishDeniedInteraction(
-                provider,
-                request,
-                response,
-                approval.status,
-            );
+            await this.#finishDeniedInteraction(provider, request, response, approval.status);
             return;
         }
 
@@ -387,21 +331,14 @@ export class McpOAuthInteraction {
             });
         }
         if (details.missingOIDCScope) {
-            grant.addOIDCScope(
-                readOAuthStringArray(details.missingOIDCScope).join(" "),
-            );
+            grant.addOIDCScope(readOAuthStringArray(details.missingOIDCScope).join(" "));
         }
         if (details.missingOIDCClaims) {
             grant.addOIDCClaims(readOAuthStringArray(details.missingOIDCClaims));
         }
         if (details.missingResourceScopes) {
-            for (const [indicator, scopes] of Object.entries(
-                details.missingResourceScopes,
-            )) {
-                grant.addResourceScope(
-                    indicator,
-                    readOAuthStringArray(scopes).join(" "),
-                );
+            for (const [indicator, scopes] of Object.entries(details.missingResourceScopes)) {
+                grant.addResourceScope(indicator, readOAuthStringArray(scopes).join(" "));
             }
         }
 
@@ -475,11 +412,9 @@ export class McpOAuthInteraction {
             approvalId: approval.approvalId,
             approvalKind: approval.kind,
             approvalMode: this.#approval.mode,
-            approvalStatus:
-                approval.status === "approved" ? "approved" : "pending",
+            approvalStatus: approval.status === "approved" ? "approved" : "pending",
             approvalTokenConfigured:
-                this.#approval.mode === "token" &&
-                this.#approval.token !== undefined,
+                this.#approval.mode === "token" && this.#approval.token !== undefined,
             clientName: resolveClientName(
                 client,
                 details.params.client_id,
@@ -488,9 +423,7 @@ export class McpOAuthInteraction {
             ...(error === undefined ? {} : { error }),
             promptName: details.prompt.name as "consent" | "login",
             redirectUris: readRedirectUris(details, client),
-            requiredScopes: readOAuthStringArray(
-                details.prompt.details.missingOIDCScope,
-            ),
+            requiredScopes: readOAuthStringArray(details.prompt.details.missingOIDCScope),
             requestedResources: readRequestedResources(
                 details.prompt.details.missingResourceScopes,
             ),
@@ -522,17 +455,12 @@ function authorizationTransactionId(
     details: Awaited<ReturnType<Provider["interactionDetails"]>>,
 ): string {
     const clientId =
-        typeof details.params.client_id === "string"
-            ? details.params.client_id
-            : "unknown-client";
+        typeof details.params.client_id === "string" ? details.params.client_id : "unknown-client";
     const codeChallenge =
         typeof details.params.code_challenge === "string"
             ? details.params.code_challenge
             : undefined;
-    const state =
-        typeof details.params.state === "string"
-            ? details.params.state
-            : undefined;
+    const state = typeof details.params.state === "string" ? details.params.state : undefined;
     const transactionNonce = codeChallenge ?? state;
     if (transactionNonce === undefined) {
         return String(details.uid);
@@ -551,11 +479,7 @@ async function resolveProviderClient(
     return await provider.Client.find(clientId);
 }
 
-function resolveClientName(
-    client: OAuthClient,
-    clientId: unknown,
-    clientName: unknown,
-): string {
+function resolveClientName(client: OAuthClient, clientId: unknown, clientName: unknown): string {
     if (
         client !== undefined &&
         typeof client.clientName === "string" &&
@@ -578,9 +502,7 @@ function readRedirectUris(
             return [...redirectUris];
         }
     }
-    return typeof details.params.redirect_uri === "string"
-        ? [details.params.redirect_uri]
-        : [];
+    return typeof details.params.redirect_uri === "string" ? [details.params.redirect_uri] : [];
 }
 
 function redirectHost(uri: string): string {
@@ -613,21 +535,13 @@ function toAuthorizationApprovalInput(
             typeof details.params.client_id === "string"
                 ? details.params.client_id
                 : "unknown-client",
-        clientName: resolveClientName(
-            client,
-            details.params.client_id,
-            details.params.client_name,
-        ),
+        clientName: resolveClientName(client, details.params.client_id, details.params.client_name),
         redirectUris: readRedirectUris(details, client),
         requestedResources:
-            typeof details.params.resource === "string"
-                ? [details.params.resource]
-                : [],
+            typeof details.params.resource === "string" ? [details.params.resource] : [],
         requestedScopes:
             typeof details.params.scope === "string"
-                ? details.params.scope
-                      .split(/\s+/u)
-                      .filter((scope) => scope.length > 0)
+                ? details.params.scope.split(/\s+/u).filter((scope) => scope.length > 0)
                 : [],
     };
 }
@@ -635,11 +549,7 @@ function toAuthorizationApprovalInput(
 function readRequestedResources(
     resources: unknown,
 ): Array<{ indicator: string; scopes: string[] }> {
-    if (
-        typeof resources !== "object" ||
-        resources === null ||
-        Array.isArray(resources)
-    ) {
+    if (typeof resources !== "object" || resources === null || Array.isArray(resources)) {
         return [];
     }
     return Object.entries(resources)

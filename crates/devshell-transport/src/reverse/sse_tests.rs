@@ -1,5 +1,5 @@
 use super::{BASE64, Engine, ReverseBridge, forward_frame};
-    use crate::endpoint::channel::LocalIpcListener;
+use crate::endpoint::channel::LocalIpcListener;
 use crate::frame::{Frame, encode_frame};
 use crate::reverse::tests::test_router;
 use std::io::Read;
@@ -12,7 +12,7 @@ fn inbound_sse_frame_does_not_wait_for_an_idle_uploader() {
     let root = devshell_worker_core::testing::temp_dir();
     let endpoint = root.path().join("bridge.sock");
     let listener = LocalIpcListener::bind(&endpoint).unwrap();
-            let bridge = Arc::new(ReverseBridge::new(endpoint, test_router()));
+    let bridge = Arc::new(ReverseBridge::new(endpoint, test_router()));
     bridge.prepare().unwrap();
     let mut worker = listener.accept().unwrap();
     let timeout = Duration::from_secs(2);
@@ -29,9 +29,7 @@ fn inbound_sse_frame_does_not_wait_for_an_idle_uploader() {
     let (task, result) = bridge.with_outbound_blocked(|| {
         let bridge = Arc::clone(&bridge);
         let task = thread::spawn(move || {
-            forwarded
-                .send(forward_frame(&bridge, &encoded))
-                .unwrap();
+            forwarded.send(forward_frame(&bridge, &encoded)).unwrap();
         });
         // The uploader holds the outbound receiver while waiting for IPC.
         // An inbound SSE frame must reach IPC and return to the event loop

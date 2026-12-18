@@ -3,14 +3,14 @@ use super::keys::encode_tokens;
 use super::model::{BashRunOutput, BashTermination, TaskCursor};
 use super::output::{OutputBoundary, collect};
 use super::scope::*;
-use devshell_worker_core::artifact::store::ArtifactStore;
-use devshell_worker_core::instance::InstanceName;
-use devshell_worker_core::process_host::ProcessHostFactory;
 use crate::contract::{catalog_entry_with_meta, serialize};
 use crate::{
     ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName, ToolRegistry,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use devshell_worker_core::artifact::store::ArtifactStore;
+use devshell_worker_core::instance::InstanceName;
+use devshell_worker_core::process_host::ProcessHostFactory;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};

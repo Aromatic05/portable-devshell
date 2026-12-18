@@ -1,7 +1,15 @@
 import { randomBytes } from "node:crypto";
 import type { ExtensionContextObserveCapability } from "@portable-devshell/extension/context";
 import type { ExtensionWorkerExecuteCapability } from "@portable-devshell/extension/worker";
-import { mailMarker, parseOutbox, renderBounce, renderInbox, renderIndex, taskName, type Mail } from "./Protocol.js";
+import {
+    mailMarker,
+    parseOutbox,
+    renderBounce,
+    renderInbox,
+    renderIndex,
+    taskName,
+    type Mail,
+} from "./Protocol.js";
 import { WorkerMailingFiles, type MailingFiles } from "./Store.js";
 
 interface MailingState {
@@ -53,7 +61,12 @@ export interface MemorySelection {
 
 export interface MailingPort {
     /** The identity and Comment insert must commit atomically in SQLite. */
-    queue(instance: string, ctxId: string, subject: string, identity: MailingNotificationIdentity): Promise<void>;
+    queue(
+        instance: string,
+        ctxId: string,
+        subject: string,
+        identity: MailingNotificationIdentity,
+    ): Promise<void>;
 }
 
 const ROOT = "var/agent-work";
@@ -62,7 +75,15 @@ const INDEX_FILE = `${ROOT}/mailing.md`;
 const POLL_MS = 30_000;
 
 function parseState(input: string | undefined): MailingState {
-    if (input === undefined) return { version: 3, bindings: {}, accepted: {}, pendingNotices: {}, deliveries: {}, notified: {} };
+    if (input === undefined)
+        return {
+            version: 3,
+            bindings: {},
+            accepted: {},
+            pendingNotices: {},
+            deliveries: {},
+            notified: {},
+        };
     const parsed: unknown = JSON.parse(input);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
         throw new Error("Invalid Mailing state");
@@ -73,31 +94,74 @@ function parseState(input: string | undefined): MailingState {
     // The original Mailing claims were already the persisted Context -> directory
     // relation. Reuse them as Memory bindings without losing accepted mail IDs.
     if (state.version === 1 && isStringMap(state.claims))
-        return { version: 3, bindings: { ...state.claims }, accepted: { ...state.accepted }, pendingNotices: { ...pendingNotices }, deliveries: {}, notified: {} };
+        return {
+            version: 3,
+            bindings: { ...state.claims },
+            accepted: { ...state.accepted },
+            pendingNotices: { ...pendingNotices },
+            deliveries: {},
+            notified: {},
+        };
     if (state.version === 2 && isStringMap(state.bindings))
-        return { version: 3, bindings: { ...state.bindings }, accepted: { ...state.accepted }, pendingNotices: { ...pendingNotices }, deliveries: {}, notified: {} };
-    if (state.version === 3 && isStringMap(state.bindings) && isStringMap(state.notified) && isDeliveryMap(state.deliveries))
-        return { version: 3, bindings: { ...state.bindings }, accepted: { ...state.accepted }, pendingNotices: { ...pendingNotices }, deliveries: { ...state.deliveries }, notified: { ...state.notified } };
+        return {
+            version: 3,
+            bindings: { ...state.bindings },
+            accepted: { ...state.accepted },
+            pendingNotices: { ...pendingNotices },
+            deliveries: {},
+            notified: {},
+        };
+    if (
+        state.version === 3 &&
+        isStringMap(state.bindings) &&
+        isStringMap(state.notified) &&
+        isDeliveryMap(state.deliveries)
+    )
+        return {
+            version: 3,
+            bindings: { ...state.bindings },
+            accepted: { ...state.accepted },
+            pendingNotices: { ...pendingNotices },
+            deliveries: { ...state.deliveries },
+            notified: { ...state.notified },
+        };
     throw new Error("Unsupported or corrupt Mailing state");
 }
 
 function isStringMap(value: unknown): value is Record<string, string> {
-    return value !== null && typeof value === "object" && !Array.isArray(value) &&
-        Object.values(value).every((entry) => typeof entry === "string");
+    return (
+        value !== null &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        Object.values(value).every((entry) => typeof entry === "string")
+    );
 }
 
 function isNoticeMap(value: unknown): value is Record<string, MailingNotice> {
-    return value !== null && typeof value === "object" && !Array.isArray(value) &&
-        Object.values(value).every((entry) =>
-            entry !== null && typeof entry === "object" && !Array.isArray(entry) &&
-            typeof (entry as MailingNotice).recipient === "string" &&
-            typeof (entry as MailingNotice).text === "string" &&
-            ((entry as MailingNotice).identity === undefined || isNotificationIdentity((entry as MailingNotice).identity)));
+    return (
+        value !== null &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        Object.values(value).every(
+            (entry) =>
+                entry !== null &&
+                typeof entry === "object" &&
+                !Array.isArray(entry) &&
+                typeof (entry as MailingNotice).recipient === "string" &&
+                typeof (entry as MailingNotice).text === "string" &&
+                ((entry as MailingNotice).identity === undefined ||
+                    isNotificationIdentity((entry as MailingNotice).identity)),
+        )
+    );
 }
 
 function isNotificationIdentity(value: unknown): value is MailingNotificationIdentity {
-    return isStringMap(value) && ["instance", "workspace", "ctxId", "mailId", "kind"].every((key) =>
-        typeof value[key] === "string");
+    return (
+        isStringMap(value) &&
+        ["instance", "workspace", "ctxId", "mailId", "kind"].every(
+            (key) => typeof value[key] === "string",
+        )
+    );
 }
 
 function isDeliveryMap(value: unknown): value is Record<string, MailingDelivery> {
@@ -106,13 +170,22 @@ function isDeliveryMap(value: unknown): value is Record<string, MailingDelivery>
         if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
         const delivery = entry as MailingDelivery;
         const mail = delivery.mail;
-        return mail !== null && typeof mail === "object" && mail.id === id &&
-            typeof mail.from === "string" && typeof mail.subject === "string" &&
-            typeof mail.body === "string" && typeof mail.fingerprint === "string" &&
+        return (
+            mail !== null &&
+            typeof mail === "object" &&
+            mail.id === id &&
+            typeof mail.from === "string" &&
+            typeof mail.subject === "string" &&
+            typeof mail.body === "string" &&
+            typeof mail.fingerprint === "string" &&
             (mail.inReplyTo === undefined || typeof mail.inReplyTo === "string") &&
-            Array.isArray(mail.to) && mail.to.every((name) => typeof name === "string") &&
-            Array.isArray(delivery.recipients) && delivery.recipients.every((name) => typeof name === "string") &&
-            Array.isArray(delivery.known) && delivery.known.every((name) => typeof name === "string");
+            Array.isArray(mail.to) &&
+            mail.to.every((name) => typeof name === "string") &&
+            Array.isArray(delivery.recipients) &&
+            delivery.recipients.every((name) => typeof name === "string") &&
+            Array.isArray(delivery.known) &&
+            delivery.known.every((name) => typeof name === "string")
+        );
     });
 }
 
@@ -179,15 +252,24 @@ export class MailingService {
             for (const context of contexts) {
                 for (const environment of context.environments) {
                     if (environment.workspace !== undefined)
-                        this.#remember({ instance: environment.instance, workspace: environment.workspace });
+                        this.#remember({
+                            instance: environment.instance,
+                            workspace: environment.workspace,
+                        });
                 }
             }
         } catch (error) {
             this.#onError(error);
         }
-        await Promise.all([...this.#scopes.values()].map(async (scope) => {
-            try { await this.scan(scope); } catch (error) { this.#onError(error); }
-        }));
+        await Promise.all(
+            [...this.#scopes.values()].map(async (scope) => {
+                try {
+                    await this.scan(scope);
+                } catch (error) {
+                    this.#onError(error);
+                }
+            }),
+        );
     }
 
     /** First normal MCP ToolCall after environ_info: bind one persistent Memory
@@ -199,7 +281,9 @@ export class MailingService {
         if (cached !== undefined) return cached;
         return await this.#exclusive(input, async (files) => {
             const state = parseState(await files.read(STATE_FILE));
-            const existing = Object.keys(state.bindings).find((name) => state.bindings[name] === input.ctxId);
+            const existing = Object.keys(state.bindings).find(
+                (name) => state.bindings[name] === input.ctxId,
+            );
             if (existing !== undefined) {
                 const selected = this.#selection(input, existing);
                 this.#autoChecked.set(key, selected);
@@ -207,10 +291,13 @@ export class MailingService {
                 return selected;
             }
             const active = await this.#activeContexts(input);
-            if (!active.has(input.ctxId)) throw new Error("Automatic Memory binding requires an active Context");
+            if (!active.has(input.ctxId))
+                throw new Error("Automatic Memory binding requires an active Context");
             const names = new Set(await files.listTasks());
             let name: string;
-            do { name = `auto-${randomBytes(6).toString("hex")}`; } while (names.has(name));
+            do {
+                name = `auto-${randomBytes(6).toString("hex")}`;
+            } while (names.has(name));
             await files.create(`${ROOT}/${name}/INDEX.md`, `# ${name}\n`);
             state.bindings[name] = input.ctxId;
             await this.#save(files, state);
@@ -230,15 +317,23 @@ export class MailingService {
         return await this.#bind(input, taskName(name), "inherit");
     }
 
-    async #bind(input: MemoryContext, name: string, mode: "init" | "inherit"): Promise<MemorySelection> {
+    async #bind(
+        input: MemoryContext,
+        name: string,
+        mode: "init" | "inherit",
+    ): Promise<MemorySelection> {
         return await this.#exclusive(input, async (files) => {
             const active = await this.#activeContexts(input);
             if (!active.has(input.ctxId))
-                throw new Error("Memory binding requires an active Context in this Instance and Workspace");
+                throw new Error(
+                    "Memory binding requires an active Context in this Instance and Workspace",
+                );
             const exists = (await files.listTasks()).includes(name);
             const state = parseState(await files.read(STATE_FILE));
             if (mode === "init" && exists && state.bindings[name] !== input.ctxId)
-                throw new Error(`Memory ${name} already exists; use devshell memory inherit ${name}`);
+                throw new Error(
+                    `Memory ${name} already exists; use devshell memory inherit ${name}`,
+                );
             if (mode === "inherit" && !exists)
                 throw new Error(`Memory ${name} does not exist; use devshell memory init ${name}`);
             // Invalidate before any write: an interrupted Worker response can
@@ -260,14 +355,23 @@ export class MailingService {
                 // dispatch may have advanced the durable journal; do not overwrite it.
                 const current = parseState(await files.read(STATE_FILE));
                 current.pendingNotices[`${name}:ready:${input.ctxId}`] = {
-                    recipient: name, text: `Mailbox ready: ${selected.mailbox}`,
-                    identity: { instance: input.instance, workspace: input.workspace, ctxId: input.ctxId,
-                        mailId: name, kind: `ready:${input.ctxId}` },
+                    recipient: name,
+                    text: `Mailbox ready: ${selected.mailbox}`,
+                    identity: {
+                        instance: input.instance,
+                        workspace: input.workspace,
+                        ctxId: input.ctxId,
+                        mailId: name,
+                        kind: `ready:${input.ctxId}`,
+                    },
                 };
                 await this.#save(files, current);
                 await this.#flushNotices(files, input, current, active);
             }
-            this.#autoChecked.set(`${input.instance}\0${input.workspace}\0${input.ctxId}`, selected);
+            this.#autoChecked.set(
+                `${input.instance}\0${input.workspace}\0${input.ctxId}`,
+                selected,
+            );
             return selected;
         });
     }
@@ -275,7 +379,9 @@ export class MailingService {
     async release(input: MemoryContext): Promise<{ released?: string }> {
         return await this.#exclusive(input, async (files) => {
             const state = parseState(await files.read(STATE_FILE));
-            const task = Object.keys(state.bindings).find((key) => state.bindings[key] === input.ctxId);
+            const task = Object.keys(state.bindings).find(
+                (key) => state.bindings[key] === input.ctxId,
+            );
             this.#invalidateCachedScope(input);
             if (task === undefined) return {};
             delete state.bindings[task];
@@ -287,7 +393,9 @@ export class MailingService {
     async status(input: MemoryContext): Promise<MemorySelection | Record<string, never>> {
         return await this.#exclusive(input, async (files) => {
             const state = parseState(await files.read(STATE_FILE));
-            const name = Object.keys(state.bindings).find((key) => state.bindings[key] === input.ctxId);
+            const name = Object.keys(state.bindings).find(
+                (key) => state.bindings[key] === input.ctxId,
+            );
             if (name === undefined) return {};
             // A status lookup after Control restart also resumes mail polling.
             this.#remember(input);
@@ -324,7 +432,10 @@ export class MailingService {
 
     #remember(input: MailingTarget): void {
         if (this.#closed) return;
-        this.#scopes.set(this.#key(input), { instance: input.instance, workspace: input.workspace });
+        this.#scopes.set(this.#key(input), {
+            instance: input.instance,
+            workspace: input.workspace,
+        });
     }
 
     #key(input: MailingTarget): string {
@@ -339,19 +450,35 @@ export class MailingService {
     }
 
     async #activeContexts(scope: MailingTarget): Promise<Set<string>> {
-        const records = await this.#contexts.list({ instance: scope.instance, workspace: scope.workspace, status: "active" });
-        return new Set(records.filter((record) =>
-            record.environments.some((environment) =>
-                environment.instance === scope.instance && environment.workspace === scope.workspace,
-            )).map((record) => record.ctxId));
+        const records = await this.#contexts.list({
+            instance: scope.instance,
+            workspace: scope.workspace,
+            status: "active",
+        });
+        return new Set(
+            records
+                .filter((record) =>
+                    record.environments.some(
+                        (environment) =>
+                            environment.instance === scope.instance &&
+                            environment.workspace === scope.workspace,
+                    ),
+                )
+                .map((record) => record.ctxId),
+        );
     }
 
-    async #exclusive<T>(scope: MailingTarget, operation: (files: MailingFiles) => Promise<T>): Promise<T> {
+    async #exclusive<T>(
+        scope: MailingTarget,
+        operation: (files: MailingFiles) => Promise<T>,
+    ): Promise<T> {
         if (this.#closed) throw new Error("Mailing Service is closed");
         const key = this.#key(scope);
         const previous = this.#locks.get(key) ?? Promise.resolve();
         let release!: () => void;
-        const wait = new Promise<void>((resolve) => { release = resolve; });
+        const wait = new Promise<void>((resolve) => {
+            release = resolve;
+        });
         const completion = previous.catch(() => undefined).then(() => wait);
         this.#locks.set(key, completion);
         await previous.catch(() => undefined);
@@ -359,7 +486,11 @@ export class MailingService {
             if (this.#closed) throw new Error("Mailing Service is closed");
             const session = await this.#worker.openSession(scope);
             const files = new WorkerMailingFiles(session);
-            try { return await operation(files); } finally { await files.close(); }
+            try {
+                return await operation(files);
+            } finally {
+                await files.close();
+            }
         } finally {
             release();
             if (this.#locks.get(key) === completion) this.#locks.delete(key);
@@ -370,7 +501,12 @@ export class MailingService {
         await files.replace(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
     }
 
-    async #dispatch(files: MailingFiles, scope: MailingTarget, initial: MailingState, active: Set<string>): Promise<void> {
+    async #dispatch(
+        files: MailingFiles,
+        scope: MailingTarget,
+        initial: MailingState,
+        active: Set<string>,
+    ): Promise<void> {
         let state = initial;
         const failures: unknown[] = [];
         const attempted = new Set<string>();
@@ -394,22 +530,32 @@ export class MailingService {
                 const outbox = await files.read(`${ROOT}/${task}/chat.md`);
                 if (outbox === undefined) continue;
                 messages = parseOutbox(outbox, task, (error) =>
-                    this.#onError(new Error("Invalid Mailing Outbox for " + task, { cause: error })));
+                    this.#onError(
+                        new Error("Invalid Mailing Outbox for " + task, { cause: error }),
+                    ),
+                );
             } catch (error) {
                 this.#onError(new Error("Invalid Mailing Outbox for " + task, { cause: error }));
                 continue;
             }
             for (const mail of messages) {
-                const published = state.accepted[mail.id] ?? state.deliveries[mail.id]?.mail.fingerprint;
+                const published =
+                    state.accepted[mail.id] ?? state.deliveries[mail.id]?.mail.fingerprint;
                 if (published !== undefined) {
                     if (published !== mail.fingerprint)
-                        failures.push(new Error(`Mail ${mail.id} changed after publication; Outbox is append-only`));
+                        failures.push(
+                            new Error(
+                                `Mail ${mail.id} changed after publication; Outbox is append-only`,
+                            ),
+                        );
                     continue;
                 }
                 if (attempted.has(mail.id)) continue;
                 const delivery: MailingDelivery = {
                     mail,
-                    recipients: mail.to.includes("*") ? tasks.filter((name) => name !== task) : [...mail.to],
+                    recipients: mail.to.includes("*")
+                        ? tasks.filter((name) => name !== task)
+                        : [...mail.to],
                     known: tasks,
                 };
                 state.deliveries[mail.id] = delivery;
@@ -425,21 +571,31 @@ export class MailingService {
                 await deliver(delivery);
             }
         }
-        try { await this.#flushNotices(files, scope, state, active); }
-        catch (error) { failures.push(error); }
+        try {
+            await this.#flushNotices(files, scope, state, active);
+        } catch (error) {
+            failures.push(error);
+        }
         if (failures.length === 1) throw failures[0];
-        if (failures.length > 1) throw new AggregateError(failures, "Mailing reconciliation failures");
+        if (failures.length > 1)
+            throw new AggregateError(failures, "Mailing reconciliation failures");
     }
 
-    async #deliver(files: MailingFiles, state: MailingState, delivery: MailingDelivery): Promise<void> {
+    async #deliver(
+        files: MailingFiles,
+        state: MailingState,
+        delivery: MailingDelivery,
+    ): Promise<void> {
         const { mail, recipients, known } = delivery;
         await files.appendUnique(INDEX_FILE, mailMarker(mail.id), renderIndex(mail, recipients));
         for (const recipient of recipients) {
             const bounce = !known.includes(recipient);
             const id = `${mail.id}:${bounce ? "bounce" : "inbox"}:${recipient}`;
-            await files.appendUnique(`${ROOT}/${bounce ? mail.from : recipient}/mailbox.md`,
+            await files.appendUnique(
+                `${ROOT}/${bounce ? mail.from : recipient}/mailbox.md`,
                 mailMarker(bounce ? `${mail.id}:bounce:${recipient}` : mail.id),
-                bounce ? renderBounce(mail, recipient) : renderInbox(mail));
+                bounce ? renderBounce(mail, recipient) : renderInbox(mail),
+            );
             state.pendingNotices[id] = {
                 recipient: bounce ? mail.from : recipient,
                 text: bounce
@@ -452,20 +608,37 @@ export class MailingService {
         await this.#save(files, state);
     }
 
-    async #flushNotices(files: MailingFiles, scope: MailingTarget, initial: MailingState, active: Set<string>): Promise<void> {
+    async #flushNotices(
+        files: MailingFiles,
+        scope: MailingTarget,
+        initial: MailingState,
+        active: Set<string>,
+    ): Promise<void> {
         let state = initial;
         const failures: unknown[] = [];
         for (const id of Object.keys(state.pendingNotices)) {
             const notice = state.pendingNotices[id];
             if (notice === undefined) continue;
             const ctxId = notice.identity?.ctxId ?? state.bindings[notice.recipient];
-            if (ctxId === undefined || (notice.identity === undefined && !active.has(ctxId))) continue;
+            if (ctxId === undefined || (notice.identity === undefined && !active.has(ctxId)))
+                continue;
             const [mailId, ...kind] = id.split(":");
             const identity: MailingNotificationIdentity = notice.identity ?? {
-                instance: scope.instance, workspace: scope.workspace, ctxId, mailId: mailId!, kind: kind.join(":"),
+                instance: scope.instance,
+                workspace: scope.workspace,
+                ctxId,
+                mailId: mailId!,
+                kind: kind.join(":"),
             };
-            if (identity.instance !== scope.instance || identity.workspace !== scope.workspace) continue;
-            const key = JSON.stringify([identity.instance, identity.workspace, ctxId, identity.mailId, identity.kind]);
+            if (identity.instance !== scope.instance || identity.workspace !== scope.workspace)
+                continue;
+            const key = JSON.stringify([
+                identity.instance,
+                identity.workspace,
+                ctxId,
+                identity.mailId,
+                identity.kind,
+            ]);
             try {
                 if (state.notified[key] !== undefined && state.notified[key] !== notice.text)
                     throw new Error(`Mailing notification changed after publication: ${id}`);
@@ -492,6 +665,7 @@ export class MailingService {
             }
         }
         if (failures.length === 1) throw failures[0];
-        if (failures.length > 1) throw new AggregateError(failures, "Mailing acknowledgement failures");
+        if (failures.length > 1)
+            throw new AggregateError(failures, "Mailing acknowledgement failures");
     }
 }

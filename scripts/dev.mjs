@@ -13,10 +13,7 @@ let cliEntry;
 try {
     cliEntry = (
         await assertPackageBinFile(
-            await readPackageBinPath(
-                resolve(repositoryRoot, "packages", "cli"),
-                "devshell",
-            ),
+            await readPackageBinPath(resolve(repositoryRoot, "packages", "cli"), "devshell"),
         )
     ).absolutePath;
 } catch (error) {
@@ -26,14 +23,10 @@ try {
     process.exit(1);
 }
 
-const child = spawn(
-    process.execPath,
-    [cliEntry, ...normalizeCliArguments(process.argv.slice(2))],
-    {
-        env: process.env,
-        stdio: "inherit",
-    },
-);
+const child = spawn(process.execPath, [cliEntry, ...normalizeCliArguments(process.argv.slice(2))], {
+    env: process.env,
+    stdio: "inherit",
+});
 
 child.on("exit", (code, signal) => {
     if (signal) {

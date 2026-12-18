@@ -19,7 +19,11 @@ export function activate(context: ExtensionContext): void {
     if (manage === undefined) {
         throw new Error("Instance Extension requires the instanceManage capability.");
     }
-    context.register(capabilityObjects, "instance", createInstanceCapabilityBinding(instances, manage));
+    context.register(
+        capabilityObjects,
+        "instance",
+        createInstanceCapabilityBinding(instances, manage),
+    );
     context.register(skillEntries, "devshell-remote", {
         directory: "skills/devshell-remote",
     });

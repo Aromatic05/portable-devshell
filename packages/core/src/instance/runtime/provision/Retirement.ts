@@ -1,7 +1,4 @@
-import {
-    createRemoteError,
-    runtimeErrorCodes,
-} from "@portable-devshell/shared";
+import { createRemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
 
 import type { WorkerCommandClient } from "../execution/Command.js";
 import type { ResolvedWorkerInstanceConfig } from "./Config.js";
@@ -54,9 +51,7 @@ export class WorkerInstanceRetirement {
             code: runtimeErrorCodes.providerFailed,
             message: `Worker runtime ${operation} failed for instance ${this.#config.name}.`,
             retryable: false,
-            details: toJsonDetails(
-                withInstanceDetails(result.details, this.#config.name),
-            ),
+            details: toJsonDetails(withInstanceDetails(result.details, this.#config.name)),
         });
     }
 

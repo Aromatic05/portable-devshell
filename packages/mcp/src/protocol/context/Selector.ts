@@ -25,9 +25,7 @@ export interface McpContextSelector {
     readonly id: ControlMcpContextMode;
     readonly policy: McpModePolicy;
     readonly requiresExplicitContextId: boolean;
-    bindings(
-        requestContext: McpContextRequestContext,
-    ): ContextExternalBinding[];
+    bindings(requestContext: McpContextRequestContext): ContextExternalBinding[];
     resolve(
         contexts: Pick<ContextTransport, "resolve">,
         input: JsonValue,
@@ -53,9 +51,7 @@ class UnifiedContextSelector implements McpContextSelector {
         this.requiresExplicitContextId = this.policy.requiresExplicitContextId;
     }
 
-    bindings(
-        requestContext: McpContextRequestContext,
-    ): ContextExternalBinding[] {
+    bindings(requestContext: McpContextRequestContext): ContextExternalBinding[] {
         const kind = this.policy.externalBindingKind;
         if (kind === undefined) return [];
         const value = requestContext.requestMeta?.[kind];
@@ -83,8 +79,7 @@ class UnifiedContextSelector implements McpContextSelector {
         }
         if (this.policy.requiresExplicitContextId) {
             const contextInput = readOptionalMcpContextInput(input);
-            if (contextInput.ctxId === undefined)
-                throw missingExplicitContext();
+            if (contextInput.ctxId === undefined) throw missingExplicitContext();
             return {
                 input: contextInput.input,
                 record: await contexts.resolve({
@@ -94,9 +89,7 @@ class UnifiedContextSelector implements McpContextSelector {
                 }),
             };
         }
-        const sanitizedInput = this.policy.stripClientCtxId
-            ? stripMcpContextId(input)
-            : input;
+        const sanitizedInput = this.policy.stripClientCtxId ? stripMcpContextId(input) : input;
         return {
             input: sanitizedInput,
             record: await contexts.resolve({

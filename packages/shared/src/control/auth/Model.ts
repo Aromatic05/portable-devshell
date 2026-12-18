@@ -1,9 +1,6 @@
 import type { JsonValue } from "../../types/Json.js";
 
-export interface AuthStatus extends Record<
-    string,
-    JsonValue | undefined
-> {
+export interface AuthStatus extends Record<string, JsonValue | undefined> {
     authMode?: "none" | "oauth2" | "token";
     oauthReady?: boolean;
     publicBaseUrl?: string;
@@ -35,7 +32,13 @@ export interface OAuthApprovalRequest {
 
 export type AuthExplainEffectiveSpace =
     | { readonly kind: "root" }
-    | { readonly ctxId: string; readonly entryInstanceId: string; readonly entryInstanceName: string; readonly kind: "context"; readonly stateless?: boolean };
+    | {
+          readonly ctxId: string;
+          readonly entryInstanceId: string;
+          readonly entryInstanceName: string;
+          readonly kind: "context";
+          readonly stateless?: boolean;
+      };
 
 export interface AuthExplainActor {
     readonly channel?: string;
@@ -46,7 +49,11 @@ export interface AuthExplainActor {
     readonly subjectId?: string;
 }
 
-export interface AuthExplainRequest { readonly as?: string; readonly method: string; readonly path: string; }
+export interface AuthExplainRequest {
+    readonly as?: string;
+    readonly method: string;
+    readonly path: string;
+}
 
 export interface AuthExplainResult {
     readonly actor: AuthExplainActor;
@@ -66,22 +73,14 @@ export interface OAuthApprovalTokenRandomSource {
 }
 
 export function generateOAuth2ApprovalToken(
-    source:
-        OAuthApprovalTokenRandomSource | null | undefined = globalThis.crypto,
+    source: OAuthApprovalTokenRandomSource | null | undefined = globalThis.crypto,
 ): string {
-    if (
-        source === undefined ||
-        source === null ||
-        typeof source.getRandomValues !== "function"
-    ) {
+    if (source === undefined || source === null || typeof source.getRandomValues !== "function") {
         throw new Error(
             "A cryptographically secure random source is required to generate OAuth2 approval tokens.",
         );
     }
     const bytes = new Uint8Array(32);
     source.getRandomValues(bytes);
-    return (
-        "ds_" +
-        [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")
-    );
+    return "ds_" + [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

@@ -22,10 +22,7 @@ export function createToolCallExecutionRuntime(
         instanceName: options.instanceName,
         onExecutionActivity: options.onExecutionActivity,
         logStore: options.audit.logs,
-        toolCallHistory: new ToolCallHistory(
-            options.instanceName,
-            options.audit.toolCalls,
-        ),
+        toolCallHistory: new ToolCallHistory(options.instanceName, options.audit.toolCalls),
         toolCallScheduler: scheduler,
         toolInvoker: invoker,
     });
@@ -35,7 +32,10 @@ export function createToolCallExecutionRuntime(
     let sessionTail = Promise.resolve();
     const serializeSession = <T>(operation: () => Promise<T>): Promise<T> => {
         const result = sessionTail.then(operation);
-        sessionTail = result.then(() => undefined, () => undefined);
+        sessionTail = result.then(
+            () => undefined,
+            () => undefined,
+        );
         return result;
     };
     const releaseSession = async (connectionId: string): Promise<void> => {
@@ -47,12 +47,10 @@ export function createToolCallExecutionRuntime(
         sessions.delete(connectionId);
     };
     const refreshTools = async () => {
-        if (closed)
-            throw new Error("Tool call execution runtime is closed.");
+        if (closed) throw new Error("Tool call execution runtime is closed.");
         const identity = options.endpoint.connectionIdentity;
         const tools = await options.readTools();
-        if (closed)
-            throw new Error("Tool call execution runtime is closed.");
+        if (closed) throw new Error("Tool call execution runtime is closed.");
         if (options.endpoint.connectionIdentity !== identity) return catalog.listTools();
         return catalog.refresh(tools);
     };
@@ -65,25 +63,23 @@ export function createToolCallExecutionRuntime(
         listTools: () => catalog.listTools(),
         readToolCalls: (query) => tool.readToolCalls(query),
         readLogs: (query) => tool.readLogs(query),
-        hasActiveToolCalls: (ctxId, excludeCallId) =>
-            tool.hasActiveToolCalls(ctxId, excludeCallId),
+        hasActiveToolCalls: (ctxId, excludeCallId) => tool.hasActiveToolCalls(ctxId, excludeCallId),
         readToolCallFailureSummary: (sinceMs, untilMs) =>
             tool.readToolCallFailureSummary(sinceMs, untilMs),
         invokeInternal: (toolName, input, context, signal) =>
             tool.invokeInternal(toolName, input, context, signal),
-        openSession: (workspace, connectionId) => serializeSession(async () => {
-            if (closed)
-                throw new Error("Tool call execution runtime is closed.");
-            await releaseSession(connectionId);
-            const prepared = await options.prepareWorkspace(workspace);
-            sessions.set(connectionId, prepared.workspace);
-            await refreshTools();
-            return prepared;
-        }),
+        openSession: (workspace, connectionId) =>
+            serializeSession(async () => {
+                if (closed) throw new Error("Tool call execution runtime is closed.");
+                await releaseSession(connectionId);
+                const prepared = await options.prepareWorkspace(workspace);
+                sessions.set(connectionId, prepared.workspace);
+                await refreshTools();
+                return prepared;
+            }),
         releaseSession: (connectionId) => serializeSession(() => releaseSession(connectionId)),
         refreshTools,
-        setPresentationImagePersister: (persister) =>
-            tool.setPresentationImagePersister(persister),
+        setPresentationImagePersister: (persister) => tool.setPresentationImagePersister(persister),
         close: async () => {
             if (closePromise !== undefined) return await closePromise;
             closed = true;

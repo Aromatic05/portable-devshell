@@ -1,7 +1,6 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-
 /**
  * Thin builtin payload root for the currently executing package form.
  * Source mode resolves to src/builtin; compiled mode resolves to dist/builtin.

@@ -1,10 +1,6 @@
 import { toConfigView, type JsonValue } from "@portable-devshell/shared";
 
-import {
-    defineMethod,
-    defineNamespace,
-    requirePort,
-} from "./Builder.js";
+import { defineMethod, defineNamespace, requirePort } from "./Builder.js";
 
 export const CONFIG_NAMESPACE = defineNamespace({
     available: ({ options }) => options.config !== undefined,

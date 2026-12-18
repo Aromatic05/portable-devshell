@@ -8,13 +8,20 @@ export interface OAuthJwksEvidence {
     clientId: string;
 }
 
-export async function oauthJwksEvidence(runtime: McpOAuthProviderRuntime): Promise<OAuthJwksEvidence> {
+export async function oauthJwksEvidence(
+    runtime: McpOAuthProviderRuntime,
+): Promise<OAuthJwksEvidence> {
     const http = new Round4MemoryHttp();
-    http.registerMiddleware("/", (request, response) => { runtime.provider.callback()(request, response); });
+    http.registerMiddleware("/", (request, response) => {
+        runtime.provider.callback()(request, response);
+    });
     const response = await http.fetch(new URL("/jwks", runtime.issuerUrl));
     assert.equal(response.status, 200);
-    const jwks = await response.json() as OAuthJwksEvidence["jwks"];
-    const clientId = await runtime.registerFirstPartyWebClient("http://mcp.example.test/jwks-callback", ["mcp"]);
+    const jwks = (await response.json()) as OAuthJwksEvidence["jwks"];
+    const clientId = await runtime.registerFirstPartyWebClient(
+        "http://mcp.example.test/jwks-callback",
+        ["mcp"],
+    );
     const client = await runtime.provider.Client.find(clientId);
     assert.ok(client);
     const token = new runtime.provider.IdToken({ sub: runtime.accountId }, { client });

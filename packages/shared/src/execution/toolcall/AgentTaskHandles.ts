@@ -43,9 +43,7 @@ export class AgentTaskHandleRegistry {
         }
         const handle: AgentTaskHandle = {
             id: this.#nextId++,
-            ...(normalizedInstance === undefined
-                ? {}
-                : { instance: normalizedInstance }),
+            ...(normalizedInstance === undefined ? {} : { instance: normalizedInstance }),
             taskId,
             ...(cursor === undefined ? {} : { cursor }),
         };
@@ -62,11 +60,7 @@ export class AgentTaskHandleRegistry {
         return this.#byKey.get(taskHandleKey(taskId, normalizeInstance(instance)));
     }
 
-    updateCursor(
-        taskId: string,
-        cursor: string,
-        instance?: string,
-    ): AgentTaskHandle {
+    updateCursor(taskId: string, cursor: string, instance?: string): AgentTaskHandle {
         return this.register(taskId, cursor, true, instance);
     }
 
@@ -86,10 +80,7 @@ export class AgentTaskHandleRegistry {
      *   (validates against `requestedInstance` when supplied; returns handle's `instance` for auto-routing)
      * - any other non-empty string (`"process-..."`) -> registered handle if known, else raw pass-through
      */
-    resolveReference(
-        value: JsonValue,
-        requestedInstance?: string,
-    ): ResolvedAgentTaskReference {
+    resolveReference(value: JsonValue, requestedInstance?: string): ResolvedAgentTaskReference {
         const normalizedRequested = normalizeInstance(requestedInstance);
         if (typeof value === "number") {
             if (!Number.isSafeInteger(value) || value <= 0) {
@@ -106,9 +97,7 @@ export class AgentTaskHandleRegistry {
             assertHandleInstanceMatch(handle, normalizedRequested);
             return {
                 handle,
-                ...(handle.instance === undefined
-                    ? {}
-                    : { instance: handle.instance }),
+                ...(handle.instance === undefined ? {} : { instance: handle.instance }),
                 taskId: handle.taskId,
             };
         }
@@ -128,28 +117,20 @@ export class AgentTaskHandleRegistry {
                 assertHandleInstanceMatch(handle, normalizedRequested);
                 return {
                     handle,
-                    ...(handle.instance === undefined
-                        ? {}
-                        : { instance: handle.instance }),
+                    ...(handle.instance === undefined ? {} : { instance: handle.instance }),
                     taskId: handle.taskId,
                 };
             }
-            const existing = this.#byKey.get(
-                taskHandleKey(value, normalizedRequested),
-            );
+            const existing = this.#byKey.get(taskHandleKey(value, normalizedRequested));
             if (existing !== undefined) {
                 return {
                     handle: existing,
-                    ...(existing.instance === undefined
-                        ? {}
-                        : { instance: existing.instance }),
+                    ...(existing.instance === undefined ? {} : { instance: existing.instance }),
                     taskId: existing.taskId,
                 };
             }
             return {
-                ...(normalizedRequested === undefined
-                    ? {}
-                    : { instance: normalizedRequested }),
+                ...(normalizedRequested === undefined ? {} : { instance: normalizedRequested }),
                 taskId: value,
             };
         }

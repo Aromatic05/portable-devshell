@@ -14,15 +14,14 @@ import {
     stripViewOnlyInstanceFields,
 } from "../../../src/view/page/ConfigDraft.js";
 import { WebStore } from "../../../src/state/Store.js";
-import {
-    WebTestDomains,
-    withWebDomains,
-} from "../../support/DomainHarness.js";
+import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
 
 describe("Web Config", () => {
     it("requires a restart when the worker security mode changes", () => {
         renderConfig();
-        fireEvent.change(screen.getByLabelText("Security mode"), { target: { value: "workspace" } });
+        fireEvent.change(screen.getByLabelText("Security mode"), {
+            target: { value: "workspace" },
+        });
         expect(screen.getByRole("button", { name: "Save Only" })).toBeDisabled();
         expect(screen.getByRole("button", { name: "Save & Restart" })).toBeEnabled();
     });
@@ -34,14 +33,11 @@ describe("Web Config", () => {
         const updateConfig = vi.spyOn(store, "updateConfig");
         const start = vi.spyOn(store, "start");
 
-        fireEvent.change(
-            screen.getByRole("spinbutton", { name: "Log retention days" }),
-            { target: { value: "30" } },
-        );
+        fireEvent.change(screen.getByRole("spinbutton", { name: "Log retention days" }), {
+            target: { value: "30" },
+        });
 
-        expect(
-            screen.getByRole("button", { name: "Save Only" }),
-        ).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Save Only" })).toBeDisabled();
         const restart = screen.getByRole("button", { name: "Save & Restart" });
         expect(restart).toBeEnabled();
         fireEvent.click(restart);
@@ -68,15 +64,11 @@ describe("Web Config", () => {
         const start = vi.spyOn(store, "start");
         const updateConfig = vi.spyOn(store, "updateConfig");
 
-        fireEvent.click(
-            screen.getByRole("checkbox", { name: "Workspace enabled" }),
-        );
+        fireEvent.click(screen.getByRole("checkbox", { name: "Workspace enabled" }));
 
         const save = screen.getByRole("button", { name: "Save Only" });
         expect(save).toBeEnabled();
-        expect(
-            screen.getByRole("button", { name: "Save & Restart" }),
-        ).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Save & Restart" })).toBeDisabled();
         fireEvent.click(save);
 
         await waitFor(() =>
@@ -145,24 +137,22 @@ describe("Web Config", () => {
 
         await waitFor(() => expect(updateConfig).toHaveBeenCalledTimes(1));
         expect(validateConfig).toHaveBeenCalledTimes(1);
-        const validatedInstance = validateConfig.mock.calls[0]?.[0]
-            .instances?.[0] as Record<string, unknown>;
+        const validatedInstance = validateConfig.mock.calls[0]?.[0].instances?.[0] as Record<
+            string,
+            unknown
+        >;
         expect(
-            (validatedInstance.security as Record<string, unknown>)
-                .effectiveMode,
+            (validatedInstance.security as Record<string, unknown>).effectiveMode,
         ).toBeUndefined();
 
-        const patch = updateConfig.mock.calls[0]?.[0].instance
-            ?.patch as ConfigInstancePatch;
+        const patch = updateConfig.mock.calls[0]?.[0].instance?.patch as ConfigInstancePatch;
         expect(patch.description).toBe("Primary Linux build host");
         expect(patch.tags).toEqual(["gpu", "linux", "arm64"]);
         expect(patch.security).toEqual({
             mode: "disabled",
             remote: ["beta-one", "gamma-two"],
         });
-        expect(
-            (patch.security as Record<string, unknown>).effectiveMode,
-        ).toBeUndefined();
+        expect((patch.security as Record<string, unknown>).effectiveMode).toBeUndefined();
 
         const parsedPatch = parseConfigInstancePatch(patch);
         const applied = normalizeConfigInstanceDraft(
@@ -193,16 +183,10 @@ describe("Web Config", () => {
         });
         const updateConfig = vi.spyOn(store, "updateConfig");
 
-        expect(screen.getByLabelText("Description")).toHaveValue(
-            "Existing description",
-        );
+        expect(screen.getByLabelText("Description")).toHaveValue("Existing description");
         expect(screen.getByLabelText("Tags")).toHaveValue("gpu, linux");
-        expect(screen.getByLabelText("Remote instance access")).toHaveValue(
-            "allowlist",
-        );
-        expect(screen.getByLabelText("Allowed remote instances")).toHaveValue(
-            "beta-one",
-        );
+        expect(screen.getByLabelText("Remote instance access")).toHaveValue("allowlist");
+        expect(screen.getByLabelText("Allowed remote instances")).toHaveValue("beta-one");
         expect(screen.getByText("Saved")).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText("Description"), {
@@ -218,8 +202,7 @@ describe("Web Config", () => {
         fireEvent.click(screen.getByRole("button", { name: "Save Only" }));
         await waitFor(() => expect(updateConfig).toHaveBeenCalledTimes(1));
 
-        const patch = updateConfig.mock.calls[0]?.[0].instance
-            ?.patch as ConfigInstancePatch;
+        const patch = updateConfig.mock.calls[0]?.[0].instance?.patch as ConfigInstancePatch;
         expect(patch.description).toBeNull();
         expect(patch.tags).toBeNull();
         expect(patch.security).toEqual({ mode: "workspace", remote: [] });
@@ -375,7 +358,9 @@ it("requires a remote stop before saving restart-bound changes on a self-managed
     const saveRestart = screen.getByRole("button", { name: "Save & Restart" }) as HTMLButtonElement;
     expect(saveOnly).toBeDisabled();
     expect(saveRestart).toBeDisabled();
-    expect(screen.getByText(/Stop alpha on the remote machine before saving/iu)).toBeInTheDocument();
+    expect(
+        screen.getByText(/Stop alpha on the remote machine before saving/iu),
+    ).toBeInTheDocument();
 
     fireEvent.change(retentionInput, { target: { value: "7" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Workspace enabled" }));
@@ -383,10 +368,20 @@ it("requires a remote stop before saving restart-bound changes on a self-managed
     expect(screen.queryByText(/Stop alpha on the remote machine/iu)).toBeNull();
 
     fireEvent.change(retentionInput, { target: { value: "14" } });
-    act(() => domains.setInstances([{ ...entry, snapshot: {
-        ...entry.snapshot, daemonState: "unknown", ready: false, connectionState: "disconnected",
-        reverse: { ...entry.snapshot.reverse, availability: "offline" },
-    } }]));
+    act(() =>
+        domains.setInstances([
+            {
+                ...entry,
+                snapshot: {
+                    ...entry.snapshot,
+                    daemonState: "unknown",
+                    ready: false,
+                    connectionState: "disconnected",
+                    reverse: { ...entry.snapshot.reverse, availability: "offline" },
+                },
+            },
+        ]),
+    );
     expect(screen.getByText("Worker: unknown")).toBeInTheDocument();
     expect(saveOnly).toBeEnabled();
     const update = vi.spyOn(store, "updateConfig");

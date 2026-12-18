@@ -20,17 +20,12 @@ export interface ExtensionDatabaseConnection {
         sql: string,
         parameters?: readonly ExtensionSqlValue[],
     ): Promise<T | undefined>;
-    run(
-        sql: string,
-        parameters?: readonly ExtensionSqlValue[],
-    ): Promise<number>;
+    run(sql: string, parameters?: readonly ExtensionSqlValue[]): Promise<number>;
     /**
      * An interactive transaction remains bound to one Host-owned connection.
      * Other commands on that connection wait until this callback completes.
      */
-    transaction<T>(
-        operation: (connection: ExtensionDatabaseConnection) => Promise<T>,
-    ): Promise<T>;
+    transaction<T>(operation: (connection: ExtensionDatabaseConnection) => Promise<T>): Promise<T>;
 }
 
 export interface ExtensionDatabaseCapability {

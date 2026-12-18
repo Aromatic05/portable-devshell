@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import {
-    lstat,
-    mkdir,
-    readFile,
-    rm,
-    symlink,
-    writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
@@ -24,13 +17,7 @@ async function harness(t: test.TestContext, label = "current") {
     t.after(async () => await rm(root, { force: true, recursive: true }));
     const codeDirectory = join(root, "code");
     const binDirectory = join(root, "bin");
-    const launcher = join(
-        codeDirectory,
-        "dist",
-        "builtin",
-        "pi",
-        "PiLauncher.js",
-    );
+    const launcher = join(codeDirectory, "dist", "builtin", "pi", "PiLauncher.js");
     await mkdir(join(codeDirectory, "dist", "builtin", "pi"), {
         recursive: true,
     });
@@ -71,9 +58,7 @@ test("Agent Pi Provider publishes its own Unix pi command", async (t) => {
     }
 });
 
-async function withRestrictiveUmask<T>(
-    operation: () => Promise<T>,
-): Promise<T> {
+async function withRestrictiveUmask<T>(operation: () => Promise<T>): Promise<T> {
     if (process.platform === "win32") return await operation();
     const previous = process.umask(0o077);
     try {
@@ -119,11 +104,9 @@ test("Agent Pi Provider never adopts a wrapper that references the retired core 
     const command = join(h.binDirectory, "pi");
     await writeFile(
         command,
-        [
-            "#!/usr/bin/env node",
-            'await import("./portable-devshell-pi-launcher.mjs");',
-            "",
-        ].join("\n"),
+        ["#!/usr/bin/env node", 'await import("./portable-devshell-pi-launcher.mjs");', ""].join(
+            "\n",
+        ),
         { mode: 0o755 },
     );
 
@@ -148,13 +131,7 @@ test("Agent Pi command follows the current Extension generation", async (t) => {
     assert.equal((await runFile(first.command)).stdout, "generation-a\n");
 
     const nextCodeDirectory = join(h.root, "code-next");
-    const nextLauncher = join(
-        nextCodeDirectory,
-        "dist",
-        "builtin",
-        "pi",
-        "PiLauncher.js",
-    );
+    const nextLauncher = join(nextCodeDirectory, "dist", "builtin", "pi", "PiLauncher.js");
     await mkdir(join(nextCodeDirectory, "dist", "builtin", "pi"), {
         recursive: true,
     });

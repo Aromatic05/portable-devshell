@@ -11,7 +11,11 @@ import { ContextEnvironmentService } from "../../../src/context/service/Scope.ts
 import { ContextService } from "../../../src/context/service/index.ts";
 
 const liveContexts = (registry: ContextRegistry) =>
-    Object.values(registry.objectRegistry.getState<{ live: Record<string, { ctxId: string }> }>("/contexts/state")!.get().live);
+    Object.values(
+        registry.objectRegistry
+            .getState<{ live: Record<string, { ctxId: string }> }>("/contexts/state")!
+            .get().live,
+    );
 
 test("idle Context GC releases resources but a normal tool call restores its workspace", async (t) => {
     const directory = await createTestTempDirectory("context-idle-recover");
@@ -29,31 +33,45 @@ test("idle Context GC releases resources but a normal tool call restores its wor
     const prepared: string[] = [];
     const alerts: string[] = [];
     let prepareUnavailable = true;
-    const workerEnvironment = (instance: string) => ({
-        async releaseAlerts(workspace: string) { released.push(`alerts:${instance}:${workspace}`); },
-        async touchAlerts(workspace: string) { alerts.push(`${instance}:${workspace}`); return { advice: [] }; },
-        async touchTemporaryDirectory() {
-            throw Object.assign(new Error("collected temporary directory"), {
-                code: "workspace.temporaryUnavailable",
-            });
-        },
-        async prepareWorkspace(workspace: string) {
-            prepared.push(`${instance}:${workspace}`);
-            if (prepareUnavailable) {
-                prepareUnavailable = false;
-                throw new Error("Worker environment temporarily unavailable");
-            }
-            return { workspace, temporaryDirectory: `/${instance}/new-temporary` };
-        },
-    }) as never;
-    const runtime = (instance: string) => ({
-        async releaseReference(ctxId: string) { released.push(`reference:${instance}:${ctxId}`); },
-        async acquireReference(ctxId: string) { acquired.push(`${instance}:${ctxId}`); return {}; },
-    }) as never;
+    const workerEnvironment = (instance: string) =>
+        ({
+            async releaseAlerts(workspace: string) {
+                released.push(`alerts:${instance}:${workspace}`);
+            },
+            async touchAlerts(workspace: string) {
+                alerts.push(`${instance}:${workspace}`);
+                return { advice: [] };
+            },
+            async touchTemporaryDirectory() {
+                throw Object.assign(new Error("collected temporary directory"), {
+                    code: "workspace.temporaryUnavailable",
+                });
+            },
+            async prepareWorkspace(workspace: string) {
+                prepared.push(`${instance}:${workspace}`);
+                if (prepareUnavailable) {
+                    prepareUnavailable = false;
+                    throw new Error("Worker environment temporarily unavailable");
+                }
+                return { workspace, temporaryDirectory: `/${instance}/new-temporary` };
+            },
+        }) as never;
+    const runtime = (instance: string) =>
+        ({
+            async releaseReference(ctxId: string) {
+                released.push(`reference:${instance}:${ctxId}`);
+            },
+            async acquireReference(ctxId: string) {
+                acquired.push(`${instance}:${ctxId}`);
+                return {};
+            },
+        }) as never;
     const leaseInstance = () => ({ release() {} });
     const cleanup = new ContextCleanupService({
         contextRegistry: registry,
-        environmentRetired: async (event) => { retired.push(event.ctxId); },
+        environmentRetired: async (event) => {
+            retired.push(event.ctxId);
+        },
         environment: workerEnvironment,
         runtime,
     });
@@ -92,20 +110,34 @@ test("idle Context GC releases resources but a normal tool call restores its wor
     await cleanup.reconcile();
     assert.equal(liveContexts(registry).length, 0);
     assert.deepEqual(retired, []);
-    assert.deepEqual(released.sort(), [
-        `reference:worker-a:${created.ctxId}`, "alerts:worker-a:/workspace",
-        `reference:worker-b:${created.ctxId}`, "alerts:worker-b:/secondary",
-    ].sort());
+    assert.deepEqual(
+        released.sort(),
+        [
+            `reference:worker-a:${created.ctxId}`,
+            "alerts:worker-a:/workspace",
+            `reference:worker-b:${created.ctxId}`,
+            "alerts:worker-b:/secondary",
+        ].sort(),
+    );
     assert.equal((await registry.lookup(created.ctxId, { principal: "owner" })).status, "expired");
-    assert.equal((await registry.resolveEnvironment(created.ctxId, "worker-a"))?.temporaryDirectory, undefined);
+    assert.equal(
+        (await registry.resolveEnvironment(created.ctxId, "worker-a"))?.temporaryDirectory,
+        undefined,
+    );
 
-    await assert.rejects(service.resolve({
-        ctxId: created.ctxId,
-        instance: "worker-a",
-        principal: "owner",
-        touch: true,
-    }), /temporarily unavailable/u);
-    assert.equal(released.filter((entry) => entry === `reference:worker-a:${created.ctxId}`).length, 2);
+    await assert.rejects(
+        service.resolve({
+            ctxId: created.ctxId,
+            instance: "worker-a",
+            principal: "owner",
+            touch: true,
+        }),
+        /temporarily unavailable/u,
+    );
+    assert.equal(
+        released.filter((entry) => entry === `reference:worker-a:${created.ctxId}`).length,
+        2,
+    );
     assert.equal(liveContexts(registry).length, 0);
     assert.equal((await registry.lookup(created.ctxId, { principal: "owner" })).status, "expired");
 
@@ -120,8 +152,14 @@ test("idle Context GC releases resources but a normal tool call restores its wor
     assert.equal(restored.environments[0]?.workspace, "/workspace");
     assert.deepEqual(acquired, [`worker-a:${created.ctxId}`, `worker-a:${created.ctxId}`]);
     assert.deepEqual(prepared, ["worker-a:/workspace", "worker-a:/workspace"]);
-    assert.equal((await registry.resolveEnvironment(created.ctxId, "worker-a"))?.temporaryDirectory, "/worker-a/new-temporary");
-    assert.equal((await registry.resolveEnvironment(created.ctxId, "worker-b"))?.temporaryDirectory, undefined);
+    assert.equal(
+        (await registry.resolveEnvironment(created.ctxId, "worker-a"))?.temporaryDirectory,
+        "/worker-a/new-temporary",
+    );
+    assert.equal(
+        (await registry.resolveEnvironment(created.ctxId, "worker-b"))?.temporaryDirectory,
+        undefined,
+    );
 
     const secondary = await service.resolve({
         ctxId: created.ctxId,
@@ -131,11 +169,20 @@ test("idle Context GC releases resources but a normal tool call restores its wor
     });
     assert.equal(secondary.status, "active");
     assert.equal(secondary.environments[1]?.workspace, "/secondary");
-    assert.equal((await registry.resolveEnvironment(created.ctxId, "worker-b"))?.temporaryDirectory, "/worker-b/new-temporary");
+    assert.equal(
+        (await registry.resolveEnvironment(created.ctxId, "worker-b"))?.temporaryDirectory,
+        "/worker-b/new-temporary",
+    );
     assert.deepEqual(acquired, [
-        `worker-a:${created.ctxId}`, `worker-a:${created.ctxId}`, `worker-b:${created.ctxId}`,
+        `worker-a:${created.ctxId}`,
+        `worker-a:${created.ctxId}`,
+        `worker-b:${created.ctxId}`,
     ]);
-    assert.deepEqual(prepared, ["worker-a:/workspace", "worker-a:/workspace", "worker-b:/secondary"]);
+    assert.deepEqual(prepared, [
+        "worker-a:/workspace",
+        "worker-a:/workspace",
+        "worker-b:/secondary",
+    ]);
     assert.deepEqual(alerts, ["worker-a:/workspace", "worker-b:/secondary"]);
     assert.deepEqual(await registry.listCleanupPending(), []);
 });
@@ -155,17 +202,28 @@ test("disk GC retains Context authority and workspace across restart", async () 
         await registry.initialize();
         const context = await registry.create({
             principal: "owner",
-            environments: [{ instance: "worker-a", workspace: "/workspace", temporaryDirectory: "/ephemeral" }],
+            environments: [
+                { instance: "worker-a", workspace: "/workspace", temporaryDirectory: "/ephemeral" },
+            ],
         });
         now = 1_101;
         assert.equal((await registry.listCleanupPending()).length, 1);
         await registry.settleCleanup(context.ctxId);
 
-        assert.equal(liveContexts(registry).length, 0, "collected Context records must leave live contexts state");
+        assert.equal(
+            liveContexts(registry).length,
+            0,
+            "collected Context records must leave live contexts state",
+        );
         assert.equal((await registry.list())[0]?.ctxId, context.ctxId);
         registry.close();
 
-        const reopened = new ContextRegistry({ filePath, maxTerminalContexts: 0, now: () => now, ttlMs: 100 });
+        const reopened = new ContextRegistry({
+            filePath,
+            maxTerminalContexts: 0,
+            now: () => now,
+            ttlMs: 100,
+        });
         await reopened.initialize();
         const restored = await reopened.renewForPrincipal(context.ctxId, { principal: "owner" });
         assert.equal(restored.status, "active");
@@ -177,7 +235,6 @@ test("disk GC retains Context authority and workspace across restart", async () 
     }
 });
 
-
 test("collected external Context identity survives restart and can be rebound", async () => {
     const directory = await createTestTempDirectory("context-cold-external");
     const filePath = join(directory, "contexts.json");
@@ -186,30 +243,58 @@ test("collected external Context identity survives restart and can be rebound", 
     try {
         const original = new ContextRegistry({ filePath, now: () => now, ttlMs: 100 });
         await original.initialize();
-        const first = await original.create({ principal: "owner", environments: [{ instance: "alpha" }] });
-        await original.attachEnvironment(first.ctxId, { instance: "alpha", workspace: "/project" }, {
-            bindings: [external], principal: "owner",
+        const first = await original.create({
+            principal: "owner",
+            environments: [{ instance: "alpha" }],
         });
+        await original.attachEnvironment(
+            first.ctxId,
+            { instance: "alpha", workspace: "/project" },
+            {
+                bindings: [external],
+                principal: "owner",
+            },
+        );
         now = 1_101;
         assert.equal((await original.listCleanupPending()).length, 1);
         await original.settleCleanup(first.ctxId);
-        assert.equal((await original.lookupExternal(external, { principal: "other" })), undefined);
+        assert.equal(await original.lookupExternal(external, { principal: "other" }), undefined);
         original.close();
 
         const reopened = new ContextRegistry({ filePath, now: () => now, ttlMs: 100 });
         await reopened.initialize();
-        assert.equal((await reopened.lookupExternal(external, { principal: "owner" }))?.ctxId, first.ctxId);
-        const next = await reopened.create({ principal: "owner", environments: [{ instance: "alpha" }] });
-        await reopened.attachEnvironment(next.ctxId, { instance: "alpha", workspace: "/new-project" }, {
-            bindings: [external], principal: "owner",
+        assert.equal(
+            (await reopened.lookupExternal(external, { principal: "owner" }))?.ctxId,
+            first.ctxId,
+        );
+        const next = await reopened.create({
+            principal: "owner",
+            environments: [{ instance: "alpha" }],
         });
-        assert.equal((await reopened.lookupExternal(external, { principal: "owner" }))?.ctxId, next.ctxId);
+        await reopened.attachEnvironment(
+            next.ctxId,
+            { instance: "alpha", workspace: "/new-project" },
+            {
+                bindings: [external],
+                principal: "owner",
+            },
+        );
+        assert.equal(
+            (await reopened.lookupExternal(external, { principal: "owner" }))?.ctxId,
+            next.ctxId,
+        );
         reopened.close();
 
         const final = new ContextRegistry({ filePath, now: () => now, ttlMs: 100 });
         await final.initialize();
-        assert.equal((await final.lookupExternal(external, { principal: "owner" }))?.ctxId, next.ctxId);
-        assert.equal((await final.lookup(first.ctxId, { principal: "owner" })).environments[0]?.workspace, "/project");
+        assert.equal(
+            (await final.lookupExternal(external, { principal: "owner" }))?.ctxId,
+            next.ctxId,
+        );
+        assert.equal(
+            (await final.lookup(first.ctxId, { principal: "owner" })).environments[0]?.workspace,
+            "/project",
+        );
         final.close();
     } finally {
         await rm(directory, { force: true, recursive: true });
@@ -223,14 +308,40 @@ test("collected Context preserves masks and removes archived remote handles on I
     try {
         const registry = new ContextRegistry({ filePath, now: () => now, ttlMs: 100 });
         await registry.initialize();
-        const ctx = await registry.create({ principal: "owner", environments: [{ instance: "alpha", workspace: "/project" }] });
+        const ctx = await registry.create({
+            principal: "owner",
+            environments: [{ instance: "alpha", workspace: "/project" }],
+        });
         const deleted = await registry.referenceInstance(ctx.ctxId, "removed");
         const masked = await registry.referenceInstance(ctx.ctxId, "masked");
         assert.ok(deleted?.handle);
         assert.ok(masked?.handle);
-        assert.equal((await registry.lookupContextByRemoteHandle(deleted.handle, { principal: "owner" }, "alpha"))?.ctxId, ctx.ctxId);
-        assert.equal(await registry.lookupContextByRemoteHandle(deleted.handle, { principal: "other" }, "alpha"), undefined);
-        assert.equal(await registry.lookupContextByRemoteHandle(deleted.handle, { principal: "owner" }, "beta"), undefined);
+        assert.equal(
+            (
+                await registry.lookupContextByRemoteHandle(
+                    deleted.handle,
+                    { principal: "owner" },
+                    "alpha",
+                )
+            )?.ctxId,
+            ctx.ctxId,
+        );
+        assert.equal(
+            await registry.lookupContextByRemoteHandle(
+                deleted.handle,
+                { principal: "other" },
+                "alpha",
+            ),
+            undefined,
+        );
+        assert.equal(
+            await registry.lookupContextByRemoteHandle(
+                deleted.handle,
+                { principal: "owner" },
+                "beta",
+            ),
+            undefined,
+        );
         assert.equal(registry.visibleInstance(ctx.ctxId, { handle: masked.handle }), "masked");
         await registry.maskRemoteInstance(ctx.ctxId, masked.handle);
         assert.throws(() => registry.visibleInstance(ctx.ctxId, { name: "masked" }), {
@@ -243,11 +354,31 @@ test("collected Context preserves masks and removes archived remote handles on I
 
         const reopened = new ContextRegistry({ filePath, now: () => now, ttlMs: 100 });
         await reopened.initialize();
-        assert.equal((await reopened.lookupContextByRemoteHandle(deleted.handle, { principal: "owner" }, "alpha"))?.ctxId, ctx.ctxId);
+        assert.equal(
+            (
+                await reopened.lookupContextByRemoteHandle(
+                    deleted.handle,
+                    { principal: "owner" },
+                    "alpha",
+                )
+            )?.ctxId,
+            ctx.ctxId,
+        );
         assert.equal((await reopened.detachInstance("removed")).length, 1);
-        assert.equal(await reopened.lookupContextByRemoteHandle(deleted.handle, { principal: "owner" }, "alpha"), undefined);
-        await assert.rejects(reopened.resolveRemoteInstanceHandle(ctx.ctxId, deleted.handle), { code: "mcp.contextInvalid" });
-        await assert.rejects(reopened.assertInstanceAvailable(ctx.ctxId, "masked"), { code: "mcp.contextInstanceMasked" });
+        assert.equal(
+            await reopened.lookupContextByRemoteHandle(
+                deleted.handle,
+                { principal: "owner" },
+                "alpha",
+            ),
+            undefined,
+        );
+        await assert.rejects(reopened.resolveRemoteInstanceHandle(ctx.ctxId, deleted.handle), {
+            code: "mcp.contextInvalid",
+        });
+        await assert.rejects(reopened.assertInstanceAvailable(ctx.ctxId, "masked"), {
+            code: "mcp.contextInstanceMasked",
+        });
         reopened.close();
     } finally {
         await rm(directory, { force: true, recursive: true });
@@ -265,17 +396,23 @@ test("failed recovery release keeps retryable Worker cleanup debt", async (t) =>
         await rm(directory, { recursive: true, force: true });
     });
     await registry.initialize();
-    const workerEnvironment = () => ({
-        async releaseAlerts() {},
-        async prepareWorkspace() { throw new Error("Workspace preparation failed"); },
-    }) as never;
-    const runtime = () => ({
-        async acquireReference() { return {}; },
-        async releaseReference() {
-            releases++;
-            if (releaseUnavailable) throw new Error("Reference release failed");
-        },
-    }) as never;
+    const workerEnvironment = () =>
+        ({
+            async releaseAlerts() {},
+            async prepareWorkspace() {
+                throw new Error("Workspace preparation failed");
+            },
+        }) as never;
+    const runtime = () =>
+        ({
+            async acquireReference() {
+                return {};
+            },
+            async releaseReference() {
+                releases++;
+                if (releaseUnavailable) throw new Error("Reference release failed");
+            },
+        }) as never;
     const cleanup = new ContextCleanupService({
         contextRegistry: registry,
         environment: workerEnvironment,
@@ -283,11 +420,17 @@ test("failed recovery release keeps retryable Worker cleanup debt", async (t) =>
     });
     const leaseInstance = () => ({ release() {} });
     const environment = new ContextEnvironmentService({
-        contextRegistry: registry, cleanup,
-        environment: workerEnvironment, runtime, leaseInstance,
+        contextRegistry: registry,
+        cleanup,
+        environment: workerEnvironment,
+        runtime,
+        leaseInstance,
     });
     const service = new ContextService({
-        registry, cleanup, environment, leaseInstance,
+        registry,
+        cleanup,
+        environment,
+        leaseInstance,
         environmentTransport: workerEnvironment,
         process: () => ({}) as never,
     });
@@ -301,13 +444,20 @@ test("failed recovery release keeps retryable Worker cleanup debt", async (t) =>
 
     releaseUnavailable = true;
     await assert.rejects(
-        service.resolve({ ctxId: created.ctxId, instance: "worker", principal: "owner", touch: true }),
+        service.resolve({
+            ctxId: created.ctxId,
+            instance: "worker",
+            principal: "owner",
+            touch: true,
+        }),
         /Worker reference could not be released/u,
     );
-    assert.deepEqual(await registry.listEnvironmentCleanup(), [{
-        ctxId: created.ctxId,
-        cleanup: { instance: "worker", kind: "instance_reference" },
-    }]);
+    assert.deepEqual(await registry.listEnvironmentCleanup(), [
+        {
+            ctxId: created.ctxId,
+            cleanup: { instance: "worker", kind: "instance_reference" },
+        },
+    ]);
 
     releaseUnavailable = false;
     await cleanup.reconcile();
@@ -331,7 +481,9 @@ test("Archive preserves autoRemote across archive and renew, and read-only/no-op
     const created = await registry.create({
         autoRemote: true,
         principal: "owner",
-        environments: [{ instance: "alpha", workspace: "/project", temporaryDirectory: "/tmp/alpha" }],
+        environments: [
+            { instance: "alpha", workspace: "/project", temporaryDirectory: "/tmp/alpha" },
+        ],
     });
     const external = { kind: "openai/session", value: "auto-remote-session" };
     await registry.attachEnvironment(
@@ -355,9 +507,15 @@ test("Archive preserves autoRemote across archive and renew, and read-only/no-op
 
     // Read-only calls should read autoRemote from archive without bumping revision or warming contexts.json.
     assert.equal((await registry.lookup(created.ctxId, { principal: "owner" })).autoRemote, true);
-    assert.equal((await registry.lookupExternal(external, { principal: "owner" }))?.autoRemote, true);
+    assert.equal(
+        (await registry.lookupExternal(external, { principal: "owner" }))?.autoRemote,
+        true,
+    );
     assert.equal((await registry.list())[0]?.autoRemote, true);
-    assert.equal((await registry.resolveEnvironment(created.ctxId, "alpha"))?.workspace, "/project");
+    assert.equal(
+        (await registry.resolveEnvironment(created.ctxId, "alpha"))?.workspace,
+        "/project",
+    );
     await registry.assertInstanceAvailable(created.ctxId, "alpha");
     assert.equal(registry.objectRegistry.revision, revisionAfterArchive);
     assert.deepEqual(changes, []);

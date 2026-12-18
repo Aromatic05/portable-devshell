@@ -1,7 +1,4 @@
-import {
-    type ControlConfig,
-    type ControlInstanceConfig,
-} from "@portable-devshell/shared";
+import { type ControlConfig, type ControlInstanceConfig } from "@portable-devshell/shared";
 
 export interface ConfigApplyChange {
     kind:
@@ -36,89 +33,59 @@ export function buildApplyResult(
     const affectedListeners = new Set<string>();
 
     const previousInstances = new Map(
-        previous.instances.map(
-            (instance) => [instance.name, instance] as const,
-        ),
+        previous.instances.map((instance) => [instance.name, instance] as const),
     );
     const nextInstances = new Map(
         next.instances.map((instance) => [instance.name, instance] as const),
     );
-    const instanceNames = new Set([
-        ...previousInstances.keys(),
-        ...nextInstances.keys(),
-    ]);
+    const instanceNames = new Set([...previousInstances.keys(), ...nextInstances.keys()]);
 
     for (const instanceName of instanceNames) {
         const previousInstance = previousInstances.get(instanceName);
         const nextInstance = nextInstances.get(instanceName);
 
-        if (
-            stableStringify(previousInstance) === stableStringify(nextInstance)
-        ) {
+        if (stableStringify(previousInstance) === stableStringify(nextInstance)) {
             continue;
         }
 
         affectedInstances.add(instanceName);
         if (hasMcpEndpointChange(previousInstance, nextInstance)) {
             affectedMcpEndpoints.add(
-                nextInstance?.mcp.path ??
-                    previousInstance?.mcp.path ??
-                    `/${instanceName}/mcp`,
+                nextInstance?.mcp.path ?? previousInstance?.mcp.path ?? `/${instanceName}/mcp`,
             );
         }
     }
 
     if (stableStringify(previous.mcp) !== stableStringify(next.mcp)) {
         affectedMcpEndpoints.add("mcp");
-        affectedListeners.add(
-            listenerId(previous.mcp.listenHost, previous.mcp.listenPort),
-        );
-        affectedListeners.add(
-            listenerId(next.mcp.listenHost, next.mcp.listenPort),
-        );
+        affectedListeners.add(listenerId(previous.mcp.listenHost, previous.mcp.listenPort));
+        affectedListeners.add(listenerId(next.mcp.listenHost, next.mcp.listenPort));
     }
     if (stableStringify(previous.web) !== stableStringify(next.web)) {
-        affectedListeners.add(
-            listenerId(previous.web.listenHost, previous.web.listenPort),
-        );
-        affectedListeners.add(
-            listenerId(next.web.listenHost, next.web.listenPort),
-        );
+        affectedListeners.add(listenerId(previous.web.listenHost, previous.web.listenPort));
+        affectedListeners.add(listenerId(next.web.listenHost, next.web.listenPort));
     }
-    const networkChanged =
-        stableStringify(previous.network) !== stableStringify(next.network);
+    const networkChanged = stableStringify(previous.network) !== stableStringify(next.network);
     if (networkChanged) {
         if (
             previous.network?.listenHost !== undefined &&
             previous.network?.listenPort !== undefined
         ) {
             affectedListeners.add(
-                listenerId(
-                    previous.network.listenHost,
-                    previous.network.listenPort,
-                ),
+                listenerId(previous.network.listenHost, previous.network.listenPort),
             );
         }
-        if (
-            next.network?.listenHost !== undefined &&
-            next.network?.listenPort !== undefined
-        ) {
-            affectedListeners.add(
-                listenerId(next.network.listenHost, next.network.listenPort),
-            );
+        if (next.network?.listenHost !== undefined && next.network?.listenPort !== undefined) {
+            affectedListeners.add(listenerId(next.network.listenHost, next.network.listenPort));
         }
     }
 
     return {
-        affectedInstances: [...affectedInstances].sort((left, right) =>
-            left.localeCompare(right),
-        ),
+        affectedInstances: [...affectedInstances].sort((left, right) => left.localeCompare(right)),
         affectedMcpEndpoints: [...affectedMcpEndpoints].sort((left, right) =>
             left.localeCompare(right),
         ),
-        affectedListeners: [...affectedListeners].sort((left, right) =>
-            left.localeCompare(right),
-        ),
+        affectedListeners: [...affectedListeners].sort((left, right) => left.localeCompare(right)),
         appliedChanges,
         reloadRequired: affectedInstances.size > 0,
         restartControlRequired:
@@ -137,10 +104,7 @@ function hasMcpEndpointChange(
     previousInstance: ControlInstanceConfig | undefined,
     nextInstance: ControlInstanceConfig | undefined,
 ): boolean {
-    return (
-        stableStringify(previousInstance?.mcp) !==
-        stableStringify(nextInstance?.mcp)
-    );
+    return stableStringify(previousInstance?.mcp) !== stableStringify(nextInstance?.mcp);
 }
 
 function stableStringify(value: unknown): string {

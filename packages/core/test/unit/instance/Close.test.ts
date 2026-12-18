@@ -74,18 +74,12 @@ test("Instance.close stops only owned workers and preserves failed ownership for
     const owned = createHarness({ owned: true });
     await owned.instance.close();
     assert.equal(owned.owned, false);
-    assert.ok(
-        owned.events.indexOf("worker.stop") <
-            owned.events.indexOf("supervision.close"),
-    );
+    assert.ok(owned.events.indexOf("worker.stop") < owned.events.indexOf("supervision.close"));
 
     const retry = createHarness({ failStopOnce: true, owned: true });
     await assert.rejects(retry.instance.close(), /stop failed/u);
     assert.equal(retry.owned, true);
     await retry.instance.close();
     assert.equal(retry.owned, false);
-    assert.equal(
-        retry.events.filter((event) => event === "worker.stop").length,
-        2,
-    );
+    assert.equal(retry.events.filter((event) => event === "worker.stop").length, 2);
 });

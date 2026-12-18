@@ -179,9 +179,9 @@ pub(super) fn parse_selector(
         ));
     }
     // Continue after the context lines already returned by the first window.
-    let open_next = expanded.last().and_then(|&(_, end)| {
-        (open_window && end < total).then(|| format!("{}:raw", end + 1))
-    });
+    let open_next = expanded
+        .last()
+        .and_then(|&(_, end)| (open_window && end < total).then(|| format!("{}:raw", end + 1)));
     let next_selector = continuation.or(open_next);
     Ok(ParsedSelector {
         ranges: expanded,

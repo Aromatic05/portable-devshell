@@ -1,12 +1,6 @@
 export type ApprovalPolicyMode = "disabled" | "allow" | "ask" | "deny";
 export type ApprovalPolicyDecision = "allow" | "ask" | "deny";
-export type ApprovalPolicySourceScope =
-    | "all"
-    | "cli"
-    | "tui"
-    | "web"
-    | "mcp"
-    | "extension";
+export type ApprovalPolicySourceScope = "all" | "cli" | "tui" | "web" | "mcp" | "extension";
 
 export interface ApprovalPolicyRule {
     decision: ApprovalPolicyDecision;

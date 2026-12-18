@@ -89,8 +89,11 @@ export const CONSUMER_ONLY_INPUT_PROPERTIES: ReadonlySet<string> = new Set([
     "purpose",
 ]);
 
-export const REMOTE_CONSUMER_ONLY_INPUT_PROPERTIES: ReadonlySet<string> =
-    new Set(["ctxId", "explanation", "purpose"]);
+export const REMOTE_CONSUMER_ONLY_INPUT_PROPERTIES: ReadonlySet<string> = new Set([
+    "ctxId",
+    "explanation",
+    "purpose",
+]);
 
 export const REMOTE_INSTANCE_INPUT_DESCRIPTION =
     "Remote instance (defaults to remote home; pass explicit path/cwd).";
@@ -98,10 +101,7 @@ export const REMOTE_INSTANCE_INPUT_DESCRIPTION =
 export const MAX_MODEL_TOOL_RESULT_CHARACTERS = 12_000;
 export const MAX_SEMANTIC_CONTENT_CHARACTERS = 9_000;
 
-export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
-    string,
-    AgentToolSpec
->([
+export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<string, AgentToolSpec>([
     [
         "bash_run",
         {
@@ -129,8 +129,7 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
                 description:
                     "Run JS in QuickJS sandbox with global `devshell` (top-level await, last expr returns). Prefer for chaining >=2 steps, filtering large outputs, concurrent Promise.all, or remote MCP (`devshell.mcp(p)`). Shapes: `devshell.file.glob`->{entries}, `devshell.file.read({files:[{path,view:'raw'}]})`->{files:[{path,content}]}, `devshell.bash.run`->{stdout,stderr,exitCode}, `devshell.mcp(p).<tool>(args)`->{content,structuredContent?}. Pass `describe` instead of `source` for `.d.ts` docs.",
                 properties: {
-                    describe:
-                        "Namespace ('' overview, 'file', 'file.read', 'mcp') for .d.ts.",
+                    describe: "Namespace ('' overview, 'file', 'file.read', 'mcp') for .d.ts.",
                     filter: "Substring filter for describe.",
                     source: "JS code to run.",
                     timeoutMs: "Default 120000.",
@@ -178,8 +177,7 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
         "file_glob",
         {
             compact: {
-                description:
-                    "Find files/dirs by path or glob. Pass cursor alone for next page.",
+                description: "Find files/dirs by path or glob. Pass cursor alone for next page.",
                 properties: {
                     cursor: "Next page cursor (omit other fields).",
                     gitignore: "Default true.",
@@ -226,8 +224,7 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
                 properties: {
                     files: "",
                     path: "",
-                    selector:
-                        "Text lines (N, N-M, N+count, comma; :raw) or PDF pages (1-5, 3,7).",
+                    selector: "Text lines (N, N-M, N+count, comma; :raw) or PDF pages (1-5, 3,7).",
                     view: "",
                 },
             },
@@ -244,18 +241,15 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
                 taskHandleDescription:
                     "Poll incremental output from a pipe/PTY task (omit input), or send tmux send-keys tokens to a running PTY and wait.",
                 properties: {
-                    cursor:
-                        "Opaque cursor from prior output; omit on write to anchor at tail.",
+                    cursor: "Opaque cursor from prior output; omit on write to anchor at tail.",
                     input: "tmux send-keys token array (no implicit spaces); exact keys (Enter, Tab, BTab, Space, BSpace, Escape, Up/Down/Left/Right, Home/End, PPage/NPage, Insert/Delete, F1-F12, C-c/M-x/S-Up) encode to bytes, others write verbatim UTF-8. Omit to poll.",
-                    literal:
-                        "Write tokens verbatim, no key lookup (tmux send-keys -l).",
+                    literal: "Write tokens verbatim, no key lookup (tmux send-keys -l).",
                     task: "Task or terminal ID.",
                     untilExit: "Wait until non-persistent task exits.",
                     waitMs: "Max wait ms (default 5000; without untilExit returns early after 150ms quiet once non-echo output arrives; sync cap 120000; untilExit>=120000 detaches).",
                 },
                 taskHandleProperties: {
-                    cursor:
-                        'Optional cursor; omit for managed incremental read, or pass "" to replay from start.',
+                    cursor: 'Optional cursor; omit for managed incremental read, or pass "" to replay from start.',
                     task: "Task handle.",
                 },
             },
@@ -307,29 +301,20 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
 function isEnvFlagDisabled(raw: string | undefined): boolean {
     const normalized = raw?.trim().toLowerCase();
     return (
-        normalized === "0" ||
-        normalized === "false" ||
-        normalized === "no" ||
-        normalized === "off"
+        normalized === "0" || normalized === "false" || normalized === "no" || normalized === "off"
     );
 }
 
-export function isAgentCodeModeEnabled(
-    environment: NodeJS.ProcessEnv = process.env,
-): boolean {
+export function isAgentCodeModeEnabled(environment: NodeJS.ProcessEnv = process.env): boolean {
     return !isEnvFlagDisabled(environment.DEVSHELL_AGENT_CODE_MODE);
 }
 
-export function isAgentRemoteEnabled(
-    environment: NodeJS.ProcessEnv = process.env,
-): boolean {
+export function isAgentRemoteEnabled(environment: NodeJS.ProcessEnv = process.env): boolean {
     return !isEnvFlagDisabled(environment.DEVSHELL_AGENT_REMOTE);
 }
 
 export function stripDevshellPrefix(toolName: string): string {
-    return toolName.startsWith("devshell_")
-        ? toolName.slice("devshell_".length)
-        : toolName;
+    return toolName.startsWith("devshell_") ? toolName.slice("devshell_".length) : toolName;
 }
 
 export function toolSupportsRemoteInstance(toolName: string): boolean {
@@ -371,28 +356,19 @@ export function summarizeFileEditOperations(
     const sumNumericField = (key: string): number =>
         records.reduce(
             (sum, item) =>
-                sum +
-                (typeof item[key] === "number" && Number.isFinite(item[key])
-                    ? item[key]
-                    : 0),
+                sum + (typeof item[key] === "number" && Number.isFinite(item[key]) ? item[key] : 0),
             0,
         );
     return {
         totalOperations: records.length,
-        appliedOperations: records.filter((item) => item.status === "applied")
-            .length,
+        appliedOperations: records.filter((item) => item.status === "applied").length,
         failedOperations: failed.length,
-        notExecutedOperations: records.filter(
-            (item) => item.status === "notExecuted",
-        ).length,
+        notExecutedOperations: records.filter((item) => item.status === "notExecuted").length,
         addedLines: sumNumericField("addedLines"),
         removedLines: sumNumericField("removedLines"),
         failures: failed.slice(0, maxFailures).map((item) => {
             const error = isUnknownRecord(item.error) ? item.error : {};
-            return [
-                item.path,
-                error.message ?? error.code ?? "This operation failed",
-            ]
+            return [item.path, error.message ?? error.code ?? "This operation failed"]
                 .filter((value): value is string => typeof value === "string")
                 .map((value) => sanitize(value).slice(0, maxFailurePartLength))
                 .join(": ");

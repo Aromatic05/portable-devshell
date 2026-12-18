@@ -57,12 +57,9 @@ class WorkerReleaseIntegrityError extends Error {
 }
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
-const packageJson = JSON.parse(
-    await readFile(resolve(repoRoot, "package.json"), "utf8"),
-);
+const packageJson = JSON.parse(await readFile(resolve(repoRoot, "package.json"), "utf8"));
 const version = requireString(packageJson.version, "package.json version");
-const releaseTag =
-    process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_TAG || `v${version}`;
+const releaseTag = process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_TAG || `v${version}`;
 const releaseBaseUrl = resolveReleaseBaseUrl();
 const home = resolveInstallHome();
 const dataHome =
@@ -71,30 +68,15 @@ const dataHome =
         ? process.env.LOCALAPPDATA || resolve(home, "AppData", "Local")
         : resolve(home, ".local", "share"));
 const installRoot =
-    process.env.PORTABLE_DEVSHELL_INSTALL_ROOT ||
-    resolve(dataHome, "portable-devshell");
-const binDirectory =
-    process.env.PORTABLE_DEVSHELL_BIN_DIR || resolve(home, ".local", "bin");
-const devshellHome =
-    process.env.PORTABLE_DEVSHELL_HOME || resolve(home, ".devshell");
+    process.env.PORTABLE_DEVSHELL_INSTALL_ROOT || resolve(dataHome, "portable-devshell");
+const binDirectory = process.env.PORTABLE_DEVSHELL_BIN_DIR || resolve(home, ".local", "bin");
+const devshellHome = process.env.PORTABLE_DEVSHELL_HOME || resolve(home, ".devshell");
 const versionsDirectory = resolve(installRoot, "versions");
 const versionDirectory = resolve(versionsDirectory, version);
-const deployDirectory = resolve(
-    installRoot,
-    `.deploy-${version}-${process.pid}`,
-);
-const stagingDirectory = resolve(
-    installRoot,
-    `.staging-${version}-${process.pid}`,
-);
-const backupDirectory = resolve(
-    installRoot,
-    `.backup-${version}-${process.pid}`,
-);
-const workerBackupDirectory = resolve(
-    installRoot,
-    `.worker-activation-backup-${process.pid}`,
-);
+const deployDirectory = resolve(installRoot, `.deploy-${version}-${process.pid}`);
+const stagingDirectory = resolve(installRoot, `.staging-${version}-${process.pid}`);
+const backupDirectory = resolve(installRoot, `.backup-${version}-${process.pid}`);
+const workerBackupDirectory = resolve(installRoot, `.worker-activation-backup-${process.pid}`);
 const currentLink = resolve(installRoot, "current");
 const commandLink = resolve(
     binDirectory,
@@ -121,9 +103,7 @@ try {
     beginStep("检查安装环境");
     writeDetail(`Node.js ${process.version}`);
     writeDetail(`宿主平台 ${hostTarget}`);
-    writeDetail(
-        `预装 Worker：${targets.map((target) => target.key).join(", ")}`,
-    );
+    writeDetail(`预装 Worker：${targets.map((target) => target.key).join(", ")}`);
     writeDetail("其他平台将在首次连接时按需下载");
 
     beginStep("构建并验证应用");
@@ -172,9 +152,7 @@ try {
               }
             : undefined;
     const activatedApplicationDirectory =
-        frozenCurrentCli === undefined
-            ? undefined
-            : await realpath(currentLink);
+        frozenCurrentCli === undefined ? undefined : await realpath(currentLink);
     const runtimeState =
         frozenCurrentCli === undefined
             ? { controlRunning: false, instances: [] }
@@ -191,10 +169,7 @@ try {
         }
         assertRunningControlMatchesApplication({
             applicationDirectory: activatedApplicationDirectory,
-            commandLine:
-                runtimePid === undefined
-                    ? ""
-                    : readProcessCommandLine(runtimePid),
+            commandLine: runtimePid === undefined ? "" : readProcessCommandLine(runtimePid),
             controlRunning: true,
             pid: runtimePid,
         });
@@ -231,9 +206,7 @@ try {
         )}\n`,
         { mode: 0o600 },
     );
-    const previousWorkerActivation = await backupHostWorkerActivation(
-        workerBackupDirectory,
-    );
+    const previousWorkerActivation = await backupHostWorkerActivation(workerBackupDirectory);
     beginStep("停止旧版本并切换安装");
     let previousVersionBackedUp = false;
     let candidateVersionMoved = false;
@@ -241,16 +214,10 @@ try {
     let workerTransactionStarted = false;
     let installedCli;
     try {
-        await stopInstalledControl(
-            frozenCurrentCli,
-            activatedApplicationDirectory,
-        );
+        await stopInstalledControl(frozenCurrentCli, activatedApplicationDirectory);
         workerTransactionStarted = true;
         for (const target of targets) {
-            await activatePreparedWorker(
-                target,
-                installedWorkers[target.key],
-            );
+            await activatePreparedWorker(target, installedWorkers[target.key]);
         }
         await activateHostWorker();
 
@@ -280,11 +247,7 @@ try {
                 rollbackFailures.push(rollbackError);
             }
         }
-        if (
-            candidateVersionMoved ||
-            previousVersionBackedUp ||
-            applicationActivationAttempted
-        ) {
+        if (candidateVersionMoved || previousVersionBackedUp || applicationActivationAttempted) {
             try {
                 if (candidateVersionMoved) {
                     await rm(versionDirectory, {
@@ -343,9 +306,7 @@ try {
     await rm(workerBackupDirectory, { force: true, recursive: true });
     writeDetail("已安装命令可以正常启动");
     if (runtimeState.controlRunning) {
-        writeDetail(
-            `已恢复 Control 和 ${runtimeState.instances.length} 个安装前运行的实例`,
-        );
+        writeDetail(`已恢复 Control 和 ${runtimeState.instances.length} 个安装前运行的实例`);
     }
     process.stdout.write(
         [
@@ -371,9 +332,14 @@ try {
 } finally {
     if (process.platform === "win32") {
         for (const target of targets) {
-            await rm(resolve(devshellHome, "bin", `${workerAssetName(target)}.install-${process.pid}`), { force: true });
+            await rm(
+                resolve(devshellHome, "bin", `${workerAssetName(target)}.install-${process.pid}`),
+                { force: true },
+            );
         }
-        await rm(resolve(devshellHome, "bin", `devshell-worker.exe.install-${process.pid}`), { force: true });
+        await rm(resolve(devshellHome, "bin", `devshell-worker.exe.install-${process.pid}`), {
+            force: true,
+        });
     }
 }
 
@@ -408,13 +374,9 @@ async function prepareReleaseWorker(target) {
     const assetName = workerAssetName(target);
     const releaseDirectory = `${releaseBaseUrl}/${releaseTag}`;
     writeDetail(`下载 ${assetName}.sha256`);
-    const expectedSha = await fetchSha256(
-        `${releaseDirectory}/${assetName}.sha256`,
-    );
+    const expectedSha = await fetchSha256(`${releaseDirectory}/${assetName}.sha256`);
     writeDetail(`下载 ${assetName}`);
-    const payload = Buffer.from(
-        await fetchBytes(`${releaseDirectory}/${assetName}`),
-    );
+    const payload = Buffer.from(await fetchBytes(`${releaseDirectory}/${assetName}`));
     const actualSha = createHash("sha256").update(payload).digest("hex");
     if (actualSha !== expectedSha) {
         throw new WorkerReleaseIntegrityError(
@@ -426,20 +388,12 @@ async function prepareReleaseWorker(target) {
 }
 
 async function prepareSourceWorker(target) {
-    const outputDirectory = resolve(
-        installRoot,
-        `.worker-build-${target.key}-${process.pid}`,
-    );
+    const outputDirectory = resolve(installRoot, `.worker-build-${target.key}-${process.pid}`);
     await rm(outputDirectory, { force: true, recursive: true });
 
     try {
         run("rustup", ["target", "add", target.rustTarget]);
-        runNode([
-            "./scripts/build-worker.mjs",
-            target.key,
-            "--output-dir",
-            outputDirectory,
-        ]);
+        runNode(["./scripts/build-worker.mjs", target.key, "--output-dir", outputDirectory]);
 
         const assetName = workerAssetName(target);
         const payload = await readFile(resolve(outputDirectory, assetName));
@@ -454,25 +408,14 @@ async function prepareSourceWorker(target) {
 }
 
 async function installPreparedWorker(target, prepared) {
-    return await installWorkerBytes(
-        target,
-        prepared.payload,
-        prepared.sha256,
-        prepared.source,
-    );
+    return await installWorkerBytes(target, prepared.payload, prepared.sha256, prepared.source);
 }
 
 async function installWorkerBytes(target, payload, expectedSha, source) {
-    const sha256 =
-        expectedSha ?? createHash("sha256").update(payload).digest("hex");
+    const sha256 = expectedSha ?? createHash("sha256").update(payload).digest("hex");
     const assetName = workerAssetName(target);
     const binaryName = workerBinaryName(target);
-    const installDirectory = resolve(
-        devshellHome,
-        "workers",
-        target.key,
-        sha256,
-    );
+    const installDirectory = resolve(devshellHome, "workers", target.key, sha256);
     const binaryPath = resolve(installDirectory, binaryName);
     const shaPath = resolve(installDirectory, `${binaryName}.sha256`);
 
@@ -485,8 +428,7 @@ async function installWorkerBytes(target, payload, expectedSha, source) {
             payload,
             target.key.startsWith("windows-") ? {} : { mode: 0o755 },
         );
-        if (!target.key.startsWith("windows-"))
-            await chmod(temporaryBinary, 0o755);
+        if (!target.key.startsWith("windows-")) await chmod(temporaryBinary, 0o755);
         await writeFile(
             temporarySha,
             `${sha256}\n`,
@@ -499,7 +441,10 @@ async function installWorkerBytes(target, payload, expectedSha, source) {
     if (process.platform === "win32") {
         const workerBinDirectory = resolve(devshellHome, "bin");
         await mkdir(workerBinDirectory, { mode: 0o700, recursive: true });
-        await copyFile(binaryPath, resolve(workerBinDirectory, `${assetName}.install-${process.pid}`));
+        await copyFile(
+            binaryPath,
+            resolve(workerBinDirectory, `${assetName}.install-${process.pid}`),
+        );
     }
 
     return { path: binaryPath, sha256, source };
@@ -533,9 +478,7 @@ async function backupHostWorkerActivation(backupDirectory) {
         default: await backupPathActivation(
             resolve(
                 workerBinDirectory,
-                process.platform === "win32"
-                    ? "devshell-worker.exe"
-                    : "devshell-worker",
+                process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker",
             ),
             resolve(backupDirectory, "default-worker"),
         ),
@@ -558,9 +501,7 @@ async function restoreHostWorkerActivation(previous) {
     await restorePathActivation(
         resolve(
             workerBinDirectory,
-            process.platform === "win32"
-                ? "devshell-worker.exe"
-                : "devshell-worker",
+            process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker",
         ),
         previous.default,
     );
@@ -611,24 +552,15 @@ async function activateHostWorker() {
 }
 
 async function activateApplication(versionDirectory) {
-    const cli = await assertPackageBinFile(
-        await readPackageBinPath(versionDirectory, "devshell"),
-    );
+    const cli = await assertPackageBinFile(await readPackageBinPath(versionDirectory, "devshell"));
     await mkdir(binDirectory, { recursive: true });
     if (process.platform === "win32") {
         await replaceSymlink(currentLink, versionDirectory, "junction");
         const cliPath = resolve(currentLink, cli.relativePath);
-        await writeFile(
-            commandLink,
-            `@echo off\r\nnode "${cliPath}" %*\r\n`,
-            "utf8",
-        );
+        await writeFile(commandLink, `@echo off\r\nnode "${cliPath}" %*\r\n`, "utf8");
     } else {
         await replaceSymlink(currentLink, `versions/${version}`);
-        await replaceSymlink(
-            commandLink,
-            resolve(currentLink, cli.relativePath),
-        );
+        await replaceSymlink(commandLink, resolve(currentLink, cli.relativePath));
     }
 }
 
@@ -657,8 +589,7 @@ async function restoreApplicationActivation(previous) {
 async function captureCommandActivation(path) {
     try {
         const metadata = await lstat(path);
-        if (metadata.isSymbolicLink())
-            return { kind: "symlink", target: await readlink(path) };
+        if (metadata.isSymbolicLink()) return { kind: "symlink", target: await readlink(path) };
         if (metadata.isFile())
             return {
                 content: await readFile(path),
@@ -685,12 +616,7 @@ async function restoreCommandActivation(path, previous) {
 }
 
 async function assertCliStarts(cliPath, failureLabel) {
-    await assertCommandStarts(
-        process.execPath,
-        [cliPath, "status"],
-        false,
-        failureLabel,
-    );
+    await assertCommandStarts(process.execPath, [cliPath, "status"], false, failureLabel);
 }
 
 async function assertInstalledCommandStarts() {
@@ -771,19 +697,12 @@ async function readRecordedControlPid() {
 
 async function stopInstalledControl(currentCli, applicationDirectory) {
     const pidFile = resolve(devshellHome, "control", "control.pid");
-    if (
-        currentCli !== undefined &&
-        (await pathExists(currentCli.absolutePath))
-    ) {
-        const result = spawnSync(
-            process.execPath,
-            [currentCli.absolutePath, "stop"],
-            {
-                cwd: home,
-                encoding: "utf8",
-                env: process.env,
-            },
-        );
+    if (currentCli !== undefined && (await pathExists(currentCli.absolutePath))) {
+        const result = spawnSync(process.execPath, [currentCli.absolutePath, "stop"], {
+            cwd: home,
+            encoding: "utf8",
+            env: process.env,
+        });
         if (result.status === 0 && !(await pathExists(pidFile))) {
             return;
         }
@@ -827,17 +746,9 @@ async function stopInstalledControl(currentCli, applicationDirectory) {
         pid,
     });
 
-    if (
-        signalProcess(pid, "SIGTERM") &&
-        !(await waitForProcessExit(pid, 5_000))
-    ) {
-        if (
-            signalProcess(pid, "SIGKILL") &&
-            !(await waitForProcessExit(pid, 2_000))
-        ) {
-            throw new Error(
-                `Verified portable-devshell control PID ${pid} did not terminate.`,
-            );
+    if (signalProcess(pid, "SIGTERM") && !(await waitForProcessExit(pid, 5_000))) {
+        if (signalProcess(pid, "SIGKILL") && !(await waitForProcessExit(pid, 2_000))) {
+            throw new Error(`Verified portable-devshell control PID ${pid} did not terminate.`);
         }
     }
     await cleanupControlRuntime(pidFile);
@@ -854,10 +765,7 @@ function runInstalledCli(cliPath, args) {
 
 async function restorePreviousRuntimeState(runtimeState, previousCli) {
     if (!runtimeState.controlRunning) return;
-    if (
-        previousCli === undefined ||
-        !(await pathExists(previousCli.absolutePath))
-    ) {
+    if (previousCli === undefined || !(await pathExists(previousCli.absolutePath))) {
         throw new Error(
             "The exact pre-installation CLI is unavailable after installation rollback.",
         );
@@ -977,9 +885,7 @@ async function fetchSha256(url) {
     const text = Buffer.from(await fetchBytes(url)).toString("utf8");
     const sha = text.trim().split(/\s+/u)[0] || "";
     if (!/^[a-f0-9]{64}$/u.test(sha)) {
-        throw new WorkerReleaseIntegrityError(
-            `Invalid SHA-256 document from ${url}.`,
-        );
+        throw new WorkerReleaseIntegrityError(`Invalid SHA-256 document from ${url}.`);
     }
     return sha;
 }
@@ -1006,9 +912,7 @@ async function readInstalledSha(binaryPath, shaPath) {
 }
 
 function workerBinaryName(target) {
-    return target.key.startsWith("windows-")
-        ? "devshell-worker.exe"
-        : "devshell-worker";
+    return target.key.startsWith("windows-") ? "devshell-worker.exe" : "devshell-worker";
 }
 
 function workerAssetName(target) {
@@ -1023,9 +927,7 @@ async function replaceSymlink(path, target, type = undefined) {
     await symlink(target, temporary, type);
     await rename(temporary, path).catch(async (error) => {
         const replaceBlockedByExistingWindowsEntry =
-            process.platform === "win32" &&
-            error?.code === "EPERM" &&
-            (await pathExists(path));
+            process.platform === "win32" && error?.code === "EPERM" && (await pathExists(path));
         if (
             error?.code !== "EEXIST" &&
             error?.code !== "ENOTEMPTY" &&
@@ -1056,8 +958,7 @@ function resolveReleaseBaseUrl() {
         return explicit.replace(/\/+$/u, "");
     }
     const repository =
-        process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_REPOSITORY ||
-        "Aromatic05/portable-devshell";
+        process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_REPOSITORY || "Aromatic05/portable-devshell";
     return `https://github.com/${repository.replace(/^\/+|\/+$/gu, "")}/releases/download`;
 }
 
@@ -1070,16 +971,9 @@ function resolveHostTarget() {
               : process.platform === "win32"
                 ? "windows"
                 : undefined;
-    const arch =
-        process.arch === "x64"
-            ? "x64"
-            : process.arch === "arm64"
-              ? "arm64"
-              : undefined;
+    const arch = process.arch === "x64" ? "x64" : process.arch === "arm64" ? "arm64" : undefined;
     if (!os || !arch) {
-        throw new Error(
-            `Unsupported installation host: ${process.platform}-${process.arch}.`,
-        );
+        throw new Error(`Unsupported installation host: ${process.platform}-${process.arch}.`);
     }
     return `${os}-${arch}`;
 }

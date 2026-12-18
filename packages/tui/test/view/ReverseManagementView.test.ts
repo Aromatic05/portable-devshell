@@ -270,9 +270,7 @@ test("Real TuiRuntime wires Reverse Invites and Reverse Address Migration end-to
                     enrolledInstances: [],
                     expiresAt: "2099-12-10T00:00:00.000Z",
                     inviteId: "inv-e2e-1",
-                    ...(input?.label === undefined
-                        ? {}
-                        : { label: input.label }),
+                    ...(input?.label === undefined ? {} : { label: input.label }),
                     maxUses: input?.maxUses ?? 1,
                     revoked: false,
                     usedCount: 0,
@@ -294,9 +292,7 @@ test("Real TuiRuntime wires Reverse Invites and Reverse Address Migration end-to
             listInvites: async () => ({ invites }),
             revokeInvite: async (inviteId) => {
                 invites = invites.map((item) =>
-                    item.inviteId === inviteId
-                        ? { ...item, revoked: true }
-                        : item,
+                    item.inviteId === inviteId ? { ...item, revoked: true } : item,
                 );
                 return { inviteId, revoked: true };
             },
@@ -307,9 +303,7 @@ test("Real TuiRuntime wires Reverse Invites and Reverse Address Migration end-to
                     createdAt: "2026-12-10T00:00:00.000Z",
                     failedInstances: {},
                     migrationId: "mig-e2e-1",
-                    ...(input.spkiSha256 === undefined
-                        ? {}
-                        : { spkiSha256: input.spkiSha256 }),
+                    ...(input.spkiSha256 === undefined ? {} : { spkiSha256: input.spkiSha256 }),
                     targetInstances: ["alpha"],
                 };
                 return migration;
@@ -344,28 +338,19 @@ test("Real TuiRuntime wires Reverse Invites and Reverse Address Migration end-to
     };
 
     try {
-        await waitFor(
-            () => runtime.store.getState().connection.status === "connected",
-        );
+        await waitFor(() => runtime.store.getState().connection.status === "connected");
         // Navigate to Instances page (key "1")
         await runtime.handleInput("1", {});
         assert.equal(runtime.store.getState().ui.selectedPage, "instances");
 
         // Open Reverse Invites with 'i' and create an invite
         await runtime.handleInput("i", {});
-        assert.equal(
-            runtime.store.getState().interaction.focusScope,
-            "reverseInvites",
-        );
+        assert.equal(runtime.store.getState().interaction.focusScope, "reverseInvites");
         await runtime.handleInput("c", {});
         await runtime.handleInput("my-node", {});
         await runtime.handleInput("", { return: true });
-        assert.equal(
-            runtime.store.getState().interaction.focusScope,
-            "textDetail",
-        );
-        const createdDetail =
-            runtime.store.getState().interaction.overlays.at(-1);
+        assert.equal(runtime.store.getState().interaction.focusScope, "textDetail");
+        const createdDetail = runtime.store.getState().interaction.overlays.at(-1);
         assert.ok(createdDetail?.kind === "text-detail");
         assert.match(createdDetail.body, /inv_e2e_code/);
         assert.match(createdDetail.body, /devshell-worker\.exe enroll/);
@@ -377,33 +362,22 @@ test("Real TuiRuntime wires Reverse Invites and Reverse Address Migration end-to
 
         // Open Reverse Migration with 'g', start migration, confirm, cancel, confirm
         await runtime.handleInput("g", {});
-        assert.equal(
-            runtime.store.getState().interaction.focusScope,
-            "reverseMigration",
-        );
+        assert.equal(runtime.store.getState().interaction.focusScope, "reverseMigration");
         await runtime.handleInput("s", {});
         await runtime.handleInput("https://next.e2e.test", {});
         await runtime.handleInput("", { return: true });
         assert.equal(runtime.store.getState().interaction.focusScope, "confirm");
         await runtime.handleInput("", { rightArrow: true });
         await runtime.handleInput("", { return: true });
-        assert.equal(
-            runtime.store.getState().interaction.focusScope,
-            "reverseMigration",
-        );
-        const activeOverlay =
-            runtime.store.getState().interaction.overlays.at(-1);
+        assert.equal(runtime.store.getState().interaction.focusScope, "reverseMigration");
+        const activeOverlay = runtime.store.getState().interaction.overlays.at(-1);
         assert.ok(activeOverlay?.kind === "reverse-migration");
-        assert.equal(
-            activeOverlay.migration?.controllerUrl,
-            "https://next.e2e.test",
-        );
+        assert.equal(activeOverlay.migration?.controllerUrl, "https://next.e2e.test");
 
         await runtime.handleInput("x", {});
         await runtime.handleInput("", { rightArrow: true });
         await runtime.handleInput("", { return: true });
-        const clearedOverlay =
-            runtime.store.getState().interaction.overlays.at(-1);
+        const clearedOverlay = runtime.store.getState().interaction.overlays.at(-1);
         assert.ok(clearedOverlay?.kind === "reverse-migration");
         assert.equal(clearedOverlay.migration, null);
     } finally {

@@ -24,9 +24,7 @@ export interface ControlWebSocketBearerRevocation {
 }
 
 export interface ControlWebSocketAccessAuthorizer {
-    authorize(
-        request: IncomingMessage,
-    ): Promise<ControlWebSocketAccess | undefined>;
+    authorize(request: IncomingMessage): Promise<ControlWebSocketAccess | undefined>;
     onRevoked(listener: (key: string) => void): () => void;
 }
 
@@ -35,9 +33,7 @@ export interface ControlWebSocketAccessServiceOptions {
         listener: (revocation: ControlWebSocketBearerRevocation) => void,
     ) => () => void;
     sessions: ControlWebSessionService;
-    verifyBearer?: (
-        token: string,
-    ) => Promise<ControlWebSocketBearerVerification | boolean>;
+    verifyBearer?: (token: string) => Promise<ControlWebSocketBearerVerification | boolean>;
 }
 
 export class ControlWebSocketAccessService implements ControlWebSocketAccessAuthorizer {
@@ -51,9 +47,7 @@ export class ControlWebSocketAccessService implements ControlWebSocketAccessAuth
         this.#verifyBearer = options.verifyBearer;
     }
 
-    async authorize(
-        request: IncomingMessage,
-    ): Promise<ControlWebSocketAccess | undefined> {
+    async authorize(request: IncomingMessage): Promise<ControlWebSocketAccess | undefined> {
         const sessionToken = this.#sessions.authorizeToken(request);
         if (sessionToken !== undefined) {
             return {
@@ -84,16 +78,12 @@ export class ControlWebSocketAccessService implements ControlWebSocketAccessAuth
                     key: nativeKey(token),
                     kind: "native",
                 };
-            if (
-                typeof verified.grantId !== "string" ||
-                verified.grantId.length === 0
-            ) {
+            if (typeof verified.grantId !== "string" || verified.grantId.length === 0) {
                 return undefined;
             }
             const key = nativeGrantKey(verified.grantId);
             const expiresAtMs =
-                typeof verified.expiresAt === "number" &&
-                Number.isFinite(verified.expiresAt)
+                typeof verified.expiresAt === "number" && Number.isFinite(verified.expiresAt)
                     ? verified.expiresAt * 1_000
                     : undefined;
             return {
@@ -108,9 +98,7 @@ export class ControlWebSocketAccessService implements ControlWebSocketAccessAuth
     }
 
     onRevoked(listener: (key: string) => void): () => void {
-        const unsubscribeSession = this.#sessions.onRevoked((token) =>
-            listener(sessionKey(token)),
-        );
+        const unsubscribeSession = this.#sessions.onRevoked((token) => listener(sessionKey(token)));
         const unsubscribeBearer = this.#onBearerRevoked?.((revocation) => {
             listener(nativeGrantKey(revocation.grantId));
         });
@@ -124,13 +112,9 @@ export class ControlWebSocketAccessService implements ControlWebSocketAccessAuth
 export class ControlWebSocketSessionAccess implements ControlWebSocketAccessAuthorizer {
     constructor(private readonly sessions: ControlWebSessionService) {}
 
-    async authorize(
-        request: IncomingMessage,
-    ): Promise<ControlWebSocketAccess | undefined> {
+    async authorize(request: IncomingMessage): Promise<ControlWebSocketAccess | undefined> {
         const token = this.sessions.authorizeToken(request);
-        return token === undefined
-            ? undefined
-            : { key: sessionKey(token), kind: "browser" };
+        return token === undefined ? undefined : { key: sessionKey(token), kind: "browser" };
     }
 
     onRevoked(listener: (key: string) => void): () => void {
@@ -160,9 +144,7 @@ function readBearerToken(request: IncomingMessage): string | undefined {
     const encoded = value
         ?.split(",")
         .map((protocol) => protocol.trim())
-        .find((protocol) =>
-            protocol.startsWith(CONTROL_REMOTE_BEARER_SUBPROTOCOL_PREFIX),
-        )
+        .find((protocol) => protocol.startsWith(CONTROL_REMOTE_BEARER_SUBPROTOCOL_PREFIX))
         ?.slice(CONTROL_REMOTE_BEARER_SUBPROTOCOL_PREFIX.length);
     if (encoded === undefined || encoded.length === 0) return undefined;
     try {

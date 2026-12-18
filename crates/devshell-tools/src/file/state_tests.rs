@@ -22,8 +22,7 @@ fn streaming_metadata_and_selected_reads_honor_cancellation() {
     cancellation.cancel();
 
     let metadata_error =
-        TextMetadata::inspect_file(std::fs::File::open(&path).unwrap(), &cancellation)
-            .unwrap_err();
+        TextMetadata::inspect_file(std::fs::File::open(&path).unwrap(), &cancellation).unwrap_err();
     assert_eq!(metadata_error.code, "tool.cancelled");
 
     let selected_error = TextMetadata::read_selected_file(

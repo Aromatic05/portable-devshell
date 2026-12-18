@@ -49,39 +49,25 @@ export async function authenticatePeerChannel(options: {
     let codec: EnvelopeCodec;
     try {
         if (role === "opener") {
-            codec = new EnvelopeCodec(
-                new FrameStreamChannel(await frame.open(ENVELOPE_SERVICE)),
-            );
+            codec = new EnvelopeCodec(new FrameStreamChannel(await frame.open(ENVELOPE_SERVICE)));
         } else {
             const open = await frame.nextOpen();
             if (open === undefined || open.service !== ENVELOPE_SERVICE) {
                 throw new Error(`Expected ${ENVELOPE_SERVICE} service.`);
             }
-            codec = new EnvelopeCodec(
-                new FrameStreamChannel(await open.accept()),
-            );
+            codec = new EnvelopeCodec(new FrameStreamChannel(await open.accept()));
         }
 
         const queue = createEnvelopeQueue(codec);
         const startedAt = now();
         try {
             if (role === "opener") {
-                await runInitiatorAuthHandshake(
-                    localHost,
-                    grant,
-                    codec,
-                    queue,
-                    signal,
-                    () => options.onOpenerVerified?.(frame, codec),
+                await runInitiatorAuthHandshake(localHost, grant, codec, queue, signal, () =>
+                    options.onOpenerVerified?.(frame, codec),
                 );
             } else {
-                await runTargetAuthHandshake(
-                    localHost,
-                    grant,
-                    codec,
-                    queue,
-                    signal,
-                    () => options.onTargetVerified?.(frame, codec),
+                await runTargetAuthHandshake(localHost, grant, codec, queue, signal, () =>
+                    options.onTargetVerified?.(frame, codec),
                 );
             }
         } finally {
@@ -244,18 +230,9 @@ async function runTargetAuthHandshake(
         confirmReq.message.initiatorNonce,
         "initiatorNonce",
     );
-    const confirmTargetNonce = readRequiredString(
-        confirmReq.message.targetNonce,
-        "targetNonce",
-    );
-    const initiatorProof = readRequiredString(
-        confirmReq.message.initiatorProof,
-        "initiatorProof",
-    );
-    if (
-        confirmInitiatorNonce !== initiatorNonce ||
-        confirmTargetNonce !== targetNonce
-    ) {
+    const confirmTargetNonce = readRequiredString(confirmReq.message.targetNonce, "targetNonce");
+    const initiatorProof = readRequiredString(confirmReq.message.initiatorProof, "initiatorProof");
+    if (confirmInitiatorNonce !== initiatorNonce || confirmTargetNonce !== targetNonce) {
         await sendAuthError(codec, confirmEnv, confirmReq.id, "Nonce mismatch.");
         throw new Error("Peer initiator nonce mismatch.");
     }
@@ -333,11 +310,7 @@ function parseAuthReply(
     if (packet.type === "error") {
         throw new Error(packet.error?.message ?? "Peer authentication failed.");
     }
-    if (
-        packet.type !== "reply" ||
-        typeof packet.message !== "object" ||
-        packet.message === null
-    ) {
+    if (packet.type !== "reply" || typeof packet.message !== "object" || packet.message === null) {
         throw new Error("Invalid peer authentication reply.");
     }
     return packet.message as Record<string, unknown>;
@@ -374,9 +347,7 @@ function expectAuthRequest(
     }
     const message = packet.message as Record<string, unknown>;
     if (message.phase !== expectedPhase || message.grantId !== grant.grantId) {
-        throw new Error(
-            `Expected peer auth phase ${expectedPhase} for grant ${grant.grantId}.`,
-        );
+        throw new Error(`Expected peer auth phase ${expectedPhase} for grant ${grant.grantId}.`);
     }
     return { id: packet.id, message };
 }
@@ -401,10 +372,7 @@ async function sendAuthError(
 
 interface EnvelopeQueue {
     next(signal?: AbortSignal): Promise<Envelope>;
-    nextSync<T>(
-        signal: AbortSignal | undefined,
-        handle: (envelope: Envelope) => T,
-    ): Promise<T>;
+    nextSync<T>(signal: AbortSignal | undefined, handle: (envelope: Envelope) => T): Promise<T>;
     detach(): void;
 }
 
@@ -439,9 +407,7 @@ function createEnvelopeQueue(codec: EnvelopeCodec): EnvelopeQueue {
             const active = waiter;
             waiter = undefined;
             active.cleanup();
-            active.reject(
-                error ?? new Error("Peer channel closed during authentication."),
-            );
+            active.reject(error ?? new Error("Peer channel closed during authentication."));
         }
     });
 
@@ -474,9 +440,7 @@ function createEnvelopeQueue(codec: EnvelopeCodec): EnvelopeQueue {
             try {
                 return Promise.resolve(handle(envelope));
             } catch (error) {
-                return Promise.reject(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                return Promise.reject(error instanceof Error ? error : new Error(String(error)));
             }
         }
         if (closed) {
@@ -506,9 +470,7 @@ function createEnvelopeQueue(codec: EnvelopeCodec): EnvelopeQueue {
                     try {
                         resolve(handle(envelope));
                     } catch (error) {
-                        reject(
-                            error instanceof Error ? error : new Error(String(error)),
-                        );
+                        reject(error instanceof Error ? error : new Error(String(error)));
                     }
                 },
                 reject,

@@ -68,19 +68,13 @@ export class MessageStore {
         now?: () => number;
         retentionDays?: number;
     }) {
-        const maxBytes =
-            options.maxBytes ?? defaultMessageStorageLimits.maxBytes;
-        const retentionDays =
-            options.retentionDays ?? defaultMessageStorageLimits.retentionDays;
+        const maxBytes = options.maxBytes ?? defaultMessageStorageLimits.maxBytes;
+        const retentionDays = options.retentionDays ?? defaultMessageStorageLimits.retentionDays;
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
-            throw new TypeError(
-                "Message maxBytes must be a positive safe integer.",
-            );
+            throw new TypeError("Message maxBytes must be a positive safe integer.");
         }
         if (!Number.isSafeInteger(retentionDays) || retentionDays < 1) {
-            throw new TypeError(
-                "Message retentionDays must be a positive safe integer.",
-            );
+            throw new TypeError("Message retentionDays must be a positive safe integer.");
         }
         this.#filePath = options.filePath;
         this.#openDatabase = options.openDatabase;
@@ -105,17 +99,13 @@ export class MessageStore {
             const database = await this.#open();
             await this.#cleanup(database);
             return applyByteBudget(
-                (await listMessageRows(database, input, undefined)).map(
-                    toMessageEntry,
-                ),
+                (await listMessageRows(database, input, undefined)).map(toMessageEntry),
                 input.maxBytes,
             );
         });
     }
 
-    async listComments(
-        input: ContextMessageListInput = {},
-    ): Promise<ContextMessageRecord[]> {
+    async listComments(input: ContextMessageListInput = {}): Promise<ContextMessageRecord[]> {
         return await this.#exclusive(async () => {
             const database = await this.#open();
             await this.#cleanup(database);
@@ -130,22 +120,28 @@ export class MessageStore {
 
     async pendingComments(ctxId?: string): Promise<ContextMessageRecord[]> {
         return await this.#exclusive(async () => {
-            return await pendingCommentRecords(
-                await this.#open(),
-                this.#instanceName,
-                ctxId,
-            );
+            return await pendingCommentRecords(await this.#open(), this.#instanceName, ctxId);
         });
     }
 
-    async insertComment(record: ContextMessageRecord, identity?: MailingNotificationIdentity): Promise<{
+    async insertComment(
+        record: ContextMessageRecord,
+        identity?: MailingNotificationIdentity,
+    ): Promise<{
         record: ContextMessageRecord;
         queuedEventPending: boolean;
     }> {
         return await this.#exclusive(async () => {
-            if (identity !== undefined && (identity.instance !== this.#instanceName ||
-                identity.ctxId !== record.ctxId || record.instance !== this.#instanceName || record.status !== "sent" ||
-                notificationParameters(identity).some((value) => typeof value !== "string" || value.length === 0)))
+            if (
+                identity !== undefined &&
+                (identity.instance !== this.#instanceName ||
+                    identity.ctxId !== record.ctxId ||
+                    record.instance !== this.#instanceName ||
+                    record.status !== "sent" ||
+                    notificationParameters(identity).some(
+                        (value) => typeof value !== "string" || value.length === 0,
+                    ))
+            )
                 throw new Error("Mailing notification identity does not match its Comment scope");
             const database = await this.#open();
             let admission = { record, queuedEventPending: true };
@@ -153,17 +149,30 @@ export class MessageStore {
             await database.transaction(async (database) => {
                 if (identity !== undefined) {
                     const receipt = await database.get<{
-                        comment_id: string; created_at: string; text: string; queued_event_recorded: number;
-                    }>(`SELECT comment_id, created_at, text, queued_event_recorded FROM mailing_notifications
+                        comment_id: string;
+                        created_at: string;
+                        text: string;
+                        queued_event_recorded: number;
+                    }>(
+                        `SELECT comment_id, created_at, text, queued_event_recorded FROM mailing_notifications
                         WHERE instance = ? AND workspace = ? AND ctx_id = ? AND mail_id = ? AND notification_kind = ?`,
-                        notificationParameters(identity));
+                        notificationParameters(identity),
+                    );
                     if (receipt !== undefined) {
                         if (receipt.text !== record.text)
-                            throw new Error("Mailing notification payload changed for an existing identity");
+                            throw new Error(
+                                "Mailing notification payload changed for an existing identity",
+                            );
                         // This receipt survives history retention. Replays return
                         // the original admission without resurrecting a Comment.
-                        admission = { record: { ...record, id: receipt.comment_id, createdAt: receipt.created_at },
-                            queuedEventPending: receipt.queued_event_recorded === 0 };
+                        admission = {
+                            record: {
+                                ...record,
+                                id: receipt.comment_id,
+                                createdAt: receipt.created_at,
+                            },
+                            queuedEventPending: receipt.queued_event_recorded === 0,
+                        };
                         return;
                     }
                 }
@@ -185,35 +194,34 @@ export class MessageStore {
                         record.error ?? null,
                     ],
                 );
-                const state = await readMessageControlState(
-                    database,
-                    record.ctxId,
-                );
+                const state = await readMessageControlState(database, record.ctxId);
                 if (record.status === "delivered") {
                     applyQueuedControl(state, record);
                     applyDeliveredControls(state, [record]);
-                } else if (
-                    record.status === "pending" ||
-                    record.status === "sent"
-                ) {
+                } else if (record.status === "pending" || record.status === "sent") {
                     applyQueuedControl(state, record);
                 }
                 await writeMessageControlState(database, record.ctxId, state);
                 if (identity !== undefined)
-                    await database.run(`INSERT INTO mailing_notifications
+                    await database.run(
+                        `INSERT INTO mailing_notifications
                         (instance, workspace, ctx_id, mail_id, notification_kind, comment_id, created_at, text)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-                        [...notificationParameters(identity), record.id, record.createdAt, record.text]);
+                        [
+                            ...notificationParameters(identity),
+                            record.id,
+                            record.createdAt,
+                            record.text,
+                        ],
+                    );
                 inserted = true;
             });
-            if (identity !== undefined) this.#payloadBytes = await readMessagePayloadBytes(database);
-            else if (inserted) this.#payloadBytes =
-                this.#trackedPayloadBytes() +
-                (await readMessageEntryPayloadBytes(
-                    database,
-                    "comment",
-                    record.id,
-                ));
+            if (identity !== undefined)
+                this.#payloadBytes = await readMessagePayloadBytes(database);
+            else if (inserted)
+                this.#payloadBytes =
+                    this.#trackedPayloadBytes() +
+                    (await readMessageEntryPayloadBytes(database, "comment", record.id));
             await this.#cleanup(
                 database,
                 record.status === "delivered" || record.status === "failed",
@@ -225,17 +233,25 @@ export class MessageStore {
     async acknowledgeQueuedEvent(identity: MailingNotificationIdentity): Promise<void> {
         await this.#exclusive(async () => {
             const database = await this.#open();
-            const changed = await database.run(`UPDATE mailing_notifications SET queued_event_recorded = 1
+            const changed = await database.run(
+                `UPDATE mailing_notifications SET queued_event_recorded = 1
                 WHERE instance = ? AND workspace = ? AND ctx_id = ? AND mail_id = ? AND notification_kind = ?`,
-                notificationParameters(identity));
-            if (changed !== 1) throw new Error("Mailing notification receipt is missing during event acknowledgement");
+                notificationParameters(identity),
+            );
+            if (changed !== 1)
+                throw new Error(
+                    "Mailing notification receipt is missing during event acknowledgement",
+                );
         });
     }
 
     async readHandoffCursor(): Promise<number | undefined> {
         return await this.#exclusive(async () => {
-            const row = await (await this.#open()).get<{ value: string }>(
-                "SELECT value FROM message_metadata WHERE key = 'handoff.cursor'", [],
+            const row = await (
+                await this.#open()
+            ).get<{ value: string }>(
+                "SELECT value FROM message_metadata WHERE key = 'handoff.cursor'",
+                [],
             );
             if (row === undefined) return undefined;
             const cursor = Number(row.value);
@@ -247,8 +263,13 @@ export class MessageStore {
 
     async writeHandoffCursor(seq: number): Promise<void> {
         await this.#exclusive(async () => {
-            await (await this.#open()).run(`INSERT INTO message_metadata(key, value)
-                VALUES ('handoff.cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [String(seq)]);
+            await (
+                await this.#open()
+            ).run(
+                `INSERT INTO message_metadata(key, value)
+                VALUES ('handoff.cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+                [String(seq)],
+            );
         });
     }
 
@@ -257,10 +278,16 @@ export class MessageStore {
             const database = await this.#open();
             const key = `handoff.recipient:${id}`;
             if (candidate !== undefined)
-                await database.run("INSERT INTO message_metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING", [key, candidate]);
-            return (await database.get<{ value: string }>(
-                "SELECT value FROM message_metadata WHERE key = ?", [key],
-            ))?.value;
+                await database.run(
+                    "INSERT INTO message_metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                    [key, candidate],
+                );
+            return (
+                await database.get<{ value: string }>(
+                    "SELECT value FROM message_metadata WHERE key = ?",
+                    [key],
+                )
+            )?.value;
         });
     }
 
@@ -270,10 +297,7 @@ export class MessageStore {
         });
     }
 
-    async writeControlState(
-        ctxId: string,
-        state: MessageControlState,
-    ): Promise<void> {
+    async writeControlState(ctxId: string, state: MessageControlState): Promise<void> {
         return await this.#exclusive(async () => {
             const database = await this.#open();
             await database.transaction(async (database) => {
@@ -297,11 +321,7 @@ export class MessageStore {
             const database = await this.#open();
             let pending: ContextMessageRecord[] = [];
             await database.transaction(async (database) => {
-                pending = await pendingCommentRecords(
-                    database,
-                    this.#instanceName,
-                    ctxId,
-                );
+                pending = await pendingCommentRecords(database, this.#instanceName, ctxId);
                 if (pending.length === 0) {
                     return;
                 }
@@ -311,11 +331,7 @@ export class MessageStore {
                 WHERE kind = 'comment' AND id = ?
             `;
                 for (const record of pending)
-                    await database.run(update, [
-                        callId,
-                        deliveredAt,
-                        record.id,
-                    ]);
+                    await database.run(update, [callId, deliveredAt, record.id]);
                 const state = await readMessageControlState(database, ctxId);
                 applyDeliveredControls(state, pending);
                 await writeMessageControlState(database, ctxId, state);
@@ -333,17 +349,11 @@ export class MessageStore {
         });
     }
 
-    async failComments(
-        ids: ReadonlySet<string>,
-        error: string,
-        failedAt: string,
-    ): Promise<void> {
+    async failComments(ids: ReadonlySet<string>, error: string, failedAt: string): Promise<void> {
         return await this.#exclusive(async () => {
             if (ids.size === 0) return;
             const database = await this.#open();
-            const failedRecords = (
-                await listMessageRows(database, {}, "comment")
-            )
+            const failedRecords = (await listMessageRows(database, {}, "comment"))
                 .map((row) => toCommentRecord(row, this.#instanceName))
                 .filter((record) => ids.has(record.id));
             await database.transaction(async (database) => {
@@ -352,15 +362,9 @@ export class MessageStore {
                 SET status = 'failed', delivered_at = NULL, failed_at = ?, error = ?
                 WHERE kind = 'comment' AND id = ?
             `;
-                for (const id of ids)
-                    await database.run(update, [failedAt, error, id]);
-                for (const ctxId of new Set(
-                    failedRecords.map((record) => record.ctxId),
-                )) {
-                    const state = await readMessageControlState(
-                        database,
-                        ctxId,
-                    );
+                for (const id of ids) await database.run(update, [failedAt, error, id]);
+                for (const ctxId of new Set(failedRecords.map((record) => record.ctxId))) {
+                    const state = await readMessageControlState(database, ctxId);
                     if (
                         state.stoppedByCommentId !== undefined &&
                         ids.has(state.stoppedByCommentId)
@@ -399,20 +403,11 @@ export class MessageStore {
                 VALUES ('report', ?, ?, ?, ?, ?)
                 ON CONFLICT(kind, id) DO NOTHING
             `,
-                    [
-                        input.callId,
-                        input.ctxId,
-                        input.createdAt,
-                        input.text,
-                        input.callId,
-                    ],
+                    [input.callId, input.ctxId, input.createdAt, input.text, input.callId],
                 );
                 changes = result;
                 if (changes > 0) {
-                    const state = await readMessageControlState(
-                        database,
-                        input.ctxId,
-                    );
+                    const state = await readMessageControlState(database, input.ctxId);
                     if (
                         input.replyCommentId !== undefined &&
                         state.pendingReplyCommentId === input.replyCommentId
@@ -428,21 +423,13 @@ export class MessageStore {
                         state.pushMessage = undefined;
                         state.pushToolCallsRemaining = undefined;
                     }
-                    await writeMessageControlState(
-                        database,
-                        input.ctxId,
-                        state,
-                    );
+                    await writeMessageControlState(database, input.ctxId, state);
                 }
             });
             if (changes > 0) {
                 this.#payloadBytes =
                     this.#trackedPayloadBytes() +
-                    (await readMessageEntryPayloadBytes(
-                        database,
-                        "report",
-                        input.callId,
-                    ));
+                    (await readMessageEntryPayloadBytes(database, "report", input.callId));
             }
             await this.#cleanup(database, true);
         });
@@ -471,9 +458,7 @@ export class MessageStore {
             return {
                 comments: row.comments,
                 entries: row.entries,
-                fileBytes:
-                    fileSize(this.#filePath) +
-                    fileSize(`${this.#filePath}-wal`),
+                fileBytes: fileSize(this.#filePath) + fileSize(`${this.#filePath}-wal`),
                 maxBytes: this.#maxBytes,
                 payloadBytes: this.#trackedPayloadBytes(),
                 protectedComments: row.protectedComments,
@@ -485,10 +470,7 @@ export class MessageStore {
 
     async #open(): Promise<ExtensionDatabaseConnection> {
         if (this.#database !== undefined) return this.#database;
-        const database = await openMessageDatabase(
-            this.#openDatabase,
-            this.#filePath,
-        );
+        const database = await openMessageDatabase(this.#openDatabase, this.#filePath);
         try {
             this.#database = database;
             this.#payloadBytes = await readMessagePayloadBytes(database);
@@ -501,23 +483,15 @@ export class MessageStore {
         }
     }
 
-    async #cleanup(
-        database: ExtensionDatabaseConnection,
-        forceRetention = false,
-    ): Promise<void> {
+    async #cleanup(database: ExtensionDatabaseConnection, forceRetention = false): Promise<void> {
         const now = this.#now();
         let removed = false;
-        const protectedCommentIds = [
-            ...(await readMessageControlCommentIds(database)),
-        ];
+        const protectedCommentIds = [...(await readMessageControlCommentIds(database))];
         const protectedCommentClause =
             protectedCommentIds.length === 0
                 ? ""
                 : `AND id NOT IN (${protectedCommentIds.map(() => "?").join(", ")})`;
-        if (
-            forceRetention ||
-            now - this.#lastRetentionCleanupAt >= RETENTION_CLEANUP_INTERVAL_MS
-        ) {
+        if (forceRetention || now - this.#lastRetentionCleanupAt >= RETENTION_CLEANUP_INTERVAL_MS) {
             const cutoff = new Date(now - this.#retentionMs).toISOString();
             const expired = (await database.get(
                 `
@@ -599,12 +573,10 @@ export class MessageStore {
         }
 
         if (removed && this.#trackedPayloadBytes() <= this.#maxBytes) {
-            const fileBytes =
-                fileSize(this.#filePath) + fileSize(`${this.#filePath}-wal`);
+            const fileBytes = fileSize(this.#filePath) + fileSize(`${this.#filePath}-wal`);
             if (fileBytes > this.#maxBytes) {
                 await database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-                if (fileSize(this.#filePath) > this.#maxBytes)
-                    await database.exec("VACUUM");
+                if (fileSize(this.#filePath) > this.#maxBytes) await database.exec("VACUUM");
             }
         }
     }

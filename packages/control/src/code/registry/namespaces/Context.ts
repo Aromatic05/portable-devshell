@@ -1,10 +1,6 @@
 import type { JsonValue } from "@portable-devshell/shared";
 
-import {
-    defineMethod,
-    defineNamespace,
-    requirePort,
-} from "./Builder.js";
+import { defineMethod, defineNamespace, requirePort } from "./Builder.js";
 
 export const CONTEXT_NAMESPACE = defineNamespace({
     available: ({ options }) => options.contexts !== undefined,
@@ -14,21 +10,12 @@ export const CONTEXT_NAMESPACE = defineNamespace({
             audiences: ["native"],
             example: "await devshell.context.list()",
             handler: async (input, _context, deps) => {
-                const contexts = requirePort(
-                    deps.options.contexts,
-                    "Context registry",
-                );
+                const contexts = requirePort(deps.options.contexts, "Context registry");
                 const query = {
-                    ...(typeof input.instance === "string"
-                        ? { instance: input.instance }
-                        : {}),
-                    ...(typeof input.status === "string"
-                        ? { status: input.status as never }
-                        : {}),
+                    ...(typeof input.instance === "string" ? { instance: input.instance } : {}),
+                    ...(typeof input.status === "string" ? { status: input.status as never } : {}),
                 };
-                return (await contexts.registry.list(
-                    query,
-                )) as unknown as JsonValue;
+                return (await contexts.registry.list(query)) as unknown as JsonValue;
             },
             inputSchema: {
                 additionalProperties: false,

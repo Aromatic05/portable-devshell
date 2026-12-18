@@ -34,9 +34,7 @@ const outbound: ToolCallRewriteInvocation = {
     },
 };
 
-function config(
-    instances: Array<{ env?: Record<string, string>; name: string }>,
-): ControlConfig {
+function config(instances: Array<{ env?: Record<string, string>; name: string }>): ControlConfig {
     return { instances } as unknown as ControlConfig;
 }
 
@@ -49,11 +47,9 @@ test("ToolCall Secret interface follows the current rewritten instance and expos
     const scope = secret.scope("secret");
 
     assert.deepEqual(
-        await scope
-            .context(inbound, signal)
-            .requestInterface(secretRewriteInterfaceOperation, {
-                names: ["TOKEN"],
-            }),
+        await scope.context(inbound, signal).requestInterface(secretRewriteInterfaceOperation, {
+            names: ["TOKEN"],
+        }),
         { TOKEN: "first" },
     );
 
@@ -62,9 +58,7 @@ test("ToolCall Secret interface follows the current rewritten instance and expos
         { env: { TOKEN: "second", OTHER: "value" }, name: "other" },
     ]);
     assert.deepEqual(
-        await scope
-            .context(outbound, signal)
-            .requestInterface(secretRewriteInterfaceOperation),
+        await scope.context(outbound, signal).requestInterface(secretRewriteInterfaceOperation),
         { TOKEN: "changed" },
     );
 
@@ -101,10 +95,7 @@ test("ToolCall Secret interface rejects unsupported requests and names absent fr
         /Unsupported ToolCall rewrite interface operation/u,
     );
     await assert.rejects(
-        secret
-            .scope("secret")
-            .context(inbound, signal)
-            .requestInterface("secret.other"),
+        secret.scope("secret").context(inbound, signal).requestInterface("secret.other"),
         /Unsupported ToolCall rewrite interface operation/u,
     );
     await assert.rejects(

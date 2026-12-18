@@ -68,7 +68,14 @@ interface HelperStagedFetchResult {
 interface HelperStagedSearchResult {
     files: string[];
     meta: {
-        attempts: Array<{ backend: string; count?: number; durationMs?: number; ok: boolean; reason?: string; skipped?: boolean }>;
+        attempts: Array<{
+            backend: string;
+            count?: number;
+            durationMs?: number;
+            ok: boolean;
+            reason?: string;
+            skipped?: boolean;
+        }>;
         backend: string;
         fetchedAt: string;
         query: string;
@@ -178,10 +185,7 @@ export class WebRuntime {
         return { generation: bundle.generation, transferredBytes };
     }
 
-    async fetch(
-        input: WebFetchInput,
-        call: WebCallContext,
-    ): Promise<ExtensionJsonValue> {
+    async fetch(input: WebFetchInput, call: WebCallContext): Promise<ExtensionJsonValue> {
         call.signal?.throwIfAborted();
         const cfg = await this.#readConfig();
         const session = await this.session(call.instance, call.signal);
@@ -223,9 +227,7 @@ export class WebRuntime {
             )) as unknown as HelperStagedFetchResult;
 
             const shouldAutoRender =
-                input.render !== "http" &&
-                staged.meta.needsBrowser &&
-                cfg.defaultBrowserFallback;
+                input.render !== "http" && staged.meta.needsBrowser && cfg.defaultBrowserFallback;
 
             if (shouldAutoRender) {
                 const rendered = await this.#tryBrowserRender(
@@ -277,13 +279,9 @@ export class WebRuntime {
             ...(staged.meta.needsBrowserReason === undefined
                 ? {}
                 : { needsBrowserReason: staged.meta.needsBrowserReason }),
-            ...(browserFallbackNote === undefined
-                ? {}
-                : { browserFallbackNote }),
+            ...(browserFallbackNote === undefined ? {} : { browserFallbackNote }),
             outline: staged.meta.outline.slice(0, 20),
-            ...(staged.meta.pageCount === undefined
-                ? {}
-                : { pageCount: staged.meta.pageCount }),
+            ...(staged.meta.pageCount === undefined ? {} : { pageCount: staged.meta.pageCount }),
             parser: staged.meta.parser,
             path: artifact.path,
             renderedByBrowser: staged.meta.renderedByBrowser,
@@ -296,17 +294,10 @@ export class WebRuntime {
         };
     }
 
-    async search(
-        input: WebSearchInput,
-        call: WebCallContext,
-    ): Promise<ExtensionJsonValue> {
+    async search(input: WebSearchInput, call: WebCallContext): Promise<ExtensionJsonValue> {
         call.signal?.throwIfAborted();
         const cfg = await this.#readConfig();
-        const secrets = await this.#readSecrets([
-            "BRAVE_API_KEY",
-            "EXA_API_KEY",
-            "SEARXNG_URL",
-        ]);
+        const secrets = await this.#readSecrets(["BRAVE_API_KEY", "EXA_API_KEY", "SEARXNG_URL"]);
         const session = await this.session(call.instance, call.signal);
         const requestOptions = call.signal === undefined ? undefined : { signal: call.signal };
 
@@ -358,10 +349,7 @@ export class WebRuntime {
         };
     }
 
-    async repo(
-        input: WebRepoInput,
-        call: WebCallContext,
-    ): Promise<ExtensionJsonValue> {
+    async repo(input: WebRepoInput, call: WebCallContext): Promise<ExtensionJsonValue> {
         call.signal?.throwIfAborted();
         const cfg = await this.#readConfig();
         const secrets = await this.#readSecrets(["GITHUB_TOKEN"]);
@@ -425,18 +413,11 @@ export class WebRuntime {
         );
     }
 
-    async status(
-        instance: string,
-        signal?: AbortSignal,
-    ): Promise<ExtensionJsonValue> {
+    async status(instance: string, signal?: AbortSignal): Promise<ExtensionJsonValue> {
         signal?.throwIfAborted();
         const cfg = await this.#readConfig();
         const runtime = await this.store.runtime(instance);
-        const secrets = await this.#readSecrets([
-            "BRAVE_API_KEY",
-            "GITHUB_TOKEN",
-            "SEARXNG_URL",
-        ]);
+        const secrets = await this.#readSecrets(["BRAVE_API_KEY", "GITHUB_TOKEN", "SEARXNG_URL"]);
         const searxngConfigured = Boolean(
             (cfg.searxngUrl && cfg.searxngUrl.length > 0) || secrets.SEARXNG_URL,
         );
@@ -471,21 +452,13 @@ export class WebRuntime {
         };
     }
 
-    async doctor(
-        instance: string,
-        signal?: AbortSignal,
-    ): Promise<ExtensionJsonValue> {
+    async doctor(instance: string, signal?: AbortSignal): Promise<ExtensionJsonValue> {
         signal?.throwIfAborted();
         const cfg = await this.#readConfig();
         const runtime = await this.store.runtime(instance);
         const cachedBundles =
-            (await this.context.capabilities.assets?.listBundles().catch(() => [])) ??
-            [];
-        const secrets = await this.#readSecrets([
-            "BRAVE_API_KEY",
-            "GITHUB_TOKEN",
-            "SEARXNG_URL",
-        ]);
+            (await this.context.capabilities.assets?.listBundles().catch(() => [])) ?? [];
+        const secrets = await this.#readSecrets(["BRAVE_API_KEY", "GITHUB_TOKEN", "SEARXNG_URL"]);
         const browserServiceAvailable =
             (await this.context.capabilities.objects
                 ?.has(`/instances/${instance}/browser`, "renderExtract")
@@ -510,8 +483,7 @@ export class WebRuntime {
                 );
                 helperOk = true;
             } catch (error) {
-                helperError =
-                    error instanceof Error ? error.message : String(error);
+                helperError = error instanceof Error ? error.message : String(error);
                 helperHint = `Re-project or reinstall the Web runtime: devshell web runtime use ${instance} ${runtime.generation}`;
             }
         }
@@ -566,9 +538,7 @@ export class WebRuntime {
                 allowPrivateHosts: cfg.allowPrivateHosts,
                 artifactTtlSeconds: cfg.artifactTtlSeconds,
                 defaultBrowserFallback: cfg.defaultBrowserFallback,
-                ...(cfg.searxngUrl === undefined
-                    ? {}
-                    : { searxngUrl: cfg.searxngUrl }),
+                ...(cfg.searxngUrl === undefined ? {} : { searxngUrl: cfg.searxngUrl }),
             },
         };
     }
@@ -582,10 +552,7 @@ export class WebRuntime {
     }
 
     async retire(instance?: string): Promise<void> {
-        const instances = new Set<string>([
-            ...this.#sessions.keys(),
-            ...this.#transitions.keys(),
-        ]);
+        const instances = new Set<string>([...this.#sessions.keys(), ...this.#transitions.keys()]);
         const targets = [...instances].filter(
             (candidate) => instance === undefined || candidate === instance,
         );
@@ -637,7 +604,11 @@ export class WebRuntime {
                 status?: number;
                 title?: string;
             } | null;
-            if (!rendered || typeof rendered.html !== "string" || typeof rendered.finalUrl !== "string") {
+            if (
+                !rendered ||
+                typeof rendered.html !== "string" ||
+                typeof rendered.finalUrl !== "string"
+            ) {
                 return { ok: false, reason: "browser.renderExtract returned an empty response" };
             }
             return {
@@ -680,8 +651,7 @@ export class WebRuntime {
             const secretText =
                 record === undefined
                     ? undefined
-                    : (record.utf8 ??
-                      Buffer.from(record.base64, "base64").toString("utf8"));
+                    : (record.utf8 ?? Buffer.from(record.base64, "base64").toString("utf8"));
             if (secretText !== undefined && secretText.length > 0) {
                 result[key] = secretText;
             }
@@ -761,7 +731,12 @@ export class WebRuntime {
                 effectiveSignal.throwIfAborted();
                 const candidate = bundles[i]!;
                 try {
-                    await this.#projectRuntime(instance, candidate.generation, effectiveSignal, false);
+                    await this.#projectRuntime(
+                        instance,
+                        candidate.generation,
+                        effectiveSignal,
+                        false,
+                    );
                     const projected = await this.store.runtime(instance);
                     if (projected !== undefined) return projected;
                 } catch {

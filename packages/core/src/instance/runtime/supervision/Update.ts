@@ -39,15 +39,20 @@ export async function updateReverseWorker(
         beforeRestart(target: ReverseWorkerUpdateTarget): void;
     },
 ): Promise<ReverseWorkerUpdateTarget | undefined> {
-    const signal = options.signal === undefined
-        ? AbortSignal.timeout(120_000)
-        : AbortSignal.any([options.signal, AbortSignal.timeout(120_000)]);
+    const signal =
+        options.signal === undefined
+            ? AbortSignal.timeout(120_000)
+            : AbortSignal.any([options.signal, AbortSignal.timeout(120_000)]);
     const assertCurrent = () => {
         signal.throwIfAborted();
-        if (!options.isCurrent()) throw new Error("Reverse Worker update connection was superseded.");
+        if (!options.isCurrent())
+            throw new Error("Reverse Worker update connection was superseded.");
     };
     const desiredVersion = assets.publishedVersion();
-    if (desiredVersion === undefined || !isNewerWorkerVersion(handshake.workerVersion, desiredVersion))
+    if (
+        desiredVersion === undefined ||
+        !isNewerWorkerVersion(handshake.workerVersion, desiredVersion)
+    )
         return undefined;
     const os = handshake.platform.os === "macos" ? "darwin" : handshake.platform.os;
     // Native Android APK Workers and policy-locked container Workers (e.g. Android
@@ -56,17 +61,21 @@ export async function updateReverseWorker(
     if (os === "android" || handshake.capabilities.selfUpdate === false) return undefined;
     if (os !== "darwin" && os !== "linux")
         throw new Error(`Reverse Worker updates are unsupported on ${os}.`);
-    const arch = handshake.platform.arch === "aarch64"
-        ? "arm64"
-        : handshake.platform.arch === "x86_64"
-          ? "x64"
-          : handshake.platform.arch;
+    const arch =
+        handshake.platform.arch === "aarch64"
+            ? "arm64"
+            : handshake.platform.arch === "x86_64"
+              ? "x64"
+              : handshake.platform.arch;
     const key = `${os}-${arch}`;
     if (!supportedWorkerTargetKeys.includes(key as WorkerTargetKey))
         throw new Error(`Reverse Worker updates are unsupported for ${key}.`);
-    const { asset, version } = await assets.resolvePublished(getWorkerTargetByKey(key as WorkerTargetKey));
+    const { asset, version } = await assets.resolvePublished(
+        getWorkerTargetByKey(key as WorkerTargetKey),
+    );
     assertCurrent();
-    if (version !== desiredVersion) throw new Error("Published Worker version changed during update.");
+    if (version !== desiredVersion)
+        throw new Error("Published Worker version changed during update.");
 
     const size = (await stat(asset.binaryPath)).size;
     if (!Number.isSafeInteger(size) || size <= 0 || size > 128 * 1024 * 1024)
@@ -74,7 +83,10 @@ export async function updateReverseWorker(
     const target = { version, sha256: asset.sha256 };
     const script = unixUpdateScript(instance, key, asset.sha256, size, options.generation);
     assertCurrent();
-    const stream = await tunnel.execProcess({ executable: "/bin/sh", args: ["-c", script] }, signal);
+    const stream = await tunnel.execProcess(
+        { executable: "/bin/sh", args: ["-c", script] },
+        signal,
+    );
     try {
         for await (const bytes of createReadStream(asset.binaryPath)) {
             assertCurrent();
@@ -98,7 +110,13 @@ export async function updateReverseWorker(
     return target;
 }
 
-function unixUpdateScript(instance: string, target: string, sha: string, size: number, generation: number): string {
+function unixUpdateScript(
+    instance: string,
+    target: string,
+    sha: string,
+    size: number,
+    generation: number,
+): string {
     const quotedInstance = `'${instance.replaceAll("'", "'\\''")}'`;
     return [
         "set -eu",
@@ -117,13 +135,15 @@ function unixUpdateScript(instance: string, target: string, sha: string, size: n
         'mv -f "$stage" "$dir/devshell-worker"',
         "trap - EXIT",
         `nohup sh -c 'unset DEVSHELL_WORKER_INTERNAL_INSTANCE DEVSHELL_WORKER_INTERNAL_SECURITY_MODE DEVSHELL_WORKER_INTERNAL_WORKSPACE; sleep 2; exec "$1" _upgrade-restart --instance "$2" --expected-pid "$3" --expected-generation "$4"' sh "$dir/devshell-worker" ${quotedInstance} "$expected_pid" "${generation}" </dev/null >/dev/null 2>&1 &`,
-        'echo staged',
+        "echo staged",
     ].join("\n");
 }
 
 export function isNewerWorkerVersion(current: string, desired: string): boolean {
     const parse = (value: string) => {
-        const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(value);
+        const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(
+            value,
+        );
         if (match === null) return undefined;
         return { numbers: match.slice(1, 4).map(Number), pre: match[4]?.split(".") };
     };

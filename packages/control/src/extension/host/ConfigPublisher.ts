@@ -1,9 +1,6 @@
 import type { ExtensionManifest } from "@portable-devshell/extension";
 
-import {
-    ConfigRegistry,
-    createCoreConfigRegistry,
-} from "../../config/Public.js";
+import { ConfigRegistry, createCoreConfigRegistry } from "../../config/Public.js";
 import {
     assertExtensionCoreConfigAccess,
     extensionConfigDomainDefinition,
@@ -17,48 +14,24 @@ export class ExtensionConfigPublisher {
         this.#registry = registry;
     }
 
-    assertCanReplace(
-        id: string,
-        generation: string,
-        manifest: ExtensionManifest,
-    ): void {
+    assertCanReplace(id: string, generation: string, manifest: ExtensionManifest): void {
         if (manifest.config === undefined) return;
         if (manifest.config.coreAccess !== undefined) {
-            assertExtensionCoreConfigAccess(
-                id,
-                this.#registry,
-                manifest.config.coreAccess,
-            );
+            assertExtensionCoreConfigAccess(id, this.#registry, manifest.config.coreAccess);
         }
-        const definition = extensionConfigDomainDefinition(
-            id,
-            generation,
-            manifest.config,
-        );
+        const definition = extensionConfigDomainDefinition(id, generation, manifest.config);
         if (definition !== undefined) this.#registry.assertCanReplace(definition);
     }
 
-    replace(
-        id: string,
-        generation: string,
-        manifest: ExtensionManifest,
-    ): void {
+    replace(id: string, generation: string, manifest: ExtensionManifest): void {
         if (manifest.config === undefined) {
             this.remove(id);
             return;
         }
         if (manifest.config.coreAccess !== undefined) {
-            assertExtensionCoreConfigAccess(
-                id,
-                this.#registry,
-                manifest.config.coreAccess,
-            );
+            assertExtensionCoreConfigAccess(id, this.#registry, manifest.config.coreAccess);
         }
-        const definition = extensionConfigDomainDefinition(
-            id,
-            generation,
-            manifest.config,
-        );
+        const definition = extensionConfigDomainDefinition(id, generation, manifest.config);
         if (definition === undefined) {
             this.remove(id);
             return;
@@ -69,10 +42,7 @@ export class ExtensionConfigPublisher {
 
     remove(id: string): void {
         const definition = this.#registry.get(id);
-        if (
-            definition?.owner.kind === "extension" &&
-            definition.owner.extensionId === id
-        ) {
+        if (definition?.owner.kind === "extension" && definition.owner.extensionId === id) {
             this.#registry.remove(id, definition.owner);
         }
         this.#published.delete(id);

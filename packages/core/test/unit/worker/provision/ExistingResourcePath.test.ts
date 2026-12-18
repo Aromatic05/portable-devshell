@@ -13,23 +13,36 @@ test("different Instances in one Control Home use one persistent physical-contai
     t.after(() => rm(home, { recursive: true, force: true }));
     const originalCreate = WorkerRuntimeFactory.create;
     const directories: string[] = [];
-    t.mock.method(WorkerRuntimeFactory, "create", (options: Parameters<typeof originalCreate>[0]) => {
-        if (options.type === "docker" || options.type === "podman") {
-            assert.ok(options.adoption?.databaseFile);
-            assert.ok(options.adoption.resourceDirectory);
-            directories.push(options.adoption.resourceDirectory);
-        }
-        return originalCreate(options);
-    });
+    t.mock.method(
+        WorkerRuntimeFactory,
+        "create",
+        (options: Parameters<typeof originalCreate>[0]) => {
+            if (options.type === "docker" || options.type === "podman") {
+                assert.ok(options.adoption?.databaseFile);
+                assert.ok(options.adoption.resourceDirectory);
+                directories.push(options.adoption.resourceDirectory);
+            }
+            return originalCreate(options);
+        },
+    );
     for (const [name, provider] of [
         ["alpha", "podman"],
         ["beta", "podman"],
         ["gamma", "docker"],
     ] as const) {
-        toWorkerConfig(normalizeConfigInstanceDraft({
-            name, provider,
-            container: { mode: "existingStoppedContainer", containerName: "configured", adoptLifecycle: true },
-        }), undefined, home);
+        toWorkerConfig(
+            normalizeConfigInstanceDraft({
+                name,
+                provider,
+                container: {
+                    mode: "existingStoppedContainer",
+                    containerName: "configured",
+                    adoptLifecycle: true,
+                },
+            }),
+            undefined,
+            home,
+        );
     }
     const expected = join(new ControlPathHome(home).controlHomeDir, "container-adoption");
     assert.deepEqual(directories, [expected, expected, expected]);

@@ -8,9 +8,7 @@ if (process.platform !== "win32") {
     throw new Error("smoke-install-release-windows.mjs must run on Windows.");
 }
 
-const archiveArgument = process.argv
-    .slice(2)
-    .find((argument) => argument !== "--");
+const archiveArgument = process.argv.slice(2).find((argument) => argument !== "--");
 if (archiveArgument === undefined) {
     throw new Error(
         "usage: node scripts/smoke-install-release-windows.mjs <portable-devshell-app.tar.gz>",
@@ -38,10 +36,7 @@ const environment = {
     PORTABLE_DEVSHELL_HOME: devshellHome,
     PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
     PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
-    PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(
-        /\/$/u,
-        "",
-    ),
+    PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(release).href.replace(/\/$/u, ""),
     XDG_RUNTIME_DIR: runtime,
 };
 let controlStarted = false;
@@ -101,13 +96,7 @@ function hostTarget() {
     throw new Error(`unsupported Windows architecture: ${process.arch}`);
 }
 
-function run(
-    executable,
-    args,
-    shell = false,
-    ignoreFailure = false,
-    timeoutMs = 45_000,
-) {
+function run(executable, args, shell = false, ignoreFailure = false, timeoutMs = 45_000) {
     const result = spawnSync(shell ? `"${executable}"` : executable, args, {
         cwd: repositoryRoot,
         encoding: "utf8",

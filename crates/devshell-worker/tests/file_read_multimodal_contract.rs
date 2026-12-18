@@ -192,10 +192,16 @@ fn file_read_identifies_images_by_magic_bytes_keeps_svg_text_and_supports_metada
     assert_eq!(meta["type"], "reply", "{meta}");
     // Pure metadata returns plain FileReadBatchOutput (no presentation envelope).
     assert!(meta["message"].get("presentation").is_none(), "{meta}");
-    assert_eq!(meta["message"]["files"][0]["metadata"]["mediaType"], "image/png");
+    assert_eq!(
+        meta["message"]["files"][0]["metadata"]["mediaType"],
+        "image/png"
+    );
     assert_eq!(meta["message"]["files"][0]["metadata"]["width"], 48);
     assert_eq!(meta["message"]["files"][0]["metadata"]["height"], 24);
-    assert_eq!(meta["message"]["files"][1]["metadata"]["mediaType"], "image/jpeg");
+    assert_eq!(
+        meta["message"]["files"][1]["metadata"]["mediaType"],
+        "image/jpeg"
+    );
     assert_eq!(meta["message"]["files"][1]["metadata"]["width"], 32);
     assert_eq!(meta["message"]["files"][1]["metadata"]["height"], 16);
 
@@ -223,7 +229,9 @@ fn file_read_identifies_images_by_magic_bytes_keeps_svg_text_and_supports_metada
     assert_eq!(files[1]["view"], "content");
     assert!(files[1]["content"].as_str().unwrap().contains("<svg"));
 
-    let blocks = mixed["message"]["presentation"]["content"].as_array().unwrap();
+    let blocks = mixed["message"]["presentation"]["content"]
+        .as_array()
+        .unwrap();
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0]["type"], "image");
     assert_eq!(blocks[0]["mediaType"], "image/png");
@@ -276,7 +284,9 @@ fn file_read_resizes_oversized_images_and_enforces_batch_image_limit() {
     assert_eq!(files.len(), 7);
     assert_eq!(files[5]["view"], "image");
     assert_eq!(files[6]["error"]["code"], "file.imageBatchLimitExceeded");
-    let blocks = batch["message"]["presentation"]["content"].as_array().unwrap();
+    let blocks = batch["message"]["presentation"]["content"]
+        .as_array()
+        .unwrap();
     assert_eq!(blocks.len(), 6);
 
     env.json_command(&["stop", "--instance", instance]);
@@ -318,12 +328,24 @@ fn file_read_extracts_pdf_metadata_outline_pages_and_handles_scanned_pdf() {
         }),
     );
     assert_eq!(meta["type"], "reply", "{meta}");
-    assert_eq!(meta["message"]["files"][0]["metadata"]["mediaType"], "application/pdf");
+    assert_eq!(
+        meta["message"]["files"][0]["metadata"]["mediaType"],
+        "application/pdf"
+    );
     assert_eq!(meta["message"]["files"][0]["metadata"]["pageCount"], 6);
-    assert_eq!(meta["message"]["files"][0]["metadata"]["title"], "Portable Devshell Spec");
-    assert_eq!(meta["message"]["files"][0]["metadata"]["hasTextLayer"], true);
+    assert_eq!(
+        meta["message"]["files"][0]["metadata"]["title"],
+        "Portable Devshell Spec"
+    );
+    assert_eq!(
+        meta["message"]["files"][0]["metadata"]["hasTextLayer"],
+        true
+    );
     assert_eq!(meta["message"]["files"][1]["metadata"]["pageCount"], 2);
-    assert_eq!(meta["message"]["files"][1]["metadata"]["hasTextLayer"], false);
+    assert_eq!(
+        meta["message"]["files"][1]["metadata"]["hasTextLayer"],
+        false
+    );
 
     // 2. Outline view
     let outline = call(
@@ -355,7 +377,12 @@ fn file_read_extracts_pdf_metadata_outline_pages_and_handles_scanned_pdf() {
     assert_eq!(entry["pageCount"], 6);
     assert_eq!(entry["pages"], "1-5");
     assert_eq!(entry["nextSelector"], "6");
-    assert!(entry["content"].as_str().unwrap().contains("Chapter One Introduction"));
+    assert!(
+        entry["content"]
+            .as_str()
+            .unwrap()
+            .contains("Chapter One Introduction")
+    );
 
     // 4. Explicit page selector "2,6"
     let selected = call(
@@ -389,11 +416,22 @@ fn file_read_extracts_pdf_metadata_outline_pages_and_handles_scanned_pdf() {
         assert_eq!(scan_entry["view"], "image");
         assert_eq!(scan_entry["hasTextLayer"], false);
         assert_eq!(scan_entry["images"].as_array().unwrap().len(), 2);
-        assert_eq!(scan["message"]["presentation"]["content"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            scan["message"]["presentation"]["content"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     } else {
         let scan_entry = &scan["message"]["files"][0];
         assert_eq!(scan_entry["hasTextLayer"], false);
-        assert!(scan_entry["content"].as_str().unwrap().contains("no extractable text layer"));
+        assert!(
+            scan_entry["content"]
+                .as_str()
+                .unwrap()
+                .contains("no extractable text layer")
+        );
     }
 
     env.json_command(&["stop", "--instance", instance]);
@@ -457,12 +495,17 @@ fn file_read_renders_ipynb_cells_and_extracts_base64_output_images() {
     assert!(text.contains("## Cell 1 (markdown)"), "{text}");
     assert!(text.contains("```python"), "{text}");
     assert!(text.contains("[output image#1: cell 2 output 0"), "{text}");
-    assert!(!text.contains(&plot_b64), "raw base64 must be stripped from notebook text");
+    assert!(
+        !text.contains(&plot_b64),
+        "raw base64 must be stripped from notebook text"
+    );
     assert_eq!(entry["images"][0]["label"], "cell 2 output 0");
     assert_eq!(entry["images"][0]["width"], 40);
     assert_eq!(entry["images"][0]["height"], 30);
 
-    let blocks = read["message"]["presentation"]["content"].as_array().unwrap();
+    let blocks = read["message"]["presentation"]["content"]
+        .as_array()
+        .unwrap();
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0]["type"], "image");
     assert_eq!(blocks[0]["data"], plot_b64);
@@ -478,7 +521,10 @@ fn file_read_renders_ipynb_cells_and_extracts_base64_output_images() {
     );
     assert_eq!(slice["type"], "reply", "{slice}");
     assert!(slice["message"].get("presentation").is_none(), "{slice}");
-    assert!(slice["message"]["files"][0].get("images").is_none(), "{slice}");
+    assert!(
+        slice["message"]["files"][0].get("images").is_none(),
+        "{slice}"
+    );
 
     // view=raw returns the exact JSON source without presentation images
     let raw = call(
@@ -491,7 +537,12 @@ fn file_read_renders_ipynb_cells_and_extracts_base64_output_images() {
     );
     assert_eq!(raw["type"], "reply", "{raw}");
     assert!(raw["message"].get("presentation").is_none(), "{raw}");
-    assert!(raw["message"]["files"][0]["content"].as_str().unwrap().contains("\"nbformat\": 4"));
+    assert!(
+        raw["message"]["files"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("\"nbformat\": 4")
+    );
 
     env.json_command(&["stop", "--instance", instance]);
 }
@@ -586,8 +637,14 @@ fn file_read_supports_pdf_view_image_hybrid_pages_and_embedded_image_hints() {
         }),
     );
     assert_eq!(meta["type"], "reply", "{meta}");
-    assert_eq!(meta["message"]["files"][0]["metadata"]["hasEmbeddedImages"], true);
-    assert_eq!(meta["message"]["files"][1]["metadata"]["hasEmbeddedImages"], false);
+    assert_eq!(
+        meta["message"]["files"][0]["metadata"]["hasEmbeddedImages"],
+        true
+    );
+    assert_eq!(
+        meta["message"]["files"][1]["metadata"]["hasEmbeddedImages"],
+        false
+    );
 
     // 2. view=auto on diagram.pdf annotates embedded image hint in page header
     let diag_auto = call(
@@ -599,9 +656,17 @@ fn file_read_supports_pdf_view_image_hybrid_pages_and_embedded_image_hints() {
         json!({ "files": [{ "path": "diagram.pdf" }] }),
     );
     assert_eq!(diag_auto["type"], "reply", "{diag_auto}");
-    let diag_text = diag_auto["message"]["files"][0]["content"].as_str().unwrap();
-    assert!(diag_text.contains("contains embedded images"), "{diag_text}");
-    assert!(diag_text.contains("Figure 1 Architecture Diagram"), "{diag_text}");
+    let diag_text = diag_auto["message"]["files"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        diag_text.contains("contains embedded images"),
+        "{diag_text}"
+    );
+    assert!(
+        diag_text.contains("Figure 1 Architecture Diagram"),
+        "{diag_text}"
+    );
 
     // 3. Hybrid PDF: pages 1 & 3 return text, page 2 is rasterized alongside text when pdftoppm/mutool exists
     let hybrid = call(
@@ -618,11 +683,20 @@ fn file_read_supports_pdf_view_image_hybrid_pages_and_embedded_image_hints() {
         assert_eq!(entry["view"], "content");
         let text = entry["content"].as_str().unwrap();
         assert!(text.contains("Intro Text Page One"), "{text}");
-        assert!(text.contains("[scanned page rendered as image#1]"), "{text}");
+        assert!(
+            text.contains("[scanned page rendered as image#1]"),
+            "{text}"
+        );
         assert!(text.contains("Conclusion Text Page Three"), "{text}");
         assert_eq!(entry["images"].as_array().unwrap().len(), 1);
         assert_eq!(entry["images"][0]["page"], 2);
-        assert_eq!(hybrid["message"]["presentation"]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            hybrid["message"]["presentation"]["content"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     } else {
         let text = hybrid["message"]["files"][0]["content"].as_str().unwrap();
         assert!(text.contains("Intro Text Page One"), "{text}");
@@ -649,9 +723,18 @@ fn file_read_supports_pdf_view_image_hybrid_pages_and_embedded_image_hints() {
         assert_eq!(entry["images"].as_array().unwrap().len(), 2);
         assert_eq!(entry["images"][0]["page"], 1);
         assert_eq!(entry["images"][1]["page"], 3);
-        assert_eq!(visual["message"]["presentation"]["content"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            visual["message"]["presentation"]["content"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     } else {
-        assert_eq!(visual["message"]["files"][0]["error"]["code"], "file.pdfRasterFailed");
+        assert_eq!(
+            visual["message"]["files"][0]["error"]["code"],
+            "file.pdfRasterFailed"
+        );
     }
 
     // 5. view=image on a plain text file returns per-item file.imageUnavailable error
@@ -664,7 +747,10 @@ fn file_read_supports_pdf_view_image_hybrid_pages_and_embedded_image_hints() {
         json!({ "files": [{ "path": "notes.txt", "view": "image" }] }),
     );
     assert_eq!(plain_err["type"], "reply", "{plain_err}");
-    assert_eq!(plain_err["message"]["files"][0]["error"]["code"], "file.imageUnavailable");
+    assert_eq!(
+        plain_err["message"]["files"][0]["error"]["code"],
+        "file.imageUnavailable"
+    );
 
     env.json_command(&["stop", "--instance", instance]);
 }
@@ -737,7 +823,10 @@ fn file_read_pdf_next_selector_walks_all_pages_and_bounds_large_canvas_raster() 
         req_id += 1;
         assert_eq!(resp["type"], "reply", "{resp}");
         if resp["message"]["type"] != "presented-tool-call-result" {
-            assert_eq!(resp["message"]["files"][0]["error"]["code"], "file.pdfRasterFailed");
+            assert_eq!(
+                resp["message"]["files"][0]["error"]["code"],
+                "file.pdfRasterFailed"
+            );
             raster_available = false;
             break;
         }

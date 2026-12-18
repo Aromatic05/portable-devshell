@@ -12,13 +12,25 @@ export interface StreamError {
 }
 
 export type StreamRead =
-    | { readonly type: "data"; readonly bytes?: Uint8Array; readonly message?: Message; readonly seq: number }
+    | {
+          readonly type: "data";
+          readonly bytes?: Uint8Array;
+          readonly message?: Message;
+          readonly seq: number;
+      }
     | { readonly type: "fin" }
     | { readonly type: "close"; readonly message?: Message };
 
 type StreamPacket =
     | { protocol: "stream"; type: "open"; id: string; name: string; message?: Message }
-    | { protocol: "stream"; type: "data"; id: string; seq: number; bytes?: Uint8Array; message?: Message }
+    | {
+          protocol: "stream";
+          type: "data";
+          id: string;
+          seq: number;
+          bytes?: Uint8Array;
+          message?: Message;
+      }
     | { protocol: "stream"; type: "fin"; id: string }
     | { protocol: "stream"; type: "close"; id: string; message?: Message }
     | { protocol: "stream"; type: "cancel"; id: string; error?: StreamError };
@@ -46,9 +58,7 @@ export class Stream {
             const offPacket = target.onPacket((packet, incoming) =>
                 this.#accept(packet, target.remote, target.local, incoming),
             );
-            const offClose = target.onClose((error) =>
-                this.#disconnect(error),
-            );
+            const offClose = target.onClose((error) => this.#disconnect(error));
             this.#unsubscribe = () => {
                 offPacket();
                 offClose();
@@ -74,7 +84,9 @@ export class Stream {
             connection.channel,
         );
         let rejectOpening: (reason: unknown) => void = () => undefined;
-        const cancellation = new Promise<never>((_resolve, reject) => { rejectOpening = reject; });
+        const cancellation = new Promise<never>((_resolve, reject) => {
+            rejectOpening = reject;
+        });
         const abort = () => {
             rejectOpening(signal!.reason);
             const reason = signal!.reason;
@@ -94,13 +106,16 @@ export class Stream {
         signal?.addEventListener("abort", abort, { once: true });
         try {
             signal?.throwIfAborted();
-            await Promise.race([connection.send({
-                protocol: "stream",
-                type: "open",
-                id,
-                name,
-                ...(message === undefined ? {} : { message }),
-            } satisfies StreamPacket), cancellation]);
+            await Promise.race([
+                connection.send({
+                    protocol: "stream",
+                    type: "open",
+                    id,
+                    name,
+                    ...(message === undefined ? {} : { message }),
+                } satisfies StreamPacket),
+                cancellation,
+            ]);
             signal?.throwIfAborted();
             return stream;
         } catch (error) {
@@ -127,7 +142,9 @@ export class Stream {
         this.#unsubscribe();
         for (const streams of [...this.#streams.values()])
             for (const stream of [...streams.values()])
-                void stream.cancel({ message: "Stream protocol closed." }).catch((error: unknown) => console.warn(error));
+                void stream
+                    .cancel({ message: "Stream protocol closed." })
+                    .catch((error: unknown) => console.warn(error));
         this.#streams.clear();
         this.#openListeners.clear();
     }
@@ -155,8 +172,8 @@ export class Stream {
                 this.#target instanceof Connection
                     ? this.#target.retain(incoming)
                     : incoming === undefined
-                        ? this.#target.connect(peer.host, peer.port, local)
-                        : this.#target.connectIncoming(peer.host, peer.port, local, incoming);
+                      ? this.#target.connect(peer.host, peer.port, local)
+                      : this.#target.connectIncoming(peer.host, peer.port, local, incoming);
             const stream = this.#create(packet.id, peer, local, connection, incoming);
             for (const listener of this.#openListeners)
                 await listener(stream, packet.name, packet.message, peer, local, incoming);
@@ -196,9 +213,11 @@ export class Stream {
             if (streams.size === 0) this.#streams.delete(incoming);
         });
         streams.set(key, stream);
-        const offClose = connection.onClose((error) => stream.acceptCancel({
-            message: error?.message ?? "Stream connection closed.",
-        }));
+        const offClose = connection.onClose((error) =>
+            stream.acceptCancel({
+                message: error?.message ?? "Stream connection closed.",
+            }),
+        );
         return stream;
     }
 }
@@ -217,7 +236,8 @@ export class MessageStream {
     readonly #closeListeners = new Set<(message?: Message) => void>();
     readonly #cancelListeners = new Set<(error?: StreamError) => void>();
     readonly #writes = new Set<(error: Error) => void>();
-    readonly #pending: Array<{ bytes?: Uint8Array; message?: Message; seq: number; size: number }> = [];
+    readonly #pending: Array<{ bytes?: Uint8Array; message?: Message; seq: number; size: number }> =
+        [];
     #pendingBytes = 0;
     #deliveringBytes = 0;
     #deliveringCount = 0;
@@ -230,9 +250,7 @@ export class MessageStream {
     #recvSeq = 0;
     #remoteFinished = false;
     #sendSeq = 0;
-    #terminal?:
-        | { type: "close"; message?: Message }
-        | { type: "cancel"; error?: StreamError };
+    #terminal?: { type: "close"; message?: Message } | { type: "cancel"; error?: StreamError };
 
     constructor(id: string, connection: Connection, finish: () => void) {
         this.id = id;
@@ -244,7 +262,9 @@ export class MessageStream {
         const pending = this.#pending.shift();
         if (pending !== undefined) {
             this.#pendingBytes -= pending.size;
-            return { type: "data", seq: pending.seq,
+            return {
+                type: "data",
+                seq: pending.seq,
                 ...(pending.bytes === undefined ? {} : { bytes: pending.bytes }),
                 ...(pending.message === undefined ? {} : { message: pending.message }),
             };
@@ -256,32 +276,29 @@ export class MessageStream {
                     ? {}
                     : { message: this.#terminal.message }),
             };
-        if (this.#terminal?.type === "cancel")
-            throw streamError(this.#terminal.error);
+        if (this.#terminal?.type === "cancel") throw streamError(this.#terminal.error);
         if (this.#remoteFinished) return { type: "fin" };
-        return await new Promise((resolve, reject) =>
-            this.#readers.push({ resolve, reject }),
-        );
+        return await new Promise((resolve, reject) => this.#readers.push({ resolve, reject }));
     }
 
     async read(): Promise<Uint8Array | undefined> {
         const next = await this.readMessage();
         if (next.type === "close" || next.type === "fin") return undefined;
-        if (next.bytes === undefined)
-            throw new Error("Stream byte packet is invalid.");
+        if (next.bytes === undefined) throw new Error("Stream byte packet is invalid.");
         return next.bytes;
     }
 
     send(message?: Message): Promise<void> {
-        if (this.#closed || this.#localFinished)
-            throw new Error("Stream write side is closed.");
-        return this.#sending(this.#connection.send({
-            protocol: "stream",
-            type: "data",
-            id: this.id,
-            seq: ++this.#sendSeq,
-            ...(message === undefined ? {} : { message }),
-        } satisfies StreamPacket));
+        if (this.#closed || this.#localFinished) throw new Error("Stream write side is closed.");
+        return this.#sending(
+            this.#connection.send({
+                protocol: "stream",
+                type: "data",
+                id: this.id,
+                seq: ++this.#sendSeq,
+                ...(message === undefined ? {} : { message }),
+            } satisfies StreamPacket),
+        );
     }
 
     async write(data: Uint8Array): Promise<void> {
@@ -291,10 +308,7 @@ export class MessageStream {
         }
         for (let offset = 0; offset < data.byteLength; offset += BINARY_CHUNK_SIZE)
             await this.#sendBytes(
-                data.subarray(
-                    offset,
-                    Math.min(offset + BINARY_CHUNK_SIZE, data.byteLength),
-                ),
+                data.subarray(offset, Math.min(offset + BINARY_CHUNK_SIZE, data.byteLength)),
             );
     }
 
@@ -302,11 +316,13 @@ export class MessageStream {
         if (this.#closed || this.#localFinished) return;
         this.#localFinished = true;
         if (!this.#connection.connected) return;
-        await this.#sending(this.#connection.send({
-            protocol: "stream",
-            type: "fin",
-            id: this.id,
-        } satisfies StreamPacket));
+        await this.#sending(
+            this.#connection.send({
+                protocol: "stream",
+                type: "fin",
+                id: this.id,
+            } satisfies StreamPacket),
+        );
     }
 
     async close(message?: Message): Promise<void> {
@@ -330,24 +346,23 @@ export class MessageStream {
         this.acceptCancel(error);
         try {
             if (this.#connection.connected)
-                void this.#connection.send({
-                    protocol: "stream",
-                    type: "cancel",
-                    id: this.id,
-                    ...(error === undefined ? {} : { error }),
-                } satisfies StreamPacket).catch((cause: unknown) => {
-                    if (this.#connection.connected) console.warn(cause);
-                });
+                void this.#connection
+                    .send({
+                        protocol: "stream",
+                        type: "cancel",
+                        id: this.id,
+                        ...(error === undefined ? {} : { error }),
+                    } satisfies StreamPacket)
+                    .catch((cause: unknown) => {
+                        if (this.#connection.connected) console.warn(cause);
+                    });
         } catch (cause) {
             if (this.#connection.connected) console.warn(cause);
         }
     }
 
     onData(
-        listener: (
-            message: Message | undefined,
-            seq: number,
-        ) => Promise<void> | void,
+        listener: (message: Message | undefined, seq: number) => Promise<void> | void,
     ): () => void {
         this.#dataListeners.add(listener);
         queueMicrotask(() => {
@@ -366,9 +381,13 @@ export class MessageStream {
                         this.#deliveringCount -= 1;
                     }
                 }
-            })().catch((error: unknown) => this.cancel({
-                message: error instanceof Error ? error.message : String(error),
-            })).catch((error: unknown) => console.warn(error));
+            })()
+                .catch((error: unknown) =>
+                    this.cancel({
+                        message: error instanceof Error ? error.message : String(error),
+                    }),
+                )
+                .catch((error: unknown) => console.warn(error));
         });
         return () => this.#dataListeners.delete(listener);
     }
@@ -393,14 +412,9 @@ export class MessageStream {
         return () => this.#cancelListeners.delete(listener);
     }
 
-    async acceptData(
-        seq: number,
-        message?: Message,
-        bytes?: Uint8Array,
-    ): Promise<void> {
+    async acceptData(seq: number, message?: Message, bytes?: Uint8Array): Promise<void> {
         if (this.#closed) return;
-        if (this.#remoteFinished)
-            throw new Error(`Stream ${this.id} received DATA after FIN.`);
+        if (this.#remoteFinished) throw new Error(`Stream ${this.id} received DATA after FIN.`);
         if (seq !== this.#recvSeq + 1)
             throw new Error(
                 `Stream ${this.id} expected seq ${this.#recvSeq + 1}, received ${seq}.`,
@@ -408,7 +422,11 @@ export class MessageStream {
         this.#recvSeq = seq;
         const size = bytes?.byteLength ?? streamMessageBytes(message);
         if (size > STREAM_QUEUE_MAX_BYTES) {
-            await this.cancel({ code: "stream.queue_overflow", message: "Stream message exceeds 8 MiB consumer limit.", retryable: true });
+            await this.cancel({
+                code: "stream.queue_overflow",
+                message: "Stream message exceeds 8 MiB consumer limit.",
+                retryable: true,
+            });
             return;
         }
         const data = {
@@ -421,13 +439,23 @@ export class MessageStream {
             reader.resolve({ type: "data", ...data });
             return;
         }
-        if (this.#pending.length + this.#deliveringCount >= STREAM_QUEUE_MAX_MESSAGES ||
-            this.#pendingBytes + this.#deliveringBytes + size > STREAM_QUEUE_MAX_BYTES) {
-            await this.cancel({ code: "stream.queue_overflow", message: "Stream consumer queue exceeds 8 MiB or 4096 messages.", retryable: true });
+        if (
+            this.#pending.length + this.#deliveringCount >= STREAM_QUEUE_MAX_MESSAGES ||
+            this.#pendingBytes + this.#deliveringBytes + size > STREAM_QUEUE_MAX_BYTES
+        ) {
+            await this.cancel({
+                code: "stream.queue_overflow",
+                message: "Stream consumer queue exceeds 8 MiB or 4096 messages.",
+                retryable: true,
+            });
             return;
         }
         if (bytes !== undefined || this.#dataListeners.size === 0) {
-            this.#pending.push({ ...data, ...(bytes === undefined ? {} : { bytes: Uint8Array.from(bytes) }), size });
+            this.#pending.push({
+                ...data,
+                ...(bytes === undefined ? {} : { bytes: Uint8Array.from(bytes) }),
+                size,
+            });
             this.#pendingBytes += size;
             return;
         }
@@ -441,8 +469,9 @@ export class MessageStream {
         } catch (error) {
             // Consumer failures belong to this stream; malformed packets above
             // still propagate to the transport's protocol error boundary.
-            void this.cancel({ message: error instanceof Error ? error.message : String(error) })
-                .catch((cause: unknown) => console.warn(cause));
+            void this.cancel({
+                message: error instanceof Error ? error.message : String(error),
+            }).catch((cause: unknown) => console.warn(cause));
         } finally {
             this.#deliveringBytes -= size;
             this.#deliveringCount -= 1;
@@ -450,15 +479,16 @@ export class MessageStream {
     }
 
     #sendBytes(bytes: Uint8Array): Promise<void> {
-        if (this.#closed || this.#localFinished)
-            throw new Error("Stream write side is closed.");
-        return this.#sending(this.#connection.send({
-            protocol: "stream",
-            type: "data",
-            id: this.id,
-            seq: ++this.#sendSeq,
-            bytes,
-        } satisfies StreamPacket));
+        if (this.#closed || this.#localFinished) throw new Error("Stream write side is closed.");
+        return this.#sending(
+            this.#connection.send({
+                protocol: "stream",
+                type: "data",
+                id: this.id,
+                seq: ++this.#sendSeq,
+                bytes,
+            } satisfies StreamPacket),
+        );
     }
 
     #sending(work: Promise<void>): Promise<void> {
@@ -468,8 +498,11 @@ export class MessageStream {
             void work.then(resolve, reject).finally(() => this.#writes.delete(reject));
             if (this.#closed) {
                 this.#writes.delete(reject);
-                reject(this.#terminal?.type === "cancel" ? streamError(this.#terminal.error)
-                    : new Error("Stream write side is closed."));
+                reject(
+                    this.#terminal?.type === "cancel"
+                        ? streamError(this.#terminal.error)
+                        : new Error("Stream write side is closed."),
+                );
             }
         });
     }
@@ -477,8 +510,7 @@ export class MessageStream {
     acceptFin(): void {
         if (this.#closed || this.#remoteFinished) return;
         this.#remoteFinished = true;
-        for (const reader of this.#readers.splice(0))
-            reader.resolve({ type: "fin" });
+        for (const reader of this.#readers.splice(0)) reader.resolve({ type: "fin" });
     }
 
     acceptClose(message?: Message): void {
@@ -505,8 +537,10 @@ export class MessageStream {
     }
 
     #release(): void {
-        const error = this.#terminal?.type === "cancel" ? streamError(this.#terminal.error)
-            : new Error("Stream write side is closed.");
+        const error =
+            this.#terminal?.type === "cancel"
+                ? streamError(this.#terminal.error)
+                : new Error("Stream write side is closed.");
         for (const reject of this.#writes) reject(error);
         this.#writes.clear();
         this.#finish();

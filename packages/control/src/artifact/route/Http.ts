@@ -1,9 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import {
-    artifactErrorCodes,
-    toRemoteErrorBody,
-} from "@portable-devshell/shared";
+import { artifactErrorCodes, toRemoteErrorBody } from "@portable-devshell/shared";
 
 import type { ArtifactHttpHost } from "../Api.js";
 import type { ArtifactService } from "../Service.js";
@@ -33,21 +30,13 @@ export class ArtifactHttpRoute {
 
     install(server: ArtifactHttpHost): () => void {
         const path = `${this.#routeBase}/:token`;
-        const removeHead = server.registerRawRoute(
-            "head",
-            path,
-            async (request, response) => {
-                await this.#handle(request, response, true);
-            },
-        );
+        const removeHead = server.registerRawRoute("head", path, async (request, response) => {
+            await this.#handle(request, response, true);
+        });
         try {
-            const removeGet = server.registerRawRoute(
-                "get",
-                path,
-                async (request, response) => {
-                    await this.#handle(request, response, false);
-                },
-            );
+            const removeGet = server.registerRawRoute("get", path, async (request, response) => {
+                await this.#handle(request, response, false);
+            });
             return () => {
                 removeGet();
                 removeHead();
@@ -105,20 +94,10 @@ export class ArtifactHttpRoute {
         // Full GETs and terminal Range responses (delivering the final byte)
         // consume one download from maxDownloads; prefix probes and earlier
         // chunks of a resumed download do not exhaust maxDownloads prematurely.
-        const consumesQuota =
-            range === undefined || (totalBytes > 0 && end === totalBytes - 1);
+        const consumesQuota = range === undefined || (totalBytes > 0 && end === totalBytes - 1);
         if (headOnly) {
             response.statusCode = range === undefined ? 200 : 206;
-            setDownloadHeaders(
-                response,
-                access.share,
-                etag,
-                range,
-                start,
-                end,
-                totalBytes,
-                length,
-            );
+            setDownloadHeaders(response, access.share, etag, range, start, end, totalBytes, length);
             response.end();
             return;
         }
@@ -133,34 +112,17 @@ export class ArtifactHttpRoute {
         }
 
         response.statusCode = range === undefined ? 200 : 206;
-        setDownloadHeaders(
-            response,
-            access.share,
-            etag,
-            range,
-            start,
-            end,
-            totalBytes,
-            length,
-        );
+        setDownloadHeaders(response, access.share, etag, range, start, end, totalBytes, length);
         const exclusiveEnd = length === 0 ? start : end + 1;
         let offset = start;
         let downloadFinished = false;
         let finalBytes: Buffer | undefined;
         try {
             while (offset < exclusiveEnd && length > 0) {
-                if (
-                    response.destroyed ||
-                    (request.destroyed && !request.complete)
-                ) {
-                    throw new Error(
-                        "Client disconnected before artifact download completed.",
-                    );
+                if (response.destroyed || (request.destroyed && !request.complete)) {
+                    throw new Error("Client disconnected before artifact download completed.");
                 }
-                const requested = Math.min(
-                    HTTP_CHUNK_BYTES,
-                    exclusiveEnd - offset,
-                );
+                const requested = Math.min(HTTP_CHUNK_BYTES, exclusiveEnd - offset);
                 const chunk = await readWhileConnected(response, (signal) =>
                     this.#service.readSharePayload(access, offset, requested, signal),
                 );
@@ -170,15 +132,11 @@ export class ArtifactHttpRoute {
                     chunk.returnedBytes > requested ||
                     chunk.totalBytes !== totalBytes
                 ) {
-                    throw new Error(
-                        "Artifact payload returned an invalid HTTP chunk.",
-                    );
+                    throw new Error("Artifact payload returned an invalid HTTP chunk.");
                 }
                 const bytes = Buffer.from(chunk.bytes);
                 if (bytes.length !== chunk.returnedBytes) {
-                    throw new Error(
-                        "Artifact payload byte count does not match its content.",
-                    );
+                    throw new Error("Artifact payload byte count does not match its content.");
                 }
                 const nextOffset = offset + bytes.length;
                 if (nextOffset >= exclusiveEnd) {
@@ -213,10 +171,7 @@ export class ArtifactHttpRoute {
                 // The response has already finished. Persistence failure is
                 // handled by the share service; never release the lease twice
                 // or pretend an HTTP error can still be sent to the client.
-                console.warn(
-                    "Artifact download completion could not be recorded:",
-                    error,
-                );
+                console.warn("Artifact download completion could not be recorded:", error);
                 return;
             }
             if (response.destroyed) return;
@@ -224,9 +179,7 @@ export class ArtifactHttpRoute {
                 sendShareError(response, error);
                 return;
             }
-            response.destroy(
-                error instanceof Error ? error : new Error(String(error)),
-            );
+            response.destroy(error instanceof Error ? error : new Error(String(error)));
         } finally {
             if (!downloadFinished) {
                 await this.#service
@@ -251,9 +204,7 @@ async function readWhileConnected<T>(
     let onClose!: () => void;
     const disconnected = new Promise<never>((_, reject) => {
         onClose = () => {
-            const error = new Error(
-                "Client disconnected before artifact download completed.",
-            );
+            const error = new Error("Client disconnected before artifact download completed.");
             reject(error);
             controller.abort(error);
         };
@@ -274,9 +225,7 @@ async function finishResponse(
     complete: () => Promise<void>,
 ): Promise<void> {
     if (response.destroyed)
-        throw new Error(
-            "Client disconnected before artifact download completed.",
-        );
+        throw new Error("Client disconnected before artifact download completed.");
     await new Promise<void>((resolve, reject) => {
         const cleanup = () => {
             response.off("finish", onFinish);
@@ -297,12 +246,7 @@ async function finishResponse(
         };
         const onClose = () => {
             if (response.writableFinished) onFinish();
-            else
-                onError(
-                    new Error(
-                        "Client disconnected before artifact download completed.",
-                    ),
-                );
+            else onError(new Error("Client disconnected before artifact download completed."));
         };
         response.once("finish", onFinish);
         response.once("close", onClose);
@@ -318,9 +262,7 @@ async function finishResponse(
 
 async function waitForDrain(response: ServerResponse): Promise<void> {
     if (response.destroyed) {
-        throw new Error(
-            "Client disconnected before artifact download completed.",
-        );
+        throw new Error("Client disconnected before artifact download completed.");
     }
     await new Promise<void>((resolve, reject) => {
         const onDrain = () => {
@@ -329,11 +271,7 @@ async function waitForDrain(response: ServerResponse): Promise<void> {
         };
         const onClose = () => {
             cleanup();
-            reject(
-                new Error(
-                    "Client disconnected before artifact download completed.",
-                ),
-            );
+            reject(new Error("Client disconnected before artifact download completed."));
         };
         const cleanup = () => {
             response.off("drain", onDrain);
@@ -356,9 +294,7 @@ function resolveRangeHeader(
     if (ifRangeHeader === undefined) {
         return rangeHeader;
     }
-    const rawIfRange = Array.isArray(ifRangeHeader)
-        ? ifRangeHeader[0]
-        : ifRangeHeader;
+    const rawIfRange = Array.isArray(ifRangeHeader) ? ifRangeHeader[0] : ifRangeHeader;
     if (rawIfRange === undefined || rawIfRange.trim() !== etag) {
         return undefined;
     }
@@ -377,17 +313,11 @@ function setDownloadHeaders(
 ): void {
     response.setHeader("Accept-Ranges", "bytes");
     response.setHeader("Content-Type", share.mediaType);
-    response.setHeader(
-        "Content-Disposition",
-        contentDisposition(share.downloadName),
-    );
+    response.setHeader("Content-Disposition", contentDisposition(share.downloadName));
     response.setHeader("ETag", etag);
     response.setHeader("Content-Length", String(length));
     if (range !== undefined) {
-        response.setHeader(
-            "Content-Range",
-            `bytes ${start}-${end}/${totalBytes}`,
-        );
+        response.setHeader("Content-Range", `bytes ${start}-${end}/${totalBytes}`);
     }
 }
 
@@ -396,15 +326,11 @@ export function artifactShareRoute(publicBaseUrl?: string): string {
         return ROUTE_SUFFIX;
     }
     const url = new URL(publicBaseUrl);
-    const basePath =
-        url.pathname === "/" ? "" : url.pathname.replace(/\/+$/u, "");
+    const basePath = url.pathname === "/" ? "" : url.pathname.replace(/\/+$/u, "");
     return `${basePath}${ROUTE_SUFFIX}`;
 }
 
-function readToken(
-    request: IncomingMessage,
-    routeBase: string,
-): string | undefined {
+function readToken(request: IncomingMessage, routeBase: string): string | undefined {
     if (request.url === undefined) {
         return undefined;
     }
@@ -425,10 +351,7 @@ function readToken(
     }
 }
 
-function parseRange(
-    header: string | undefined,
-    totalBytes: number,
-): ByteRange | undefined {
+function parseRange(header: string | undefined, totalBytes: number): ByteRange | undefined {
     if (header === undefined) {
         return undefined;
     }
@@ -509,11 +432,7 @@ function sendShareError(response: ServerResponse, error: unknown): void {
     sendText(response, status, message);
 }
 
-function sendText(
-    response: ServerResponse,
-    status: number,
-    message: string,
-): void {
+function sendText(response: ServerResponse, status: number, message: string): void {
     const body = Buffer.from(`${message}\n`, "utf8");
     response.statusCode = status;
     response.setHeader("Content-Type", "text/plain; charset=utf-8");

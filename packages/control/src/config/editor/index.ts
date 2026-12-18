@@ -13,10 +13,7 @@ import type { ConfigRuntimeChangeSet } from "../engine/Api.js";
 import type { ConfigApplyChange } from "../engine/Result.js";
 import type { ConfigEngine } from "../engine/index.js";
 import { ConfigDraftValidator } from "./Draft.js";
-import {
-    ConfigBatchEditor,
-    type ConfigBatchInstancePort,
-} from "./Batch.js";
+import { ConfigBatchEditor, type ConfigBatchInstancePort } from "./Batch.js";
 
 export interface ConfigEditorCoordinatorOptions {
     engine: ConfigEngine;
@@ -66,13 +63,17 @@ export class ConfigEditorCoordinator {
             const validated = this.#engine.validateConfig(next);
             const mcpChanged = diffConfigPaths(previous.mcp, validated.mcp, "mcp").length > 0;
             const webChanged = diffConfigPaths(previous.web, validated.web, "web").length > 0;
-            const controlChanged = diffConfigPaths(previous.control, validated.control, "control").length > 0;
-            const networkChanged = JSON.stringify(previous.network) !== JSON.stringify(validated.network);
+            const controlChanged =
+                diffConfigPaths(previous.control, validated.control, "control").length > 0;
+            const networkChanged =
+                JSON.stringify(previous.network) !== JSON.stringify(validated.network);
             if (!mcpChanged && !webChanged && !controlChanged && !networkChanged) return;
             const changes: ConfigApplyChange[] = [
                 ...(mcpChanged ? [{ kind: "mcp.endpoint.updated" as const, target: "mcp" }] : []),
                 ...(webChanged ? [{ kind: "web.updated" as const, target: "web" }] : []),
-                ...(networkChanged ? [{ kind: "network.updated" as const, target: "network" }] : []),
+                ...(networkChanged
+                    ? [{ kind: "network.updated" as const, target: "network" }]
+                    : []),
             ];
             await this.#commitGlobal(
                 previous,
@@ -89,11 +90,13 @@ export class ConfigEditorCoordinator {
             this.#engine.requireDomain("mcp");
             const request = this.#engine.readInput(() => parseConfigUpdateMcpRequest(params));
             const current = this.#engine.current;
-            const global = this.#engine.readInput(() => normalizeConfigGlobalDraft({
-                control: current.control,
-                mcp: applyConfigMcpPatch(current.mcp, request.patch),
-                ...(current.network === undefined ? {} : { network: current.network }),
-            }));
+            const global = this.#engine.readInput(() =>
+                normalizeConfigGlobalDraft({
+                    control: current.control,
+                    mcp: applyConfigMcpPatch(current.mcp, request.patch),
+                    ...(current.network === undefined ? {} : { network: current.network }),
+                }),
+            );
             return await this.#commitGlobal(
                 current,
                 { ...current, mcp: global.mcp },
@@ -108,12 +111,14 @@ export class ConfigEditorCoordinator {
             this.#engine.requireDomain("web");
             const request = this.#engine.readInput(() => parseConfigUpdateWebRequest(params));
             const current = this.#engine.current;
-            const global = this.#engine.readInput(() => normalizeConfigGlobalDraft({
-                control: current.control,
-                mcp: current.mcp,
-                ...(current.network === undefined ? {} : { network: current.network }),
-                web: applyConfigWebPatch(current.web, request.patch),
-            }));
+            const global = this.#engine.readInput(() =>
+                normalizeConfigGlobalDraft({
+                    control: current.control,
+                    mcp: current.mcp,
+                    ...(current.network === undefined ? {} : { network: current.network }),
+                    web: applyConfigWebPatch(current.web, request.patch),
+                }),
+            );
             return await this.#commitGlobal(
                 current,
                 { ...current, web: global.web },

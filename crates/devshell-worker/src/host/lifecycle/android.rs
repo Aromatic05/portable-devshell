@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use crate::capability::process::client::discover_instance_names;
 use super::status;
-use crate::daemon::process::{self, DaemonState, lifecycle::shutdown};
-use crate::instance::{InstanceLock, InstanceName, read_config};
-use crate::instance::storage::{InstancePaths, ensure_dir};
-use crate::transport::endpoint::channel::EndpointPaths;
 use super::{install, update};
+use crate::capability::process::client::discover_instance_names;
+use crate::daemon::process::{self, DaemonState, lifecycle::shutdown};
+use crate::instance::storage::{InstancePaths, ensure_dir};
+use crate::instance::{InstanceLock, InstanceName, read_config};
+use crate::transport::endpoint::channel::EndpointPaths;
 
 // The APK supplies the executable. Never accept an update URL or payload from Control.
 pub fn run(name: Option<String>, start: bool) -> Result<String, String> {
@@ -41,22 +41,31 @@ pub fn run(name: Option<String>, start: bool) -> Result<String, String> {
     let lock = InstanceLock::acquire(&paths)?;
     read_config(&paths, &instance)
         .map_err(|_| format!("Cannot read Worker configuration for {instance}"))?
-        .reverse.ok_or("Worker is not enrolled")?;
+        .reverse
+        .ok_or("Worker is not enrolled")?;
     let current = status::inspect(&instance)?;
     if !current.running && !start {
         return serde_json::to_string(&current).map_err(|e| e.to_string());
     }
     let sha = process::current_worker_sha256().ok_or("Cannot identify APK Worker")?;
     if current.running {
-        let previous = current.worker_sha256.as_deref().ok_or("Unknown running Worker SHA")?;
+        let previous = current
+            .worker_sha256
+            .as_deref()
+            .ok_or("Unknown running Worker SHA")?;
         if previous == sha {
             return serde_json::to_string(&current).map_err(|e| e.to_string());
         }
-        let version = current.worker_version.as_deref().ok_or("Unknown running Worker version")?;
+        let version = current
+            .worker_version
+            .as_deref()
+            .ok_or("Unknown running Worker version")?;
         if semver::Version::parse(version).map_err(|e| e.to_string())?
             > semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?
         {
-            return Err(format!("Running Worker {version} is newer than APK; daemon preserved"));
+            return Err(format!(
+                "Running Worker {version} is newer than APK; daemon preserved"
+            ));
         }
         update::replace_daemon(&instance, &paths, &sockets, previous)?;
     } else {

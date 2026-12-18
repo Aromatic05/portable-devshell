@@ -1,11 +1,4 @@
-import {
-    act,
-    fireEvent,
-    render,
-    screen,
-    waitFor,
-    within,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     asInstanceName,
@@ -37,15 +30,13 @@ const snapshot: InstanceSnapshot = {
     status: "ready",
 };
 
-function operationalOverview(
-    overrides: Partial<OperationalOverview> = {},
-): OperationalOverview {
+function operationalOverview(overrides: Partial<OperationalOverview> = {}): OperationalOverview {
     return {
         activity: [],
         alerts: [],
         controller: { pid: 1, uptimeSeconds: 1 },
         counts: {
-                        failedCalls24h: 0,
+            failedCalls24h: 0,
             instancesAttention: 0,
             instancesCritical: 0,
             instancesReady: 1,
@@ -100,9 +91,7 @@ describe("authenticated application shell", () => {
             ],
         };
         domains.extension.patch({
-            webPages: [
-                { extensionId: "access", id: "access", title: "Access" },
-            ],
+            webPages: [{ extensionId: "access", id: "access", title: "Access" }],
         });
         const readWebPage = vi.fn(async () => pageSnapshot);
         const webAction = vi.fn(async () => pageSnapshot);
@@ -126,11 +115,7 @@ describe("authenticated application shell", () => {
         expect(await screen.findByText("cloudflare-mcp")).toBeVisible();
         fireEvent.click(screen.getByRole("button", { name: "Disable" }));
         await waitFor(() =>
-            expect(webAction).toHaveBeenCalledWith(
-                "access",
-                "disable",
-                "cloudflare-mcp",
-            ),
+            expect(webAction).toHaveBeenCalledWith("access", "disable", "cloudflare-mcp"),
         );
         expect(readWebPage).toHaveBeenCalledWith("access");
         window.location.hash = "";
@@ -139,9 +124,7 @@ describe("authenticated application shell", () => {
     it("renders discovered Extension applications as Web-domain navigation without invoking them", async () => {
         const domains = new WebTestDomains();
         domains.extension.patch({
-            webApplications: [
-                { extensionId: "agent", id: "agent", title: "Agent" },
-            ],
+            webApplications: [{ extensionId: "agent", id: "agent", title: "Agent" }],
         });
         const readWebPage = vi.fn(async () => ({ tables: [] }));
         Object.assign(domains.extension, { readWebPage });
@@ -178,9 +161,7 @@ describe("authenticated application shell", () => {
 
         render(<App createDomains={createDomains} />);
 
-        expect(
-            await screen.findByRole("heading", { name: "Overview" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
         await waitFor(() => expect(createDomains).toHaveBeenCalledOnce());
         expect(request).toHaveBeenCalledTimes(2);
     });
@@ -196,9 +177,7 @@ describe("authenticated application shell", () => {
 
         render(<App createDomains={createDomains} session={session} />);
 
-        expect(
-            await screen.findByRole("heading", { name: "Overview" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
         expect(session.establish).toHaveBeenCalledWith();
         expect(createDomains).toHaveBeenCalledOnce();
     });
@@ -230,13 +209,9 @@ describe("authenticated application shell", () => {
     it("shows token login without submitting an empty bearer token", async () => {
         const session = fakeSession({ authMode: "token", check: false });
         const domains = new WebTestDomains();
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
 
-        expect(
-            await screen.findByRole("button", { name: "Sign in" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
         expect(session.establish).not.toHaveBeenCalled();
     });
 
@@ -247,26 +222,20 @@ describe("authenticated application shell", () => {
             establish: false,
         });
         const domains = new WebTestDomains();
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
 
         const token = await screen.findByLabelText("Access token");
         fireEvent.change(token, { target: { value: "secret-token" } });
         fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-        expect(await screen.findByRole("alert")).toHaveTextContent(
-            "Sign-in was not accepted.",
-        );
+        expect(await screen.findByRole("alert")).toHaveTextContent("Sign-in was not accepted.");
         expect(token).toHaveValue("secret-token");
     });
 
     it("toggles access token visibility without losing the entered token", async () => {
         const session = fakeSession({ authMode: "token", check: false });
         const domains = new WebTestDomains();
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
 
         const token = await screen.findByLabelText("Access token");
         fireEvent.change(token, { target: { value: "secret-token" } });
@@ -297,9 +266,7 @@ describe("authenticated application shell", () => {
             establish: false,
         });
         const domains = new WebTestDomains();
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
 
         await waitFor(() => expect(session.startOAuth).toHaveBeenCalledOnce());
         expect(session.establish).not.toHaveBeenCalled();
@@ -309,17 +276,13 @@ describe("authenticated application shell", () => {
     it("keeps a submitted token in component state only and logs out", async () => {
         const session = fakeSession({ check: false, establish: false });
         const domains = new WebTestDomains();
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
 
         const token = await screen.findByLabelText("Access token");
         fireEvent.change(token, { target: { value: "secret-token" } });
         fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-        await waitFor(() =>
-            expect(session.establish).toHaveBeenLastCalledWith("secret-token"),
-        );
+        await waitFor(() => expect(session.establish).toHaveBeenLastCalledWith("secret-token"));
         expect(window.localStorage.getItem("token")).toBeNull();
         expect(window.sessionStorage.getItem("token")).toBeNull();
 
@@ -328,13 +291,9 @@ describe("authenticated application shell", () => {
             target: { value: "secret-token" },
         });
         fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-        expect(
-            await screen.findByRole("button", { name: "Log out" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Log out" })).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Log out" }));
-        expect(
-            await screen.findByRole("button", { name: "Sign in" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
         await waitFor(() => expect(session.logout).toHaveBeenCalledOnce());
     });
 
@@ -369,19 +328,13 @@ describe("authenticated application shell", () => {
         setServerStatus(domains, "offline");
         const close = vi.spyOn(domains.domains, "close");
 
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
         await screen.findByRole("button", { name: "Reconnect" });
         session.check.mockResolvedValue(false);
         fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
-        await waitFor(() =>
-            expect(session.check.mock.calls.length).toBeGreaterThanOrEqual(2),
-        );
+        await waitFor(() => expect(session.check.mock.calls.length).toBeGreaterThanOrEqual(2));
 
-        expect(
-            await screen.findByRole("button", { name: "Sign in" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
         expect(close).toHaveBeenCalledOnce();
         expect(session.check.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
@@ -407,9 +360,7 @@ describe("authenticated application shell", () => {
         const session = fakeSession({ check: true });
         const domains = new WebTestDomains();
         setServerStatus(domains, "offline");
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
 
         await screen.findByRole("button", { name: "Reconnect" });
         session.check.mockImplementation(
@@ -419,9 +370,7 @@ describe("authenticated application shell", () => {
                 }),
         );
         fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
-        expect(
-            screen.getByRole("button", { name: "Reconnecting…" }),
-        ).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Reconnecting…" })).toBeDisabled();
         fireEvent.click(screen.getByRole("button", { name: "Reconnecting…" }));
         releaseCheck(true);
 
@@ -443,14 +392,10 @@ describe("authenticated application shell", () => {
         const second = fakeSession({ check: false, establish: false });
         const domains = new WebTestDomains();
         const createDomains = vi.fn(() => domains.domains);
-        const view = render(
-            <App createDomains={createDomains} session={first} />,
-        );
+        const view = render(<App createDomains={createDomains} session={first} />);
 
         view.rerender(<App createDomains={createDomains} session={second} />);
-        expect(
-            await screen.findByRole("button", { name: "Sign in" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
         resolveFirstCheck(true);
         await Promise.resolve();
 
@@ -471,9 +416,7 @@ describe("authenticated application shell", () => {
         };
         const domains = new WebTestDomains();
         const createDomains = vi.fn(() => domains.domains);
-        const view = render(
-            <App createDomains={createDomains} session={session} />,
-        );
+        const view = render(<App createDomains={createDomains} session={session} />);
 
         view.unmount();
         resolveCheck(true);
@@ -492,21 +435,15 @@ describe("authenticated application shell", () => {
                     releaseLogout = resolve;
                 }),
         );
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
 
         const logout = await screen.findByRole("button", { name: "Log out" });
         fireEvent.click(logout);
-        expect(
-            screen.getByRole("button", { name: "Logging out…" }),
-        ).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Logging out…" })).toBeDisabled();
         fireEvent.click(screen.getByRole("button", { name: "Logging out…" }));
         releaseLogout();
 
-        expect(
-            await screen.findByRole("button", { name: "Sign in" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
         expect(session.logout).toHaveBeenCalledOnce();
     });
 
@@ -521,9 +458,7 @@ describe("authenticated application shell", () => {
                     releaseLogout = resolve;
                 }),
         );
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
         fireEvent.click(
             await screen.findByRole("button", {
                 name: "Switch page, current Overview",
@@ -542,38 +477,29 @@ describe("authenticated application shell", () => {
 
         expect(stop).toBeDisabled();
         releaseLogout();
-        expect(
-            await screen.findByRole("button", { name: "Sign in" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
     });
 
     it("shows a failed logout without leaving the application", async () => {
         const session = fakeSession({ check: true });
         const domains = new WebTestDomains();
-        session.logout.mockRejectedValue(
-            new Error("Session revocation failed"),
-        );
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        session.logout.mockRejectedValue(new Error("Session revocation failed"));
+        render(<App createDomains={() => domains.domains} session={session} />);
 
         fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
 
-        expect(
-            await screen.findByText("Session revocation failed"),
-        ).toHaveAttribute("role", "alert");
-        expect(
-            screen.getByRole("button", { name: "Log out" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByText("Session revocation failed")).toHaveAttribute(
+            "role",
+            "alert",
+        );
+        expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
     });
 
     it("shows a session verification error when reconnect checking fails", async () => {
         const session = fakeSession({ check: true });
         const domains = new WebTestDomains();
         setServerStatus(domains, "offline");
-        render(
-            <App createDomains={() => domains.domains} session={session} />,
-        );
+        render(<App createDomains={() => domains.domains} session={session} />);
 
         await screen.findByRole("button", { name: "Reconnect" });
         session.check.mockRejectedValue(new Error("Session unavailable"));
@@ -583,9 +509,7 @@ describe("authenticated application shell", () => {
         session.check.mockResolvedValue(true);
         fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
 
-        await waitFor(() =>
-            expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
-        );
+        await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     });
 
     it("clears the ready store before bootstrapping a replacement session", async () => {
@@ -604,20 +528,14 @@ describe("authenticated application shell", () => {
             startOAuth: () => undefined,
         };
         const createDomains = vi.fn(() => domains.domains);
-        const view = render(
-            <App createDomains={createDomains} session={initial} />,
-        );
+        const view = render(<App createDomains={createDomains} session={initial} />);
 
         await screen.findByRole("button", { name: "Log out" });
-        view.rerender(
-            <App createDomains={createDomains} session={replacement} />,
-        );
+        view.rerender(<App createDomains={createDomains} session={replacement} />);
 
         expect(close).toHaveBeenCalledOnce();
         resolveCheck(false);
-        expect(
-            await screen.findByRole("button", { name: "Sign in" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
     });
 
     it("exposes direct primary navigation while retaining the responsive Page Switcher", async () => {
@@ -625,10 +543,7 @@ describe("authenticated application shell", () => {
         const domains = new WebTestDomains();
         domains.setInstances([{ mcpEnabled: true, name: "demo", snapshot }]);
         render(
-            <App
-                createDomains={() => domains.domains}
-                session={fakeSession({ check: true })}
-            />,
+            <App createDomains={() => domains.domains} session={fakeSession({ check: true })} />,
         );
         await screen.findByRole("heading", { name: "Overview" });
 
@@ -636,33 +551,29 @@ describe("authenticated application shell", () => {
         const primary = screen.getByRole("navigation", {
             name: "Primary navigation",
         });
-        expect(
-            within(primary).queryByRole("button", { name: "Config" }),
-        ).not.toBeInTheDocument();
+        expect(within(primary).queryByRole("button", { name: "Config" })).not.toBeInTheDocument();
         expect(
             within(primary).queryByRole("button", { name: "Connections" }),
         ).not.toBeInTheDocument();
         expect(
             within(primary).queryByRole("button", { name: "Approvals" }),
         ).not.toBeInTheDocument();
-        fireEvent.click(
-            within(primary).getByRole("button", { name: "Instances" }),
-        );
+        fireEvent.click(within(primary).getByRole("button", { name: "Instances" }));
         expect(window.location.hash).toBe("#/instances");
-        expect(
-            await screen.findByRole("heading", { name: "Instances" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("heading", { name: "Instances" })).toBeInTheDocument();
 
         fireEvent.click(await screen.findByText("demo"));
         const instanceSections = screen.getByRole("navigation", {
             name: "Instance sections",
         });
-        expect(
-            within(instanceSections).getByRole("link", { name: "Config" }),
-        ).toHaveAttribute("href", "#/instances/demo?view=config");
-        expect(
-            within(instanceSections).getByRole("link", { name: "Connections" }),
-        ).toHaveAttribute("href", "#/instances/demo?view=connections");
+        expect(within(instanceSections).getByRole("link", { name: "Config" })).toHaveAttribute(
+            "href",
+            "#/instances/demo?view=config",
+        );
+        expect(within(instanceSections).getByRole("link", { name: "Connections" })).toHaveAttribute(
+            "href",
+            "#/instances/demo?view=connections",
+        );
 
         window.location.hash = "#/overview";
         await screen.findByRole("heading", { name: "Overview" });
@@ -672,14 +583,10 @@ describe("authenticated application shell", () => {
             }),
         );
         const menu = screen.getByLabelText("Pages");
-        fireEvent.click(
-            within(menu).getByRole("button", { name: /Instances/ }),
-        );
+        fireEvent.click(within(menu).getByRole("button", { name: /Instances/ }));
         expect(window.location.hash).toBe("#/instances");
         fireEvent.click(await screen.findByText("demo"));
-        expect(
-            await screen.findByRole("heading", { name: "demo", level: 3 }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("heading", { name: "demo", level: 3 })).toBeInTheDocument();
     });
 
     it("uses Overview summary links as bookmarkable navigation", async () => {
@@ -687,10 +594,7 @@ describe("authenticated application shell", () => {
         const domains = new WebTestDomains();
         domains.setOverview(operationalOverview());
         render(
-            <App
-                createDomains={() => domains.domains}
-                session={fakeSession({ check: true })}
-            />,
+            <App createDomains={() => domains.domains} session={fakeSession({ check: true })} />,
         );
 
         const activity = await screen.findByRole("link", {
@@ -698,9 +602,7 @@ describe("authenticated application shell", () => {
         });
         expect(activity).toHaveAttribute("href", "#/audit");
         fireEvent.click(activity);
-        expect(
-            await screen.findByRole("heading", { name: "Audit" }),
-        ).toBeInTheDocument();
+        expect(await screen.findByRole("heading", { name: "Audit" })).toBeInTheDocument();
         expect(window.location.hash).toBe("#/audit");
     });
 
@@ -723,19 +625,13 @@ describe("authenticated application shell", () => {
         );
         window.location.hash = "#/overview";
         render(
-            <App
-                createDomains={() => domains.domains}
-                session={fakeSession({ check: true })}
-            />,
+            <App createDomains={() => domains.domains} session={fakeSession({ check: true })} />,
         );
 
         const activity = await screen.findByRole("link", {
             name: /demo.*file_read.*completed/u,
         });
-        expect(activity).toHaveAttribute(
-            "href",
-            "#/audit/instance/demo/call/call-direct",
-        );
+        expect(activity).toHaveAttribute("href", "#/audit/instance/demo/call/call-direct");
     });
 
     it("lets the user dismiss stale global errors", async () => {
@@ -746,21 +642,12 @@ describe("authenticated application shell", () => {
             }),
         });
         render(
-            <App
-                createDomains={() => domains.domains}
-                session={fakeSession({ check: true })}
-            />,
+            <App createDomains={() => domains.domains} session={fakeSession({ check: true })} />,
         );
 
-        expect(await screen.findByRole("alert")).toHaveTextContent(
-            "Control offline",
-        );
+        expect(await screen.findByRole("alert")).toHaveTextContent("Control offline");
         fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
-        await waitFor(() =>
-            expect(
-                screen.queryByText("Control offline"),
-            ).not.toBeInTheDocument(),
-        );
+        await waitFor(() => expect(screen.queryByText("Control offline")).not.toBeInTheDocument());
     });
 });
 
@@ -770,10 +657,7 @@ describe("application chrome", () => {
         const domains = new WebTestDomains();
         domains.setInstances([{ mcpEnabled: true, name: "demo", snapshot }]);
         render(
-            <App
-                createDomains={() => domains.domains}
-                session={fakeSession({ check: true })}
-            />,
+            <App createDomains={() => domains.domains} session={fakeSession({ check: true })} />,
         );
         await screen.findByRole("heading", { name: "Overview" });
         expect(document.title).toBe("Overview — portable-devshell");
@@ -804,7 +688,7 @@ describe("application chrome", () => {
         domains.setOverview(
             operationalOverview({
                 counts: {
-                                        failedCalls24h: 0,
+                    failedCalls24h: 0,
                     instancesAttention: 2,
                     instancesCritical: 1,
                     instancesReady: 0,
@@ -816,10 +700,7 @@ describe("application chrome", () => {
         );
         window.location.hash = "#/overview";
         render(
-            <App
-                createDomains={() => domains.domains}
-                session={fakeSession({ check: true })}
-            />,
+            <App createDomains={() => domains.domains} session={fakeSession({ check: true })} />,
         );
         await screen.findByRole("heading", { name: "Overview" });
 
@@ -827,9 +708,9 @@ describe("application chrome", () => {
             name: "Primary navigation",
         });
         await waitFor(() =>
-            expect(
-                within(primary).getByRole("button", { name: /Instances/ }),
-            ).toHaveTextContent("3"),
+            expect(within(primary).getByRole("button", { name: /Instances/ })).toHaveTextContent(
+                "3",
+            ),
         );
     });
 
@@ -837,10 +718,7 @@ describe("application chrome", () => {
         window.location.hash = "#/overview";
         const domains = new WebTestDomains();
         render(
-            <App
-                createDomains={() => domains.domains}
-                session={fakeSession({ check: true })}
-            />,
+            <App createDomains={() => domains.domains} session={fakeSession({ check: true })} />,
         );
         await screen.findByRole("heading", { name: "Overview" });
 
@@ -878,9 +756,7 @@ describe("application notice feedback", () => {
         act(() => {
             vi.advanceTimersByTime(1);
         });
-        expect(
-            screen.queryByText("Configuration saved."),
-        ).not.toBeInTheDocument();
+        expect(screen.queryByText("Configuration saved.")).not.toBeInTheDocument();
     });
 
     it("restarts the auto-dismiss timer when the notice text changes", () => {
@@ -936,9 +812,7 @@ function fakeApplicationStore(): {
         setOverviewActive() {},
         dismissFeedback(kind: "error" | "notice") {
             state =
-                kind === "error"
-                    ? { ...state, error: undefined }
-                    : { ...state, notice: undefined };
+                kind === "error" ? { ...state, error: undefined } : { ...state, notice: undefined };
             notify();
         },
         refreshAudit: async () => undefined,
@@ -1026,14 +900,14 @@ describe("hash routing", () => {
             },
         ];
 
-        for (const route of routes)
-            expect(readHashRoute(webRouteHref(route))).toEqual(route);
+        for (const route of routes) expect(readHashRoute(webRouteHref(route))).toEqual(route);
     });
 
     it("rejects invalid shared Invite codes and uses the separate enrollment entrance without login", () => {
         const code = `inv_${"a".repeat(32)}`;
         const controllerUrl = "https://reverse.example.test/worker";
-        const hash = (invite: string) => `#connect?${new URLSearchParams({ invite, controller: controllerUrl })}`;
+        const hash = (invite: string) =>
+            `#connect?${new URLSearchParams({ invite, controller: controllerUrl })}`;
         expect(readSharedInvite(hash(`${code}'\n`))).toBeUndefined();
         expect(readSharedInvite(hash(code))).toEqual({ code, controllerUrl });
         window.location.hash = hash(code);
@@ -1078,9 +952,7 @@ describe("hash routing", () => {
 
         window.location.hash = "#/audit/context/demo/ctx-a";
         fireEvent(window, new HashChangeEvent("hashchange"));
-        expect(
-            screen.getByText("#/audit/context/demo/ctx-a"),
-        ).toBeInTheDocument();
+        expect(screen.getByText("#/audit/context/demo/ctx-a")).toBeInTheDocument();
         window.location.hash = "#/messages/demo/ctx-a";
         fireEvent(window, new PopStateEvent("popstate"));
         expect(screen.getByText("#/messages/demo/ctx-a")).toBeInTheDocument();

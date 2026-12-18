@@ -1,8 +1,12 @@
 import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
 import {
-    decodeSecureInitPayload, decodeSecureRecordPayload,
-    encodeSecureInitPayload, encodeSecureRecordPayload, isSecurePacket,
-    type Envelope, type SecurePacket,
+    decodeSecureInitPayload,
+    decodeSecureRecordPayload,
+    encodeSecureInitPayload,
+    encodeSecureRecordPayload,
+    isSecurePacket,
+    type Envelope,
+    type SecurePacket,
 } from "../envelope/Wire.js";
 import { fromBase64Url, toBase64Url } from "./PeerGrant.js";
 import type { Host, PortName } from "./Address.js";
@@ -29,7 +33,9 @@ const MAX_SEEN_SESSIONS = 4096;
 const MAX_INITS_PER_GRANT = 256;
 const DEFAULT_RENEWAL_RETRY_MS = 2_000;
 const suite = new CipherSuite({
-    kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm(),
+    kem: new DhkemX25519HkdfSha256(),
+    kdf: new HkdfSha256(),
+    aead: new Aes256Gcm(),
 });
 
 export interface PeerCredential {
@@ -66,16 +72,22 @@ function claims(value: unknown): PeerCredential {
     if (typeof value !== "object" || value === null || Array.isArray(value))
         throw new Error("Invalid peer credential.");
     const c = value as PeerCredential;
-    if (![c.grantId, c.initiatorHost, c.targetHost, c.initiatorKey, c.targetKey]
-        .every((v) => typeof v === "string" && v.length > 0) ||
+    if (
+        ![c.grantId, c.initiatorHost, c.targetHost, c.initiatorKey, c.targetKey].every(
+            (v) => typeof v === "string" && v.length > 0,
+        ) ||
         c.initiatorHost === c.targetHost ||
         [c.initiatorHost, c.targetHost].includes("*") ||
-        !Array.isArray(c.allowedPorts) || c.allowedPorts.length === 0 ||
-        !c.allowedPorts.every((v) => typeof v === "string" && v.length > 0 &&
-            v !== "peer" && v !== SECURE_PORT) ||
-        !Number.isSafeInteger(c.expiresAt) || c.expiresAt <= Date.now() ||
-        (c.metadata !== undefined && (typeof c.metadata !== "object" ||
-            c.metadata === null || Array.isArray(c.metadata))))
+        !Array.isArray(c.allowedPorts) ||
+        c.allowedPorts.length === 0 ||
+        !c.allowedPorts.every(
+            (v) => typeof v === "string" && v.length > 0 && v !== "peer" && v !== SECURE_PORT,
+        ) ||
+        !Number.isSafeInteger(c.expiresAt) ||
+        c.expiresAt <= Date.now() ||
+        (c.metadata !== undefined &&
+            (typeof c.metadata !== "object" || c.metadata === null || Array.isArray(c.metadata)))
+    )
         throw new Error("Invalid or expired peer credential.");
     decodeKey(c.initiatorKey, 32);
     decodeKey(c.targetKey, 32);
@@ -87,27 +99,43 @@ async function verifyCredential(token: string, authorityKey: string): Promise<Pe
     const [header, payload, signature, ...rest] = token.split(".");
     if (header !== CREDENTIAL_HEADER || !payload || !signature || rest.length !== 0)
         throw new Error("Invalid peer credential format.");
-    const key = await crypto.subtle.importKey("raw", decodeKey(authorityKey, 65),
-        { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    const valid = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key,
-        decodeKey(signature, 64), encoder.encode(header + "." + payload));
+    const key = await crypto.subtle.importKey(
+        "raw",
+        decodeKey(authorityKey, 65),
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["verify"],
+    );
+    const valid = await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" },
+        key,
+        decodeKey(signature, 64),
+        encoder.encode(header + "." + payload),
+    );
     if (!valid) throw new Error("Invalid peer credential signature.");
-    return claims(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(payload))));
+    return claims(
+        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(payload))),
+    );
 }
 
 function asBufferSource(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
-    return bytes.buffer instanceof ArrayBuffer
-        ? (bytes as Uint8Array<ArrayBuffer>)
-        : bytes.slice();
+    return bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : bytes.slice();
 }
 
-function taggedContext(domain: string, source: Host, dest: Host, sessionId: Uint8Array): Uint8Array<ArrayBuffer> {
+function taggedContext(
+    domain: string,
+    source: Host,
+    dest: Host,
+    sessionId: Uint8Array,
+): Uint8Array<ArrayBuffer> {
     // Explicit big-endian u32 length-prefixed binary encoding avoids any
     // cross-language JSON canonicalization dependence in AAD / HPKE info.
     const d = encoder.encode(domain);
     const s = encoder.encode(source);
     const t = encoder.encode(dest);
-    const out = new Uint8Array(12 + d.byteLength + s.byteLength + t.byteLength + sessionId.byteLength);
+    const out = new Uint8Array(
+        12 + d.byteLength + s.byteLength + t.byteLength + sessionId.byteLength,
+    );
     const view = new DataView(out.buffer);
     let offset = 0;
     for (const part of [d, s, t]) {
@@ -183,7 +211,10 @@ class ReplayWindow {
     }
 }
 
-function endpoints(c: PeerCredential, local: Host): { localKey: string; peerKey: string; peerHost: Host } {
+function endpoints(
+    c: PeerCredential,
+    local: Host,
+): { localKey: string; peerKey: string; peerHost: Host } {
     if (c.initiatorHost === local)
         return { localKey: c.initiatorKey, peerKey: c.targetKey, peerHost: c.targetHost };
     if (c.targetHost === local)
@@ -207,41 +238,67 @@ interface PacketInfo {
 
 function packetInfo(envelope: Envelope): PacketInfo {
     const packet = envelope.packet as Record<string, unknown>;
-    if (!packet || (packet.protocol !== "rpc" && packet.protocol !== "stream" && packet.protocol !== "event"))
+    if (
+        !packet ||
+        (packet.protocol !== "rpc" && packet.protocol !== "stream" && packet.protocol !== "event")
+    )
         throw new Error("Unsupported secure application packet.");
-    if (packet.protocol === "event")
-        return { initial: true, final: true, request: false, packet };
+    if (packet.protocol === "event") return { initial: true, final: true, request: false, packet };
     const rpc = packet.protocol === "rpc";
-    if (!(rpc ? ["request", "reply", "error", "cancel"] : ["open", "data", "fin", "close", "cancel"]).includes(packet.type as string))
+    if (
+        !(
+            rpc
+                ? ["request", "reply", "error", "cancel"]
+                : ["open", "data", "fin", "close", "cancel"]
+        ).includes(packet.type as string)
+    )
         throw new Error("Unsupported secure packet kind.");
     const initial = rpc ? packet.type === "request" : packet.type === "open";
     if (typeof packet.id !== "string" || packet.id.length === 0)
         throw new Error("Secure packet id is missing.");
     const addresses = [envelope.source, envelope.dest].sort((a, b) =>
-        a.host < b.host ? -1 : a.host > b.host ? 1 : 0);
+        a.host < b.host ? -1 : a.host > b.host ? 1 : 0,
+    );
     return {
-        key: JSON.stringify([addresses.map(a => [a.host, a.port]), packet.protocol, packet.id]),
-        initial, request: initial,
-        final: rpc ? packet.type === "reply" || packet.type === "error" || packet.type === "cancel"
+        key: JSON.stringify([addresses.map((a) => [a.host, a.port]), packet.protocol, packet.id]),
+        initial,
+        request: initial,
+        final: rpc
+            ? packet.type === "reply" || packet.type === "error" || packet.type === "cancel"
             : packet.type === "close" || packet.type === "cancel",
         packet,
     };
 }
 
 function permitsInitial(c: PeerCredential, e: Envelope, packet: Record<string, unknown>): boolean {
-    if (e.source.host !== c.initiatorHost || e.dest.host !== c.targetHost ||
-        !c.allowedPorts.includes(e.dest.port)) return false;
+    if (
+        e.source.host !== c.initiatorHost ||
+        e.dest.host !== c.targetHost ||
+        !c.allowedPorts.includes(e.dest.port)
+    )
+        return false;
     const scope = c.metadata?.terminalScope as Record<string, unknown> | undefined;
     if (scope === undefined) return true;
-    if (scope === null || typeof scope !== "object" || typeof scope.terminalId !== "string" ||
-        !Number.isSafeInteger(scope.generation) || !Number.isSafeInteger(scope.seqOffset) ||
-        typeof scope.allowTakeover !== "boolean") return false;
+    if (
+        scope === null ||
+        typeof scope !== "object" ||
+        typeof scope.terminalId !== "string" ||
+        !Number.isSafeInteger(scope.generation) ||
+        !Number.isSafeInteger(scope.seqOffset) ||
+        typeof scope.allowTakeover !== "boolean"
+    )
+        return false;
     const message = packet.message as Record<string, unknown> | undefined;
-    return e.dest.port === "terminal" && packet.protocol === "stream" &&
-        packet.type === "open" && packet.name === "attach" &&
-        message?.terminalId === scope.terminalId && message?.generation === scope.generation &&
+    return (
+        e.dest.port === "terminal" &&
+        packet.protocol === "stream" &&
+        packet.type === "open" &&
+        packet.name === "attach" &&
+        message?.terminalId === scope.terminalId &&
+        message?.generation === scope.generation &&
         message?.seqOffset === scope.seqOffset &&
-        (message?.takeover !== true || scope.allowTakeover === true);
+        (message?.takeover !== true || scope.allowTakeover === true)
+    );
 }
 
 interface SessionState {
@@ -290,8 +347,20 @@ async function deriveSessionKeys(
     ]);
     try {
         const [sendKey, recvKey] = await Promise.all([
-            crypto.subtle.importKey("raw", creator ? s2rKeyRaw : r2sKeyRaw, { name: "AES-GCM" }, false, ["encrypt"]),
-            crypto.subtle.importKey("raw", creator ? r2sKeyRaw : s2rKeyRaw, { name: "AES-GCM" }, false, ["decrypt"]),
+            crypto.subtle.importKey(
+                "raw",
+                creator ? s2rKeyRaw : r2sKeyRaw,
+                { name: "AES-GCM" },
+                false,
+                ["encrypt"],
+            ),
+            crypto.subtle.importKey(
+                "raw",
+                creator ? r2sKeyRaw : s2rKeyRaw,
+                { name: "AES-GCM" },
+                false,
+                ["decrypt"],
+            ),
         ]);
         return {
             sendKey,
@@ -361,13 +430,13 @@ export class SecurePeer {
     }
 
     #publicKeyBytes(): Promise<Uint8Array> {
-        return this.#publicKeyBytesPromise ??= this.#identity
+        return (this.#publicKeyBytesPromise ??= this.#identity
             .then((pair) => suite.kem.serializePublicKey(pair.publicKey))
-            .then((raw) => new Uint8Array(raw));
+            .then((raw) => new Uint8Array(raw)));
     }
 
     publicKey(): Promise<string> {
-        return this.#publicKeyBase64Promise ??= this.#publicKeyBytes().then(toBase64Url);
+        return (this.#publicKeyBase64Promise ??= this.#publicKeyBytes().then(toBase64Url));
     }
 
     #flushDeferredLifecycle(): void {
@@ -393,17 +462,21 @@ export class SecurePeer {
                 this.#flushDeferredLifecycle();
             }
         });
-        this.#tail = result.then(() => undefined, () => undefined);
+        this.#tail = result.then(
+            () => undefined,
+            () => undefined,
+        );
         return result;
     }
 
     #assertLive(epoch: number, state?: CredentialState): void {
-        if (this.#epoch !== epoch || this.#needsReset)
-            throw new Error("SecurePeer was reset.");
-        if (state !== undefined &&
+        if (this.#epoch !== epoch || this.#needsReset) throw new Error("SecurePeer was reset.");
+        if (
+            state !== undefined &&
             (this.#revoked.has(state.claims.grantId) ||
                 state.claims.expiresAt <= Date.now() ||
-                this.#credentials.get(state.claims.grantId) !== state)) {
+                this.#credentials.get(state.claims.grantId) !== state)
+        ) {
             throw new Error("Peer credential expired or revoked.");
         }
     }
@@ -431,9 +504,11 @@ export class SecurePeer {
     revoke(grantId: string, expiresAt?: number): void {
         // The issuer supplies the maximum signed lease lifetime even when a
         // revocation races the initial credential installation.
-        const deadline = Math.max(this.#revoked.get(grantId) ?? 0,
+        const deadline = Math.max(
+            this.#revoked.get(grantId) ?? 0,
             this.#credentials.get(grantId)?.claims.expiresAt ?? 0,
-            expiresAt ?? (this.#credentials.has(grantId) ? 0 : Infinity));
+            expiresAt ?? (this.#credentials.has(grantId) ? 0 : Infinity),
+        );
         this.#revoked.set(grantId, deadline);
         if (this.#inFlight) {
             this.#needsPrune = true;
@@ -473,8 +548,7 @@ export class SecurePeer {
         let deadline = Infinity;
         for (const state of this.#credentials.values())
             deadline = Math.min(deadline, state.claims.expiresAt);
-        for (const expiry of this.#revoked.values())
-            deadline = Math.min(deadline, expiry);
+        for (const expiry of this.#revoked.values()) deadline = Math.min(deadline, expiry);
         // Active sessions remain bounded by their owning credential's expiresAt.
         // Scheduling a renewed session's stale initial seenSessions timestamp
         // would pin the timer to 1ms until the session ends.
@@ -484,14 +558,17 @@ export class SecurePeer {
         clearTimeout(this.#expiryTimer);
         this.#deadline = deadline;
         if (deadline !== Infinity) {
-            this.#expiryTimer = setTimeout(() => {
-                this.#deadline = Infinity;
-                if (this.#inFlight) {
-                    this.#needsPrune = true;
-                } else {
-                    this.#prune();
-                }
-            }, Math.max(1, Math.min(0x7fffffff, deadline - Date.now())));
+            this.#expiryTimer = setTimeout(
+                () => {
+                    this.#deadline = Infinity;
+                    if (this.#inFlight) {
+                        this.#needsPrune = true;
+                    } else {
+                        this.#prune();
+                    }
+                },
+                Math.max(1, Math.min(0x7fffffff, deadline - Date.now())),
+            );
             this.#expiryTimer.unref?.();
         }
     }
@@ -516,8 +593,7 @@ export class SecurePeer {
 
     #prune(): void {
         const now = Date.now();
-        for (const [id, expiry] of this.#revoked)
-            if (expiry <= now) this.#revoked.delete(id);
+        for (const [id, expiry] of this.#revoked) if (expiry <= now) this.#revoked.delete(id);
         for (const [id, state] of this.#credentials) {
             if (state.claims.expiresAt <= now || this.#revoked.has(id)) {
                 this.#tokens.delete(state.token);
@@ -527,7 +603,8 @@ export class SecurePeer {
             }
         }
         for (const [idKey, entry] of this.#seenSessions)
-            if (entry.expiresAt <= now && !this.#sessions.has(idKey)) this.#seenSessions.delete(idKey);
+            if (entry.expiresAt <= now && !this.#sessions.has(idKey))
+                this.#seenSessions.delete(idKey);
         for (const [key, conversation] of this.#conversations) {
             if (!this.#credentials.has(conversation.grantId)) {
                 this.#conversations.delete(key);
@@ -567,7 +644,9 @@ export class SecurePeer {
                 if (state.activeSession === evicted) state.activeSession = undefined;
             }
         }
-        const currentActive = state.activeSession ? this.#sessions.get(state.activeSession) : undefined;
+        const currentActive = state.activeSession
+            ? this.#sessions.get(state.activeSession)
+            : undefined;
         if (!currentActive || session.createdSeq >= currentActive.createdSeq) {
             state.activeSession = session.idKey;
         }
@@ -583,12 +662,15 @@ export class SecurePeer {
         if (!options?.skipPrune) this.#prune();
         const cached = this.#tokens.get(token);
         if (cached) {
-            if (options?.expectedGrantId !== undefined && cached.claims.grantId !== options.expectedGrantId)
+            if (
+                options?.expectedGrantId !== undefined &&
+                cached.claims.grantId !== options.expectedGrantId
+            )
                 throw new Error("Secure session credential mismatch.");
             return { state: cached, tokenExpiresAt: cached.claims.expiresAt };
         }
         if (!this.#authority) throw new Error("No trusted peer authority.");
-        const c = verified ?? await verifyCredential(token, this.#authority);
+        const c = verified ?? (await verifyCredential(token, this.#authority));
         const localPubKey = await this.publicKey();
         this.#assertLive(epoch);
         if (options?.expectedGrantId !== undefined && c.grantId !== options.expectedGrantId)
@@ -599,11 +681,16 @@ export class SecurePeer {
         const existing = this.#credentials.get(c.grantId);
         if (existing) {
             // A lease renewal may only extend the same immutable capability.
-            if (JSON.stringify({ ...c, expiresAt: 0 }) !==
-                JSON.stringify({ ...existing.claims, expiresAt: 0 }))
+            if (
+                JSON.stringify({ ...c, expiresAt: 0 }) !==
+                JSON.stringify({ ...existing.claims, expiresAt: 0 })
+            )
                 throw new Error("Peer credential scope changed during renewal.");
             if (c.expiresAt > existing.claims.expiresAt) {
-                existing.previousExpiresAt = Math.max(existing.previousExpiresAt, existing.claims.expiresAt);
+                existing.previousExpiresAt = Math.max(
+                    existing.previousExpiresAt,
+                    existing.claims.expiresAt,
+                );
                 this.#tokens.delete(existing.token);
                 existing.claims = c;
                 existing.token = token;
@@ -635,11 +722,16 @@ export class SecurePeer {
         if (c.expiresAt <= Date.now() || this.#revoked.has(c.grantId))
             throw new Error("Peer credential expired or revoked.");
         const { peerHost } = endpoints(c, this.#host);
-        if (!(envelope.source.host === this.#host && envelope.dest.host === peerHost) &&
-            !(envelope.dest.host === this.#host && envelope.source.host === peerHost))
+        if (
+            !(envelope.source.host === this.#host && envelope.dest.host === peerHost) &&
+            !(envelope.dest.host === this.#host && envelope.source.host === peerHost)
+        )
             throw new Error("Peer credential address mismatch.");
         if (info.initial) {
-            if (!permitsInitial(c, envelope, info.packet) || (info.key && this.#conversations.has(info.key)))
+            if (
+                !permitsInitial(c, envelope, info.packet) ||
+                (info.key && this.#conversations.has(info.key))
+            )
                 throw new Error("Peer operation is not authorized.");
             return;
         }
@@ -653,24 +745,39 @@ export class SecurePeer {
         }
     }
 
-    #commit(envelope: Envelope, state: CredentialState, info: PacketInfo, invalidate?: (envelope: Envelope) => void): void {
+    #commit(
+        envelope: Envelope,
+        state: CredentialState,
+        info: PacketInfo,
+        invalidate?: (envelope: Envelope) => void,
+    ): void {
         const c = state.claims;
         if (info.initial) {
             if (info.key) {
                 const outgoing = envelope.source.host === this.#host;
                 const id = info.packet.id as string;
-                const error = { code: "transport.credentialInvalidated", message: "Peer authorization expired or was revoked.", retryable: false };
-                const packet = info.packet.protocol === "stream"
-                    ? { protocol: "stream", type: "cancel", id, error }
-                    : outgoing ? { protocol: "rpc", type: "error", id, error }
-                    : { protocol: "rpc", type: "cancel", id };
+                const error = {
+                    code: "transport.credentialInvalidated",
+                    message: "Peer authorization expired or was revoked.",
+                    retryable: false,
+                };
+                const packet =
+                    info.packet.protocol === "stream"
+                        ? { protocol: "stream", type: "cancel", id, error }
+                        : outgoing
+                          ? { protocol: "rpc", type: "error", id, error }
+                          : { protocol: "rpc", type: "cancel", id };
                 this.#conversations.set(info.key, {
-                    grantId: c.grantId, origin: envelope.source.host,
-                    invalidate: invalidate && (() => invalidate({
-                        source: outgoing ? envelope.dest : envelope.source,
-                        dest: outgoing ? envelope.source : envelope.dest,
-                        packet,
-                    })),
+                    grantId: c.grantId,
+                    origin: envelope.source.host,
+                    invalidate:
+                        invalidate &&
+                        (() =>
+                            invalidate({
+                                source: outgoing ? envelope.dest : envelope.source,
+                                dest: outgoing ? envelope.source : envelope.dest,
+                                packet,
+                            })),
                 });
             }
             return;
@@ -683,13 +790,21 @@ export class SecurePeer {
         return this.#run(() => this.#seal(envelope, epoch, invalidate), epoch);
     }
 
-    async #seal(envelope: Envelope, epoch: number, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
+    async #seal(
+        envelope: Envelope,
+        epoch: number,
+        invalidate?: (envelope: Envelope) => void,
+    ): Promise<Envelope> {
         if (envelope.source.host !== this.#host) throw new Error("Invalid local sender.");
         this.#prune();
         const info = packetInfo(envelope);
         const state = info.initial
-            ? [...this.#credentials.values()].find(s => permitsInitial(s.claims, envelope, info.packet))
-            : info.key ? this.#credentials.get(this.#conversations.get(info.key)?.grantId ?? "") : undefined;
+            ? [...this.#credentials.values()].find((s) =>
+                  permitsInitial(s.claims, envelope, info.packet),
+              )
+            : info.key
+              ? this.#credentials.get(this.#conversations.get(info.key)?.grantId ?? "")
+              : undefined;
         if (!state) throw new Error("No authorized peer credential.");
         this.#validate(envelope, state, info);
 
@@ -697,19 +812,22 @@ export class SecurePeer {
         if (active && active.confirmed && active.sendSeq < this.#maxSessionPackets) {
             const now = Date.now();
             const sequence = active.sendSeq + 1;
-            const shouldAttachToken = active.sentToken !== state.token ||
+            const shouldAttachToken =
+                active.sentToken !== state.token ||
                 (active.tokenRetryAt > 0 && now >= active.tokenRetryAt);
             const renewedToken = shouldAttachToken ? state.token : undefined;
             const plaintext = asBufferSource(encodeSecureRecordPayload(envelope, renewedToken));
-            const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
-                {
-                    name: "AES-GCM",
-                    iv: computeNonce(active.sendIv, sequence),
-                    additionalData: recordAad(active.sendAadPrefix, sequence),
-                },
-                active.sendKey,
-                plaintext,
-            ));
+            const ciphertext = new Uint8Array(
+                await crypto.subtle.encrypt(
+                    {
+                        name: "AES-GCM",
+                        iv: computeNonce(active.sendIv, sequence),
+                        additionalData: recordAad(active.sendAadPrefix, sequence),
+                    },
+                    active.sendKey,
+                    plaintext,
+                ),
+            );
             this.#assertLive(epoch, state);
             active.sendSeq = sequence;
             if (renewedToken !== undefined) {
@@ -736,12 +854,19 @@ export class SecurePeer {
         const ctx = await suite.createSenderContext({
             recipientPublicKey: state.peerKey,
             senderKey: await this.#identity,
-            info: taggedContext(SESSION_INFO_DOMAIN, envelope.source.host, envelope.dest.host, sessionId),
+            info: taggedContext(
+                SESSION_INFO_DOMAIN,
+                envelope.source.host,
+                envelope.dest.host,
+                sessionId,
+            ),
         });
-        const ciphertext = new Uint8Array(await ctx.seal(
-            Uint8Array.from(encodeSecureInitPayload(state.token, envelope)),
-            taggedContext(INIT_AAD_DOMAIN, envelope.source.host, envelope.dest.host, sessionId),
-        ));
+        const ciphertext = new Uint8Array(
+            await ctx.seal(
+                Uint8Array.from(encodeSecureInitPayload(state.token, envelope)),
+                taggedContext(INIT_AAD_DOMAIN, envelope.source.host, envelope.dest.host, sessionId),
+            ),
+        );
         const keys = await deriveSessionKeys(ctx, true);
         const senderKey = Uint8Array.from(await this.#publicKeyBytes());
         this.#assertLive(epoch, state);
@@ -753,8 +878,18 @@ export class SecurePeer {
             peerHost: envelope.dest.host,
             createdSeq: ++this.#nextSessionSeq,
             ...keys,
-            sendAadPrefix: taggedContext(RECORD_AAD_DOMAIN, envelope.source.host, envelope.dest.host, sessionId),
-            recvAadPrefix: taggedContext(RECORD_AAD_DOMAIN, envelope.dest.host, envelope.source.host, sessionId),
+            sendAadPrefix: taggedContext(
+                RECORD_AAD_DOMAIN,
+                envelope.source.host,
+                envelope.dest.host,
+                sessionId,
+            ),
+            recvAadPrefix: taggedContext(
+                RECORD_AAD_DOMAIN,
+                envelope.dest.host,
+                envelope.source.host,
+                sessionId,
+            ),
             confirmed: false,
             sentToken: state.token,
             tokenRetryAt: 0,
@@ -792,22 +927,32 @@ export class SecurePeer {
             if (!session || !session.confirmed || session.sendSeq >= this.#maxSessionPackets)
                 return undefined;
             const state = this.#credentials.get(session.grantId);
-            if (!state || state.claims.expiresAt <= Date.now() || this.#revoked.has(session.grantId))
+            if (
+                !state ||
+                state.claims.expiresAt <= Date.now() ||
+                this.#revoked.has(session.grantId)
+            )
                 return undefined;
             const sequence = session.sendSeq + 1;
             const plaintext = asBufferSource(encodeSecureRecordPayload(undefined));
-            const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
-                {
-                    name: "AES-GCM",
-                    iv: computeNonce(session.sendIv, sequence),
-                    additionalData: recordAad(session.sendAadPrefix, sequence),
-                },
-                session.sendKey,
-                plaintext,
-            ));
-            if (this.#epoch !== epoch || this.#needsReset ||
-                this.#revoked.has(session.grantId) || state.claims.expiresAt <= Date.now() ||
-                this.#credentials.get(session.grantId) !== state) {
+            const ciphertext = new Uint8Array(
+                await crypto.subtle.encrypt(
+                    {
+                        name: "AES-GCM",
+                        iv: computeNonce(session.sendIv, sequence),
+                        additionalData: recordAad(session.sendAadPrefix, sequence),
+                    },
+                    session.sendKey,
+                    plaintext,
+                ),
+            );
+            if (
+                this.#epoch !== epoch ||
+                this.#needsReset ||
+                this.#revoked.has(session.grantId) ||
+                state.claims.expiresAt <= Date.now() ||
+                this.#credentials.get(session.grantId) !== state
+            ) {
                 return undefined;
             }
             session.sendSeq = sequence;
@@ -833,7 +978,10 @@ export class SecurePeer {
     rollbackSend(outer: Envelope, inner?: Envelope): Promise<void> {
         const epoch = this.#epoch;
         return this.#run(async () => {
-            if (!isSecurePacket(outer.packet) || outer.packet.sessionId.byteLength !== SESSION_ID_BYTES)
+            if (
+                !isSecurePacket(outer.packet) ||
+                outer.packet.sessionId.byteLength !== SESSION_ID_BYTES
+            )
                 return;
             const idKey = toBase64Url(outer.packet.sessionId);
             const session = this.#sessions.get(idKey);
@@ -861,14 +1009,25 @@ export class SecurePeer {
         }, epoch).catch(() => undefined);
     }
 
-    open(outer: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope | undefined> {
+    open(
+        outer: Envelope,
+        invalidate?: (envelope: Envelope) => void,
+    ): Promise<Envelope | undefined> {
         const epoch = this.#epoch;
         return this.#run(() => this.#open(outer, epoch, invalidate), epoch);
     }
 
-    async #open(outer: Envelope, epoch: number, invalidate?: (envelope: Envelope) => void): Promise<Envelope | undefined> {
-        if (outer.dest.host !== this.#host || outer.source.port !== SECURE_PORT ||
-            outer.dest.port !== SECURE_PORT || !isSecurePacket(outer.packet))
+    async #open(
+        outer: Envelope,
+        epoch: number,
+        invalidate?: (envelope: Envelope) => void,
+    ): Promise<Envelope | undefined> {
+        if (
+            outer.dest.host !== this.#host ||
+            outer.source.port !== SECURE_PORT ||
+            outer.dest.port !== SECURE_PORT ||
+            !isSecurePacket(outer.packet)
+        )
             throw new Error("Secure packet is not addressed here.");
         this.#prune();
         const packet = outer.packet;
@@ -884,19 +1043,23 @@ export class SecurePeer {
             const now = Date.now();
             if (!state || state.claims.expiresAt <= now || this.#revoked.has(session.grantId))
                 throw new Error("Peer credential expired or revoked.");
-            if (!session.replay.allows(packet.sequence))
-                throw new Error("Replayed secure packet.");
-            const plaintext = new Uint8Array(await crypto.subtle.decrypt(
-                {
-                    name: "AES-GCM",
-                    iv: computeNonce(session.recvIv, packet.sequence),
-                    additionalData: recordAad(session.recvAadPrefix, packet.sequence),
-                },
-                session.recvKey,
-                asBufferSource(packet.ciphertext),
-            ));
+            if (!session.replay.allows(packet.sequence)) throw new Error("Replayed secure packet.");
+            const plaintext = new Uint8Array(
+                await crypto.subtle.decrypt(
+                    {
+                        name: "AES-GCM",
+                        iv: computeNonce(session.recvIv, packet.sequence),
+                        additionalData: recordAad(session.recvAadPrefix, packet.sequence),
+                    },
+                    session.recvKey,
+                    asBufferSource(packet.ciphertext),
+                ),
+            );
             this.#assertLive(epoch);
-            if (this.#revoked.has(session.grantId) || this.#credentials.get(session.grantId) !== state)
+            if (
+                this.#revoked.has(session.grantId) ||
+                this.#credentials.get(session.grantId) !== state
+            )
                 throw new Error("Peer credential expired or revoked.");
             const { envelope, credential: renewedToken } = decodeSecureRecordPayload(plaintext);
             if (renewedToken !== undefined) {
@@ -910,7 +1073,11 @@ export class SecurePeer {
                     session.sentToken = renewedToken;
                     session.tokenRetryAt = 0;
                 }
-            } else if (session.tokenRetryAt > 0 && state.previousExpiresAt > 0 && now > state.previousExpiresAt) {
+            } else if (
+                session.tokenRetryAt > 0 &&
+                state.previousExpiresAt > 0 &&
+                now > state.previousExpiresAt
+            ) {
                 // Peer accepted our traffic after the prior lease expired, proving it holds the renewed lease.
                 session.tokenRetryAt = 0;
             }
@@ -943,7 +1110,12 @@ export class SecurePeer {
             recipientKey: await this.#identity,
             senderPublicKey: sender,
             enc: Uint8Array.from(packet.encapsulatedKey),
-            info: taggedContext(SESSION_INFO_DOMAIN, outer.source.host, outer.dest.host, packet.sessionId),
+            info: taggedContext(
+                SESSION_INFO_DOMAIN,
+                outer.source.host,
+                outer.dest.host,
+                packet.sessionId,
+            ),
         });
         const plaintext = await ctx.open(
             Uint8Array.from(packet.ciphertext),
@@ -955,8 +1127,12 @@ export class SecurePeer {
         if (this.#grantSeenCount(state.claims.grantId) >= this.#maxInitsPerGrant)
             throw new Error("Too many secure sessions for grant.");
         const { peerHost, peerKey } = endpoints(state.claims, this.#host);
-        if (peerHost !== outer.source.host || peerKey !== toBase64Url(packet.senderKey) ||
-            envelope.source.host !== outer.source.host || envelope.dest.host !== this.#host)
+        if (
+            peerHost !== outer.source.host ||
+            peerKey !== toBase64Url(packet.senderKey) ||
+            envelope.source.host !== outer.source.host ||
+            envelope.dest.host !== this.#host
+        )
             throw new Error("Secure sender identity mismatch.");
         const info = packetInfo(envelope);
         this.#validate(envelope, state, info);
@@ -969,8 +1145,18 @@ export class SecurePeer {
             peerHost: outer.source.host,
             createdSeq: ++this.#nextSessionSeq,
             ...keys,
-            sendAadPrefix: taggedContext(RECORD_AAD_DOMAIN, this.#host, outer.source.host, packet.sessionId),
-            recvAadPrefix: taggedContext(RECORD_AAD_DOMAIN, outer.source.host, this.#host, packet.sessionId),
+            sendAadPrefix: taggedContext(
+                RECORD_AAD_DOMAIN,
+                this.#host,
+                outer.source.host,
+                packet.sessionId,
+            ),
+            recvAadPrefix: taggedContext(
+                RECORD_AAD_DOMAIN,
+                outer.source.host,
+                this.#host,
+                packet.sessionId,
+            ),
             confirmed: true,
             sentToken: token,
             tokenRetryAt: 0,

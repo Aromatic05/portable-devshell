@@ -7,21 +7,14 @@ import {
     type PromptTemplate,
 } from "@earendil-works/pi-coding-agent";
 
-import {
-    remoteDirname,
-    remoteProjectPath,
-    resourceBasename,
-} from "./RemoteFileReader.js";
+import { remoteDirname, remoteProjectPath, resourceBasename } from "./RemoteFileReader.js";
 import type { DevshellPiWorkspaceSkill } from "./SkillDiscovery.js";
 import type { DevshellPiTarget } from "./Target.js";
 
 export const PI_PROJECT_PROMPTS = "./.pi/prompts/";
 export const PI_PROJECT_PROMPTS_DIRECTORY = "./.pi/prompts";
 
-export function expandDevshellPiPromptTemplate(
-    prompt: PromptTemplate,
-    argsString: string,
-): string {
+export function expandDevshellPiPromptTemplate(prompt: PromptTemplate, argsString: string): string {
     return substitutePromptArgs(prompt.content, parsePromptArgs(argsString));
 }
 
@@ -31,15 +24,9 @@ export function transformDevshellPiSkillInput(
 ): InputEventResult | undefined {
     if (!event.text.startsWith("/skill:")) return undefined;
     const spaceIndex = event.text.indexOf(" ");
-    const skillName =
-        spaceIndex === -1
-            ? event.text.slice(7)
-            : event.text.slice(7, spaceIndex);
-    const args =
-        spaceIndex === -1 ? "" : event.text.slice(spaceIndex + 1).trim();
-    const skill = skills.find(
-        (candidate) => candidate.resource.name === skillName,
-    );
+    const skillName = spaceIndex === -1 ? event.text.slice(7) : event.text.slice(7, spaceIndex);
+    const args = spaceIndex === -1 ? "" : event.text.slice(spaceIndex + 1).trim();
+    const skill = skills.find((candidate) => candidate.resource.name === skillName);
     if (skill === undefined) return undefined;
     const body = stripFrontmatter(skill.content).trim();
     const resource = skill.resource;
@@ -71,17 +58,12 @@ export function toProjectPrompt(
     content: string,
 ): PromptTemplate | undefined {
     try {
-        const { body, frontmatter } =
-            parseFrontmatter<Record<string, unknown>>(content);
+        const { body, frontmatter } = parseFrontmatter<Record<string, unknown>>(content);
         const remoteFilePath = remoteProjectPath(target, path);
         const baseDir = remoteDirname(remoteFilePath);
-        const firstLine = body
-            .split("\n")
-            .find((line) => line.trim().length > 0);
+        const firstLine = body.split("\n").find((line) => line.trim().length > 0);
         const frontmatterDescription =
-            typeof frontmatter.description === "string"
-                ? frontmatter.description
-                : "";
+            typeof frontmatter.description === "string" ? frontmatter.description : "";
         const description =
             frontmatterDescription.length > 0
                 ? frontmatterDescription
@@ -138,21 +120,11 @@ export function parsePromptArgs(argsString: string): string[] {
     return args;
 }
 
-export function substitutePromptArgs(
-    content: string,
-    args: readonly string[],
-): string {
+export function substitutePromptArgs(content: string, args: readonly string[]): string {
     const allArgs = args.join(" ");
     return content.replace(
         /\$\{(\d+|ARGUMENTS|@):-([^}]*)\}|\$\{@:(\d+)(?::(\d+))?\}|\$(ARGUMENTS|@|\d+)/gu,
-        (
-            _match,
-            defaultTarget,
-            defaultValue,
-            sliceStart,
-            sliceLength,
-            simple,
-        ) => {
+        (_match, defaultTarget, defaultValue, sliceStart, sliceLength, simple) => {
             if (defaultTarget !== undefined) {
                 const value =
                     defaultTarget === "@" || defaultTarget === "ARGUMENTS"
@@ -164,12 +136,7 @@ export function substitutePromptArgs(
                 const start = Math.max(Number.parseInt(sliceStart, 10) - 1, 0);
                 return sliceLength === undefined
                     ? args.slice(start).join(" ")
-                    : args
-                          .slice(
-                              start,
-                              start + Number.parseInt(sliceLength, 10),
-                          )
-                          .join(" ");
+                    : args.slice(start, start + Number.parseInt(sliceLength, 10)).join(" ");
             }
             if (simple === "ARGUMENTS" || simple === "@") return allArgs;
             return args[Number.parseInt(simple, 10) - 1] ?? "";

@@ -1,22 +1,7 @@
-import {
-    appendFile,
-    readFile,
-    rename,
-    rm,
-    stat,
-    writeFile,
-} from "node:fs/promises";
-import {
-    Client,
-    StreamableHTTPClientTransport,
-} from "@modelcontextprotocol/client";
+import { appendFile, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
-export const SAFE_ACTIONS = [
-    "bash_run",
-    "file_read",
-    "workspace_goal",
-    "pty",
-];
+export const SAFE_ACTIONS = ["bash_run", "file_read", "workspace_goal", "pty"];
 const GOAL_OBJECTIVE = "testspace connector activity";
 const GOAL_ACTIVITY_INTERVAL_MS = 35_000;
 const MAX_LOG_BYTES = 8 * 1024 * 1024;
@@ -51,11 +36,13 @@ export function createSafeAction(name, { ctxId, iteration, goal }) {
                 arguments: {
                     ctxId,
                     action: goal?.status === "active" ? "update" : "get",
-                    ...(goal?.status === "active" ? {
-                        expectedGoalId: goal.goalId,
-                        expectedRevision: goal.revision,
-                        note: `Connector activity iteration ${iteration}; inspect actual ToolCalls in TUI Audit and Web.`,
-                    } : {}),
+                    ...(goal?.status === "active"
+                        ? {
+                              expectedGoalId: goal.goalId,
+                              expectedRevision: goal.revision,
+                              note: `Connector activity iteration ${iteration}; inspect actual ToolCalls in TUI Audit and Web.`,
+                          }
+                        : {}),
                 },
                 name,
             };
@@ -110,10 +97,7 @@ export async function runConnectorLoop(options) {
 
     await updateHealth({});
     try {
-        while (
-            options.maxIterations === undefined ||
-            iteration < options.maxIterations
-        ) {
+        while (options.maxIterations === undefined || iteration < options.maxIterations) {
             if (await stopRequested(options.stopFile)) break;
             try {
                 if (client === undefined || ctxId === undefined) {
@@ -155,11 +139,18 @@ export async function runConnectorLoop(options) {
                     });
                     if (toolNames.has("workspace_goal")) {
                         goal = await readGoalState(client, ctxId);
-                        if (goal === null || goal.status === "completed" || goal.status === "stopped") {
-                            const result = await client.callTool({ name: "workspace_goal",
-                                arguments: { ctxId, action: "start", objective: GOAL_OBJECTIVE } });
+                        if (
+                            goal === null ||
+                            goal.status === "completed" ||
+                            goal.status === "stopped"
+                        ) {
+                            const result = await client.callTool({
+                                name: "workspace_goal",
+                                arguments: { ctxId, action: "start", objective: GOAL_OBJECTIVE },
+                            });
                             goal = goalFromResult(result);
-                            if (goal === null) throw new Error("Testspace Goal start returned no Goal.");
+                            if (goal === null)
+                                throw new Error("Testspace Goal start returned no Goal.");
                             await log(options.logFile, {
                                 at: new Date().toISOString(),
                                 event: "testspace.goal.seeded",
@@ -171,16 +162,14 @@ export async function runConnectorLoop(options) {
                 }
 
                 iteration += 1;
-                const available = SAFE_ACTIONS.filter((name) =>
-                    toolNames.has(name) &&
-                    (name !== "workspace_goal" || Date.now() >= nextGoalAt),
+                const available = SAFE_ACTIONS.filter(
+                    (name) =>
+                        toolNames.has(name) &&
+                        (name !== "workspace_goal" || Date.now() >= nextGoalAt),
                 );
                 if (available.length === 0)
-                    throw new Error(
-                        "no safe tools are exposed by the endpoint",
-                    );
-                const selected =
-                    available[Math.floor(random() * available.length)];
+                    throw new Error("no safe tools are exposed by the endpoint");
+                const selected = available[Math.floor(random() * available.length)];
                 const call = createSafeAction(selected, {
                     ctxId,
                     iteration,
@@ -223,9 +212,7 @@ export async function runConnectorLoop(options) {
             } catch (error) {
                 const errorAt = new Date().toISOString();
                 const message =
-                    error instanceof Error
-                        ? (error.stack ?? error.message)
-                        : String(error);
+                    error instanceof Error ? (error.stack ?? error.message) : String(error);
                 await log(options.logFile, {
                     at: errorAt,
                     error: message,
@@ -244,10 +231,7 @@ export async function runConnectorLoop(options) {
                 nextGoalAt = 0;
             }
 
-            if (
-                options.maxIterations === undefined ||
-                iteration < options.maxIterations
-            ) {
+            if (options.maxIterations === undefined || iteration < options.maxIterations) {
                 await delay(options.intervalMs);
             }
         }
@@ -271,10 +255,13 @@ export async function readTestspaceConnectorHealth(path) {
 }
 
 async function connect(endpoint, workspace) {
-    const client = new Client({
-        name: "testspace-gpt-connector",
-        version: "0.0.0",
-    }, { versionNegotiation: { mode: "auto" } });
+    const client = new Client(
+        {
+            name: "testspace-gpt-connector",
+            version: "0.0.0",
+        },
+        { versionNegotiation: { mode: "auto" } },
+    );
     await client.connect(new StreamableHTTPClientTransport(new URL(endpoint)));
     const listed = await client.listTools();
     const environment = await client.callTool({
@@ -306,10 +293,12 @@ function extractContextId(result) {
 }
 
 async function readGoalState(client, ctxId) {
-    return goalFromResult(await client.callTool({
-        arguments: { ctxId, action: "get" },
-        name: "workspace_goal",
-    }));
+    return goalFromResult(
+        await client.callTool({
+            arguments: { ctxId, action: "get" },
+            name: "workspace_goal",
+        }),
+    );
 }
 
 function goalFromResult(result) {
@@ -317,7 +306,11 @@ function goalFromResult(result) {
         throw new Error(`Testspace Goal call failed: ${JSON.stringify(result)}`);
     const goal = result.structuredContent?.goal;
     if (goal === null) return null;
-    if (typeof goal?.goalId !== "string" || !Number.isSafeInteger(goal.revision) || goal.revision < 1)
+    if (
+        typeof goal?.goalId !== "string" ||
+        !Number.isSafeInteger(goal.revision) ||
+        goal.revision < 1
+    )
         throw new Error("Testspace Goal returned no identity or revision.");
     return goal;
 }

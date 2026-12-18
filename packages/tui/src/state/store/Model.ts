@@ -17,8 +17,7 @@ import type {
     TuiUiState,
 } from "../Ui.js";
 
-export type TuiConnectionStatus =
-    "connecting" | "connected" | "disconnected" | "error";
+export type TuiConnectionStatus = "connecting" | "connected" | "disconnected" | "error";
 
 export type TuiLogEntry = InstanceLogEntry;
 

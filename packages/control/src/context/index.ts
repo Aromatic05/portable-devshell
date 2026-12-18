@@ -1,18 +1,11 @@
 import type { ContextRuntimeOptions, ContextRuntime } from "./Api.js";
 
-
 import { ContextService } from "./service/index.js";
 import { ContextRegistry } from "./registry/index.js";
 import { ContextEnvironmentService } from "./service/Scope.js";
 import { ContextCleanupService } from "./service/Cleanup.js";
 
-
-
-
-
-export function createContextRuntime(
-    options: ContextRuntimeOptions,
-): ContextRuntime {
+export function createContextRuntime(options: ContextRuntimeOptions): ContextRuntime {
     const registry = new ContextRegistry({
         ...(options.contextFile === undefined ? {} : { filePath: options.contextFile }),
         ...(options.objectRegistry === undefined ? {} : { objectRegistry: options.objectRegistry }),

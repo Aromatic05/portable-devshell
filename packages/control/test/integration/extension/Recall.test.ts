@@ -41,13 +41,10 @@ test("builtin Recall reads real SQLite ToolCall audit with Control provenance th
     const audit = database.toolCallStore({
         timestamp: (record) => record.completedAt ?? record.startedAt,
     });
-    const provenance = createToolCallProvenanceRuntime(
-        join(root, "tool-call-provenance.jsonl"),
-        {
-            now: () => now,
-            retentionDays: 30,
-        },
-    );
+    const provenance = createToolCallProvenanceRuntime(join(root, "tool-call-provenance.jsonl"), {
+        now: () => now,
+        retentionDays: 30,
+    });
     const instanceName = asInstanceName("alpha");
     await audit.append(
         toolCall({
@@ -167,11 +164,7 @@ test("builtin Recall reads real SQLite ToolCall audit with Control provenance th
         ],
     );
 
-    const contexts = await commands.command(
-        "recall",
-        ["contexts", "/repo"],
-        invocation,
-    );
+    const contexts = await commands.command("recall", ["contexts", "/repo"], invocation);
     assert.equal(contexts.kind, "json");
     const contextsValue = contexts.value as {
         contexts: Array<{
@@ -217,16 +210,18 @@ test("builtin Recall reads real SQLite ToolCall audit with Control provenance th
         modelInvocation,
     );
     assert.equal(modelCalls.kind, "json");
-    assert.deepEqual((modelCalls.value as { calls: { callId: string }[] }).calls
-        .map((call) => call.callId), ["call-recall"]);
-    const modelContexts = await modelCommands.command(
-        "recall",
-        ["contexts"],
-        modelInvocation,
+    assert.deepEqual(
+        (modelCalls.value as { calls: { callId: string }[] }).calls.map((call) => call.callId),
+        ["call-recall"],
     );
+    const modelContexts = await modelCommands.command("recall", ["contexts"], modelInvocation);
     assert.equal(modelContexts.kind, "json");
-    assert.deepEqual((modelContexts.value as { contexts: { ctxId: string }[] }).contexts
-        .map((entry) => entry.ctxId), ["ctx-recall"]);
+    assert.deepEqual(
+        (modelContexts.value as { contexts: { ctxId: string }[] }).contexts.map(
+            (entry) => entry.ctxId,
+        ),
+        ["ctx-recall"],
+    );
 });
 
 function toolCall(input: {

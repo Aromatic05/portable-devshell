@@ -19,7 +19,12 @@ test("Control composes the same Extension Point ids for host validation and sand
     assert.deepEqual(points.ids(), sandbox.ids());
     assert.deepEqual(points.ids(), [...points.ids()].sort());
     assert.ok(points.ids().includes(capabilityObjects.id));
-    for (const retired of ["cli.native-commands", "cli.model-commands", "code.objects", "mcp.tools"]) {
+    for (const retired of [
+        "cli.native-commands",
+        "cli.model-commands",
+        "code.objects",
+        "mcp.tools",
+    ]) {
         assert.equal(points.ids().includes(retired), false);
     }
 });
@@ -53,15 +58,18 @@ test("Control domain point definitions own declaration schema validation", () =>
         summary: "Run an Agent",
     });
 
-    assert.deepEqual(
-        points.parseDeclaration(capabilityObjects.id, capDecl, "example"),
-        capDecl,
-    );
+    assert.deepEqual(points.parseDeclaration(capabilityObjects.id, capDecl, "example"), capDecl);
     assert.throws(
         () =>
             points.parseDeclaration(
                 capabilityObjects.id,
-                { id: "agent", irVersion: 99, methods: [], scopeLevel: "control", summary: "Bad IR" },
+                {
+                    id: "agent",
+                    irVersion: 99,
+                    methods: [],
+                    scopeLevel: "control",
+                    summary: "Bad IR",
+                },
                 "example",
             ),
         /Unsupported capability descriptor irVersion/u,
@@ -71,27 +79,55 @@ test("Control domain point definitions own declaration schema validation", () =>
         { id: "agent", title: "Agent" },
     );
     assert.deepEqual(
-        points.parseDeclaration("toolcall.review", { hook: "500-comment", id: "comment" }, "example"),
+        points.parseDeclaration(
+            "toolcall.review",
+            { hook: "500-comment", id: "comment" },
+            "example",
+        ),
         { hook: "500-comment", id: "comment" },
     );
     assert.deepEqual(
-        points.parseDeclaration("toolcall.rewrite", { hook: "500-secret", id: "secret" }, "example"),
+        points.parseDeclaration(
+            "toolcall.rewrite",
+            { hook: "500-secret", id: "secret" },
+            "example",
+        ),
         { hook: "500-secret", id: "secret" },
     );
     assert.throws(
-        () => points.parseDeclaration("toolcall.rewrite", { hook: "500-secret", id: "secret", priority: 10 }, "example"),
+        () =>
+            points.parseDeclaration(
+                "toolcall.rewrite",
+                { hook: "500-secret", id: "secret", priority: 10 },
+                "example",
+            ),
         /unknown field/u,
     );
     assert.throws(
-        () => points.parseDeclaration("toolcall.review", { hook: "comment", id: "comment" }, "example"),
+        () =>
+            points.parseDeclaration(
+                "toolcall.review",
+                { hook: "comment", id: "comment" },
+                "example",
+            ),
         /NNN-name/u,
     );
     assert.throws(
-        () => points.parseDeclaration("toolcall.review", { hook: "000-comment", id: "comment" }, "example"),
+        () =>
+            points.parseDeclaration(
+                "toolcall.review",
+                { hook: "000-comment", id: "comment" },
+                "example",
+            ),
         /001 through 999/u,
     );
     assert.throws(
-        () => points.parseDeclaration("web.applications", { id: "agent", title: " Agent " }, "example"),
+        () =>
+            points.parseDeclaration(
+                "web.applications",
+                { id: "agent", title: " Agent " },
+                "example",
+            ),
         /non-empty trimmed string/u,
     );
 });
@@ -100,18 +136,56 @@ test("execution provider declarations and descriptors validate and cross the san
     const points = createControlExtensionPointRegistry();
     const codecs = createControlExtensionSandboxPointRegistry();
     for (const pointId of ["execution.environment", "execution.sandbox"]) {
-        assert.deepEqual(points.parseDeclaration(pointId, { id: "direnv" }, "direnv"), { id: "direnv" });
-        assert.throws(() => points.parseDeclaration(pointId, { id: "direnv", priority: 1 }, "direnv"), /unknown field/u);
+        assert.deepEqual(points.parseDeclaration(pointId, { id: "direnv" }, "direnv"), {
+            id: "direnv",
+        });
+        assert.throws(
+            () => points.parseDeclaration(pointId, { id: "direnv", priority: 1 }, "direnv"),
+            /unknown field/u,
+        );
         const context = { codeDirectory: "/tmp/direnv", extensionId: "direnv", id: "direnv" };
-        const binding = { args: ["export", "json"], executable: "direnv", name: "direnv", version: 1 };
+        const binding = {
+            args: ["export", "json"],
+            executable: "direnv",
+            name: "direnv",
+            version: 1,
+        };
         points.validateBinding(pointId, binding, context);
-        assert.throws(() => points.validateBinding(pointId, { ...binding, name: "other" }, context), /name matches/u);
+        assert.throws(
+            () => points.validateBinding(pointId, { ...binding, name: "other" }, context),
+            /name matches/u,
+        );
         const descriptor = codecs.describeBinding(pointId, binding, context);
         assert.deepEqual(descriptor, binding);
-        const recreated = points.createSandboxBinding(pointId, descriptor, context, { invokeBinding: async () => undefined });
+        const recreated = points.createSandboxBinding(pointId, descriptor, context, {
+            invokeBinding: async () => undefined,
+        });
         assert.deepEqual(recreated, binding);
     }
-    assert.deepEqual(points.parseDeclaration("execution.environment", { automatic: true, id: "direnv" }, "direnv"), { automatic: true, id: "direnv" });
-    assert.throws(() => points.parseDeclaration("execution.environment", { automatic: "yes", id: "direnv" }, "direnv"), /automatic must be a boolean/u);
-    assert.throws(() => points.parseDeclaration("execution.sandbox", { automatic: true, id: "sandbox" }, "example"), /unknown field/u);
+    assert.deepEqual(
+        points.parseDeclaration(
+            "execution.environment",
+            { automatic: true, id: "direnv" },
+            "direnv",
+        ),
+        { automatic: true, id: "direnv" },
+    );
+    assert.throws(
+        () =>
+            points.parseDeclaration(
+                "execution.environment",
+                { automatic: "yes", id: "direnv" },
+                "direnv",
+            ),
+        /automatic must be a boolean/u,
+    );
+    assert.throws(
+        () =>
+            points.parseDeclaration(
+                "execution.sandbox",
+                { automatic: true, id: "sandbox" },
+                "example",
+            ),
+        /unknown field/u,
+    );
 });

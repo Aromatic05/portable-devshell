@@ -24,14 +24,17 @@ export async function executeInstanceLifecycle(
             const instances = await context.clients.instance.listInstances();
             // The Control list is configuration only: its snapshots are
             // inactive placeholders. Get live state from each Instance.
-            const live = await Promise.all(instances.map(async (instance) =>
-                instance.enabled
-                    ? {
-                        ...instance,
-                        snapshot: (await context.clients.runtime(instance.name).snapshot()).snapshot,
-                    }
-                    : instance,
-            ));
+            const live = await Promise.all(
+                instances.map(async (instance) =>
+                    instance.enabled
+                        ? {
+                              ...instance,
+                              snapshot: (await context.clients.runtime(instance.name).snapshot())
+                                  .snapshot,
+                          }
+                        : instance,
+                ),
+            );
             context.writeRecords(live, renderInstanceList(live));
             return true;
         }
@@ -61,9 +64,7 @@ export async function executeInstanceLifecycle(
             const target = await resolveEnvLookup(context, command.instance, command.workspace);
             const record = await context.clients.instance.setWorkspaceEnv({
                 ...target,
-                ...(command.description === undefined
-                    ? {}
-                    : { description: command.description }),
+                ...(command.description === undefined ? {} : { description: command.description }),
                 environments: command.environments,
             });
             context.writeValue(record, renderWorkspaceEnvRecord(record));
@@ -106,38 +107,26 @@ export async function executeInstanceLifecycle(
             return true;
         }
         case "instance.delete":
-            context.writeJson(
-                await context.clients.instance.deleteInstance(command.instance),
-            );
+            context.writeJson(await context.clients.instance.deleteInstance(command.instance));
             return true;
         case "instance.enable":
-            context.writeJson(
-                await context.clients.instance.enableInstance(command.instance),
-            );
+            context.writeJson(await context.clients.instance.enableInstance(command.instance));
             return true;
         case "instance.disable":
-            context.writeJson(
-                await context.clients.instance.disableInstance(command.instance),
-            );
+            context.writeJson(await context.clients.instance.disableInstance(command.instance));
             return true;
         case "instance.deviceCode": {
-            const result = await context.clients.reverse.createCode(
-                command.instance,
-            );
+            const result = await context.clients.reverse.createCode(command.instance);
             context.writeValue(result, renderReverseDeviceCode(result));
             return true;
         }
         case "instance.rotateToken": {
-            const result = await context.clients.reverse.rotateToken(
-                command.instance,
-            );
+            const result = await context.clients.reverse.rotateToken(command.instance);
             context.writeValue(result, renderReverseTokenRotation(result));
             return true;
         }
         case "instance.revokeToken": {
-            const result = await context.clients.reverse.revokeToken(
-                command.instance,
-            );
+            const result = await context.clients.reverse.revokeToken(command.instance);
             context.writeValue(result, renderReverseTokenRevocation(result));
             return true;
         }
@@ -149,37 +138,26 @@ export async function executeInstanceLifecycle(
         case "instance.invite.create": {
             const result = await context.clients.reverse.createInvite({
                 ...(command.label === undefined ? {} : { label: command.label }),
-                ...(command.maxUses === undefined
-                    ? {}
-                    : { maxUses: command.maxUses }),
-                ...(command.ttlSeconds === undefined
-                    ? {}
-                    : { ttlSeconds: command.ttlSeconds }),
+                ...(command.maxUses === undefined ? {} : { maxUses: command.maxUses }),
+                ...(command.ttlSeconds === undefined ? {} : { ttlSeconds: command.ttlSeconds }),
             });
             context.writeValue(result, renderReverseInviteCreate(result));
             return true;
         }
         case "instance.invite.revoke": {
-            const result = await context.clients.reverse.revokeInvite(
-                command.inviteId,
-            );
+            const result = await context.clients.reverse.revokeInvite(command.inviteId);
             context.writeValue(result, renderReverseInviteRevoke(result));
             return true;
         }
         case "instance.migration.status": {
             const result = await context.clients.reverse.getMigrationStatus();
-            context.writeValue(
-                result,
-                renderReverseMigrationStatus(result.migration),
-            );
+            context.writeValue(result, renderReverseMigrationStatus(result.migration));
             return true;
         }
         case "instance.migration.start": {
             const result = await context.clients.reverse.startMigration({
                 controllerUrl: command.controllerUrl,
-                ...(command.spkiSha256 === undefined
-                    ? {}
-                    : { spkiSha256: command.spkiSha256 }),
+                ...(command.spkiSha256 === undefined ? {} : { spkiSha256: command.spkiSha256 }),
             });
             context.writeValue(result, renderReverseMigrationStart(result));
             return true;
@@ -190,17 +168,15 @@ export async function executeInstanceLifecycle(
             return true;
         }
         case "instance.status": {
-            const snapshot = (
-                await context.clients.runtime(command.instance).snapshot()
-            ).snapshot;
+            const snapshot = (await context.clients.runtime(command.instance).snapshot()).snapshot;
             context.writeValue(snapshot, renderInstanceSnapshot(snapshot));
             return true;
         }
         case "instance.start": {
             const snapshot = await context.clients.runtime(command.instance).start({
-                    input: context.stdin,
-                    output: context.stderr,
-                });
+                input: context.stdin,
+                output: context.stderr,
+            });
             context.writeValue(snapshot, renderInstanceSnapshot(snapshot));
             return true;
         }
@@ -231,9 +207,7 @@ async function resolveEnvLookup(
     if (instances.length === 1) {
         return { instance: instances[0]!.name, workspace };
     }
-    throw CliRenderError.usage(
-        "Specify --instance <name> when multiple instances are configured.",
-    );
+    throw CliRenderError.usage("Specify --instance <name> when multiple instances are configured.");
 }
 
 function renderWorkspaceEnvList(records: readonly WorkspaceEnvRecord[]): string {
@@ -241,9 +215,7 @@ function renderWorkspaceEnvList(records: readonly WorkspaceEnvRecord[]): string 
     return `${records
         .map((record) => {
             const desc =
-                record.description === undefined
-                    ? ""
-                    : `\tdescription=${record.description}`;
+                record.description === undefined ? "" : `\tdescription=${record.description}`;
             return `${record.instance}:${record.workspace}\ttargets=${record.environments.length}${desc}`;
         })
         .join("\n")}\n`;

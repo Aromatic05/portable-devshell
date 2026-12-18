@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { McpNativeToolResult, presentMcpEndpointResult } from "../../../src/protocol/call/Boundary.ts";
+import {
+    McpNativeToolResult,
+    presentMcpEndpointResult,
+} from "../../../src/protocol/call/Boundary.ts";
 
 test("rewritten ToolCall native envelope preserves MCP image content", () => {
     const result = presentMcpEndpointResult(

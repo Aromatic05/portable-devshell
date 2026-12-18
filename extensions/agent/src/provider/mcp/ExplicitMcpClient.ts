@@ -123,11 +123,7 @@ export class ExplicitMcpClient implements ExplicitMcpClientLike {
         signal?: AbortSignal,
     ): Promise<UpstreamMcpCallResult> {
         await this.initialize(signal);
-        const result = await this.#rpc(
-            "tools/call",
-            { arguments: args, name },
-            signal,
-        );
+        const result = await this.#rpc("tools/call", { arguments: args, name }, signal);
         if (typeof result !== "object" || result === null || Array.isArray(result)) {
             throw new Error(`Upstream MCP tools/call (${name}) returned an invalid payload.`);
         }
@@ -136,9 +132,7 @@ export class ExplicitMcpClient implements ExplicitMcpClientLike {
             : [];
         const isError = result.isError === true;
         const structuredContent =
-            "structuredContent" in result
-                ? (result.structuredContent as JsonValue)
-                : undefined;
+            "structuredContent" in result ? (result.structuredContent as JsonValue) : undefined;
         return {
             content,
             ...(isError ? { isError: true } : {}),
@@ -164,11 +158,7 @@ export class ExplicitMcpClient implements ExplicitMcpClientLike {
                 `Upstream MCP HTTP ${response.status} on ${method}: ${bodyText.slice(0, 400)}`,
             );
         }
-        const message = parseRpcPayload(
-            response.headers.get("content-type") ?? "",
-            bodyText,
-            id,
-        );
+        const message = parseRpcPayload(response.headers.get("content-type") ?? "", bodyText, id);
         if (message.error !== undefined) {
             throw new UpstreamMcpRpcError(
                 typeof message.error.code === "number" ? message.error.code : -32603,
@@ -182,9 +172,7 @@ export class ExplicitMcpClient implements ExplicitMcpClientLike {
     }
 }
 
-export function extractContextIdFromToolResult(
-    result: UpstreamMcpCallResult,
-): string | undefined {
+export function extractContextIdFromToolResult(result: UpstreamMcpCallResult): string | undefined {
     const structured = result.structuredContent;
     if (
         typeof structured === "object" &&
@@ -230,13 +218,13 @@ interface JsonRpcEnvelope {
     readonly result?: JsonValue;
 }
 
-function parseRpcPayload(
-    contentType: string,
-    raw: string,
-    expectedId: number,
-): JsonRpcEnvelope {
+function parseRpcPayload(contentType: string, raw: string, expectedId: number): JsonRpcEnvelope {
     const trimmed = raw.trim();
-    if (contentType.includes("text/event-stream") || trimmed.startsWith("event:") || trimmed.startsWith("data:")) {
+    if (
+        contentType.includes("text/event-stream") ||
+        trimmed.startsWith("event:") ||
+        trimmed.startsWith("data:")
+    ) {
         let lastEnvelope: JsonRpcEnvelope | undefined;
         let dataLines: string[] = [];
         const flush = () => {

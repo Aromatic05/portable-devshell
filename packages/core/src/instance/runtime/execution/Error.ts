@@ -1,4 +1,9 @@
-import { Errors, createRemoteError, runtimeErrorCodes, type CommandDiagnostic } from "@portable-devshell/shared";
+import {
+    Errors,
+    createRemoteError,
+    runtimeErrorCodes,
+    type CommandDiagnostic,
+} from "@portable-devshell/shared";
 import { toJsonDetails } from "../../transport/endpoint/channel/worker/Error.js";
 
 export function getErrorCode(error: unknown, fallback: string): string {
@@ -8,13 +13,8 @@ export function getErrorCode(error: unknown, fallback: string): string {
 export function readErrorMessage(error: unknown): string {
     if (typeof error === "object" && error !== null && "details" in error) {
         const details = error.details;
-        if (
-            typeof details === "object" &&
-            details !== null &&
-            !Array.isArray(details)
-        ) {
-            const causeMessage = (details as Record<string, unknown>)
-                .causeMessage;
+        if (typeof details === "object" && details !== null && !Array.isArray(details)) {
+            const causeMessage = (details as Record<string, unknown>).causeMessage;
             if (typeof causeMessage === "string" && causeMessage.length > 0) {
                 return causeMessage;
             }
@@ -70,10 +70,7 @@ export function wrapWorkerCommandError(
     });
 }
 
-
-export function readCommandDiagnostic(
-    value: unknown,
-): CommandDiagnostic | undefined {
+export function readCommandDiagnostic(value: unknown): CommandDiagnostic | undefined {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
         return undefined;
     }
@@ -81,9 +78,7 @@ export function readCommandDiagnostic(
     const candidate = value as Record<string, unknown>;
 
     return {
-        ...(typeof candidate.causeCode === "string"
-            ? { causeCode: candidate.causeCode }
-            : {}),
+        ...(typeof candidate.causeCode === "string" ? { causeCode: candidate.causeCode } : {}),
         ...(typeof candidate.causeMessage === "string"
             ? { causeMessage: candidate.causeMessage }
             : {}),
@@ -98,27 +93,14 @@ export function readCommandDiagnostic(
             ? { commandDisplay: candidate.commandDisplay }
             : {}),
         ...(typeof candidate.cwd === "string" ? { cwd: candidate.cwd } : {}),
-        ...(typeof candidate.exitCode === "number" ||
-        candidate.exitCode === null
+        ...(typeof candidate.exitCode === "number" || candidate.exitCode === null
             ? { exitCode: candidate.exitCode as number | null }
             : {}),
-        ...(typeof candidate.instance === "string"
-            ? { instance: candidate.instance }
-            : {}),
-        ...(typeof candidate.operation === "string"
-            ? { operation: candidate.operation }
-            : {}),
-        ...(typeof candidate.provider === "string"
-            ? { provider: candidate.provider }
-            : {}),
-        ...(typeof candidate.signal === "string"
-            ? { signal: candidate.signal }
-            : {}),
-        ...(typeof candidate.stderrTail === "string"
-            ? { stderrTail: candidate.stderrTail }
-            : {}),
-        ...(typeof candidate.stdoutTail === "string"
-            ? { stdoutTail: candidate.stdoutTail }
-            : {}),
+        ...(typeof candidate.instance === "string" ? { instance: candidate.instance } : {}),
+        ...(typeof candidate.operation === "string" ? { operation: candidate.operation } : {}),
+        ...(typeof candidate.provider === "string" ? { provider: candidate.provider } : {}),
+        ...(typeof candidate.signal === "string" ? { signal: candidate.signal } : {}),
+        ...(typeof candidate.stderrTail === "string" ? { stderrTail: candidate.stderrTail } : {}),
+        ...(typeof candidate.stdoutTail === "string" ? { stdoutTail: candidate.stdoutTail } : {}),
     };
 }

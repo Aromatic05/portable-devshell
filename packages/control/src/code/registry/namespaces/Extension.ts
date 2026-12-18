@@ -1,11 +1,6 @@
 import type { JsonValue } from "@portable-devshell/shared";
 
-import {
-    defineMethod,
-    defineNamespace,
-    requirePort,
-    requireString,
-} from "./Builder.js";
+import { defineMethod, defineNamespace, requirePort, requireString } from "./Builder.js";
 
 const ID_REQUIRED_SCHEMA: JsonValue = {
     additionalProperties: false,
@@ -22,10 +17,7 @@ export const EXTENSION_NAMESPACE = defineNamespace({
             audiences: ["native"],
             example: "await devshell.extension.list()",
             handler: async (_input, _context, deps) => {
-                const control = requirePort(
-                    deps.options.extensionControl,
-                    "Extension control",
-                );
+                const control = requirePort(deps.options.extensionControl, "Extension control");
                 return (await control.list()) as unknown as JsonValue;
             },
             inputSchema: {
@@ -40,10 +32,7 @@ export const EXTENSION_NAMESPACE = defineNamespace({
             audiences: ["native"],
             example: 'await devshell.extension.inspect({ id: "artifact" })',
             handler: async (input, _context, deps) => {
-                const control = requirePort(
-                    deps.options.extensionControl,
-                    "Extension control",
-                );
+                const control = requirePort(deps.options.extensionControl, "Extension control");
                 const id = requireString(input, "id");
                 const listed = await control.list();
                 const found = listed.find((entry) => entry.id === id);
@@ -59,10 +48,7 @@ export const EXTENSION_NAMESPACE = defineNamespace({
         defineMethod({
             audiences: ["native"],
             handler: async (input, _context, deps) => {
-                const control = requirePort(
-                    deps.options.extensionControl,
-                    "Extension control",
-                );
+                const control = requirePort(deps.options.extensionControl, "Extension control");
                 const id = requireString(input, "id");
                 await control.enable(id);
                 return { enabled: true, id };
@@ -75,10 +61,7 @@ export const EXTENSION_NAMESPACE = defineNamespace({
         defineMethod({
             audiences: ["native"],
             handler: async (input, _context, deps) => {
-                const control = requirePort(
-                    deps.options.extensionControl,
-                    "Extension control",
-                );
+                const control = requirePort(deps.options.extensionControl, "Extension control");
                 const id = requireString(input, "id");
                 const cascade =
                     typeof input === "object" &&
@@ -104,10 +87,7 @@ export const EXTENSION_NAMESPACE = defineNamespace({
         defineMethod({
             audiences: ["native"],
             handler: async (input, _context, deps) => {
-                const control = requirePort(
-                    deps.options.extensionControl,
-                    "Extension control",
-                );
+                const control = requirePort(deps.options.extensionControl, "Extension control");
                 const id = requireString(input, "id");
                 await control.reload(id);
                 return { id, reloaded: true };

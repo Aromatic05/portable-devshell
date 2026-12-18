@@ -5,7 +5,10 @@ import {
     type RemoteError,
 } from "@portable-devshell/shared";
 
-import type { CommandOptions, ProviderCommandContext } from "../../transport/endpoint/channel/worker/Command.js";
+import type {
+    CommandOptions,
+    ProviderCommandContext,
+} from "../../transport/endpoint/channel/worker/Command.js";
 import { createCommandContext } from "../../transport/endpoint/channel/worker/Error.js";
 import type { WorkerConnection } from "../../transport/endpoint/channel/worker/index.js";
 
@@ -44,9 +47,10 @@ export const supportedWorkerTargetKeys = Object.freeze(
 );
 
 const workerTargetsByKey = Object.freeze(
-    Object.fromEntries(
-        supportedWorkerTargets.map((target) => [target.key, target]),
-    ) as Record<WorkerTargetKey, WorkerTarget>,
+    Object.fromEntries(supportedWorkerTargets.map((target) => [target.key, target])) as Record<
+        WorkerTargetKey,
+        WorkerTarget
+    >,
 );
 
 export function getWorkerTargetByKey(key: WorkerTargetKey): WorkerTarget {
@@ -112,7 +116,11 @@ export async function probeRemoteWorkerTarget(
     provider: string,
     options: Pick<CommandOptions, "interactiveSession"> = {},
 ): Promise<WorkerTarget> {
-    const context = createCommandContext({ operation: "probeTarget", command: ["sh", "-lc", workerTargetProbeCommandLine], provider });
+    const context = createCommandContext({
+        operation: "probeTarget",
+        command: ["sh", "-lc", workerTargetProbeCommandLine],
+        provider,
+    });
     try {
         const result = await connection.runCommand(context.operation, context.command, options);
         if (result.exitCode !== 0) throw createWorkerTargetProbeFailedError(context, { result });
@@ -214,28 +222,40 @@ function resolveWorkerTarget(input: {
 
 function normalizeNodeOs(rawOs: string): WorkerTargetOs | undefined {
     switch (rawOs) {
-        case "linux": return "linux";
-        case "android": return "android";
-        case "darwin": return "darwin";
-        case "win32": return "windows";
-        default: return undefined;
+        case "linux":
+            return "linux";
+        case "android":
+            return "android";
+        case "darwin":
+            return "darwin";
+        case "win32":
+            return "windows";
+        default:
+            return undefined;
     }
 }
 
 function normalizeNodeArch(rawArch: string): WorkerTargetArch | undefined {
     switch (rawArch) {
-        case "x64": return "x64";
-        case "arm64": return "arm64";
-        default: return undefined;
+        case "x64":
+            return "x64";
+        case "arm64":
+            return "arm64";
+        default:
+            return undefined;
     }
 }
 
 function normalizeUnameOs(rawOs: string): WorkerTargetOs | undefined {
     switch (rawOs.toLowerCase()) {
-        case "linux": return "linux";
-        case "android": return "android";
-        case "darwin": return "darwin";
-        default: return undefined;
+        case "linux":
+            return "linux";
+        case "android":
+            return "android";
+        case "darwin":
+            return "darwin";
+        default:
+            return undefined;
     }
 }
 

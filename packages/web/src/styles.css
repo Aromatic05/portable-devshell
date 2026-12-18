@@ -53,14 +53,9 @@ pre code {
 
 a {
     color: var(--md-sys-color-primary);
-    text-decoration-color: color-mix(
-        in srgb,
-        var(--md-sys-color-primary) 40%,
-        transparent
-    );
+    text-decoration-color: color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent);
     text-underline-offset: 2px;
-    transition: color var(--md-sys-motion-duration-short)
-        var(--md-sys-motion-easing-standard);
+    transition: color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 a:hover {
@@ -180,16 +175,11 @@ button {
     color: var(--md-sys-color-on-secondary-container);
     background: var(--md-sys-color-secondary-container);
     transition:
-        background-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        border-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        box-shadow var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        transform var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        box-shadow var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 button::after {
@@ -290,11 +280,7 @@ button.secondary:hover:not(:disabled) {
 button.danger {
     background: var(--md-sys-color-error-container);
     color: var(--md-sys-color-on-error-container);
-    border-color: color-mix(
-        in srgb,
-        var(--md-sys-color-error) 35%,
-        transparent
-    );
+    border-color: color-mix(in srgb, var(--md-sys-color-error) 35%, transparent);
 }
 
 button.danger:hover:not(:disabled) {
@@ -308,19 +294,11 @@ button.danger:hover:not(:disabled) {
 button.danger.subtle {
     color: var(--md-sys-color-error);
     background: transparent;
-    border-color: color-mix(
-        in srgb,
-        var(--md-sys-color-error) 45%,
-        transparent
-    );
+    border-color: color-mix(in srgb, var(--md-sys-color-error) 45%, transparent);
 }
 
 button.danger.subtle:hover:not(:disabled) {
-    background: color-mix(
-        in srgb,
-        var(--md-sys-color-error) 12%,
-        transparent
-    );
+    background: color-mix(in srgb, var(--md-sys-color-error) 12%, transparent);
 }
 
 .md-icon,
@@ -655,19 +633,11 @@ main {
 }
 
 .connection-link.webrtc {
-    background: color-mix(
-        in srgb,
-        var(--md-sys-color-success) 20%,
-        transparent
-    );
+    background: color-mix(in srgb, var(--md-sys-color-success) 20%, transparent);
 }
 
 .connection-link.relay {
-    background: color-mix(
-        in srgb,
-        var(--md-sys-color-warning) 24%,
-        transparent
-    );
+    background: color-mix(in srgb, var(--md-sys-color-warning) 24%, transparent);
     color: var(--md-sys-color-on-warning-container);
 }
 
@@ -859,8 +829,7 @@ main {
     border-radius: var(--md-sys-shape-corner-md);
     background: var(--md-sys-color-error-container);
     color: var(--md-sys-color-on-error-container);
-    border: 1px solid
-        color-mix(in srgb, var(--md-sys-color-error) 40%, transparent);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-error) 40%, transparent);
     box-shadow: var(--md-sys-elevation-3);
 }
 
@@ -883,8 +852,7 @@ main {
 .feedback-row.error {
     background: var(--md-sys-color-error-container);
     color: var(--md-sys-color-on-error-container);
-    border: 1px solid
-        color-mix(in srgb, var(--md-sys-color-error) 40%, transparent);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-error) 40%, transparent);
 }
 
 .feedback-row p {
@@ -902,8 +870,7 @@ main {
 }
 
 .partial {
-    border: 1px solid
-        color-mix(in srgb, var(--md-sys-color-warning) 35%, transparent);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-warning) 35%, transparent);
     border-left: 4px solid var(--md-sys-color-warning);
     border-radius: var(--md-sys-shape-corner-md);
     padding: 0.7rem 0.95rem;
@@ -1097,20 +1064,12 @@ main {
 
 .reverse-link-pill.direct,
 .reverse-link-pill.p2p {
-    background: color-mix(
-        in srgb,
-        var(--md-sys-color-success) 20%,
-        transparent
-    );
+    background: color-mix(in srgb, var(--md-sys-color-success) 20%, transparent);
     color: var(--md-sys-color-on-surface);
 }
 
 .reverse-link-pill.relay {
-    background: color-mix(
-        in srgb,
-        var(--md-sys-color-warning) 24%,
-        transparent
-    );
+    background: color-mix(in srgb, var(--md-sys-color-warning) 24%, transparent);
     color: var(--md-sys-color-on-warning-container);
 }
 
@@ -1133,12 +1092,9 @@ main {
     padding: 1.1rem 1.15rem;
     text-align: left;
     transition:
-        background-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        border-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        box-shadow var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        box-shadow var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .card > span:first-child {
@@ -1198,10 +1154,8 @@ a.card:active {
 .metric-card-interactive .metric-card-label svg {
     opacity: 0.55;
     transition:
-        opacity var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        transform var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .metric-card-interactive:hover .metric-card-label svg {
@@ -1260,8 +1214,7 @@ a.card:active {
     height: 100%;
     border-radius: var(--md-sys-shape-corner-full);
     background: var(--md-sys-color-primary);
-    transition: width var(--md-sys-motion-duration-medium)
-        var(--md-sys-motion-easing-standard);
+    transition: width var(--md-sys-motion-duration-medium) var(--md-sys-motion-easing-standard);
 }
 
 .md-progress-bar.warn {
@@ -1412,10 +1365,8 @@ a.card:active {
     font-size: var(--md-sys-typescale-body-medium-size);
     color: var(--md-sys-color-on-surface-variant);
     transition:
-        background-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        border-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .summary-list li:hover {
@@ -1440,10 +1391,8 @@ a.card:active {
     color: var(--md-sys-color-on-surface-variant);
     opacity: 0.55;
     transition:
-        transform var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        opacity var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .summary-list-row:hover > svg {
@@ -1503,10 +1452,8 @@ a.card:active {
     color: var(--md-sys-color-on-surface-variant);
     opacity: 0.5;
     transition:
-        transform var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        opacity var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .instance:hover .instance-card-row > svg {
@@ -1565,10 +1512,8 @@ a.card:active {
     font-weight: 600;
     text-decoration: none;
     transition:
-        background-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .md-tonal-link:hover {
@@ -1611,11 +1556,7 @@ a.card:active {
 }
 
 .back:hover:not(:disabled) {
-    background: color-mix(
-        in srgb,
-        var(--md-sys-color-primary) 10%,
-        transparent
-    );
+    background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
 }
 
 /* MD3 Secondary Tabs */
@@ -1637,8 +1578,7 @@ a.card:active {
     font-size: var(--md-sys-typescale-label-large-size);
     font-weight: 550;
     text-decoration: none;
-    border-radius: var(--md-sys-shape-corner-sm) var(--md-sys-shape-corner-sm) 0
-        0;
+    border-radius: var(--md-sys-shape-corner-sm) var(--md-sys-shape-corner-sm) 0 0;
 }
 
 .instance-section-nav a:hover {
@@ -1739,8 +1679,7 @@ a.card:active {
     font-size: 1rem;
     font-weight: 700;
     color: var(--md-sys-color-on-surface-variant);
-    transition: transform var(--md-sys-motion-duration-short)
-        var(--md-sys-motion-easing-standard);
+    transition: transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .instance-disclosure[open] > .instance-disclosure-summary::before {
@@ -1967,10 +1906,8 @@ a.card:active {
     color: var(--md-sys-color-on-surface);
     background: var(--md-sys-color-surface-container-lowest);
     transition:
-        border-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        box-shadow var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        box-shadow var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .form-field input:hover,
@@ -2060,10 +1997,8 @@ a.card:active {
     background: var(--md-sys-color-surface-container-highest);
     cursor: pointer;
     transition:
-        background-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        border-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .check-field input[type="checkbox"]::before {
@@ -2077,14 +2012,10 @@ a.card:active {
     background: var(--md-sys-color-outline);
     transform: translateY(-50%);
     transition:
-        transform var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-emphasized-decel),
-        width var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        height var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        background-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-emphasized-decel),
+        width var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        height var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .check-field input[type="checkbox"]:checked {
@@ -2204,10 +2135,8 @@ a.card:active {
     cursor: pointer;
     background: var(--md-sys-color-surface-container);
     transition:
-        border-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        background-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        border-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .provider-choice:hover {
@@ -2236,11 +2165,7 @@ a.card:active {
 }
 
 .provider-choice.selected small {
-    color: color-mix(
-        in srgb,
-        var(--md-sys-color-on-primary-container) 82%,
-        transparent
-    );
+    color: color-mix(in srgb, var(--md-sys-color-on-primary-container) 82%, transparent);
 }
 
 /* ============================================================================
@@ -2522,11 +2447,7 @@ pre {
     margin: 0.75rem 0 0.85rem;
     padding: 0.9rem 1rem;
     border: 1px solid
-        color-mix(
-            in srgb,
-            var(--md-sys-color-warning) 50%,
-            var(--md-sys-color-outline-variant)
-        );
+        color-mix(in srgb, var(--md-sys-color-warning) 50%, var(--md-sys-color-outline-variant));
     border-radius: var(--md-sys-shape-corner-lg);
     background: color-mix(
         in srgb,
@@ -2823,8 +2744,7 @@ pre {
     font-size: 1.05rem;
     font-weight: 700;
     color: var(--md-sys-color-on-surface-variant);
-    transition: transform var(--md-sys-motion-duration-short)
-        var(--md-sys-motion-easing-standard);
+    transition: transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .activity-record > details[open] > summary::before {
@@ -3015,8 +2935,7 @@ pre {
     width: 14px;
     font-size: 0.95rem;
     font-weight: 700;
-    transition: transform var(--md-sys-motion-duration-short)
-        var(--md-sys-motion-easing-standard);
+    transition: transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .tool-call-meta-disclosure[open] .tool-call-meta-label::before {
@@ -3213,8 +3132,7 @@ pre {
     padding: 1rem;
     background: var(--md-sys-color-scrim);
     backdrop-filter: blur(4px);
-    animation: md-scrim-in var(--md-sys-motion-duration-short)
-        var(--md-sys-motion-easing-standard);
+    animation: md-scrim-in var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .dialog {
@@ -3336,20 +3254,12 @@ pre {
     background:
         radial-gradient(
             circle at 20% 15%,
-            color-mix(
-                in srgb,
-                var(--md-sys-color-primary-container) 42%,
-                transparent
-            ),
+            color-mix(in srgb, var(--md-sys-color-primary-container) 42%, transparent),
             transparent 48%
         ),
         radial-gradient(
             circle at 85% 85%,
-            color-mix(
-                in srgb,
-                var(--md-sys-color-tertiary-container) 34%,
-                transparent
-            ),
+            color-mix(in srgb, var(--md-sys-color-tertiary-container) 34%, transparent),
             transparent 50%
         ),
         var(--md-sys-color-surface);
@@ -3464,8 +3374,7 @@ pre {
     transform: translateX(-104%);
     visibility: hidden;
     transition:
-        transform var(--md-sys-motion-duration-medium)
-            var(--md-sys-motion-easing-emphasized-decel),
+        transform var(--md-sys-motion-duration-medium) var(--md-sys-motion-easing-emphasized-decel),
         visibility 0s linear var(--md-sys-motion-duration-medium);
 }
 
@@ -3684,8 +3593,7 @@ pre {
     background: var(--md-sys-color-scrim);
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--md-sys-motion-duration-medium)
-        var(--md-sys-motion-easing-standard);
+    transition: opacity var(--md-sys-motion-duration-medium) var(--md-sys-motion-easing-standard);
 }
 
 .messages-backdrop.open {
@@ -4003,8 +3911,7 @@ pre {
 }
 
 .message-control-chip {
-    border: 1px solid
-        color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent);
     border-radius: var(--md-sys-shape-corner-full);
     padding: 0.05rem 0.45rem;
     color: var(--md-sys-color-primary);
@@ -4403,10 +4310,10 @@ main.page-terminal > .global-feedback:empty {
 
 .xterm-surface .xterm-rows {
     font-family:
-        "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font",
-        "MesloLGS NF", "FiraCode Nerd Font Mono", "CaskaydiaCove Nerd Font Mono",
-        "Hack Nerd Font Mono", "Symbols Nerd Font Mono", "JetBrains Mono",
-        "PureNerdFont", "Fira Code", Menlo, Consolas, monospace;
+        "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "MesloLGS NF",
+        "FiraCode Nerd Font Mono", "CaskaydiaCove Nerd Font Mono", "Hack Nerd Font Mono",
+        "Symbols Nerd Font Mono", "JetBrains Mono", "PureNerdFont", "Fira Code", Menlo, Consolas,
+        monospace;
 }
 
 .xterm-fallback {
@@ -4496,8 +4403,7 @@ main.page-terminal > .global-feedback:empty {
     font-size: 1rem;
     font-weight: 700;
     color: var(--md-sys-color-on-surface-variant);
-    transition: transform var(--md-sys-motion-duration-short)
-        var(--md-sys-motion-easing-standard);
+    transition: transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .config-collapsible-section[open] > summary h3::before {
@@ -4538,8 +4444,7 @@ main.page-terminal > .global-feedback:empty {
     content: "›";
     font-size: 0.95rem;
     font-weight: 700;
-    transition: transform var(--md-sys-motion-duration-short)
-        var(--md-sys-motion-easing-standard);
+    transition: transform var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .connection-alt-endpoints[open] > summary::before {
@@ -4595,10 +4500,8 @@ main.page-terminal > .global-feedback:empty {
 
 .sticky-save-bar {
     transition:
-        box-shadow var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard),
-        background-color var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        box-shadow var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+        background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
 
 .sticky-save-bar.is-dirty {
@@ -4607,11 +4510,7 @@ main.page-terminal > .global-feedback:empty {
     bottom: 0.75rem;
     padding: 0.75rem 1rem;
     border: 1px solid
-        color-mix(
-            in srgb,
-            var(--md-sys-color-primary) 45%,
-            var(--md-sys-color-outline-variant)
-        );
+        color-mix(in srgb, var(--md-sys-color-primary) 45%, var(--md-sys-color-outline-variant));
     border-radius: var(--md-sys-shape-corner-lg);
     background: var(--md-sys-color-surface-container-high);
     box-shadow: var(--md-sys-elevation-3);
@@ -4984,8 +4883,7 @@ main.page-terminal > .global-feedback:empty {
     .message-row .message-row-actions,
     .message-row .message-visibility-action {
         opacity: 0;
-        transition: opacity var(--md-sys-motion-duration-short)
-            var(--md-sys-motion-easing-standard);
+        transition: opacity var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
     }
 
     .message-row:hover .message-row-actions,
@@ -5005,35 +4903,26 @@ main.page-terminal > .global-feedback:empty {
     }
 
     .app:not([data-android-host="true"]) main {
-        padding-bottom: calc(
-            var(--mobile-nav-height) + 1.5rem + env(safe-area-inset-bottom)
-        );
+        padding-bottom: calc(var(--mobile-nav-height) + 1.5rem + env(safe-area-inset-bottom));
     }
 
     .app:not([data-android-host="true"]) main.page-terminal {
         height: calc(
-            100dvh - var(--header-height) - var(--mobile-nav-height) -
-                env(safe-area-inset-bottom)
+            100dvh - var(--header-height) - var(--mobile-nav-height) - env(safe-area-inset-bottom)
         );
         padding-bottom: 0;
     }
 
     .app:not([data-android-host="true"]) .global-feedback {
-        bottom: calc(
-            var(--mobile-nav-height) + 0.75rem + env(safe-area-inset-bottom)
-        );
+        bottom: calc(var(--mobile-nav-height) + 0.75rem + env(safe-area-inset-bottom));
     }
 
     .app:not([data-android-host="true"]) .messages-composer {
-        bottom: calc(
-            var(--mobile-nav-height) + 0.65rem + env(safe-area-inset-bottom)
-        );
+        bottom: calc(var(--mobile-nav-height) + 0.65rem + env(safe-area-inset-bottom));
     }
 
     .app:not([data-android-host="true"]) .sticky-save-bar.is-dirty {
-        bottom: calc(
-            var(--mobile-nav-height) + 0.55rem + env(safe-area-inset-bottom)
-        );
+        bottom: calc(var(--mobile-nav-height) + 0.55rem + env(safe-area-inset-bottom));
     }
 
     .app:not([data-android-host="true"]) .desktop-page-nav {
@@ -5046,18 +4935,14 @@ main.page-terminal > .global-feedback:empty {
         grid-auto-flow: column;
         grid-auto-columns: minmax(0, 1fr);
         align-items: center;
-        min-height: calc(
-            var(--mobile-nav-height) + env(safe-area-inset-bottom)
-        );
+        min-height: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom));
         padding: 0.35rem 0.35rem calc(0.4rem + env(safe-area-inset-bottom));
         border-top: 1px solid var(--md-sys-color-outline-variant);
         background: var(--md-sys-color-surface-container);
         box-shadow: var(--md-sys-elevation-2);
     }
 
-    .app:not([data-android-host="true"])
-        .desktop-page-nav
-        button[data-page="goals"] {
+    .app:not([data-android-host="true"]) .desktop-page-nav button[data-page="goals"] {
         display: none;
     }
 
@@ -5085,14 +4970,10 @@ main.page-terminal > .global-feedback:empty {
         transition:
             background-color var(--md-sys-motion-duration-short)
                 var(--md-sys-motion-easing-standard),
-            color var(--md-sys-motion-duration-short)
-                var(--md-sys-motion-easing-standard);
+            color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
     }
 
-    .app:not([data-android-host="true"])
-        .desktop-page-nav
-        button.selected
-        .nav-icon-pill {
+    .app:not([data-android-host="true"]) .desktop-page-nav button.selected .nav-icon-pill {
         background: var(--md-sys-color-secondary-container);
         color: var(--md-sys-color-on-secondary-container);
     }

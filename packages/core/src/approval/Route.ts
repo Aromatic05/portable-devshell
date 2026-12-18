@@ -32,28 +32,18 @@ interface ApprovalRouteSubscriptionPort {
         instanceName: string,
         instance: Pick<InstanceEventSource, "subscribe">,
         fromSeq: number,
-        projectEvent?: (
-            event: InstanceEventRecord,
-        ) => ApprovalEvent | undefined,
+        projectEvent?: (event: InstanceEventRecord) => ApprovalEvent | undefined,
     ): Promise<void>;
 }
 
 interface ApprovalRouteInstancePort {
     approval: Pick<
         ApprovalApi,
-        | "decideApproval"
-        | "getApproval"
-        | "listApprovals"
-        | "listPendingApprovals"
+        "decideApproval" | "getApproval" | "listApprovals" | "listPendingApprovals"
     >;
     events: InstanceEventSource;
     name: string;
 }
-
-
-
-
-
 
 export function createApprovalRouteModule(
     instance: ApprovalRouteInstancePort,
@@ -63,17 +53,13 @@ export function createApprovalRouteModule(
         "approval",
         {
             list: async (request) => {
-                const { pendingOnly } = readApprovalListOptions(
-                    request.payload,
-                );
+                const { pendingOnly } = readApprovalListOptions(request.payload);
                 return (await (pendingOnly
                     ? instance.approval.listPendingApprovals()
                     : instance.approval.listApprovals())) as unknown as JsonValue;
             },
             snapshot: async (request) => {
-                const { pendingOnly } = readApprovalListOptions(
-                    request.payload,
-                );
+                const { pendingOnly } = readApprovalListOptions(request.payload);
                 const lastSeq = instance.events.cursor();
                 const approvals = await (pendingOnly
                     ? instance.approval.listPendingApprovals()
@@ -102,9 +88,7 @@ export function createApprovalRouteModule(
                     instance.events,
                     readApprovalSubscriptionFromSeq(request.payload),
                     (event) =>
-                        isApprovalEventType(event.type)
-                            ? (event as ApprovalEvent)
-                            : undefined,
+                        isApprovalEventType(event.type) ? (event as ApprovalEvent) : undefined,
                 ),
         },
     );

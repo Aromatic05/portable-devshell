@@ -16,9 +16,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileRenameInfoEx, SetFileInformationByHandle,
 };
 
-use devshell_worker_core::instance::sandbox::path::{ResolvedPath, ResolvedTarget};
 use crate::file::state::{TextFile, TextMetadata};
 use crate::{ToolCancellation, ToolError};
+use devshell_worker_core::instance::sandbox::path::{ResolvedPath, ResolvedTarget};
 
 pub enum PublishMode {
     Replace,

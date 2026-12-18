@@ -5,14 +5,9 @@ import {
     type ExtensionRuntimeRecord,
 } from "@portable-devshell/shared";
 
-import type {
-    ExtensionControlPort,
-} from "../Api.js";
+import type { ExtensionControlPort } from "../Api.js";
 import type { ExtensionHost } from "../host/index.js";
-import {
-    REQUIRED_BUILTIN_EXTENSION_IDS,
-    type ExtensionInstallService,
-} from "../install/index.js";
+import { REQUIRED_BUILTIN_EXTENSION_IDS, type ExtensionInstallService } from "../install/index.js";
 
 export class ExtensionControlService implements ExtensionControlPort {
     readonly #host: Pick<
@@ -33,8 +28,7 @@ export class ExtensionControlService implements ExtensionControlPort {
     }
 
     async disable(id: string, options?: { cascade?: boolean }): Promise<void> {
-        if (REQUIRED_BUILTIN_EXTENSION_IDS.has(id))
-            throw requiredBuiltinDisableError(id);
+        if (REQUIRED_BUILTIN_EXTENSION_IDS.has(id)) throw requiredBuiltinDisableError(id);
         if (options?.cascade === true) {
             for (const targetId of this.#host.resolveDisableTargets(id, options)) {
                 if (REQUIRED_BUILTIN_EXTENSION_IDS.has(targetId)) {
@@ -56,10 +50,7 @@ export class ExtensionControlService implements ExtensionControlPort {
         return await this.#installer.install(sourcePath, options);
     }
 
-    async installBuiltin(
-        id: string,
-        sourcePath: string,
-    ): Promise<ExtensionRuntimeRecord> {
+    async installBuiltin(id: string, sourcePath: string): Promise<ExtensionRuntimeRecord> {
         return await this.#installer.installBuiltin(id, sourcePath);
     }
 

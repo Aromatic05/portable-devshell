@@ -22,7 +22,11 @@ export interface SecretSetRequest {
 }
 
 export interface SecretTransport {
-    delete(ctxId: string, key: string, signal?: AbortSignal): Promise<{ readonly deleted: boolean; readonly key: string }>;
+    delete(
+        ctxId: string,
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<{ readonly deleted: boolean; readonly key: string }>;
     list(ctxId: string, signal?: AbortSignal): Promise<readonly ContextSecretRecord[]>;
     set(input: SecretSetRequest, signal?: AbortSignal): Promise<ContextSecretRecord>;
 }
@@ -34,6 +38,12 @@ export const createSecretTransport = (endpoint: Endpoint): SecretTransport =>
         { delete: ["ctxId", "key"], set: "passthrough" },
         (obj) => ({
             list: async (ctxId, signal) =>
-                (await obj.invoke<{ readonly secrets: readonly ContextSecretRecord[] }>("list", { ctxId }, { signal })).secrets,
+                (
+                    await obj.invoke<{ readonly secrets: readonly ContextSecretRecord[] }>(
+                        "list",
+                        { ctxId },
+                        { signal },
+                    )
+                ).secrets,
         }),
     );

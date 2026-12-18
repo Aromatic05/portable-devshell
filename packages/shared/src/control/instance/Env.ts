@@ -91,7 +91,11 @@ export function normalizeWorkspaceEnvDescription(
 
 export function parseWorkspaceEnvDocument(input: unknown): WorkspaceEnvDocument {
     const record = asObject(input, "Workspace environment document must be a table/object.");
-    assertAllowedKeys(record, ["version", "instance", "workspace", "description", "environments"], "workspace environment");
+    assertAllowedKeys(
+        record,
+        ["version", "instance", "workspace", "description", "environments"],
+        "workspace environment",
+    );
     if (record.version !== WORKSPACE_ENV_VERSION) {
         throw createRemoteError({
             code: controlErrorCodes.invalidTarget,
@@ -106,17 +110,15 @@ export function parseWorkspaceEnvDocument(input: unknown): WorkspaceEnvDocument 
     if (!Array.isArray(rawTargets)) {
         throw createRemoteError({
             code: controlErrorCodes.invalidTarget,
-            message: "environments must be an array of { instance, workspace, description? } entries.",
+            message:
+                "environments must be an array of { instance, workspace, description? } entries.",
             retryable: false,
         });
     }
     const seen = new Set<string>([instance]);
     const environments: WorkspaceEnvTarget[] = [];
     for (let index = 0; index < rawTargets.length; index += 1) {
-        const entry = asObject(
-            rawTargets[index],
-            `environments[${index}] must be a table/object.`,
-        );
+        const entry = asObject(rawTargets[index], `environments[${index}] must be a table/object.`);
         assertAllowedKeys(
             entry,
             ["instance", "workspace", "description"],

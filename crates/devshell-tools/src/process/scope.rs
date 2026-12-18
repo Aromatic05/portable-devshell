@@ -1,11 +1,11 @@
 use super::capture::{BashProgress, BashProgressStream};
-use devshell_worker_core::instance::sandbox::path::FilesystemCapability;
+use crate::{ToolCall, ToolCancellation, ToolError};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use devshell_worker_core::instance::InstanceName;
+use devshell_worker_core::instance::sandbox::path::FilesystemCapability;
 use devshell_worker_core::process_host::{
     ProcessHostClientApi, ProcessHostFactory, ProcessHostLease,
 };
-use crate::{ToolCall, ToolCancellation, ToolError};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

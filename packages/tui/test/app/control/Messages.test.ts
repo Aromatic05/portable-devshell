@@ -17,7 +17,10 @@ import {
 } from "@portable-devshell/shared";
 import { CommentService } from "../../../../../extensions/comment/src/comment/CommentService.ts";
 import { MessageStore } from "../../../../../extensions/comment/src/message/store/MessageStore.ts";
-import { databaseConnection, databaseCapability } from "../../../../../extensions/comment/test/helpers/Database.ts";
+import {
+    databaseConnection,
+    databaseCapability,
+} from "../../../../../extensions/comment/test/helpers/Database.ts";
 import { MessagePreferenceStore } from "../../../../../extensions/comment/src/message/preference/Store.ts";
 import { ControlSocketServer } from "../../../../control/src/server/transport/endpoint/Socket.ts";
 import { createTuiDomainSession } from "../../../src/app/control/Client.ts";
@@ -62,64 +65,37 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         await enterAuditContext(harness, "ctx-alpha");
 
         harness.terminal.write("m");
+        await waitUntil(() => currentTuiRoute(harness.runtime.store.getState()).view === "message");
         await waitUntil(
-            () =>
-                currentTuiRoute(harness.runtime.store.getState()).view ===
-                "message",
+            () => harness.runtime.store.getState().ui.mainFocusId === "message-composer",
         );
-        await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.mainFocusId ===
-                "message-composer",
-        );
-        await waitUntil(() =>
-            messageText(harness.runtime).includes("alpha seed comment"),
-        );
+        await waitUntil(() => messageText(harness.runtime).includes("alpha seed comment"));
         const message = messageText(harness.runtime);
         assert.match(message, /alpha seed comment/u);
         assert.equal(message.includes("beta seed comment"), false);
 
         harness.terminal.write("\u001b[A");
         await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.mainFocusId ===
-                "message-pending",
+            () => harness.runtime.store.getState().ui.mainFocusId === "message-pending",
         );
         harness.terminal.write(" ");
-        await waitUntil(
-            () =>
-                box(harness.runtime, "message-pending")?.expanded === true,
-        );
+        await waitUntil(() => box(harness.runtime, "message-pending")?.expanded === true);
         harness.terminal.write(" ");
-        await waitUntil(
-            () =>
-                box(harness.runtime, "message-pending")?.expanded ===
-                false,
-        );
+        await waitUntil(() => box(harness.runtime, "message-pending")?.expanded === false);
         harness.terminal.write("\u001b[B");
         await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.mainFocusId ===
-                "message-composer",
+            () => harness.runtime.store.getState().ui.mainFocusId === "message-composer",
         );
 
         harness.terminal.write(" ");
-        await waitUntil(
-            () =>
-                box(harness.runtime, "message-composer")?.expanded ===
-                true,
-        );
+        await waitUntil(() => box(harness.runtime, "message-composer")?.expanded === true);
         const browseDraft = renderExpandableBoxLines(
             box(harness.runtime, "message-composer")!,
             80,
-        ).find((line) =>
-            line.segments?.some((segment) => segment.text.includes("<empty>")),
-        );
+        ).find((line) => line.segments?.some((segment) => segment.text.includes("<empty>")));
         assert.equal(
             browseDraft?.segments?.some(
-                (segment) =>
-                    segment.text.includes("<empty>") &&
-                    segment.underline === true,
+                (segment) => segment.text.includes("<empty>") && segment.underline === true,
             ),
             true,
             "only the Comment value must be underlined in browse mode",
@@ -127,21 +103,19 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         harness.terminal.write("\u001b[B");
         await waitUntil(
             () =>
-                box(harness.runtime, "message-composer")
-                    ?.selectedDetailLineId === "message-composer:Delivery",
+                box(harness.runtime, "message-composer")?.selectedDetailLineId ===
+                "message-composer:Delivery",
         );
         harness.terminal.write("\u001b[B");
         await waitUntil(
             () =>
-                box(harness.runtime, "message-composer")
-                    ?.selectedDetailLineId === "message-composer:draft",
+                box(harness.runtime, "message-composer")?.selectedDetailLineId ===
+                "message-composer:draft",
         );
 
         harness.terminal.write("\r");
         await waitUntil(
-            () =>
-                harness.runtime.store.getState().interaction.focusScope ===
-                "contextMessage",
+            () => harness.runtime.store.getState().interaction.focusScope === "contextMessage",
         );
         harness.terminal.write("abcd");
         await waitUntil(() => draft(harness.runtime, "ctx-alpha") === "abcd");
@@ -160,16 +134,13 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                 ) && draft(harness.runtime, "ctx-alpha") === "",
         );
         assert.equal(
-            (await harness.messages.list("ctx-alpha")).find(
-                (message) => message.text === "abc",
-            )?.status,
+            (await harness.messages.list("ctx-alpha")).find((message) => message.text === "abc")
+                ?.status,
             "sent",
         );
         assert.equal(draft(harness.runtime, "ctx-alpha"), "");
         assert.equal(
-            (await harness.messages.list("ctx-beta")).some(
-                (message) => message.text === "abc",
-            ),
+            (await harness.messages.list("ctx-beta")).some((message) => message.text === "abc"),
             false,
         );
 
@@ -209,23 +180,14 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         await harness.start();
 
         harness.terminal.write("4");
-        await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.selectedPage === "messages",
-        );
+        await waitUntil(() => harness.runtime.store.getState().ui.selectedPage === "messages");
         harness.terminal.write("!");
-        await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.selectedInstance ===
-                "alpha",
-        );
+        await waitUntil(() => harness.runtime.store.getState().ui.selectedInstance === "alpha");
         await waitUntil(() =>
             selectSidebarModel(
                 harness.runtime.store.getState(),
                 harness.runtime.reader,
-            ).context.items.some(
-                (entry) => entry.id === "messages:context:alpha:ctx-alpha",
-            ),
+            ).context.items.some((entry) => entry.id === "messages:context:alpha:ctx-alpha"),
         );
         assert.equal(
             harness.runtime.focusManager.setFocus({
@@ -240,9 +202,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
             return route.page === "messages" && route.view === "thread";
         });
         await waitUntil(
-            () =>
-                harness.runtime.store.getState().interaction.focusScope ===
-                "contextMessage",
+            () => harness.runtime.store.getState().interaction.focusScope === "contextMessage",
         );
         await waitUntil(() => {
             const editor = harness.runtime.store.getState().interaction.editor;
@@ -253,17 +213,14 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
             false,
             "Messages must not re-enable the terminal hardware cursor while Ink owns stdout",
         );
-        const redrawNonce =
-            harness.runtime.store.getState().interaction.redrawNonce;
+        const redrawNonce = harness.runtime.store.getState().interaction.redrawNonce;
         await new Promise((resolve) => setTimeout(resolve, 550));
         assert.equal(
             harness.runtime.store.getState().interaction.redrawNonce,
             redrawNonce,
             "Comment caret must not force a whole-TUI blink redraw",
         );
-        await waitUntil(() =>
-            harness.terminal.output.includes("agent progress report"),
-        );
+        await waitUntil(() => harness.terminal.output.includes("agent progress report"));
         assert.match(harness.terminal.output, /existing user comment/u);
 
         harness.terminal.write("follow up\r");
@@ -274,12 +231,11 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         );
         await waitUntil(
             () =>
-                harness.runtime.store.getState().interaction.screenStatusByPage
-                    .messages === "Comment queued.",
+                harness.runtime.store.getState().interaction.screenStatusByPage.messages ===
+                "Comment queued.",
         );
         assert.equal(
-            harness.runtime.store.getState().interaction.screenStatusByPage
-                .messages,
+            harness.runtime.store.getState().interaction.screenStatusByPage.messages,
             "Comment queued.",
         );
         assert.deepEqual(currentTuiRoute(harness.runtime.store.getState()), {
@@ -291,9 +247,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
 
         harness.terminal.write("\u001b");
         await waitUntil(
-            () =>
-                harness.runtime.store.getState().interaction.focusScope ===
-                "sidebarContext",
+            () => harness.runtime.store.getState().interaction.focusScope === "sidebarContext",
         );
     });
 
@@ -309,34 +263,21 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         await harness.start();
 
         harness.terminal.write("4");
-        await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.selectedPage === "messages",
-        );
+        await waitUntil(() => harness.runtime.store.getState().ui.selectedPage === "messages");
         harness.terminal.write("!");
-        await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.selectedInstance ===
-                "alpha",
-        );
+        await waitUntil(() => harness.runtime.store.getState().ui.selectedInstance === "alpha");
         await waitUntil(() =>
             selectSidebarModel(
                 harness.runtime.store.getState(),
                 harness.runtime.reader,
-            ).context.items.some(
-                (entry) => entry.id === "messages:context:alpha:ctx-alpha",
-            ),
+            ).context.items.some((entry) => entry.id === "messages:context:alpha:ctx-alpha"),
         );
         harness.runtime.focusManager.setFocus({
             id: "messages:context:alpha:ctx-alpha",
             kind: "context",
         });
         harness.terminal.write("\r");
-        await waitUntil(
-            () =>
-                currentTuiRoute(harness.runtime.store.getState()).view ===
-                "thread",
-        );
+        await waitUntil(() => currentTuiRoute(harness.runtime.store.getState()).view === "thread");
 
         const state = harness.runtime.store.getState();
         const key = currentTuiRouteScrollKey(state);
@@ -364,23 +305,14 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         await harness.start();
 
         harness.terminal.write("4");
-        await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.selectedPage === "messages",
-        );
+        await waitUntil(() => harness.runtime.store.getState().ui.selectedPage === "messages");
         harness.terminal.write("!");
-        await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.selectedInstance ===
-                "alpha",
-        );
+        await waitUntil(() => harness.runtime.store.getState().ui.selectedInstance === "alpha");
         await waitUntil(() =>
             selectSidebarModel(
                 harness.runtime.store.getState(),
                 harness.runtime.reader,
-            ).context.items.some(
-                (entry) => entry.id === "messages:context:alpha:ctx-alpha",
-            ),
+            ).context.items.some((entry) => entry.id === "messages:context:alpha:ctx-alpha"),
         );
         harness.runtime.focusManager.setFocus({
             id: "messages:context:alpha:ctx-alpha",
@@ -388,16 +320,12 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         });
         harness.terminal.write("\r");
         await waitUntil(
-            () =>
-                harness.runtime.store.getState().interaction.focusScope ===
-                "contextMessage",
+            () => harness.runtime.store.getState().interaction.focusScope === "contextMessage",
         );
 
         harness.terminal.write("\u001b");
         await waitUntil(
-            () =>
-                harness.runtime.store.getState().interaction.focusScope ===
-                "sidebarContext",
+            () => harness.runtime.store.getState().interaction.focusScope === "sidebarContext",
         );
 
         const region = buildTuiHitRegions(
@@ -413,9 +341,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         harness.terminal.write(`\u001B[<0;${region.x};${region.y}m`);
 
         await waitUntil(
-            () =>
-                harness.runtime.store.getState().interaction.focusScope ===
-                "contextMessage",
+            () => harness.runtime.store.getState().interaction.focusScope === "contextMessage",
         );
     });
 
@@ -449,8 +375,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
 
         await selectAudit(harness);
         await focusBox(harness, "audit-context:ctx-alpha");
-        const contextBox = () =>
-            box(harness.runtime, "audit-context:ctx-alpha");
+        const contextBox = () => box(harness.runtime, "audit-context:ctx-alpha");
         assert.equal(contextBox()?.enterable, true);
         assert.deepEqual(contextBox()?.primaryAction, {
             kind: "navigate",
@@ -464,19 +389,12 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
 
         harness.terminal.write(" ");
         await waitUntil(() => contextBox()?.expanded === true);
-        assert.equal(
-            currentTuiRoute(harness.runtime.store.getState()).view,
-            "contexts",
-        );
+        assert.equal(currentTuiRoute(harness.runtime.store.getState()).view, "contexts");
         harness.terminal.write(" ");
         await waitUntil(() => contextBox()?.expanded === false);
 
         harness.terminal.write("\r");
-        await waitUntil(
-            () =>
-                currentTuiRoute(harness.runtime.store.getState()).view ===
-                "context",
-        );
+        await waitUntil(() => currentTuiRoute(harness.runtime.store.getState()).view === "context");
         const callBox = () => box(harness.runtime, "audit-call:call-1");
         await focusBox(harness, "audit-call:call-1");
         await waitUntil(() => callBox()?.focused === true);
@@ -484,22 +402,13 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         assert.equal(callBox()?.primaryAction, undefined);
         assert.equal(callBox()?.expandable, true);
         assert.equal(callBox()?.expanded, false);
-        assert.equal(
-            currentTuiRoute(harness.runtime.store.getState()).view,
-            "context",
-        );
+        assert.equal(currentTuiRoute(harness.runtime.store.getState()).view, "context");
 
         harness.terminal.write("\r");
         await waitUntil(() => callBox()?.expanded === true);
-        assert.equal(
-            currentTuiRoute(harness.runtime.store.getState()).view,
-            "context",
-        );
+        assert.equal(currentTuiRoute(harness.runtime.store.getState()).view, "context");
         assert.equal(callBox()?.focused, true);
-        assert.equal(
-            harness.runtime.store.getState().ui.mainFocusId,
-            callBox()?.id,
-        );
+        assert.equal(harness.runtime.store.getState().ui.mainFocusId, callBox()?.id);
 
         const firstDetailLine = callBox()?.selectedDetailLineId;
         harness.terminal.write("\u001b[B");
@@ -524,31 +433,21 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
 
         harness.terminal.write("\u001b[B");
         await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.mainFocusId !==
-                "audit-call:call-1",
+            () => harness.runtime.store.getState().ui.mainFocusId !== "audit-call:call-1",
         );
         const nextFocused = selectMainScreenModel(
             harness.runtime.store.getState(),
             harness.runtime.reader,
         ).boxes.find((candidate) => candidate.focused);
         assert.notEqual(nextFocused, undefined);
-        assert.equal(
-            harness.runtime.focusManager.currentFocus()?.id,
-            nextFocused?.id,
-        );
+        assert.equal(harness.runtime.focusManager.currentFocus()?.id, nextFocused?.id);
 
         await harness.runtime.handleInput("", { escape: true });
         await waitUntil(
-            () =>
-                currentTuiRoute(harness.runtime.store.getState()).view ===
-                "contexts",
+            () => currentTuiRoute(harness.runtime.store.getState()).view === "contexts",
         );
         await waitUntil(() => contextBox()?.focused === true);
-        assert.equal(
-            harness.runtime.store.getState().ui.mainFocusId,
-            "audit-context:ctx-alpha",
-        );
+        assert.equal(harness.runtime.store.getState().ui.mainFocusId, "audit-context:ctx-alpha");
     });
 
     interface Harness {
@@ -560,9 +459,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         terminal: ReturnType<typeof createTerminal>;
     }
 
-    async function createHarness(
-        toolCalls: readonly ToolCallRecord[] = [],
-    ): Promise<Harness> {
+    async function createHarness(toolCalls: readonly ToolCallRecord[] = []): Promise<Harness> {
         const root = await createTestTempDirectory("tui-context-rpc");
         const socketPath = createTestIpcPath("tui-context-rpc", root);
         const commentStore = new MessageStore({
@@ -610,13 +507,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         const server = new ControlSocketServer({
             routes: {
                 hosts: () =>
-                    createRoutes(
-                        messages,
-                        commentStore,
-                        preferences,
-                        toolCalls,
-                        routeCalls,
-                    ),
+                    createRoutes(messages, commentStore, preferences, toolCalls, routeCalls),
                 onChange: () => () => undefined,
             },
             socketPath,
@@ -638,9 +529,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
             async start() {
                 running = runtime.run();
                 await waitUntil(
-                    () =>
-                        runtime.store.getState().connection.status ===
-                        "connected",
+                    () => runtime.store.getState().connection.status === "connected",
                 ).catch((error) => {
                     throw new Error(
                         `${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(runtime.store.getState().connection)}`,
@@ -660,13 +549,11 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                         `${error instanceof Error ? error.message : String(error)}: ${String(runtime.reader.context.failure?.message ?? "Context has not loaded")}`,
                     );
                 });
-                await waitUntil(() => terminal.rawModes.includes(true)).catch(
-                    (error) => {
-                        throw new Error(
-                            `${error instanceof Error ? error.message : String(error)}\n${terminal.output}`,
-                        );
-                    },
-                );
+                await waitUntil(() => terminal.rawModes.includes(true)).catch((error) => {
+                    throw new Error(
+                        `${error instanceof Error ? error.message : String(error)}\n${terminal.output}`,
+                    );
+                });
             },
             async close() {
                 await runtime.stop();
@@ -743,57 +630,82 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                             {
                                 name: "hello",
                                 handle: () => ({
-                                    capabilities: [
-                                        "request",
-                                        "stream",
-                                        "streamResume",
-                                    ],
+                                    capabilities: ["request", "stream", "streamResume"],
                                     protocolVersion: CONTROL_PROTOCOL_VERSION,
                                 }),
                             },
                         ],
                     },
-                    createMockObjectPort({
-                        "/extensions/comment/capabilities/message:preferences": () => preferences.read(),
-                        "/extensions/comment/capabilities/message:updatePreferences": (input) => preferences.update((input ?? {}) as never),
-                        "/extensions/comment/capabilities/message:listMessageEntries": async (input) => ({
-                            entries: await messageStore.list((input ?? {}) as never), lastSeq: 1,
-                        }),
-                        "/extensions/comment/capabilities/message:listContextMessages": async (input) => ({
-                            messages: await messages.list((input as { ctxId?: string }).ctxId), lastSeq: 1,
-                        }),
-                        "/extensions/comment/capabilities/message:queueContextMessage": (input) => {
-                            routeCalls.contextQueue += 1;
-                            return messages.queue(input as { ctxId: string; text: string });
+                    createMockObjectPort(
+                        {
+                            "/extensions/comment/capabilities/message:preferences": () =>
+                                preferences.read(),
+                            "/extensions/comment/capabilities/message:updatePreferences": (input) =>
+                                preferences.update((input ?? {}) as never),
+                            "/extensions/comment/capabilities/message:listMessageEntries": async (
+                                input,
+                            ) => ({
+                                entries: await messageStore.list((input ?? {}) as never),
+                                lastSeq: 1,
+                            }),
+                            "/extensions/comment/capabilities/message:listContextMessages": async (
+                                input,
+                            ) => ({
+                                messages: await messages.list((input as { ctxId?: string }).ctxId),
+                                lastSeq: 1,
+                            }),
+                            "/extensions/comment/capabilities/message:queueContextMessage": (
+                                input,
+                            ) => {
+                                routeCalls.contextQueue += 1;
+                                return messages.queue(input as { ctxId: string; text: string });
+                            },
+                            "/artifacts:snapshot": () => ({
+                                lastSeq: 1,
+                                shares: [],
+                                transfers: [],
+                            }),
+                            "/control/server:ping": () => ({ pong: true }),
+                            "/control/server:status": () => ({ instanceCount: 1, ok: true }),
+                            "/config:snapshot": () => ({ revision: 1, view: configView }),
+                            "/instances:snapshotInstances": () => ({
+                                instances: [
+                                    {
+                                        enabled: true,
+                                        homeDirectory: "/workspace/alpha",
+                                        mcpEnabled: true,
+                                        name: "alpha",
+                                        snapshot,
+                                    },
+                                ],
+                                revision: 1,
+                            }),
+                            "/contexts:snapshot": () => ({
+                                revision: 1,
+                                contexts: [
+                                    {
+                                        createdAt: "2026-08-03T00:00:00.000Z",
+                                        ctxId: "ctx-alpha",
+                                        environments: [
+                                            { instance: "alpha", workspace: "/workspace/alpha" },
+                                        ],
+                                        expiresAt: "2099-08-03T01:00:00.000Z",
+                                        instance: "alpha",
+                                        lastAccessedAt: "2026-08-03T00:05:00.000Z",
+                                        principal: "client-alpha",
+                                        status: "active",
+                                        workspace: "/workspace/alpha",
+                                    },
+                                ],
+                            }),
+                            "/control/auth:status": () => ({ running: false }),
+                            "/control/auth:listApprovals": () => [],
+                            "/control/overview:get": () => overview(),
+                            "/extensions:tuiPages": () => [],
+                            "/extensions:tuiPage": () => ({}),
                         },
-                        "/artifacts:snapshot": () => ({ lastSeq: 1, shares: [], transfers: [] }),
-                        "/control/server:ping": () => ({ pong: true }),
-                        "/control/server:status": () => ({ instanceCount: 1, ok: true }),
-                        "/config:snapshot": () => ({ revision: 1, view: configView }),
-                        "/instances:snapshotInstances": () => ({
-                            instances: [{ enabled: true, homeDirectory: "/workspace/alpha", mcpEnabled: true, name: "alpha", snapshot }],
-                            revision: 1,
-                        }),
-                        "/contexts:snapshot": () => ({
-                            revision: 1,
-                            contexts: [{
-                                createdAt: "2026-08-03T00:00:00.000Z",
-                                ctxId: "ctx-alpha",
-                                environments: [{ instance: "alpha", workspace: "/workspace/alpha" }],
-                                expiresAt: "2099-08-03T01:00:00.000Z",
-                                instance: "alpha",
-                                lastAccessedAt: "2026-08-03T00:05:00.000Z",
-                                principal: "client-alpha",
-                                status: "active",
-                                workspace: "/workspace/alpha",
-                            }],
-                        }),
-                        "/control/auth:status": () => ({ running: false }),
-                        "/control/auth:listApprovals": () => [],
-                        "/control/overview:get": () => overview(),
-                        "/extensions:tuiPages": () => [],
-                        "/extensions:tuiPage": () => ({}),
-                    }, { subscribe: emptySubscription }),
+                        { subscribe: emptySubscription },
+                    ),
                 ],
             },
             {
@@ -812,9 +724,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                             },
                             { name: "readLogs", handle: () => [] },
                         ],
-                        streams: [
-                            { name: "subscribe", handle: emptySubscription },
-                        ],
+                        streams: [{ name: "subscribe", handle: emptySubscription }],
                     },
                     {
                         name: "task",
@@ -824,22 +734,17 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                                 handle: () => ({ goals: [], lastSeq: 1 }),
                             },
                         ],
-                        streams: [
-                            { name: "subscribe", handle: emptySubscription },
-                        ],
+                        streams: [{ name: "subscribe", handle: emptySubscription }],
                     },
                     {
                         name: "tool",
                         operations: [
                             {
                                 name: "listCalls",
-                                handle: () =>
-                                    [...toolCalls] as unknown as JsonValue,
+                                handle: () => [...toolCalls] as unknown as JsonValue,
                             },
                         ],
-                        streams: [
-                            { name: "subscribe", handle: emptySubscription },
-                        ],
+                        streams: [{ name: "subscribe", handle: emptySubscription }],
                     },
                     {
                         name: "approval",
@@ -850,9 +755,7 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                                 handle: () => ({ approvals: [], lastSeq: 1 }),
                             },
                         ],
-                        streams: [
-                            { name: "subscribe", handle: emptySubscription },
-                        ],
+                        streams: [{ name: "subscribe", handle: emptySubscription }],
                     },
                 ],
             },
@@ -880,46 +783,31 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
 
     async function selectAudit(harness: Harness): Promise<void> {
         harness.terminal.write("5");
-        await waitUntil(
-            () => harness.runtime.store.getState().ui.selectedPage === "audit",
-        );
+        await waitUntil(() => harness.runtime.store.getState().ui.selectedPage === "audit");
         harness.terminal.write("!");
-        await waitUntil(
-            () =>
-                harness.runtime.store.getState().ui.selectedInstance ===
-                "alpha",
+        await waitUntil(() => harness.runtime.store.getState().ui.selectedInstance === "alpha");
+        await waitUntil(() => box(harness.runtime, "audit-context:ctx-alpha") !== undefined).catch(
+            (error) => {
+                const state = harness.runtime.store.getState();
+                const calls = harness.runtime.reader.toolCalls.instances.alpha;
+                throw new Error(
+                    `Audit context missing: route=${JSON.stringify(currentTuiRoute(state))} selectedInstance=${state.ui.selectedInstance ?? "none"} contexts=${harness.runtime.reader.context.contexts.map((entry) => entry.ctxId).join(",")} toolCalls=${calls?.calls.length ?? "not loaded"} toolError=${calls?.failure?.message ?? "none"}`,
+                    { cause: error },
+                );
+            },
         );
-        await waitUntil(
-            () => box(harness.runtime, "audit-context:ctx-alpha") !== undefined,
-        ).catch((error) => {
-            const state = harness.runtime.store.getState();
-            const calls = harness.runtime.reader.toolCalls.instances.alpha;
-            throw new Error(
-                `Audit context missing: route=${JSON.stringify(currentTuiRoute(state))} selectedInstance=${state.ui.selectedInstance ?? "none"} contexts=${harness.runtime.reader.context.contexts.map((entry) => entry.ctxId).join(",")} toolCalls=${calls?.calls.length ?? "not loaded"} toolError=${calls?.failure?.message ?? "none"}`,
-                { cause: error },
-            );
-        });
         for (let attempt = 0; attempt < 5; attempt += 1) {
             const outputBefore = harness.terminal.output.length;
             harness.terminal.write("\t");
-            await waitUntil(
-                () => harness.terminal.output.length > outputBefore,
-            );
-            if (
-                harness.runtime.store.getState().interaction.focusScope ===
-                "mainBoxes"
-            )
-                return;
+            await waitUntil(() => harness.terminal.output.length > outputBefore);
+            if (harness.runtime.store.getState().interaction.focusScope === "mainBoxes") return;
         }
         throw new Error(
             `Tab did not enter the main panel: scope=${harness.runtime.store.getState().interaction.focusScope} focus=${JSON.stringify(harness.runtime.focusManager.currentFocus())}`,
         );
     }
 
-    async function enterAuditContext(
-        harness: Harness,
-        ctxId: string,
-    ): Promise<void> {
+    async function enterAuditContext(harness: Harness, ctxId: string): Promise<void> {
         await selectAudit(harness);
         harness.runtime.store.setSidebarCursor({
             id: `audit:context:${ctxId}`,
@@ -927,22 +815,12 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         });
         harness.runtime.store.setFocusScope("sidebarContext");
         harness.terminal.write("\r");
-        await waitUntil(
-            () =>
-                currentTuiRoute(harness.runtime.store.getState()).view ===
-                "context",
-        );
+        await waitUntil(() => currentTuiRoute(harness.runtime.store.getState()).view === "context");
         for (let attempt = 0; attempt < 5; attempt += 1) {
             const outputBefore = harness.terminal.output.length;
             harness.terminal.write("\t");
-            await waitUntil(
-                () => harness.terminal.output.length > outputBefore,
-            );
-            if (
-                harness.runtime.store.getState().interaction.focusScope ===
-                "mainBoxes"
-            )
-                return;
+            await waitUntil(() => harness.terminal.output.length > outputBefore);
+            if (harness.runtime.store.getState().interaction.focusScope === "mainBoxes") return;
         }
         throw new Error(
             `Tab did not enter Audit main panel: scope=${harness.runtime.store.getState().interaction.focusScope}`,
@@ -952,18 +830,13 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
     async function focusBox(harness: Harness, id: string): Promise<void> {
         for (let index = 0; index < 20; index += 1) {
             if (harness.runtime.store.getState().ui.mainFocusId === id) return;
-            const previousFocus =
-                harness.runtime.store.getState().ui.mainFocusId;
+            const previousFocus = harness.runtime.store.getState().ui.mainFocusId;
             const outputBefore = harness.terminal.output.length;
             harness.terminal.write("\u001b[B");
             await waitUntil(
-                () =>
-                    harness.runtime.store.getState().ui.mainFocusId !==
-                    previousFocus,
+                () => harness.runtime.store.getState().ui.mainFocusId !== previousFocus,
             );
-            await waitUntil(
-                () => harness.terminal.output.length > outputBefore,
-            );
+            await waitUntil(() => harness.terminal.output.length > outputBefore);
         }
         throw new Error(
             `Unable to focus ${id}; current focus is ${harness.runtime.store.getState().ui.mainFocusId ?? "none"}`,
@@ -971,18 +844,13 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
     }
 
     function box(runtime: TuiRuntime, id: string) {
-        return selectMainScreenModel(
-            runtime.store.getState(),
-            runtime.reader,
-        ).boxes.find((candidate) => candidate.id === id);
+        return selectMainScreenModel(runtime.store.getState(), runtime.reader).boxes.find(
+            (candidate) => candidate.id === id,
+        );
     }
 
     function draft(runtime: TuiRuntime, ctxId: string): string {
-        return readContextMessageDraft(
-            runtime.store.getState(),
-            "alpha",
-            ctxId,
-        );
+        return readContextMessageDraft(runtime.store.getState(), "alpha", ctxId);
     }
 
     function messageText(runtime: TuiRuntime): string {

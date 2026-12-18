@@ -14,9 +14,10 @@ export function buildOAuthPageBoxes(
     const status = oauthRuntimeStatus(reader);
     const approval = oauthApprovalConfig(reader);
     const approvalFailure = reader.mcp.approvalFailure;
-    const pending = approvalFailure === undefined
-        ? String(reader.mcp.approvals.filter((entry) => entry.status === "pending").length)
-        : "unknown";
+    const pending =
+        approvalFailure === undefined
+            ? String(reader.mcp.approvals.filter((entry) => entry.status === "pending").length)
+            : "unknown";
     const statusBox = makeBox(state, "connections", instanceName, {
         detailLines: [
             `Provider           ${status.provider}`,
@@ -57,28 +58,35 @@ export function buildOAuthPageBoxes(
             compactSummary(
                 ["provider", status.provider],
                 ["runtime", status.runtime],
-                [
-                    "pending",
-                    pending,
-                ],
+                ["pending", pending],
             ),
         ],
         title: "[Global] OAuth Runtime",
     });
 
-    const failureBoxes = approvalFailure === undefined ? [] : [
-        makeBox(state, "connections", instanceName, {
-            detailLines: [
-                `Could not load OAuth approvals: ${approvalFailure.message}`,
-                ...(reader.mcp.approvals.length === 0 ? [] : ["Cached approvals may be out of date."]),
-                { id: "oauth.retry", text: "[ Retry ]" },
-            ],
-            id: "oauth-unavailable",
-            status: "warning",
-            summaryLines: ["Approvals unavailable · r retry", ...(reader.mcp.approvals.length === 0 ? [] : ["Cached approvals may be out of date."])],
-            title: "OAuth Approvals",
-        }),
-    ];
+    const failureBoxes =
+        approvalFailure === undefined
+            ? []
+            : [
+                  makeBox(state, "connections", instanceName, {
+                      detailLines: [
+                          `Could not load OAuth approvals: ${approvalFailure.message}`,
+                          ...(reader.mcp.approvals.length === 0
+                              ? []
+                              : ["Cached approvals may be out of date."]),
+                          { id: "oauth.retry", text: "[ Retry ]" },
+                      ],
+                      id: "oauth-unavailable",
+                      status: "warning",
+                      summaryLines: [
+                          "Approvals unavailable · r retry",
+                          ...(reader.mcp.approvals.length === 0
+                              ? []
+                              : ["Cached approvals may be out of date."]),
+                      ],
+                      title: "OAuth Approvals",
+                  }),
+              ];
 
     if (reader.mcp.approvals.length === 0 && approvalFailure === undefined) {
         return [
@@ -97,9 +105,7 @@ export function buildOAuthPageBoxes(
     return [
         statusBox,
         ...failureBoxes,
-        ...reader.mcp.approvals.map((approval) =>
-            oauthApprovalBox(state, instanceName, approval),
-        ),
+        ...reader.mcp.approvals.map((approval) => oauthApprovalBox(state, instanceName, approval)),
     ];
 }
 
@@ -159,15 +165,12 @@ function oauthRuntimeStatus(reader: TuiDomainReader): {
     runtime: string;
 } {
     const status = reader.mcp.status;
-    const provider =
-        typeof status?.authMode === "string" ? status.authMode : "none";
+    const provider = typeof status?.authMode === "string" ? status.authMode : "none";
     if (provider !== "oauth2") {
         return {
             provider,
             publicBaseUrl:
-                typeof status?.publicBaseUrl === "string"
-                    ? status.publicBaseUrl
-                    : "unavailable",
+                typeof status?.publicBaseUrl === "string" ? status.publicBaseUrl : "unavailable",
             reason: "OAuth authentication is not enabled",
             runtime: "disabled",
         };
@@ -176,13 +179,9 @@ function oauthRuntimeStatus(reader: TuiDomainReader): {
         return {
             provider,
             publicBaseUrl:
-                typeof status?.publicBaseUrl === "string"
-                    ? status.publicBaseUrl
-                    : "unavailable",
+                typeof status?.publicBaseUrl === "string" ? status.publicBaseUrl : "unavailable",
             reason:
-                typeof status?.reason === "string"
-                    ? status.reason
-                    : "MCP host is not listening",
+                typeof status?.reason === "string" ? status.reason : "MCP host is not listening",
             runtime: "stopped",
         };
     }
@@ -190,9 +189,7 @@ function oauthRuntimeStatus(reader: TuiDomainReader): {
         return {
             provider,
             publicBaseUrl:
-                typeof status?.publicBaseUrl === "string"
-                    ? status.publicBaseUrl
-                    : "unavailable",
+                typeof status?.publicBaseUrl === "string" ? status.publicBaseUrl : "unavailable",
             reason: "OAuth provider failed to initialize",
             runtime: "failed",
         };
@@ -200,9 +197,7 @@ function oauthRuntimeStatus(reader: TuiDomainReader): {
     return {
         provider,
         publicBaseUrl:
-            typeof status?.publicBaseUrl === "string"
-                ? status.publicBaseUrl
-                : "unavailable",
+            typeof status?.publicBaseUrl === "string" ? status.publicBaseUrl : "unavailable",
         reason: "ready",
         runtime: "running",
     };

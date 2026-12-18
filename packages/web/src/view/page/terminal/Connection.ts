@@ -7,10 +7,7 @@ import {
     isStreamGapError,
 } from "@portable-devshell/shared";
 
-type TerminalExitEvent = Extract<
-    TerminalStreamMessage,
-    { kind: "exit" }
->["event"];
+type TerminalExitEvent = Extract<TerminalStreamMessage, { kind: "exit" }>["event"];
 
 const OPERATION_ACK_TIMEOUT_MS = 30_000;
 const SEED_TIMEOUT_MS = 30_000;
@@ -22,12 +19,7 @@ const STABLE_CONNECTION_MS = 5_000;
 
 export type WebTerminalMode = "observe" | "control";
 
-export type WebTerminalStatus =
-    | "connecting"
-    | "connected"
-    | "exited"
-    | "closed"
-    | "error";
+export type WebTerminalStatus = "connecting" | "connected" | "exited" | "closed" | "error";
 
 export interface WebTerminalConnectionState {
     readonly error?: string;
@@ -87,8 +79,7 @@ export class WebTerminalConnection {
         this.#onData = options.onData;
         this.#onReset = options.onReset;
         this.#onStateChange = options.onStateChange;
-        this.#operationAckTimeoutMs =
-            options.operationAckTimeoutMs ?? OPERATION_ACK_TIMEOUT_MS;
+        this.#operationAckTimeoutMs = options.operationAckTimeoutMs ?? OPERATION_ACK_TIMEOUT_MS;
         this.#transport = options.transport;
         this.#workspace = options.workspace;
         this.#mode = options.mode;
@@ -146,11 +137,7 @@ export class WebTerminalConnection {
         if (this.#mode === desiredMode) return;
         const stream = this.#stream;
         const identity = this.#session;
-        if (
-            stream === undefined ||
-            identity === undefined ||
-            stream.sendControl === undefined
-        ) {
+        if (stream === undefined || identity === undefined || stream.sendControl === undefined) {
             throw new Error("Terminal control toggle is unavailable.");
         }
         const clientSeq = ++this.#clientSeq;
@@ -172,9 +159,7 @@ export class WebTerminalConnection {
                 ...this.#state,
                 error: undefined,
                 mode: this.#mode,
-                ...(this.#session === undefined
-                    ? {}
-                    : { session: this.#session }),
+                ...(this.#session === undefined ? {} : { session: this.#session }),
             });
             if (takeover) {
                 this.#enqueueOperation("resize", {
@@ -208,9 +193,7 @@ export class WebTerminalConnection {
             const listed = await this.#transport.list();
             if (this.#closed) return;
             const live = listed.find(
-                (candidate) =>
-                    candidate.terminalId === terminalId &&
-                    candidate.state === "running",
+                (candidate) => candidate.terminalId === terminalId && candidate.state === "running",
             );
             if (live === undefined) {
                 throw new Error("Selected terminal session is no longer running.");
@@ -235,17 +218,12 @@ export class WebTerminalConnection {
         await this.#attachStream(identity, false);
     }
 
-    async #attachStream(
-        identity: TerminalSessionDescriptor,
-        isReconnect: boolean,
-    ): Promise<void> {
+    async #attachStream(identity: TerminalSessionDescriptor, isReconnect: boolean): Promise<void> {
         const fromSeq = 0;
         const stream = await this.#transport.attach({
             fromSeq,
             generation: identity.generation,
-            ...(this.#mode === "control" && identity.pty !== false
-                ? { takeover: true }
-                : {}),
+            ...(this.#mode === "control" && identity.pty !== false ? { takeover: true } : {}),
             terminalId: identity.terminalId,
         });
         if (this.#closed) {
@@ -255,7 +233,10 @@ export class WebTerminalConnection {
         // Own the pending attachment without exposing it to input before the seed.
         let timer: ReturnType<typeof setTimeout>;
         const deadline = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Terminal stream seed timeout.")), SEED_TIMEOUT_MS);
+            timer = setTimeout(
+                () => reject(new Error("Terminal stream seed timeout.")),
+                SEED_TIMEOUT_MS,
+            );
             this.#cancelSeed = () => {
                 reject(new Error("Terminal attachment was detached."));
                 stream.close();
@@ -314,7 +295,8 @@ export class WebTerminalConnection {
         this.#operationTail = this.#operationTail
             .then(async () => {
                 await this.#ready;
-                if (this.#closed || this.#state.status !== "connected" || this.#mode !== "control") return;
+                if (this.#closed || this.#state.status !== "connected" || this.#mode !== "control")
+                    return;
                 const stream = this.#stream;
                 const identity = this.#session;
                 if (stream === undefined || identity === undefined) return;
@@ -331,10 +313,7 @@ export class WebTerminalConnection {
                 );
                 try {
                     if (operation === "input") {
-                        await stream.sendInput(
-                            (payload as { data: string }).data,
-                            command,
-                        );
+                        await stream.sendInput((payload as { data: string }).data, command);
                     } else {
                         const dims = payload as { cols: number; rows: number };
                         await stream.sendResize(dims.cols, dims.rows, command);
@@ -378,11 +357,14 @@ export class WebTerminalConnection {
                     }
                 }
                 if (
-                    next.error !== undefined && this.#pending.size === 0 &&
-                    this.#session?.state === "running" && isTransientDisconnectError(next.error)
+                    next.error !== undefined &&
+                    this.#pending.size === 0 &&
+                    this.#session?.state === "running" &&
+                    isTransientDisconnectError(next.error)
                 ) {
                     // A seed alone does not mean a flapping connection has recovered.
-                    if (Date.now() - connectedAt >= STABLE_CONNECTION_MS) this.#reconnectAttempts = 0;
+                    if (Date.now() - connectedAt >= STABLE_CONNECTION_MS)
+                        this.#reconnectAttempts = 0;
                     await this.#reconnect(this.#session, next.error);
                     return;
                 }
@@ -390,9 +372,7 @@ export class WebTerminalConnection {
                 if (this.#state.status !== "exited") {
                     this.#publish({
                         ...this.#state,
-                        ...(this.#session === undefined
-                            ? {}
-                            : { session: this.#session }),
+                        ...(this.#session === undefined ? {} : { session: this.#session }),
                         status: "closed",
                     });
                 }
@@ -403,10 +383,7 @@ export class WebTerminalConnection {
                 const identity = this.#requireSession();
                 if (frame.seq <= identity.latestSeq) continue;
                 if (frame.seq !== identity.latestSeq + 1) {
-                    if (
-                        this.#pending.size === 0 &&
-                        this.#allowGapReconnect()
-                    ) {
+                    if (this.#pending.size === 0 && this.#allowGapReconnect()) {
                         stream.close();
                         this.#stream = undefined;
                         await this.#attachStream(identity, true);
@@ -466,9 +443,7 @@ export class WebTerminalConnection {
                 this.#session = exitedSession;
                 this.#onData(
                     `\r\n[Process exited with code ${next.event.exitCode}${
-                        next.event.signal === undefined
-                            ? ""
-                            : ` (signal ${next.event.signal})`
+                        next.event.signal === undefined ? "" : ` (signal ${next.event.signal})`
                     }]\r\n`,
                 );
                 this.#publish({
@@ -483,19 +458,14 @@ export class WebTerminalConnection {
     }
 
     #acceptOperation(
-        event: Extract<
-            TerminalStreamMessage,
-            { kind: "inputAccepted" | "resized" }
-        >,
+        event: Extract<TerminalStreamMessage, { kind: "inputAccepted" | "resized" }>,
     ): void {
         const identity = this.#requireSession();
         if (
             event.identity.terminalId !== identity.terminalId ||
             event.identity.generation !== identity.generation
         ) {
-            throw new Error(
-                "Terminal acknowledgement identity does not match the active session.",
-            );
+            throw new Error("Terminal acknowledgement identity does not match the active session.");
         }
         this.#session = { ...identity, version: event.identity.version };
         this.#settlePending(event.clientSeq);

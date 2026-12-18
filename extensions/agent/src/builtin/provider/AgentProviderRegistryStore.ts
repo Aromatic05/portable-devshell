@@ -2,9 +2,7 @@ import { readFile } from "node:fs/promises";
 
 import type { ExtensionContext } from "@portable-devshell/extension";
 
-type DatabaseCapability = NonNullable<
-    ExtensionContext["capabilities"]["database"]
->;
+type DatabaseCapability = NonNullable<ExtensionContext["capabilities"]["database"]>;
 type DatabaseConnection = Awaited<ReturnType<DatabaseCapability["open"]>>;
 
 export interface AgentProviderRegistryEntry {
@@ -39,23 +37,18 @@ export class AgentProviderRegistryStore {
             if (row === undefined) {
                 throw new Error("Agent provider registry snapshot is missing.");
             }
-            return parseAgentProviderRegistry(
-                JSON.parse(row.snapshot) as unknown,
-            );
+            return parseAgentProviderRegistry(JSON.parse(row.snapshot) as unknown);
         });
     }
 
     async write(snapshot: AgentProviderRegistrySnapshot): Promise<void> {
-        const validated = parseAgentProviderRegistry(
-            cloneAgentProviderRegistry(snapshot),
-        );
+        const validated = parseAgentProviderRegistry(cloneAgentProviderRegistry(snapshot));
         await this.#exclusive(async () => {
             const connection = await this.#open();
             await connection.transaction(async (transaction) => {
-                await transaction.run(
-                    "UPDATE provider_registry SET snapshot = ? WHERE id = 1",
-                    [JSON.stringify(validated)],
-                );
+                await transaction.run("UPDATE provider_registry SET snapshot = ? WHERE id = 1", [
+                    JSON.stringify(validated),
+                ]);
             });
         });
     }
@@ -69,8 +62,7 @@ export class AgentProviderRegistryStore {
     }
 
     async #open(): Promise<DatabaseConnection> {
-        if (this.#closed)
-            throw new Error("Agent provider registry store is closed.");
+        if (this.#closed) throw new Error("Agent provider registry store is closed.");
         if (this.#connection !== undefined) return this.#connection;
         const connection = await this.#database.open("providers");
         try {
@@ -82,18 +74,14 @@ export class AgentProviderRegistryStore {
                     "SELECT snapshot FROM provider_registry WHERE id = 1",
                 );
                 if (existing !== undefined) return;
-                const source = await readFile(this.#legacyPath, "utf8").catch(
-                    (error: unknown) => {
-                        if (isMissing(error)) return undefined;
-                        throw error;
-                    },
-                );
+                const source = await readFile(this.#legacyPath, "utf8").catch((error: unknown) => {
+                    if (isMissing(error)) return undefined;
+                    throw error;
+                });
                 const snapshot =
                     source === undefined
                         ? emptyAgentProviderRegistry()
-                        : parseAgentProviderRegistry(
-                              JSON.parse(source) as unknown,
-                          );
+                        : parseAgentProviderRegistry(JSON.parse(source) as unknown);
                 await transaction.run(
                     "INSERT INTO provider_registry (id, snapshot) VALUES (1, ?)",
                     [JSON.stringify(snapshot)],
@@ -129,10 +117,7 @@ export function cloneAgentProviderRegistry(
             ? {}
             : { defaultProvider: snapshot.defaultProvider }),
         providers: Object.fromEntries(
-            Object.entries(snapshot.providers).map(([id, entry]) => [
-                id,
-                { ...entry },
-            ]),
+            Object.entries(snapshot.providers).map(([id, entry]) => [id, { ...entry }]),
         ),
         schemaVersion: 2,
     };
@@ -143,9 +128,7 @@ export function cloneAgentProviderRegistry(
  * discarded: the Provider remains known/enabled, but readiness is rediscovered
  * from the client runtime prefix (or a Provider-owned stable installation).
  */
-export function parseAgentProviderRegistry(
-    value: unknown,
-): AgentProviderRegistrySnapshot {
+export function parseAgentProviderRegistry(value: unknown): AgentProviderRegistrySnapshot {
     if (!isRecord(value) || !isRecord(value.providers)) {
         throw new TypeError("Agent provider registry is invalid.");
     }
@@ -157,9 +140,7 @@ export function parseAgentProviderRegistry(
     for (const [id, raw] of Object.entries(value.providers)) {
         assertProviderSegment(id, "id");
         if (!isRecord(raw) || typeof raw.enabled !== "boolean") {
-            throw new TypeError(
-                "Agent provider registry entry is invalid: " + id + ".",
-            );
+            throw new TypeError("Agent provider registry entry is invalid: " + id + ".");
         }
         if (value.schemaVersion === 1) {
             const unknown = Object.keys(raw).find(
@@ -170,11 +151,7 @@ export function parseAgentProviderRegistry(
             );
             if (unknown !== undefined) {
                 throw new TypeError(
-                    "Agent provider registry entry " +
-                        id +
-                        " has unknown field " +
-                        unknown +
-                        ".",
+                    "Agent provider registry entry " + id + " has unknown field " + unknown + ".",
                 );
             }
             providers[id] = { enabled: raw.enabled };
@@ -182,19 +159,13 @@ export function parseAgentProviderRegistry(
         }
 
         const installedVersion =
-            raw.installedVersion === undefined
-                ? undefined
-                : readVersion(raw.installedVersion, id);
+            raw.installedVersion === undefined ? undefined : readVersion(raw.installedVersion, id);
         const unknown = Object.keys(raw).find(
             (key) => key !== "enabled" && key !== "installedVersion",
         );
         if (unknown !== undefined) {
             throw new TypeError(
-                "Agent provider registry entry " +
-                    id +
-                    " has unknown field " +
-                    unknown +
-                    ".",
+                "Agent provider registry entry " + id + " has unknown field " + unknown + ".",
             );
         }
         providers[id] = {
@@ -222,9 +193,7 @@ export function assertProviderSegment(value: string, label: string): void {
 function readVersion(value: unknown, id: string): string {
     if (typeof value !== "string" || value.length === 0) {
         throw new TypeError(
-            "Agent provider registry " +
-                id +
-                ".installedVersion must be a non-empty string.",
+            "Agent provider registry " + id + ".installedVersion must be a non-empty string.",
         );
     }
     return value;
@@ -232,9 +201,7 @@ function readVersion(value: unknown, id: string): string {
 
 function readProviderId(value: unknown, field: string): string {
     if (typeof value !== "string") {
-        throw new TypeError(
-            "Agent provider registry " + field + " must be a string.",
-        );
+        throw new TypeError("Agent provider registry " + field + " must be a string.");
     }
     assertProviderSegment(value, field);
     return value;

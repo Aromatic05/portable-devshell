@@ -16,6 +16,10 @@ fn rejects_empty_mnt_ns_or_mismatched_start_time() {
     let self_start = read_proc_start_time(self_pid).unwrap();
 
     assert!(!verify_pid_identity(self_pid, "", Some(self_start)));
-    assert!(!verify_pid_identity(self_pid, &self_ns, Some(self_start + 1)));
+    assert!(!verify_pid_identity(
+        self_pid,
+        &self_ns,
+        Some(self_start + 1)
+    ));
     assert!(verify_pid_identity(self_pid, &self_ns, Some(self_start)));
 }

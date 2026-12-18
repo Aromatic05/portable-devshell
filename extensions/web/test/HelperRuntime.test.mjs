@@ -83,7 +83,10 @@ describe("SSRF guard and safeFetch", () => {
         await assert.rejects(() => assertSafeUrl("file:///etc/passwd"), /non-HTTP\(S\)/u);
         await assert.rejects(() => assertSafeUrl("https://user:pass@example.com/"), /credentials/u);
         await assert.rejects(() => assertSafeUrl("http://metadata.google.internal/"), /metadata/u);
-        await assert.rejects(() => assertSafeUrl("http://169.254.169.254/latest/meta-data/"), /private or reserved/u);
+        await assert.rejects(
+            () => assertSafeUrl("http://169.254.169.254/latest/meta-data/"),
+            /private or reserved/u,
+        );
         await assert.rejects(() => assertSafeUrl("http://localhost:8080/"), /localhost/u);
         await assert.rejects(
             () =>
@@ -300,11 +303,17 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
             { breaker, fetch: fakeFetch, lookup: publicLookup() },
         );
         assert.equal(second.meta.backend, "ddgs");
-        assert.equal(seenUrls.some((u) => u.includes("mcp.exa.ai")), false);
+        assert.equal(
+            seenUrls.some((u) => u.includes("mcp.exa.ai")),
+            false,
+        );
     });
 
     it("researches repositories via DeepWiki and falls back to GitHub API with optional GITHUB_TOKEN", async () => {
-        assert.equal(parseRepoSlug("https://github.com/Aromatic05/portable-devshell.git"), "Aromatic05/portable-devshell");
+        assert.equal(
+            parseRepoSlug("https://github.com/Aromatic05/portable-devshell.git"),
+            "Aromatic05/portable-devshell",
+        );
         const workDir = await mkdtemp(join(tmpdir(), "devshell-web-repo-"));
         tempDirs.push(workDir);
         const ghToken = "ghp_test_token_123";
@@ -329,7 +338,10 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
             }
             if (url === "https://api.github.com/repos/acme/demo/contents") {
                 return new Response(
-                    JSON.stringify([{ name: "README.md", type: "file" }, { name: "src", type: "dir" }]),
+                    JSON.stringify([
+                        { name: "README.md", type: "file" },
+                        { name: "src", type: "dir" },
+                    ]),
                     { headers: { "content-type": "application/json" }, status: 200 },
                 );
             }
@@ -342,7 +354,10 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
                     { headers: { "content-type": "application/json" }, status: 200 },
                 );
             }
-            return new Response("{}", { headers: { "content-type": "application/json" }, status: 200 });
+            return new Response("{}", {
+                headers: { "content-type": "application/json" },
+                status: 200,
+            });
         };
 
         const inline = await runRepo(
@@ -356,7 +371,12 @@ describe("Deterministic search fallback chain, circuit breaker, and repo researc
 
         const asArtifact = await runRepo(
             workDir,
-            { asArtifact: true, mode: "structure", repo: "acme/demo", secrets: { GITHUB_TOKEN: ghToken } },
+            {
+                asArtifact: true,
+                mode: "structure",
+                repo: "acme/demo",
+                secrets: { GITHUB_TOKEN: ghToken },
+            },
             { fetch: fakeFetch, lookup: publicLookup() },
         );
         assert.equal(asArtifact.overflowed, true);
@@ -373,7 +393,9 @@ describe("Real Worker Node helper subprocess over framed stdio", () => {
 
         const server = createServer((_req, res) => {
             res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-            res.end("<html><head><title>Local Fixture</title></head><body><article><h1>Fixture Heading</h1><p>This is a real end-to-end helper fetch test.</p></article></body></html>");
+            res.end(
+                "<html><head><title>Local Fixture</title></head><body><article><h1>Fixture Heading</h1><p>This is a real end-to-end helper fetch test.</p></article></body></html>",
+            );
         });
         await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
         const address = server.address();

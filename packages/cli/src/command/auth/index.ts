@@ -12,7 +12,9 @@ export function parseAuthCommand(argv: readonly string[]): CliParsedCommand {
         return { kind: "help", topic: "auth" };
     }
     if (argv[0] === "explain") return parseAuthExplain(argv.slice(1));
-    throw CliRenderError.usage(`${`Unknown auth command: ${argv[0] ?? ""}`.trim()}\n\n${renderCliTopicUsage("auth")}`);
+    throw CliRenderError.usage(
+        `${`Unknown auth command: ${argv[0] ?? ""}`.trim()}\n\n${renderCliTopicUsage("auth")}`,
+    );
 }
 
 function parseAuthExplain(argv: readonly string[]): CliParsedCommand {
@@ -21,7 +23,11 @@ function parseAuthExplain(argv: readonly string[]): CliParsedCommand {
         parsed = parseArgs({
             allowPositionals: true,
             args: [...argv],
-            options: { as: { type: "string" }, help: { short: "h", type: "boolean" }, json: { type: "boolean" } },
+            options: {
+                as: { type: "string" },
+                help: { short: "h", type: "boolean" },
+                json: { type: "boolean" },
+            },
             strict: true,
         });
     } catch (error) {
@@ -29,9 +35,12 @@ function parseAuthExplain(argv: readonly string[]): CliParsedCommand {
     }
     if (parsed.values.help === true) return { command: "explain", kind: "help", topic: "auth" };
     const asValue = typeof parsed.values.as === "string" ? parsed.values.as.trim() : undefined;
-    if (parsed.values.as !== undefined && !asValue) throw CliRenderError.usage("Specify a non-empty value for --as.");
+    if (parsed.values.as !== undefined && !asValue)
+        throw CliRenderError.usage("Specify a non-empty value for --as.");
     if (parsed.positionals.length !== 2) {
-        throw CliRenderError.usage("Usage: devshell auth explain <path> <method> [--as <space|ctx>] [--json]");
+        throw CliRenderError.usage(
+            "Usage: devshell auth explain <path> <method> [--as <space|ctx>] [--json]",
+        );
     }
     return {
         ...(asValue === undefined ? {} : { as: asValue }),
@@ -42,7 +51,10 @@ function parseAuthExplain(argv: readonly string[]): CliParsedCommand {
     };
 }
 
-export async function executeAuthCommand(command: CliParsedCommand, context: CliDispatchContext): Promise<boolean> {
+export async function executeAuthCommand(
+    command: CliParsedCommand,
+    context: CliDispatchContext,
+): Promise<boolean> {
     if (command.kind !== "auth.explain") return false;
     const result = await context.clients.mcp.explain({
         ...(command.as === undefined ? {} : { as: command.as }),
@@ -55,9 +67,10 @@ export async function executeAuthCommand(command: CliParsedCommand, context: Cli
 }
 
 function renderAuthExplain(result: AuthExplainResult): string {
-    const space = result.effectiveSpace.kind === "root"
-        ? "root"
-        : `context:${result.effectiveSpace.ctxId} (entry=${result.effectiveSpace.entryInstanceName}${result.effectiveSpace.stateless ? ", stateless" : ""})`;
+    const space =
+        result.effectiveSpace.kind === "root"
+            ? "root"
+            : `context:${result.effectiveSpace.ctxId} (entry=${result.effectiveSpace.entryInstanceName}${result.effectiveSpace.stateless ? ", stateless" : ""})`;
     const actor = result.actor.channel
         ? `${result.actor.kind} (${result.actor.channel}, ${result.actor.subjectId ?? "unknown"})`
         : `${result.actor.kind}${result.actor.subjectId ? ` (${result.actor.subjectId})` : ""}`;

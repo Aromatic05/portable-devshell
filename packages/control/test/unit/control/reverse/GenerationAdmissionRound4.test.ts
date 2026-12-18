@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ReverseConnections, type Instance, type ReverseConnectionIdentity } from "@portable-devshell/core";
+import {
+    ReverseConnections,
+    type Instance,
+    type ReverseConnectionIdentity,
+} from "@portable-devshell/core";
 import { asInstanceName, type Channel } from "@portable-devshell/shared";
 
 class ChannelFixture implements Channel {
@@ -16,14 +20,20 @@ class ChannelFixture implements Channel {
         this.#closeListeners.add(listener);
         return () => this.#closeListeners.delete(listener);
     }
-    onData(): () => void { return () => undefined; }
+    onData(): () => void {
+        return () => undefined;
+    }
     async write(): Promise<void> {}
 }
 
 test("a reverse attempt holding a retired instance descriptor is rejected before attach", async () => {
     let attachCount = 0;
-    const current = descriptor(() => { attachCount += 1; });
-    const retired = descriptor(() => { attachCount += 1; });
+    const current = descriptor(() => {
+        attachCount += 1;
+    });
+    const retired = descriptor(() => {
+        attachCount += 1;
+    });
     const connections = new ReverseConnections({ instances: { get: () => current } });
     const candidate = new ChannelFixture();
     const staleIdentity: ReverseConnectionIdentity = { descriptor: retired, generation: 41 };
@@ -42,8 +52,12 @@ test("a reverse attempt holding a retired instance descriptor is rejected before
 test("a stopped reverse service closes and rejects queued activation candidates", async () => {
     let entered!: () => void;
     let release!: () => void;
-    const enteredAttach = new Promise<void>((resolve) => { entered = resolve; });
-    const attachGate = new Promise<void>((resolve) => { release = resolve; });
+    const enteredAttach = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    const attachGate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
     const instance = descriptor(async (_generation, signal) => {
         entered();
         await Promise.race([
@@ -55,7 +69,11 @@ test("a stopped reverse service closes and rejects queued activation candidates"
     });
     const connections = new ReverseConnections({ instances: { get: () => instance } });
     const candidate = new ChannelFixture();
-    const activation = connections.activate({ descriptor: instance, generation: 1 }, "wss", candidate);
+    const activation = connections.activate(
+        { descriptor: instance, generation: 1 },
+        "wss",
+        candidate,
+    );
     await enteredAttach;
     connections.stop();
     release();
@@ -70,11 +88,16 @@ function descriptor(
     const value: Instance = {
         config: { name: asInstanceName("round4-reverse"), provider: "reverse" },
         lifecycle: {
-            acquireLease() { return { instance: value, release() {} }; },
+            acquireLease() {
+                return { instance: value, release() {} };
+            },
         },
         provision: {
             reverseConnection: {
-                async attach(_channel: Channel, input: { generation: number; signal: AbortSignal }) {
+                async attach(
+                    _channel: Channel,
+                    input: { generation: number; signal: AbortSignal },
+                ) {
                     await onAttach(input.generation, input.signal);
                 },
             },

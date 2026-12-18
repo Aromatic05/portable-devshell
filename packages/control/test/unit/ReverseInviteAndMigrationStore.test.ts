@@ -14,14 +14,19 @@ test("multi-device invite enrolls distinct instances with independent tokens and
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-test-"));
     const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
-        const instances = new Map<string, { config: { name: string; provider: "reverse" }; allocationId: string }>();
+        const instances = new Map<
+            string,
+            { config: { name: string; provider: "reverse" }; allocationId: string }
+        >();
         const credentials = new ReverseCredentials({
             createReverseInstance: async (name, allocationId) => {
                 instances.set(name, { config: { name, provider: "reverse" }, allocationId });
             },
             lookupInviteInstance: async (name) => {
                 const instance = instances.get(name);
-                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
+                return instance === undefined
+                    ? undefined
+                    : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
             credentialStore: new ReverseCredentialStore(objectRegistry),
             objectRegistry,
@@ -37,7 +42,10 @@ test("multi-device invite enrolls distinct instances with independent tokens and
         const ttlMs = Date.parse(single.invite.expiresAt) - Date.parse(single.invite.createdAt);
         assert.ok(ttlMs >= 86_395_000 && ttlMs <= 86_405_000);
         assert.equal(single.invite.maxUses, 1);
-        assert.equal(single.shareUrl, `https://web.example.test/admin/web/#connect?${new URLSearchParams({ invite: single.inviteCode, controller: "https://ctrl.example.test" })}`);
+        assert.equal(
+            single.shareUrl,
+            `https://web.example.test/admin/web/#connect?${new URLSearchParams({ invite: single.inviteCode, controller: "https://ctrl.example.test" })}`,
+        );
         assert.ok(single.commands.linux.includes("DEVSHELL_INVITE_CODE="));
 
         // Multi-use invite (maxUses: 2) generates unique instances and distinct tokens.
@@ -143,7 +151,10 @@ test("concurrent single-use invite enrollment allows only one winner and leaves 
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-race-"));
     const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
-        const instances = new Map<string, { config: { name: string; provider: "reverse" }; allocationId: string }>();
+        const instances = new Map<
+            string,
+            { config: { name: string; provider: "reverse" }; allocationId: string }
+        >();
         const deleted: string[] = [];
         const credentials = new ReverseCredentials({
             createReverseInstance: async (name, allocationId) => {
@@ -152,7 +163,9 @@ test("concurrent single-use invite enrollment allows only one winner and leaves 
             },
             lookupInviteInstance: async (name) => {
                 const instance = instances.get(name);
-                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
+                return instance === undefined
+                    ? undefined
+                    : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
             credentialStore: new ReverseCredentialStore(objectRegistry),
             objectRegistry,
@@ -187,7 +200,9 @@ test("concurrent single-use invite enrollment allows only one winner and leaves 
             },
             lookupInviteInstance: async (name) => {
                 const instance = instances.get(name);
-                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
+                return instance === undefined
+                    ? undefined
+                    : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
             credentialStore: new ReverseCredentialStore(objectRegistry),
             objectRegistry,
@@ -220,7 +235,10 @@ test("concurrent same-hostname invite enrollment auto-disambiguates and two-phas
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-samehost-"));
     let objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
-        const instances = new Map<string, { config: { name: string; provider: "reverse" }; allocationId: string }>();
+        const instances = new Map<
+            string,
+            { config: { name: string; provider: "reverse" }; allocationId: string }
+        >();
         const credentials = new ReverseCredentials({
             createReverseInstance: async (name, allocationId) => {
                 await new Promise((resolve) => setTimeout(resolve, 15));
@@ -231,7 +249,9 @@ test("concurrent same-hostname invite enrollment auto-disambiguates and two-phas
             },
             lookupInviteInstance: async (name) => {
                 const instance = instances.get(name);
-                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
+                return instance === undefined
+                    ? undefined
+                    : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
             credentialStore: new ReverseCredentialStore(objectRegistry),
             objectRegistry,
@@ -246,8 +266,14 @@ test("concurrent same-hostname invite enrollment auto-disambiguates and two-phas
 
         const multi = await credentials.createInvite({ label: "same-host", maxUses: 2 });
         const [a, b] = await Promise.all([
-            credentials.enrollWithInvite({ hostname: "MacBook-Air.local", inviteCode: multi.inviteCode }),
-            credentials.enrollWithInvite({ hostname: "MacBook-Air.local", inviteCode: multi.inviteCode }),
+            credentials.enrollWithInvite({
+                hostname: "MacBook-Air.local",
+                inviteCode: multi.inviteCode,
+            }),
+            credentials.enrollWithInvite({
+                hostname: "MacBook-Air.local",
+                inviteCode: multi.inviteCode,
+            }),
         ]);
         const names = [a.instance, b.instance].sort();
         assert.deepEqual(names, ["macbook-air", "macbook-air-2"]);
@@ -286,7 +312,9 @@ test("concurrent same-hostname invite enrollment auto-disambiguates and two-phas
         const afterRestart = new ReverseCredentials({
             lookupInviteInstance: async (name) => {
                 const instance = instances.get(name);
-                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
+                return instance === undefined
+                    ? undefined
+                    : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
             credentialStore: new ReverseCredentialStore(objectRegistry),
             objectRegistry,
@@ -313,7 +341,10 @@ test("ReverseMigrationStore server-arbitrated commit rejects cancelled or supers
     try {
         const store = new ReverseMigrationStore(objectRegistry);
         const migA = await store.startMigration({ controllerUrl: "https://ctrl-a.example.test" });
-        const migB = await store.startMigration({ controllerUrl: "https://ctrl-b.example.test", targetInstances: ["reverse-mac", "reverse-win"] });
+        const migB = await store.startMigration({
+            controllerUrl: "https://ctrl-b.example.test",
+            targetInstances: ["reverse-mac", "reverse-win"],
+        });
 
         // A was superseded by B -> commit A is rejected.
         assert.equal(await store.commitInstance(migA.migrationId, "reverse-mac"), false);
@@ -322,8 +353,16 @@ test("ReverseMigrationStore server-arbitrated commit rejects cancelled or supers
         await store.recordInstanceOutcome(migB.migrationId, "not-in-migration", true);
         assert.equal(await store.commitInstance(migB.migrationId, "reverse-mac"), true);
         assert.deepEqual((await store.getDirective())?.completedInstances, []);
-        await store.recordInstanceOutcome(migB.migrationId, "reverse-mac", false, "configuration write failed");
-        assert.equal((await store.getDirective())?.failedInstances["reverse-mac"], "configuration write failed");
+        await store.recordInstanceOutcome(
+            migB.migrationId,
+            "reverse-mac",
+            false,
+            "configuration write failed",
+        );
+        assert.equal(
+            (await store.getDirective())?.failedInstances["reverse-mac"],
+            "configuration write failed",
+        );
         await store.recordInstanceOutcome(migB.migrationId, "reverse-mac", true);
         await store.recordInstanceOutcome(migB.migrationId, "reverse-mac", false, "late failure");
         assert.deepEqual((await store.getDirective())?.completedInstances, ["reverse-mac"]);

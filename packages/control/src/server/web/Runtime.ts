@@ -36,11 +36,17 @@ import { ControlWebSocketListener } from "./Socket.js";
 import { ExtensionWebGateway } from "./extension/application/Gateway.js";
 
 export interface ControlWebMcpPort {
-    readonly host?: Pick<McpHost, "oauthProtectedResource" | "server"> & Partial<Pick<McpHost, "status">>;
+    readonly host?: Pick<McpHost, "oauthProtectedResource" | "server"> &
+        Partial<Pick<McpHost, "status">>;
     readonly oauthApproval: ControlConfig["mcp"]["oauth2"];
     readonly publicBaseUrl?: string;
-    oauthResource(config: McpOAuth2Config, publicBaseUrl: string, storageDir: string,
-        approval: McpOAuthApprovalConfig, trustProxy: boolean): McpOAuthProtectedResource;
+    oauthResource(
+        config: McpOAuth2Config,
+        publicBaseUrl: string,
+        storageDir: string,
+        approval: McpOAuthApprovalConfig,
+        trustProxy: boolean,
+    ): McpOAuthProtectedResource;
 }
 
 export interface ControlWebTransportPort {
@@ -92,7 +98,8 @@ export class ControlWebRuntime {
         this.#extensions = options.extensions;
         this.#homeDirectory = options.homeDirectory;
         this.#http = options.http;
-        this.#mcpSharesListener = options.config.mcp.enabled && Http.sameEndpoint(options.config.mcp, options.config.web);
+        this.#mcpSharesListener =
+            options.config.mcp.enabled && Http.sameEndpoint(options.config.mcp, options.config.web);
         this.#mcp = options.mcp;
         this.#network = options.config.network;
         this.#oauthDirectory = options.oauthDirectory;
@@ -120,8 +127,7 @@ export class ControlWebRuntime {
             iceCandidates: network?.iceCandidates ?? [],
             includeInterfaces: network?.includeInterfaces ?? [],
             udpPortRange:
-                network?.udpPortMin !== undefined &&
-                network?.udpPortMax !== undefined
+                network?.udpPortMin !== undefined && network?.udpPortMax !== undefined
                     ? [network.udpPortMin, network.udpPortMax]
                     : undefined,
         });
@@ -129,25 +135,27 @@ export class ControlWebRuntime {
 
     inviteLandingUrl(): string | undefined {
         if (!this.#enabled) return undefined;
-        return resolveMobilePairWebUrl({
-            web: this.#webConfig,
-            mcp: { ...this.#mcpConfig, publicBaseUrl: this.#mcp.publicBaseUrl },
-        }, this.#publicBaseUrl).url;
+        return resolveMobilePairWebUrl(
+            {
+                web: this.#webConfig,
+                mcp: { ...this.#mcpConfig, publicBaseUrl: this.#mcp.publicBaseUrl },
+            },
+            this.#publicBaseUrl,
+        ).url;
     }
 
     createMobilePair(config: ControlConfig): ControlMobilePairResult {
         if (!this.#enabled || this.#sessions === undefined) {
             throw createRemoteError({
                 code: controlErrorCodes.configValidationFailed,
-                message: "Control Web console is disabled. Enable `web.enabled` in config to pair a mobile device.",
+                message:
+                    "Control Web console is disabled. Enable `web.enabled` in config to pair a mobile device.",
                 retryable: false,
             });
         }
         const resolved = resolveMobilePairWebUrl(config, this.#publicBaseUrl);
         const authMode = this.#auth.mode;
-        const issued = authMode !== "none"
-            ? this.#sessions.issueMobilePairCode()
-            : undefined;
+        const issued = authMode !== "none" ? this.#sessions.issueMobilePairCode() : undefined;
         const pairUri = buildMobilePairUri({
             authMode,
             ...(issued === undefined ? {} : { code: issued.code }),
@@ -183,8 +191,16 @@ export class ControlWebRuntime {
 
     stop(): void {
         const failures: unknown[] = [];
-        try { this.#flowUninstall?.(); } catch (error) { failures.push(error); }
-        try { this.#flow?.close(); } catch (error) { failures.push(error); }
+        try {
+            this.#flowUninstall?.();
+        } catch (error) {
+            failures.push(error);
+        }
+        try {
+            this.#flow?.close();
+        } catch (error) {
+            failures.push(error);
+        }
         this.#flow = undefined;
         this.#flowUninstall = undefined;
         if (failures.length > 0) throw new AggregateError(failures, "Web OAuth cleanup failed.");
@@ -195,10 +211,7 @@ export class ControlWebRuntime {
         nextConfig: ControlConfig,
         transport: ControlWebTransportPort,
     ): Promise<void> {
-        const previousHost = await this.#replaceHost(
-            previousConfig,
-            nextConfig,
-        );
+        const previousHost = await this.#replaceHost(previousConfig, nextConfig);
         const previousListener = this.#listener;
         const previousFlow = this.#flow;
         const previousFlowUninstall = this.#flowUninstall;
@@ -208,9 +221,7 @@ export class ControlWebRuntime {
         try {
             nextRuntime = this.#create();
             if (previousListener === undefined || nextRuntime === undefined) {
-                throw new Error(
-                    "Web listener hot replacement requires Web to remain enabled.",
-                );
+                throw new Error("Web listener hot replacement requires Web to remain enabled.");
             }
             await nextRuntime.flow?.warmup();
             if (previousFlowUninstall !== undefined) {
@@ -218,19 +229,17 @@ export class ControlWebRuntime {
                 previousFlowRemoved = true;
             }
             nextFlowUninstall = nextRuntime.flow?.install(nextRuntime.host);
-            await transport.replaceListener(
-                previousListener,
-                nextRuntime.listener,
-            );
+            await transport.replaceListener(previousListener, nextRuntime.listener);
             this.#listener = nextRuntime.listener;
             this.#sessions = nextRuntime.sessions;
             this.#flow = nextRuntime.flow;
             this.#flowUninstall = nextFlowUninstall;
-            await this.#stopRetiredHost(previousHost).catch(
-                reportRetiredWebHostFailure,
-            );
-            try { previousFlow?.close(); }
-            catch (error) { reportRetiredWebHostFailure(error); }
+            await this.#stopRetiredHost(previousHost).catch(reportRetiredWebHostFailure);
+            try {
+                previousFlow?.close();
+            } catch (error) {
+                reportRetiredWebHostFailure(error);
+            }
         } catch (error) {
             const rollbackFailures: unknown[] = [];
             try {
@@ -238,20 +247,17 @@ export class ControlWebRuntime {
             } catch (rollbackError) {
                 rollbackFailures.push(rollbackError);
             }
-            try { nextRuntime?.flow?.close(); }
-            catch (rollbackError) { rollbackFailures.push(rollbackError); }
-            await this.#restoreHost(previousHost, previousConfig).catch(
-                (rollbackError) => {
-                    rollbackFailures.push(rollbackError);
-                },
-            );
+            try {
+                nextRuntime?.flow?.close();
+            } catch (rollbackError) {
+                rollbackFailures.push(rollbackError);
+            }
+            await this.#restoreHost(previousHost, previousConfig).catch((rollbackError) => {
+                rollbackFailures.push(rollbackError);
+            });
             this.#listener = previousListener;
             this.#flow = previousFlow;
-            if (
-                previousFlowRemoved &&
-                previousFlow !== undefined &&
-                this.#host !== undefined
-            ) {
+            if (previousFlowRemoved && previousFlow !== undefined && this.#host !== undefined) {
                 try {
                     await previousFlow.warmup();
                     this.#flowUninstall = previousFlow.install(this.#host);
@@ -275,29 +281,21 @@ export class ControlWebRuntime {
         const http = this.#host;
         if (http === undefined || !this.#enabled) return undefined;
         const basePath = controlWebBasePath(this.#publicBaseUrl);
-        const secureCookie =
-            this.#publicBaseUrl?.startsWith("https://") ?? false;
+        const secureCookie = this.#publicBaseUrl?.startsWith("https://") ?? false;
         const sessions = new ControlWebSessionService({
             auth: this.#auth,
             basePath,
             secureCookie,
             storageFile: join(this.#oauthDirectory, "web-sessions.json"),
         });
-        const flow = this.#createOAuthFlow(
-            http,
-            basePath,
-            secureCookie,
-            sessions,
-        );
+        const flow = this.#createOAuthFlow(http, basePath, secureCookie, sessions);
         const access = new ControlWebSocketAccessService({
             sessions,
             ...(flow === undefined
                 ? {}
                 : {
-                      onBearerRevoked: (listener) =>
-                          flow.onAccessRevoked(listener),
-                      verifyBearer: async (token: string) =>
-                          await flow.verifyAccessToken(token),
+                      onBearerRevoked: (listener) => flow.onAccessRevoked(listener),
+                      verifyBearer: async (token: string) => await flow.verifyAccessToken(token),
                   }),
         });
         return {
@@ -358,8 +356,7 @@ export class ControlWebRuntime {
         sessions: ControlWebSessionService,
     ): ControlWebOAuthFlow | undefined {
         const publicBaseUrl = this.#publicBaseUrl;
-        if (this.#auth.mode !== "oauth2" || publicBaseUrl === undefined)
-            return undefined;
+        if (this.#auth.mode !== "oauth2" || publicBaseUrl === undefined) return undefined;
 
         const mcpHost = this.#mcp.host;
         const reused = sameOrigin(publicBaseUrl, this.#mcp.publicBaseUrl)
@@ -370,18 +367,23 @@ export class ControlWebRuntime {
             requiredScopes: [...this.#auth.oauth2.requiredScopes],
             resourceName: this.#auth.oauth2.resourceName,
         };
-        const protectedResource = reused ?? this.#mcp.oauthResource(
-            providerConfig,
-            new URL(publicBaseUrl).origin,
-            this.#oauthDirectory,
-            toMcpOAuthApprovalConfig(this.#mcp.oauthApproval),
-            this.#trustProxy,
-        );
+        const protectedResource =
+            reused ??
+            this.#mcp.oauthResource(
+                providerConfig,
+                new URL(publicBaseUrl).origin,
+                this.#oauthDirectory,
+                toMcpOAuthApprovalConfig(this.#mcp.oauthApproval),
+                this.#trustProxy,
+            );
 
         return new ControlWebOAuthFlow({
             basePath,
             config: providerConfig,
-            installProvider: reused === undefined || !this.#mcpSharesListener || mcpHost?.status?.().authMode !== "oauth2",
+            installProvider:
+                reused === undefined ||
+                !this.#mcpSharesListener ||
+                mcpHost?.status?.().authMode !== "oauth2",
             ownsProvider: reused === undefined,
             protectedResource,
             publicBaseUrl,
@@ -409,9 +411,15 @@ export class ControlWebRuntime {
         } catch (error) {
             const rollbackFailures: unknown[] = [];
             await next?.dispose().catch((cleanupError) => rollbackFailures.push(cleanupError));
-            if (same) await previous.start().catch((rollbackError) => rollbackFailures.push(rollbackError));
+            if (same)
+                await previous
+                    .start()
+                    .catch((rollbackError) => rollbackFailures.push(rollbackError));
             if (rollbackFailures.length > 0)
-                throw new AggregateError([error, ...rollbackFailures], "Web host replacement failed and rollback was incomplete.");
+                throw new AggregateError(
+                    [error, ...rollbackFailures],
+                    "Web host replacement failed and rollback was incomplete.",
+                );
             throw error;
         }
         this.#webConfig = config.web;
@@ -420,18 +428,13 @@ export class ControlWebRuntime {
         this.#auth = config.web.auth;
         this.#enabled = config.web.enabled;
         this.#network = config.network;
-        this.#publicBaseUrl = config.web.enabled
-            ? config.web.publicBaseUrl
-            : undefined;
+        this.#publicBaseUrl = config.web.enabled ? config.web.publicBaseUrl : undefined;
         this.#trustProxy = shouldTrustWebProxy(config);
         this.#host = next;
         return previous;
     }
 
-    async #restoreHost(
-        host: HttpHost | undefined,
-        config: ControlConfig,
-    ): Promise<void> {
+    async #restoreHost(host: HttpHost | undefined, config: ControlConfig): Promise<void> {
         const current = this.#host;
         this.#webConfig = config.web;
         this.#mcpConfig = config.mcp;
@@ -439,9 +442,7 @@ export class ControlWebRuntime {
         this.#auth = config.web.auth;
         this.#enabled = config.web.enabled;
         this.#network = config.network;
-        this.#publicBaseUrl = config.web.enabled
-            ? config.web.publicBaseUrl
-            : undefined;
+        this.#publicBaseUrl = config.web.enabled ? config.web.publicBaseUrl : undefined;
         this.#trustProxy = shouldTrustWebProxy(config);
         this.#host = host;
         const failures: unknown[] = [];
@@ -451,7 +452,8 @@ export class ControlWebRuntime {
         if (host !== undefined) {
             await host.start().catch((error) => failures.push(error));
         }
-        if (failures.length > 0) throw new AggregateError(failures, "Web Host rollback was incomplete.");
+        if (failures.length > 0)
+            throw new AggregateError(failures, "Web Host rollback was incomplete.");
     }
 
     async #stopRetiredHost(host: HttpHost | undefined): Promise<void> {
@@ -465,14 +467,16 @@ function shouldTrustWebProxy(config: ControlConfig): boolean {
     if (config.network?.mode === "unified") {
         return true;
     }
-    const host = config.web.listenHost.trim().toLowerCase().replace(/^\[|\]$/gu, "");
-    return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.");
+    const host = config.web.listenHost
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/gu, "");
+    return (
+        host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.")
+    );
 }
 
-function sameOrigin(
-    left: string | undefined,
-    right: string | undefined,
-): boolean {
+function sameOrigin(left: string | undefined, right: string | undefined): boolean {
     if (left === undefined || right === undefined) return false;
     try {
         return new URL(left).origin === new URL(right).origin;
@@ -547,7 +551,10 @@ function isLocalHostUrl(url: string): boolean {
 }
 
 function isLoopbackHost(host: string): boolean {
-    const normalized = host.trim().toLowerCase().replace(/^\[|\]$/gu, "");
+    const normalized = host
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/gu, "");
     return (
         normalized === "127.0.0.1" ||
         normalized === "::1" ||

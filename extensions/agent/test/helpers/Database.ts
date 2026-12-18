@@ -2,9 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import type { ExtensionContext } from "@portable-devshell/extension";
 
-type DatabaseCapability = NonNullable<
-    ExtensionContext["capabilities"]["database"]
->;
+type DatabaseCapability = NonNullable<ExtensionContext["capabilities"]["database"]>;
 type Connection = Awaited<ReturnType<DatabaseCapability["open"]>>;
 
 /** Exercise the capability contract against real SQLite without importing Control. */
@@ -14,8 +12,7 @@ export function databaseFixture(path = ":memory:") {
     let closes = 0;
     const capability: DatabaseCapability = {
         async open(name) {
-            if (name !== "providers")
-                throw new Error("Unexpected database name: " + name);
+            if (name !== "providers") throw new Error("Unexpected database name: " + name);
             const database = new DatabaseSync(path);
             opens += 1;
             const connection: Connection = {
@@ -30,13 +27,10 @@ export function databaseFixture(path = ":memory:") {
                     database.exec(sql);
                 },
                 async get<T>(sql: string, parameters = []) {
-                    return database.prepare(sql).get(...parameters) as
-                        T | undefined;
+                    return database.prepare(sql).get(...parameters) as T | undefined;
                 },
                 async run(sql, parameters = []) {
-                    return Number(
-                        database.prepare(sql).run(...parameters).changes,
-                    );
+                    return Number(database.prepare(sql).run(...parameters).changes);
                 },
                 async transaction(operation) {
                     database.exec("BEGIN IMMEDIATE");

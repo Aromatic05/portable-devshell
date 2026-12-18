@@ -4,10 +4,7 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-    createRemoteError,
-    runtimeErrorCodes,
-} from "@portable-devshell/shared";
+import { createRemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
 import { parseArgsStringToArgv } from "string-argv";
 
 import { type ChannelCommandOptions, type CommandOptions } from "./worker/Command.js";
@@ -34,10 +31,7 @@ export class SshConnection implements WorkerConnection {
     #channel = new SshChannel(this);
     readonly #sshCommand: readonly [string, ...string[]];
     readonly #process: ProcessRunner;
-    readonly #controlPath = join(
-        tmpdir(),
-        `pds-ssh-${randomUUID().slice(0, 8)}`,
-    );
+    readonly #controlPath = join(tmpdir(), `pds-ssh-${randomUUID().slice(0, 8)}`);
     #controlSocketEnabled = false;
 
     constructor(options: SshConnectionOptions) {
@@ -51,57 +45,63 @@ export class SshConnection implements WorkerConnection {
     }
 
     async #run(context: ProviderCommandContext, options: Pick<CommandOptions, "input"> = {}) {
-        return this.#decorateCommandResult(await this.#process.run(context, {
-            input: options.input,
-            stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-        }));
+        return this.#decorateCommandResult(
+            await this.#process.run(context, {
+                input: options.input,
+                stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+            }),
+        );
     }
 
-    async runCommand(
-        operation: string,
-        command: readonly string[],
-        options: CommandOptions = {},
-    ) {
+    async runCommand(operation: string, command: readonly string[], options: CommandOptions = {}) {
         if (options.interactiveSession !== undefined)
             await this.#ensureInteractiveControlConnection(
                 operation,
                 options.instance,
                 options.interactiveSession,
             );
-        const environmentFile = await this.#prepareRemoteEnvironment(
-            options.env,
-        );
+        const environmentFile = await this.#prepareRemoteEnvironment(options.env);
         const commandLine = this.#withRemoteEnvironment(
             command.map(shellEscape).join(" "),
             environmentFile,
         );
-        const context = this.#createRemoteShellContext(
-            operation,
-            commandLine,
-            { instance: options.instance },
-        );
+        const context = this.#createRemoteShellContext(operation, commandLine, {
+            instance: options.instance,
+        });
         try {
             const result = await this.#run(context, { input: options.input });
-            if (result.exitCode !== 0)
-                await this.#removeRemoteEnvironmentFile(environmentFile);
+            if (result.exitCode !== 0) await this.#removeRemoteEnvironmentFile(environmentFile);
             return result;
         } catch (error) {
-            await this.#removeRemoteEnvironmentFile(environmentFile).catch(
-                () => undefined,
-            );
+            await this.#removeRemoteEnvironmentFile(environmentFile).catch(() => undefined);
             throw error;
         }
     }
 
-    async openChannel(operation: string, command: readonly string[], options: ChannelCommandOptions = {}): Promise<SshChannel> {
+    async openChannel(
+        operation: string,
+        command: readonly string[],
+        options: ChannelCommandOptions = {},
+    ): Promise<SshChannel> {
         if (options.interactiveSession !== undefined)
-            await this.#ensureInteractiveControlConnection(operation, options.instance, options.interactiveSession);
+            await this.#ensureInteractiveControlConnection(
+                operation,
+                options.instance,
+                options.interactiveSession,
+            );
         const environmentFile = await this.#prepareRemoteEnvironment(options.env);
-        const commandLine = this.#withRemoteEnvironment(command.map(shellEscape).join(" "), environmentFile);
-        const context = this.#createRemoteShellContext(operation, commandLine, { instance: options.instance });
+        const commandLine = this.#withRemoteEnvironment(
+            command.map(shellEscape).join(" "),
+            environmentFile,
+        );
+        const context = this.#createRemoteShellContext(operation, commandLine, {
+            instance: options.instance,
+        });
         try {
             const child = this.#process.spawn(context, { stdio: ["pipe", "pipe", "pipe"] });
-            child.once("exit", () => { void this.#removeRemoteEnvironmentFile(environmentFile).catch(() => undefined); });
+            child.once("exit", () => {
+                void this.#removeRemoteEnvironmentFile(environmentFile).catch(() => undefined);
+            });
             if (this.#channel.connected) this.#channel.close();
             const channel = this.channel;
             channel.attach(this.#process.createChannel(child, context));
@@ -118,18 +118,14 @@ export class SshConnection implements WorkerConnection {
         const entries = Object.entries(env ?? {})
             .filter(
                 (entry): entry is [string, string] =>
-                    entry[1] !== undefined &&
-                    !isInternalWorkerEnvironmentKey(entry[0]),
+                    entry[1] !== undefined && !isInternalWorkerEnvironmentKey(entry[0]),
             )
             .sort(([left], [right]) => left.localeCompare(right));
         if (entries.length === 0) {
             return undefined;
         }
         for (const [key, value] of entries) {
-            if (
-                !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
-                value.includes("\0")
-            ) {
+            if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) || value.includes("\0")) {
                 throw createRemoteError({
                     code: runtimeErrorCodes.providerFailed,
                     details: { environmentKey: key, provider: "ssh" },
@@ -141,55 +137,36 @@ export class SshConnection implements WorkerConnection {
 
         const environmentFile = `/tmp/portable-devshell-env-${randomUUID()}.sh`;
         const commandLine = `umask 077; cat > ${shellEscape(environmentFile)}`;
-        const context = this.#createRemoteShellContext(
-            "prepareEnvironment",
-            commandLine,
-        );
+        const context = this.#createRemoteShellContext("prepareEnvironment", commandLine);
         const contents = `${entries.map(([key, value]) => `${key}=${shellEscape(value)}`).join("\n")}\n`;
         const result = await this.#run(context, { input: Buffer.from(contents) });
         if (result.exitCode !== 0) {
             throw this.#process.createError(
                 context,
-                new Error(
-                    result.stderr ||
-                        result.stdout ||
-                        "ssh environment upload failed",
-                ),
+                new Error(result.stderr || result.stdout || "ssh environment upload failed"),
                 { result },
             );
         }
         return environmentFile;
     }
 
-    async #removeRemoteEnvironmentFile(
-        environmentFile: string | undefined,
-    ): Promise<void> {
+    async #removeRemoteEnvironmentFile(environmentFile: string | undefined): Promise<void> {
         if (environmentFile === undefined) {
             return;
         }
         const commandLine = `rm -f ${shellEscape(environmentFile)}`;
-        const context = this.#createRemoteShellContext(
-            "cleanupEnvironment",
-            commandLine,
-        );
+        const context = this.#createRemoteShellContext("cleanupEnvironment", commandLine);
         const result = await this.#run(context);
         if (result.exitCode !== 0) {
             throw this.#process.createError(
                 context,
-                new Error(
-                    result.stderr ||
-                        result.stdout ||
-                        "ssh environment cleanup failed",
-                ),
+                new Error(result.stderr || result.stdout || "ssh environment cleanup failed"),
                 { result },
             );
         }
     }
 
-    #withRemoteEnvironment(
-        commandLine: string,
-        environmentFile: string | undefined,
-    ): string {
+    #withRemoteEnvironment(commandLine: string, environmentFile: string | undefined): string {
         if (environmentFile === undefined) {
             return commandLine;
         }
@@ -223,9 +200,7 @@ export class SshConnection implements WorkerConnection {
         return [
             this.#sshCommand[0],
             ...SSH_NON_INTERACTIVE_ARGS,
-            ...(this.#controlSocketEnabled
-                ? this.#buildControlSocketArgs()
-                : []),
+            ...(this.#controlSocketEnabled ? this.#buildControlSocketArgs() : []),
             ...this.#sshCommand.slice(1),
             "--",
             "sh",
@@ -242,10 +217,7 @@ export class SshConnection implements WorkerConnection {
             stdout: string;
         },
     >(result: T): T {
-        const stderr = this.#appendInteractiveHint(
-            result.exitCode,
-            result.stderr,
-        );
+        const stderr = this.#appendInteractiveHint(result.exitCode, result.stderr);
         if (stderr === result.stderr) {
             return result;
         }
@@ -313,9 +285,7 @@ export class SshConnection implements WorkerConnection {
             throw this.#process.createError(
                 context,
                 new Error(
-                    result.stderr ||
-                        result.stdout ||
-                        "ssh interactive authentication failed",
+                    result.stderr || result.stdout || "ssh interactive authentication failed",
                 ),
                 {
                     result,
@@ -334,9 +304,7 @@ export class SshConnection implements WorkerConnection {
         ];
     }
 
-    #buildInteractiveRemoteShellCommand(
-        commandLine: string,
-    ): [string, ...string[]] {
+    #buildInteractiveRemoteShellCommand(commandLine: string): [string, ...string[]] {
         const sshCommand = [
             this.#sshCommand[0],
             ...this.#buildControlSocketArgs(),
@@ -347,12 +315,7 @@ export class SshConnection implements WorkerConnection {
             commandLine,
         ];
 
-        return [
-            "script",
-            "-qefc",
-            sshCommand.map(shellEscape).join(" "),
-            "/dev/null",
-        ];
+        return ["script", "-qefc", sshCommand.map(shellEscape).join(" "), "/dev/null"];
     }
 
     async #runInteractiveRemoteShell(
@@ -379,11 +342,7 @@ export class SshConnection implements WorkerConnection {
         });
 
         const exitSignal = once(child, "close").then(() => undefined);
-        const inputPump = this.#pumpInteractiveInput(
-            child.stdin,
-            interactiveSession,
-            exitSignal,
-        );
+        const inputPump = this.#pumpInteractiveInput(child.stdin, interactiveSession, exitSignal);
         const result = await this.#process.wait(child, context);
 
         await inputPump;
@@ -402,10 +361,7 @@ export class SshConnection implements WorkerConnection {
         }
 
         for (;;) {
-            const chunk = await Promise.race([
-                interactiveSession.readInput(),
-                exitSignal,
-            ]);
+            const chunk = await Promise.race([interactiveSession.readInput(), exitSignal]);
             if (chunk === undefined) {
                 stdin.end();
                 return;
@@ -429,9 +385,7 @@ function isInternalWorkerEnvironmentKey(key: string): boolean {
 }
 
 function parseSshCommand(command: string): [string, ...string[]] {
-    const parsed = parseArgsStringToArgv(command).filter(
-        (entry) => entry.length > 0,
-    );
+    const parsed = parseArgsStringToArgv(command).filter((entry) => entry.length > 0);
     if (parsed.length === 0) {
         throw new Error("ssh.command must not be empty");
     }

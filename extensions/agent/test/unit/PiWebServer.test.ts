@@ -24,19 +24,13 @@ import {
     AGENT_PROVIDER_HOST_MODULE_ROOT_ENV,
     AGENT_PROVIDER_MODULE_ROOT_ENV,
 } from "../../src/provider/AgentProviderModuleResolver.ts";
-import {
-    PI_WEB_ARCHIVE_FILENAME,
-    PiWebServer,
-} from "../../src/provider/pi/render/PiWebServer.ts";
+import { PI_WEB_ARCHIVE_FILENAME, PiWebServer } from "../../src/provider/pi/render/PiWebServer.ts";
 import { PI_SDK_ENTRYPOINT_ENV } from "../../src/provider/pi/runtime/Provider.ts";
 import { databaseFixture } from "../helpers/Database.ts";
 const { createDeterministicTarGz } = (await import(
-    new URL("../../../../scripts/package-agent.mjs", import.meta.url).href,
+    new URL("../../../../scripts/package-agent.mjs", import.meta.url).href
 )) as {
-    createDeterministicTarGz(
-        sourceDir: string,
-        outputFile: string,
-    ): Promise<void>;
+    createDeterministicTarGz(sourceDir: string, outputFile: string): Promise<void>;
 };
 
 const neverClosed = new Promise<void>(() => undefined);
@@ -48,9 +42,11 @@ interface MockProcessHandle {
     readonly terminateSignals: Array<string | undefined>;
 }
 
-function createMockProcess(options: {
-    exitOnSignal?: string;
-} = {}): MockProcessHandle {
+function createMockProcess(
+    options: {
+        exitOnSignal?: string;
+    } = {},
+): MockProcessHandle {
     const exitOnSignal = options.exitOnSignal ?? "SIGTERM";
     let closed = false;
     let resolveClosed!: (exit: ExtensionProcessExit) => void;
@@ -87,10 +83,7 @@ function createMockProcess(options: {
         },
         async terminate(signal) {
             terminateSignals.push(signal);
-            if (
-                exitOnSignal !== "NEVER" &&
-                (signal === exitOnSignal || signal === "SIGKILL")
-            ) {
+            if (exitOnSignal !== "NEVER" && (signal === exitOnSignal || signal === "SIGKILL")) {
                 emitExit({ signal: signal ?? "SIGTERM" });
             }
         },
@@ -187,8 +180,9 @@ test("PiWebServer.start wires ExtensionProcessCapability, module resolver, env, 
         await rm(root, { force: true, recursive: true });
     });
 
-    const { sdkEntrypoint, standaloneServer, webRoot } =
-        await createBuiltStandaloneWebRoot(root, { includeSdk: true });
+    const { sdkEntrypoint, standaloneServer, webRoot } = await createBuiltStandaloneWebRoot(root, {
+        includeSdk: true,
+    });
 
     const previousPassword = process.env.PI_WEB_PASSWORD;
     const previousHome = process.env.PORTABLE_DEVSHELL_HOME;
@@ -216,11 +210,7 @@ test("PiWebServer.start wires ExtensionProcessCapability, module resolver, env, 
         async start(input) {
             starts.push(input);
             const port = Number(input.environment?.PORT);
-            httpServer = await startReadinessServer(
-                port,
-                "/web/extensions/agent/api/home",
-                1,
-            );
+            httpServer = await startReadinessServer(port, "/web/extensions/agent/api/home", 1);
             return mock.process;
         },
     };
@@ -246,11 +236,7 @@ test("PiWebServer.start wires ExtensionProcessCapability, module resolver, env, 
     const env = startInput.environment!;
     assert.ok(env !== undefined);
     for (const [key, value] of Object.entries(env)) {
-        assert.equal(
-            typeof value,
-            "string",
-            `environment.${key} must be a string`,
-        );
+        assert.equal(typeof value, "string", `environment.${key} must be a string`);
     }
     assert.equal(env.HOSTNAME, "127.0.0.1");
     assert.equal(env.PI_WEB_BASE_PATH, "/web/extensions/agent");
@@ -265,15 +251,11 @@ test("PiWebServer.start wires ExtensionProcessCapability, module resolver, env, 
     assert.equal(env.PORTABLE_DEVSHELL_HOME, join(root, "devshell-home"));
     assert.equal(env.DEVSHELL_CLI_BIN, "/usr/local/bin/devshell");
 
-    assert.equal(
-        server.upstream.toString(),
-        `http://127.0.0.1:${env.PORT}/web/extensions/agent/`,
-    );
+    assert.equal(server.upstream.toString(), `http://127.0.0.1:${env.PORT}/web/extensions/agent/`);
     assert.equal(server.basePath, "/web/extensions/agent");
     assert.equal(server.isAlive(), true);
     assert.equal(
-        httpServer!.requests.filter((url) => url === "/web/extensions/agent/api/home")
-            .length,
+        httpServer!.requests.filter((url) => url === "/web/extensions/agent/api/home").length,
         2,
     );
 
@@ -290,20 +272,10 @@ test("PiWebServer.start extracts packaged pi-web-standalone.tar.gz into cacheDir
 
     const standaloneSource = join(root, "standalone-src");
     await mkdir(
-        join(
-            standaloneSource,
-            "node_modules",
-            "@earendil-works",
-            "pi-coding-agent",
-            "dist",
-        ),
+        join(standaloneSource, "node_modules", "@earendil-works", "pi-coding-agent", "dist"),
         { recursive: true },
     );
-    await writeFile(
-        join(standaloneSource, "server.js"),
-        "// packaged standalone server\n",
-        "utf8",
-    );
+    await writeFile(join(standaloneSource, "server.js"), "// packaged standalone server\n", "utf8");
     await writeFile(
         join(
             standaloneSource,
@@ -319,15 +291,8 @@ test("PiWebServer.start extracts packaged pi-web-standalone.tar.gz into cacheDir
 
     const webRoot = join(root, "web");
     await mkdir(webRoot, { recursive: true });
-    await writeFile(
-        join(webRoot, "package.json"),
-        JSON.stringify({ name: "pi-web" }),
-        "utf8",
-    );
-    await createDeterministicTarGz(
-        standaloneSource,
-        join(webRoot, PI_WEB_ARCHIVE_FILENAME),
-    );
+    await writeFile(join(webRoot, "package.json"), JSON.stringify({ name: "pi-web" }), "utf8");
+    await createDeterministicTarGz(standaloneSource, join(webRoot, PI_WEB_ARCHIVE_FILENAME));
 
     const cacheDirectory = join(root, "state", "pi-web");
     const starts: ExtensionProcessStartInput[] = [];
@@ -341,10 +306,7 @@ test("PiWebServer.start extracts packaged pi-web-standalone.tar.gz into cacheDir
         async start(input) {
             starts.push(input);
             const port = Number(input.environment?.PORT);
-            httpServer = await startReadinessServer(
-                port,
-                "/web/extensions/agent/api/home",
-            );
+            httpServer = await startReadinessServer(port, "/web/extensions/agent/api/home");
             return mock.process;
         },
     };
@@ -374,14 +336,8 @@ test("PiWebServer.start extracts packaged pi-web-standalone.tar.gz into cacheDir
     );
     const extractedDir = startInput.cwd!;
     const expectedResolverArg = `--import=${pathToFileURL(PiWebServer.resolveProviderModuleResolverPath()).href}`;
-    assert.deepEqual(startInput.args, [
-        expectedResolverArg,
-        join(extractedDir, "server.js"),
-    ]);
-    assert.equal(
-        startInput.environment?.[AGENT_PROVIDER_MODULE_ROOT_ENV],
-        extractedDir,
-    );
+    assert.deepEqual(startInput.args, [expectedResolverArg, join(extractedDir, "server.js")]);
+    assert.equal(startInput.environment?.[AGENT_PROVIDER_MODULE_ROOT_ENV], extractedDir);
     assert.equal(
         startInput.environment?.[PI_SDK_ENTRYPOINT_ENV],
         join(
@@ -440,10 +396,7 @@ test("PiWebServer.stop falls back to SIGKILL when process ignores SIGTERM", asyn
     const processes: ExtensionProcessCapability = {
         async start(input) {
             const port = Number(input.environment?.PORT);
-            httpServer = await startReadinessServer(
-                port,
-                "/web/extensions/agent/api/home",
-            );
+            httpServer = await startReadinessServer(port, "/web/extensions/agent/api/home");
             return mock.process;
         },
     };
@@ -476,10 +429,7 @@ test("PiWebServer tracks unexpected exit in isAlive()", async (t) => {
     const processes: ExtensionProcessCapability = {
         async start(input) {
             const port = Number(input.environment?.PORT);
-            httpServer = await startReadinessServer(
-                port,
-                "/web/extensions/agent/api/home",
-            );
+            httpServer = await startReadinessServer(port, "/web/extensions/agent/api/home");
             return mock.process;
         },
     };
@@ -506,11 +456,7 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
     const emptyWebRoot = join(root, "unbuilt-web");
     await mkdir(emptyWebRoot, { recursive: true });
 
-    const makeWebProvider = (
-        id: string,
-        upstreamUrl: string,
-        calls: string[],
-    ): AgentProvider => ({
+    const makeWebProvider = (id: string, upstreamUrl: string, calls: string[]): AgentProvider => ({
         id,
         version: "1.0.0",
         async start(): Promise<AgentProviderHandle> {
@@ -531,15 +477,10 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
     // 1. Single non-pi provider
     {
         const calls: string[] = [];
-        const runtime = new AgentExtensionRuntime(
-            createRuntimeContext(root),
-            {
-                piWebRoot: emptyWebRoot,
-                providers: [
-                    makeWebProvider("opencode", "http://127.0.0.1:41001/", calls),
-                ],
-            },
-        );
+        const runtime = new AgentExtensionRuntime(createRuntimeContext(root), {
+            piWebRoot: emptyWebRoot,
+            providers: [makeWebProvider("opencode", "http://127.0.0.1:41001/", calls)],
+        });
         t.after(async () => {
             await runtime.dispose();
         });
@@ -551,17 +492,14 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
     // 2. Multiple providers WITH explicit default prefers configured default
     {
         const calls: string[] = [];
-        const runtime = new AgentExtensionRuntime(
-            createRuntimeContext(root),
-            {
-                piWebRoot: emptyWebRoot,
-                providers: [
-                    makeWebProvider("opencode", "http://127.0.0.1:41002/", calls),
-                    makeWebProvider("pi", "http://127.0.0.1:41003/", calls),
-                ],
-                resolveProvider: async () => "opencode",
-            },
-        );
+        const runtime = new AgentExtensionRuntime(createRuntimeContext(root), {
+            piWebRoot: emptyWebRoot,
+            providers: [
+                makeWebProvider("opencode", "http://127.0.0.1:41002/", calls),
+                makeWebProvider("pi", "http://127.0.0.1:41003/", calls),
+            ],
+            resolveProvider: async () => "opencode",
+        });
         t.after(async () => {
             await runtime.dispose();
         });
@@ -583,23 +521,17 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
             async start(input) {
                 startedInputs.push(input);
                 const port = Number(input.environment?.PORT);
-                httpServer = await startReadinessServer(
-                    port,
-                    "/web/extensions/agent/api/home",
-                );
+                httpServer = await startReadinessServer(port, "/web/extensions/agent/api/home");
                 return mock.process;
             },
         };
-        const runtime = new AgentExtensionRuntime(
-            createRuntimeContext(root, processes),
-            {
-                piWebRoot: webRoot,
-                providers: [
-                    makeWebProvider("opencode", "http://127.0.0.1:41004/", calls),
-                    makeWebProvider("pi", "http://127.0.0.1:41005/", calls),
-                ],
-            },
-        );
+        const runtime = new AgentExtensionRuntime(createRuntimeContext(root, processes), {
+            piWebRoot: webRoot,
+            providers: [
+                makeWebProvider("opencode", "http://127.0.0.1:41004/", calls),
+                makeWebProvider("pi", "http://127.0.0.1:41005/", calls),
+            ],
+        });
 
         const upstream = await runtime.webUpstream();
         assert.equal(startedInputs.length, 1);
@@ -619,21 +551,18 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
     // 4. Multiple providers where resolveProvider throws multiple-provider error falls back to pi
     {
         const calls: string[] = [];
-        const runtime = new AgentExtensionRuntime(
-            createRuntimeContext(root),
-            {
-                piWebRoot: emptyWebRoot,
-                providers: [
-                    makeWebProvider("opencode", "http://127.0.0.1:41006/", calls),
-                    makeWebProvider("pi", "http://127.0.0.1:41007/", calls),
-                ],
-                resolveProvider: async () => {
-                    throw new Error(
-                        "Multiple Agent providers are enabled (opencode, pi). Select one with --provider or devshell agent provider default <id>.",
-                    );
-                },
+        const runtime = new AgentExtensionRuntime(createRuntimeContext(root), {
+            piWebRoot: emptyWebRoot,
+            providers: [
+                makeWebProvider("opencode", "http://127.0.0.1:41006/", calls),
+                makeWebProvider("pi", "http://127.0.0.1:41007/", calls),
+            ],
+            resolveProvider: async () => {
+                throw new Error(
+                    "Multiple Agent providers are enabled (opencode, pi). Select one with --provider or devshell agent provider default <id>.",
+                );
             },
-        );
+        });
         t.after(async () => {
             await runtime.dispose();
         });
@@ -645,31 +574,22 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
     // 5. Multiple non-pi providers without default still throws
     {
         const calls: string[] = [];
-        const runtime = new AgentExtensionRuntime(
-            createRuntimeContext(root),
-            {
-                piWebRoot: emptyWebRoot,
-                providers: [
-                    makeWebProvider("alpha", "http://127.0.0.1:41008/", calls),
-                    makeWebProvider("beta", "http://127.0.0.1:41009/", calls),
-                ],
-            },
-        );
-        await assert.rejects(
-            () => runtime.webUpstream(),
-            /Multiple Agent providers are enabled/u,
-        );
+        const runtime = new AgentExtensionRuntime(createRuntimeContext(root), {
+            piWebRoot: emptyWebRoot,
+            providers: [
+                makeWebProvider("alpha", "http://127.0.0.1:41008/", calls),
+                makeWebProvider("beta", "http://127.0.0.1:41009/", calls),
+            ],
+        });
+        await assert.rejects(() => runtime.webUpstream(), /Multiple Agent providers are enabled/u);
     }
 
     // 6. Zero providers still throws
     {
-        const runtime = new AgentExtensionRuntime(
-            createRuntimeContext(root),
-            {
-                piWebRoot: emptyWebRoot,
-                providers: [],
-            },
-        );
+        const runtime = new AgentExtensionRuntime(createRuntimeContext(root), {
+            piWebRoot: emptyWebRoot,
+            providers: [],
+        });
         await assert.rejects(
             () => runtime.webUpstream(),
             /No enabled Agent provider is available/u,
@@ -703,22 +623,14 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
             async start(input) {
                 startedInputs.push(input);
                 const port = Number(input.environment?.PORT);
-                httpServer = await startReadinessServer(
-                    port,
-                    "/web/extensions/agent/api/home",
-                );
+                httpServer = await startReadinessServer(port, "/web/extensions/agent/api/home");
                 return mock.process;
             },
         };
-        const runtime = new AgentExtensionRuntime(
-            createRuntimeContext(root, processes),
-            {
-                piWebRoot: archivedWebRoot,
-                providers: [
-                    makeWebProvider("pi", "http://127.0.0.1:41010/", []),
-                ],
-            },
-        );
+        const runtime = new AgentExtensionRuntime(createRuntimeContext(root, processes), {
+            piWebRoot: archivedWebRoot,
+            providers: [makeWebProvider("pi", "http://127.0.0.1:41010/", [])],
+        });
         t.after(async () => {
             await runtime.dispose();
         });

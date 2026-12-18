@@ -2,10 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 
-import type {
-    CodeLogEntry,
-    JsonValue,
-} from "@portable-devshell/shared";
+import type { CodeLogEntry, JsonValue } from "@portable-devshell/shared";
 
 import { CliRenderError } from "../../app/Failure.js";
 import type { CliDispatchContext } from "../Dispatch.js";
@@ -30,16 +27,12 @@ export async function executeCodeCommand(
         );
     }
 
-    const targetInstance =
-        command.instance ??
-        (process.env.DEVSHELL_INSTANCE?.trim() || undefined);
+    const targetInstance = command.instance ?? (process.env.DEVSHELL_INSTANCE?.trim() || undefined);
 
     if (command.kind === "code.describe") {
         const result = await codeClient.describe({
             ...(command.filter === undefined ? {} : { filter: command.filter }),
-            ...(targetInstance === undefined
-                ? {}
-                : { instance: targetInstance }),
+            ...(targetInstance === undefined ? {} : { instance: targetInstance }),
             ...(command.target === undefined ? {} : { target: command.target }),
         });
         context.writeValue(result, `${result.dts}\n`);
@@ -74,20 +67,12 @@ export async function executeCodeCommand(
 
         const result = await codeClient.eval(
             {
-                ...(resolved.filename === undefined
-                    ? {}
-                    : { filename: resolved.filename }),
-                ...(targetInstance === undefined
-                    ? {}
-                    : { instance: targetInstance }),
+                ...(resolved.filename === undefined ? {} : { filename: resolved.filename }),
+                ...(targetInstance === undefined ? {} : { instance: targetInstance }),
                 source: resolved.source,
-                ...(command.timeoutMs === undefined
-                    ? {}
-                    : { timeoutMs: command.timeoutMs }),
+                ...(command.timeoutMs === undefined ? {} : { timeoutMs: command.timeoutMs }),
                 workingDirectory: process.cwd(),
-                ...(command.workspace === undefined
-                    ? {}
-                    : { workspace: command.workspace }),
+                ...(command.workspace === undefined ? {} : { workspace: command.workspace }),
             },
             {
                 onLog,
@@ -97,7 +82,8 @@ export async function executeCodeCommand(
 
         if (context.outputFormat === "text") {
             if (result.meta.truncatedLogs) context.stderr.write("Code Mode logs truncated.\n");
-            if (result.meta.truncatedValue) context.stderr.write("Code Mode return value truncated.\n");
+            if (result.meta.truncatedValue)
+                context.stderr.write("Code Mode return value truncated.\n");
             if (result.hasValue) {
                 context.stdout.write(formatCodeValue(result.value));
             }

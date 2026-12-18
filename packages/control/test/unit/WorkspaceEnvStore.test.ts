@@ -4,10 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import {
-    hashWorkspaceEnvKey,
-    resolveWorkspaceEnvPeers,
-} from "@portable-devshell/shared";
+import { hashWorkspaceEnvKey, resolveWorkspaceEnvPeers } from "@portable-devshell/shared";
 
 import { ObjectRegistry } from "../../src/object/Public.js";
 import { WorkspaceEnvStore } from "../../src/instance/env/Store.js";
@@ -138,9 +135,7 @@ test("WorkspaceEnvStore rejects relative workspace paths and self-targeting", as
         const store = new WorkspaceEnvStore(() => false, createTestObjectRegistry(t));
         await assert.rejects(
             store.set({
-                environments: [
-                    { instance: "reverse-mac", workspace: "./relative/path" },
-                ],
+                environments: [{ instance: "reverse-mac", workspace: "./relative/path" }],
                 instance: "demo-local",
                 workspace: "/repo",
             }),
@@ -148,9 +143,7 @@ test("WorkspaceEnvStore rejects relative workspace paths and self-targeting", as
         );
         await assert.rejects(
             store.set({
-                environments: [
-                    { instance: "demo-local", workspace: "/other" },
-                ],
+                environments: [{ instance: "demo-local", workspace: "/other" }],
                 instance: "demo-local",
                 workspace: "/repo",
             }),
@@ -169,7 +162,10 @@ test("workspace env operations share the Worker canonical key for a local symlin
     await mkdir(directory);
     await symlink(directory, alias, "junction");
     const canonical = await realpath(directory);
-    const store = new WorkspaceEnvStore((instance) => instance === "local", createTestObjectRegistry(t));
+    const store = new WorkspaceEnvStore(
+        (instance) => instance === "local",
+        createTestObjectRegistry(t),
+    );
     const input = { instance: "local", workspace: alias };
     const remote = { instance: "remote", workspace: alias };
 
@@ -180,12 +176,15 @@ test("workspace env operations share the Worker canonical key for a local symlin
     assert.deepEqual(await store.resolve("local", canonical), created);
     assert.deepEqual(await store.resolve("local", alias), created);
     assert.deepEqual(await store.validate(input, new Set(["local", "remote"])), {
-        ok: true, issues: [], record: created,
+        ok: true,
+        issues: [],
+        record: created,
     });
 
-    const remoteRecord = await store.set({ ...remote, environments: [
-        { instance: "windows", workspace: "C:\\repo" },
-    ] });
+    const remoteRecord = await store.set({
+        ...remote,
+        environments: [{ instance: "windows", workspace: "C:\\repo" }],
+    });
     assert.equal(remoteRecord.workspace, alias);
     assert.equal(remoteRecord.key, hashWorkspaceEnvKey("remote", alias));
     assert.equal(await store.resolve("remote", canonical), undefined);
@@ -194,7 +193,8 @@ test("workspace env operations share the Worker canonical key for a local symlin
     assert.equal(await store.resolve("local", canonical), undefined);
     await store.set({ instance: "local", workspace: canonical, environments: [remote] });
     assert.deepEqual(await store.unset({ ...input, targetInstance: "remote" }), {
-        deleted: true, record: null,
+        deleted: true,
+        record: null,
     });
     assert.deepEqual(await store.list(), [remoteRecord]);
 });
@@ -207,16 +207,27 @@ test("a local peer declared through a symlink resolves from the Worker canonical
     await mkdir(directory);
     await symlink(directory, alias, "junction");
     const canonical = await realpath(directory);
-    const store = new WorkspaceEnvStore((instance) => instance === "local", createTestObjectRegistry(t));
+    const store = new WorkspaceEnvStore(
+        (instance) => instance === "local",
+        createTestObjectRegistry(t),
+    );
     const remote = { instance: "remote", workspace: "/remote/project" };
-    const record = await store.set({ ...remote, environments: [{ instance: "local", workspace: alias }] });
+    const record = await store.set({
+        ...remote,
+        environments: [{ instance: "local", workspace: alias }],
+    });
 
     assert.deepEqual(await store.resolve("local", canonical), record);
     assert.deepEqual(await store.resolve("local", alias), record);
     assert.deepEqual(resolveWorkspaceEnvPeers(record, "local", canonical), [remote]);
-    assert.deepEqual(await store.validate({ instance: "local", workspace: alias }, new Set(["local", "remote"])), {
-        ok: true, issues: [], record,
-    });
+    assert.deepEqual(
+        await store.validate({ instance: "local", workspace: alias }, new Set(["local", "remote"])),
+        {
+            ok: true,
+            issues: [],
+            record,
+        },
+    );
 });
 
 test("delete can remove a listed declaration after its local workspace disappears", async (t) => {
@@ -224,17 +235,28 @@ test("delete can remove a listed declaration after its local workspace disappear
     t.after(() => rm(home, { force: true, recursive: true }));
     const directory = join(home, "repo");
     await mkdir(directory);
-    const store = new WorkspaceEnvStore((instance) => instance === "local", createTestObjectRegistry(t));
-    const input = { instance: "local", workspace: directory, environments: [{ instance: "remote", workspace: "/repo" }] };
+    const store = new WorkspaceEnvStore(
+        (instance) => instance === "local",
+        createTestObjectRegistry(t),
+    );
+    const input = {
+        instance: "local",
+        workspace: directory,
+        environments: [{ instance: "remote", workspace: "/repo" }],
+    };
     const record = await store.set(input);
 
     await rm(directory, { recursive: true });
     const [listed] = await store.list();
     assert.ok(listed);
     assert.deepEqual(listed, record);
-    assert.deepEqual(await store.delete({ instance: listed.instance, workspace: listed.workspace }), {
-        deleted: true, key: record.key,
-    });
+    assert.deepEqual(
+        await store.delete({ instance: listed.instance, workspace: listed.workspace }),
+        {
+            deleted: true,
+            key: record.key,
+        },
+    );
     assert.deepEqual(await store.list(), []);
     await assert.rejects(store.set(input), { code: "ENOENT" });
 });

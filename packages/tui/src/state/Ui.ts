@@ -38,17 +38,10 @@ export type TuiFocusScope =
     | "reverseMigrationForm"
     | "terminal";
 
-export type TuiSidebarCursor =
-    { id: string; kind: "context" } | { id: string; kind: "instance" };
+export type TuiSidebarCursor = { id: string; kind: "context" } | { id: string; kind: "instance" };
 
 export type TuiExpandableBoxStatus =
-    | "normal"
-    | "ready"
-    | "running"
-    | "warning"
-    | "failed"
-    | "disabled"
-    | "pending";
+    "normal" | "ready" | "running" | "warning" | "failed" | "disabled" | "pending";
 
 export type TuiUiState = {
     selectedPage: TuiPageId;
@@ -74,8 +67,7 @@ export type TuiActivePage = {
     instance: string | undefined;
 };
 
-export type TuiBoxLineTone =
-    "normal" | "muted" | "accent" | "success" | "warning" | "danger";
+export type TuiBoxLineTone = "normal" | "muted" | "accent" | "success" | "warning" | "danger";
 
 export interface TuiBoxLine {
     disabled?: boolean;

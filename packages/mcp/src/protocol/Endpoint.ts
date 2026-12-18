@@ -7,10 +7,7 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { McpAuthConfig } from "../oauth/Config.js";
-import {
-    createMcpContextSelector,
-    stripMcpContextId,
-} from "./context/Selector.js";
+import { createMcpContextSelector, stripMcpContextId } from "./context/Selector.js";
 import { getMcpModePolicy, type McpModePolicy } from "./ModePolicy.js";
 import type { McpTool } from "./tool/Schema.js";
 import type { McpToolSource } from "./tool/Source.js";
@@ -35,11 +32,19 @@ export interface McpEndpointOptions {
     maxSyncWaitMs?: number;
     modelOutput?: McpModelOutputBudget;
     remoteAcl?: readonly string[] | (() => readonly string[] | undefined);
-    toolAdapter?: (dispatch: Pick<McpEndpointDispatch, 'callTool'>) => {
-        call(name: string, input: JsonValue, request: McpEndpointCallContext,
-            signal?: AbortSignal): Promise<McpEndpointResult | undefined>;
-        present(name: string, result: McpEndpointResult,
-            request: McpEndpointCallContext, input?: JsonValue): Promise<McpEndpointResult>;
+    toolAdapter?: (dispatch: Pick<McpEndpointDispatch, "callTool">) => {
+        call(
+            name: string,
+            input: JsonValue,
+            request: McpEndpointCallContext,
+            signal?: AbortSignal,
+        ): Promise<McpEndpointResult | undefined>;
+        present(
+            name: string,
+            result: McpEndpointResult,
+            request: McpEndpointCallContext,
+            input?: JsonValue,
+        ): Promise<McpEndpointResult>;
     };
     toolProvenance?: McpToolProvenanceRecorder;
     toolSource: McpToolSource;
@@ -54,15 +59,14 @@ export class McpEndpoint {
     readonly #extensions: McpExtensionRegistry;
     readonly #appEnabled: () => boolean;
     readonly #instanceName: string;
-    readonly #toolAdapter?: ReturnType<NonNullable<McpEndpointOptions['toolAdapter']>>;
+    readonly #toolAdapter?: ReturnType<NonNullable<McpEndpointOptions["toolAdapter"]>>;
     constructor(options: McpEndpointOptions) {
-        const contextSelector = createMcpContextSelector(
-            options.contextMode ?? "explicit",
-        );
+        const contextSelector = createMcpContextSelector(options.contextMode ?? "explicit");
         this.contextMode = contextSelector.id;
         this.#policy = getMcpModePolicy(this.contextMode);
         const appEnabled = options.appEnabled;
-        this.#appEnabled = () => this.#policy.appEnabled &&
+        this.#appEnabled = () =>
+            this.#policy.appEnabled &&
             (typeof appEnabled === "function" ? appEnabled() : appEnabled !== false);
         this.#extensions = options.extensions ?? new McpExtensionRegistry();
         this.#catalog = new McpEndpointCatalog({
@@ -84,7 +88,9 @@ export class McpEndpoint {
             context: options.context,
             contextSelector,
             instanceName: options.instanceName,
-            ...(options.maxSyncWaitMs === undefined ? {} : { maxSyncWaitMs: options.maxSyncWaitMs }),
+            ...(options.maxSyncWaitMs === undefined
+                ? {}
+                : { maxSyncWaitMs: options.maxSyncWaitMs }),
             ...(options.remoteAcl === undefined ? {} : { remoteAcl: options.remoteAcl }),
             toolProvenance: options.toolProvenance,
             tools: options.tools,
@@ -118,7 +124,8 @@ export class McpEndpoint {
     }
 
     async callTool(
-        toolName: string, input: JsonValue,
+        toolName: string,
+        input: JsonValue,
         requestContext: McpEndpointCallContext,
         signal?: AbortSignal,
         onProgress?: (progress: JsonValue) => void,
@@ -139,10 +146,16 @@ export class McpEndpoint {
             undefined,
             onProgress,
         );
-        const result = !hideContext ? executed : executed instanceof McpNativeToolResult
-            ? new McpNativeToolResult({ ...executed, structuredContent: stripMcpContextId(executed.structuredContent) })
-            : stripMcpContextId(executed);
-        if (adapter !== undefined) return await adapter.present(toolName, result, requestContext, input);
+        const result = !hideContext
+            ? executed
+            : executed instanceof McpNativeToolResult
+              ? new McpNativeToolResult({
+                    ...executed,
+                    structuredContent: stripMcpContextId(executed.structuredContent),
+                })
+              : stripMcpContextId(executed);
+        if (adapter !== undefined)
+            return await adapter.present(toolName, result, requestContext, input);
         return !this.#appEnabled() && result instanceof McpNativeToolResult
             ? new McpNativeToolResult({ ...result, _meta: withoutAppMetadata(result._meta) })
             : result;

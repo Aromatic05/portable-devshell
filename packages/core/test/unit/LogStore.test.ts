@@ -67,8 +67,7 @@ test("AuditDatabase defers SQLite creation until the first durable access", asyn
         });
         await assert.rejects(
             access(databaseFile),
-            (error: unknown) =>
-                (error as NodeJS.ErrnoException).code === "ENOENT",
+            (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT",
         );
         assert.deepEqual(await store.readAll(), []);
         await access(databaseFile);
@@ -112,8 +111,7 @@ test("AuditDatabase uses WAL and accounts the WAL sidecar in fileBytes", async (
 test("AuditDatabase compresses large log messages and restores them transparently", async () => {
     const root = await createTestTempDirectory("sqlite-log-zstd");
     const instanceName = asInstanceName("sqlite-log-zstd");
-    const message =
-        "cargo: compiling portable-devshell dependency graph\n".repeat(2_048);
+    const message = "cargo: compiling portable-devshell dependency graph\n".repeat(2_048);
 
     try {
         const database = new AuditDatabase(join(root, "audit.sqlite3"), {
@@ -139,11 +137,7 @@ test("AuditDatabase compresses large log messages and restores them transparentl
 
         assert.deepEqual(await store.readAll(), [record]);
         assert.deepEqual(await store.readFromSeq?.(1, 1), [record]);
-        assert.equal(
-            database.stats().payloadBytes <
-                Buffer.byteLength(message, "utf8") / 4,
-            true,
-        );
+        assert.equal(database.stats().payloadBytes < Buffer.byteLength(message, "utf8") / 4, true);
         database.close();
     } finally {
         await rm(root, { recursive: true, force: true });
@@ -241,10 +235,7 @@ test("AuditDatabase rejects v1 SQLite rows without modifying the historical data
             sequence: (record) => record.seq,
             timestamp: (record) => record.at,
         });
-        assert.throws(
-            () => store.readAll(),
-            /schema version 1 is unsupported; expected 3/u,
-        );
+        assert.throws(() => store.readAll(), /schema version 1 is unsupported; expected 3/u);
         assert.equal(readAuditUserVersion(databaseFile), 1);
         database.close();
     } finally {
@@ -257,10 +248,7 @@ test("AuditDatabase rejects a newer schema without modifying it", async () => {
     const databaseFile = join(root, "audit.sqlite3");
 
     try {
-        createFutureAuditDatabase(
-            databaseFile,
-            AUDIT_DATABASE_SCHEMA_VERSION + 1,
-        );
+        createFutureAuditDatabase(databaseFile, AUDIT_DATABASE_SCHEMA_VERSION + 1);
         const before = readRawAuditSchema(databaseFile);
         const database = new AuditDatabase(databaseFile, {
             maxBytes: 16 * MIB,
@@ -270,21 +258,15 @@ test("AuditDatabase rejects a newer schema without modifying it", async () => {
             timestamp: (record) => record.at,
         });
 
-        assert.throws(() => store.readAll(), (error: unknown) => {
-            assert.match(
-                String((error as Error).message),
-                /newer than the supported version/u,
-            );
-            assert.match(
-                String((error as Error).message),
-                /Upgrade portable-devshell/u,
-            );
-            assert.match(
-                String((error as Error).message),
-                /database was not modified/iu,
-            );
-            return true;
-        });
+        assert.throws(
+            () => store.readAll(),
+            (error: unknown) => {
+                assert.match(String((error as Error).message), /newer than the supported version/u);
+                assert.match(String((error as Error).message), /Upgrade portable-devshell/u);
+                assert.match(String((error as Error).message), /database was not modified/iu);
+                return true;
+            },
+        );
         assert.deepEqual(readRawAuditSchema(databaseFile), before);
         database.close();
     } finally {
@@ -316,10 +298,7 @@ test("AuditDatabase does not backfill unsupported v1 databases", async () => {
             timestamp: (record) => record.at,
         });
 
-        assert.throws(
-            () => store.readAll(),
-            /schema version 1 is unsupported; expected 3/u,
-        );
+        assert.throws(() => store.readAll(), /schema version 1 is unsupported; expected 3/u);
         assert.equal(readAuditUserVersion(databaseFile), 1);
         database.close();
     } finally {
@@ -370,10 +349,7 @@ test("StateStore supports namespaced durable put, get, upsert, list and delete",
     const options = { maxBytes: 16 * MIB, retentionDays: 30 };
     const database = new AuditDatabase(file, options);
     try {
-        assert.throws(
-            () => database.stateStore(""),
-            /State namespace must be a non-empty string/u,
-        );
+        assert.throws(() => database.stateStore(""), /State namespace must be a non-empty string/u);
         const store = database.stateStore<{ value: string }>("settings");
         const other = database.stateStore<{ value: string }>("other");
         await assert.rejects(
@@ -390,10 +366,7 @@ test("StateStore supports namespaced durable put, get, upsert, list and delete",
         await store.put("b", { value: "latest" });
         await other.put("a", { value: "isolated" });
         assert.deepEqual(await store.get("b"), { value: "latest" });
-        assert.deepEqual(await store.list(), [
-            { value: "first" },
-            { value: "latest" },
-        ]);
+        assert.deepEqual(await store.list(), [{ value: "first" }, { value: "latest" }]);
         await store.delete("a");
         await store.delete("missing");
         assert.equal(await store.get("a"), undefined);
@@ -402,9 +375,7 @@ test("StateStore supports namespaced durable put, get, upsert, list and delete",
         database.close();
         const reopened = new AuditDatabase(file, options);
         try {
-            assert.deepEqual(await reopened.stateStore("settings").list(), [
-                { value: "latest" },
-            ]);
+            assert.deepEqual(await reopened.stateStore("settings").list(), [{ value: "latest" }]);
             assert.deepEqual(await reopened.stateStore("other").get("a"), {
                 value: "isolated",
             });
@@ -430,9 +401,7 @@ test("StateStore survives audit retention cleanup and max-record trimming", asyn
         retentionDays: 1,
     });
     try {
-        const store = database.stateStore<{ at: string; value: string }>(
-            "current",
-        );
+        const store = database.stateStore<{ at: string; value: string }>("current");
         const current = { at: "2020-01-01T00:00:00.000Z", value: "durable" };
         await store.put("item", current);
         const audit = database.store<typeof current>("events", {
@@ -481,17 +450,12 @@ test("StateStore stays isolated from legacy JSONL files", async () => {
     const legacyFile = join(root, "state.jsonl");
     const options = { maxBytes: 16 * MIB, retentionDays: 1 };
     const legacyContents = '{"id":"legacy","value":"old"}\n';
-    await writeFile(
-        legacyFile,
-        legacyContents,
-    );
+    await writeFile(legacyFile, legacyContents);
     const database = new AuditDatabase(file, options);
     try {
         const store = database.stateStore<{ id: string; value: string }>("current");
         await store.put("current", { id: "current", value: "new" });
-        assert.deepEqual(await store.list(), [
-            { id: "current", value: "new" },
-        ]);
+        assert.deepEqual(await store.list(), [{ id: "current", value: "new" }]);
         assert.equal(await store.get("legacy"), undefined);
         assert.equal(await readFile(legacyFile, "utf8"), legacyContents);
     } finally {
@@ -515,10 +479,7 @@ test("StateStore does not interpret malformed legacy JSONL as state", async () =
         const reloaded = database.stateStore<{ id: string }>("current");
         assert.deepEqual(await reloaded.list(), [{ id: "keep" }]);
         assert.deepEqual(await store.list(), [{ id: "keep" }]);
-        assert.equal(
-            await readFile(legacyFile, "utf8"),
-            '{"id":"first"}\n{"id":null}\n',
-        );
+        assert.equal(await readFile(legacyFile, "utf8"), '{"id":"first"}\n{"id":null}\n');
     } finally {
         database.close();
         await rm(root, { recursive: true, force: true });
@@ -527,8 +488,7 @@ test("StateStore does not interpret malformed legacy JSONL as state", async () =
 
 function renameLegacyAuditCollection(file: string): void {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(file);
     try {
         database.exec(
@@ -553,8 +513,12 @@ test("ToolCallHistory requests only the unfiltered limited history window", asyn
     let requestedLimit = 0;
     const history = new ToolCallHistory(instanceName, {
         async append() {},
-        hasCall() { return false; },
-        readFailureSummary() { return { count: 0 }; },
+        hasCall() {
+            return false;
+        },
+        readFailureSummary() {
+            return { count: 0 };
+        },
         readQuery(query = {}) {
             requestedLimit = query.limit ?? 0;
             return [record];
@@ -572,8 +536,12 @@ test("ToolCallHistory persists post-execution failure metadata", async () => {
         async append(record) {
             records.push(record);
         },
-        hasCall() { return false; },
-        readFailureSummary() { return { count: 0 }; },
+        hasCall() {
+            return false;
+        },
+        readFailureSummary() {
+            return { count: 0 };
+        },
         readQuery() {
             return records;
         },
@@ -605,14 +573,30 @@ test("ToolCallHistory persists post-execution failure metadata", async () => {
 test("ToolCallHistory persists the originating Extension without fabricating a Context", async () => {
     const records: ToolCallRecord[] = [];
     const history = new ToolCallHistory(asInstanceName("extension-audit"), {
-        async append(record) { records.push(record); },
-        hasCall() { return false; },
-        readFailureSummary() { return { count: 0 }; },
-        readQuery() { return records; },
+        async append(record) {
+            records.push(record);
+        },
+        hasCall() {
+            return false;
+        },
+        readFailureSummary() {
+            return { count: 0 };
+        },
+        readQuery() {
+            return records;
+        },
     });
-    await history.started("scan-1", "file_read", "{}", {
-        extensionId: "comment", source: "extension", workspace: "/repo",
-    }, "2026-10-18T00:00:00.000Z");
+    await history.started(
+        "scan-1",
+        "file_read",
+        "{}",
+        {
+            extensionId: "comment",
+            source: "extension",
+            workspace: "/repo",
+        },
+        "2026-10-18T00:00:00.000Z",
+    );
     await history.completed("scan-1", "2026-10-18T00:00:01.000Z");
     assert.equal(records[0]?.extensionId, "comment");
     assert.equal(records[0]?.ctxId, undefined);
@@ -631,8 +615,12 @@ test("ToolCallHistory keeps active calls when bounded history is already full", 
     }));
     const history = new ToolCallHistory(instanceName, {
         async append() {},
-        hasCall() { return false; },
-        readFailureSummary() { return { count: 0 }; },
+        hasCall() {
+            return false;
+        },
+        readFailureSummary() {
+            return { count: 0 };
+        },
         readQuery(query = {}) {
             assert.equal(query.limit, 2);
             return persisted;
@@ -668,8 +656,12 @@ test("ToolCallHistory pushes filtered limited history into storage", async () =>
     let storageQuery: unknown;
     const history = new ToolCallHistory(instanceName, {
         async append() {},
-        hasCall() { return false; },
-        readFailureSummary() { return { count: 0 }; },
+        hasCall() {
+            return false;
+        },
+        readFailureSummary() {
+            return { count: 0 };
+        },
         readQuery(query) {
             storageQuery = query;
             return [record];
@@ -710,7 +702,9 @@ test("ToolCallHistory keeps cursor pagination bounded while merging active calls
         hasCall(callId) {
             return callId === "persisted-1";
         },
-        readFailureSummary() { return { count: 0 }; },
+        readFailureSummary() {
+            return { count: 0 };
+        },
         readQuery(query) {
             queries.push(query);
             return pages.shift()!;
@@ -735,7 +729,13 @@ test("ToolCallHistory keeps cursor pagination bounded while merging active calls
         ["persisted-2", "active-1"],
     );
     assert.deepEqual(queries, [
-        { callIds: ["persisted-1"], ctxId: "ctx-cursor", includeInput: false, includeOutput: false, limit: 1 },
+        {
+            callIds: ["persisted-1"],
+            ctxId: "ctx-cursor",
+            includeInput: false,
+            includeOutput: false,
+            limit: 1,
+        },
         { after: "persisted-1", ctxId: "ctx-cursor", limit: 2 },
     ]);
 });
@@ -744,8 +744,12 @@ test("ToolCallHistory can exclude the detached wait owner from Context activity"
     const instanceName = asInstanceName("active-context-exclusion");
     const history = new ToolCallHistory(instanceName, {
         async append() {},
-        hasCall() { return false; },
-        readFailureSummary() { return { count: 0 }; },
+        hasCall() {
+            return false;
+        },
+        readFailureSummary() {
+            return { count: 0 };
+        },
         readQuery() {
             return [];
         },
@@ -758,10 +762,7 @@ test("ToolCallHistory can exclude the detached wait owner from Context activity"
         "2026-09-01T00:00:00.000Z",
     );
     assert.equal(history.hasActiveForContext("ctx-active"), true);
-    assert.equal(
-        history.hasActiveForContext("ctx-active", "call-wait-owner"),
-        false,
-    );
+    assert.equal(history.hasActiveForContext("ctx-active", "call-wait-owner"), false);
 
     await history.started(
         "call-concurrent",
@@ -770,10 +771,7 @@ test("ToolCallHistory can exclude the detached wait owner from Context activity"
         { ctxId: "ctx-active", source: "mcp" },
         "2026-09-01T00:00:01.000Z",
     );
-    assert.equal(
-        history.hasActiveForContext("ctx-active", "call-wait-owner"),
-        true,
-    );
+    assert.equal(history.hasActiveForContext("ctx-active", "call-wait-owner"), true);
 });
 
 test("AuditDatabase queries bounded tool-call history and failure summaries without materializing all records", async () => {
@@ -843,9 +841,7 @@ test("AuditDatabase queries bounded tool-call history and failure summaries with
         for (const record of records) await store.append(record);
 
         assert.deepEqual(
-            (await store.readQuery({ ctxId: "ctx-a", limit: 1 })).map(
-                (record) => record.callId,
-            ),
+            (await store.readQuery({ ctxId: "ctx-a", limit: 1 })).map((record) => record.callId),
             ["ctx-a-latest"],
         );
         assert.deepEqual(
@@ -859,15 +855,11 @@ test("AuditDatabase queries bounded tool-call history and failure summaries with
             ["ctx-b"],
         );
         assert.deepEqual(
-            (await store.readQuery({ source: "extension" })).map(
-                (record) => record.callId,
-            ),
+            (await store.readQuery({ source: "extension" })).map((record) => record.callId),
             ["extension-call"],
         );
         assert.deepEqual(
-            (await store.readQuery({ workspace: "/repo/b" })).map(
-                (record) => record.callId,
-            ),
+            (await store.readQuery({ workspace: "/repo/b" })).map((record) => record.callId),
             ["ctx-b"],
         );
         const compact = await store.readQuery({
@@ -880,22 +872,13 @@ test("AuditDatabase queries bounded tool-call history and failure summaries with
             compact.some((record) => record.callId === "ctx-b"),
             true,
         );
-        assert.equal(
-            compact.find((record) => record.callId === "ctx-b")?.input,
-            undefined,
-        );
-        assert.equal(
-            compact.find((record) => record.callId === "ctx-b")?.output,
-            undefined,
-        );
-        assert.equal(
-            Buffer.byteLength(JSON.stringify(compact), "utf8") <= 1024,
-            true,
-        );
-        assert.deepEqual(
-            await store.readFailureSummary(now - 24 * 60 * 60 * 1_000, now),
-            { count: 2, latest: records[2] },
-        );
+        assert.equal(compact.find((record) => record.callId === "ctx-b")?.input, undefined);
+        assert.equal(compact.find((record) => record.callId === "ctx-b")?.output, undefined);
+        assert.equal(Buffer.byteLength(JSON.stringify(compact), "utf8") <= 1024, true);
+        assert.deepEqual(await store.readFailureSummary(now - 24 * 60 * 60 * 1_000, now), {
+            count: 2,
+            latest: records[2],
+        });
         assert.deepEqual(
             (await store.readQuery({ after: "ctx-a-old", limit: 1 })).map(
                 (record) => record.callId,
@@ -918,10 +901,7 @@ test("AuditDatabase queries bounded tool-call history and failure summaries with
             ).map((record) => record.callId),
             ["ctx-b"],
         );
-        assert.deepEqual(
-            await store.readQuery({ after: "missing", limit: 1 }),
-            [],
-        );
+        assert.deepEqual(await store.readQuery({ after: "missing", limit: 1 }), []);
         database.close();
     } finally {
         await rm(root, { recursive: true, force: true });
@@ -951,9 +931,7 @@ test("AuditDatabase ignores legacy JSONL files", async () => {
         await access(legacyFile);
         assert.deepEqual(store.readAll(), []);
         await store.append({ at: "2026-07-15T00:00:01.000Z", value: "current" });
-        assert.deepEqual(store.readAll(), [
-            { at: "2026-07-15T00:00:01.000Z", value: "current" },
-        ]);
+        assert.deepEqual(store.readAll(), [{ at: "2026-07-15T00:00:01.000Z", value: "current" }]);
         database.close();
 
         const reopened = new AuditDatabase(databaseFile, {
@@ -961,12 +939,9 @@ test("AuditDatabase ignores legacy JSONL files", async () => {
             now: () => Date.parse("2026-07-15T00:00:00.000Z"),
             retentionDays: 30,
         });
-        const reopenedStore = reopened.store<{ at: string; value: string }>(
-            "logs",
-            {
-                timestamp: (record) => record.at,
-            },
-        );
+        const reopenedStore = reopened.store<{ at: string; value: string }>("logs", {
+            timestamp: (record) => record.at,
+        });
         assert.deepEqual(await reopenedStore.readAll(), [
             { at: "2026-07-15T00:00:01.000Z", value: "current" },
         ]);
@@ -1070,10 +1045,17 @@ test("Core Instance replay rejects cursors from a newer sequence generation", as
     assert.equal(buffer.readFrom(10).kind, "gap");
     assert.equal(buffer.readFrom(2).kind, "events");
 
-    const log = createInstanceEventLog({ api: { events: {
-        readHighWater: () => 1,
-        readFrom: () => [],
-    } } } as never, name);
+    const log = createInstanceEventLog(
+        {
+            api: {
+                events: {
+                    readHighWater: () => 1,
+                    readFrom: () => [],
+                },
+            },
+        } as never,
+        name,
+    );
     assert.equal(log.port.readFrom(10).kind, "gap");
     assert.equal(log.port.readFrom(2).kind, "events");
 });
@@ -1138,7 +1120,10 @@ test("InstanceEventBuffer assigns sequences in append order", async () => {
         }),
     ]);
 
-    assert.deepEqual(appended.map((event) => event.seq), [1, 2]);
+    assert.deepEqual(
+        appended.map((event) => event.seq),
+        [1, 2],
+    );
     assert.equal(buffer.lastSeq, 2);
 });
 
@@ -1167,16 +1152,13 @@ test("InstanceEventBuffer retains only its bounded in-memory tail", async () => 
 
 test("LogStoreInstance pushes fromSeq and limit into sequenced storage", async () => {
     const instanceName = asInstanceName("log-range-read");
-    const entries: InstanceLogEntry[] = Array.from(
-        { length: 5 },
-        (_, index) => ({
-            at: `2026-08-13T00:00:0${index}.000Z`,
-            instanceName,
-            message: `line-${index + 1}`,
-            seq: index + 1,
-            stream: "stdout",
-        }),
-    );
+    const entries: InstanceLogEntry[] = Array.from({ length: 5 }, (_, index) => ({
+        at: `2026-08-13T00:00:0${index}.000Z`,
+        instanceName,
+        message: `line-${index + 1}`,
+        seq: index + 1,
+        stream: "stdout",
+    }));
     let range: [number, number | undefined] | undefined;
     const store = {
         async append() {},
@@ -1185,9 +1167,7 @@ test("LogStoreInstance pushes fromSeq and limit into sequenced storage", async (
         },
         async readFromSeq(fromSeq: number, limit?: number) {
             range = [fromSeq, limit];
-            return entries
-                .filter((entry) => entry.seq >= fromSeq)
-                .slice(0, limit);
+            return entries.filter((entry) => entry.seq >= fromSeq).slice(0, limit);
         },
         async readHighWater() {
             return 5;
@@ -1207,16 +1187,13 @@ test("LogStoreInstance pushes fromSeq and limit into sequenced storage", async (
 
 test("LogStoreInstance reads the newest bounded window when no sequence cursor is supplied", async () => {
     const instanceName = asInstanceName("log-tail-read");
-    const entries: InstanceLogEntry[] = Array.from(
-        { length: 5 },
-        (_, index) => ({
-            at: `2026-08-13T00:00:0${index}.000Z`,
-            instanceName,
-            message: `line-${index + 1}`,
-            seq: index + 1,
-            stream: "stdout",
-        }),
-    );
+    const entries: InstanceLogEntry[] = Array.from({ length: 5 }, (_, index) => ({
+        at: `2026-08-13T00:00:0${index}.000Z`,
+        instanceName,
+        message: `line-${index + 1}`,
+        seq: index + 1,
+        stream: "stdout",
+    }));
     let tail: [number, number | undefined] | undefined;
     const store = {
         async append() {},
@@ -1234,9 +1211,7 @@ test("LogStoreInstance reads the newest bounded window when no sequence cursor i
     const logs = new LogStoreInstance(instanceName, store);
 
     assert.deepEqual(
-        (await logs.read({ limit: 2, maxDecodedBytes: 1234 })).map(
-            (entry) => entry.seq,
-        ),
+        (await logs.read({ limit: 2, maxDecodedBytes: 1234 })).map((entry) => entry.seq),
         [4, 5],
     );
     assert.deepEqual(tail, [2, 1234]);
@@ -1363,40 +1338,29 @@ test("LogStoreInstance and ToolCallHistory write and query per-instance records"
             ],
         );
 
-        const completed = await history.completed(
-            "call-1",
-            "2026-07-07T00:00:03.000Z",
-            {
-                exitCode: 0,
-                output: { stdout: "ok" },
-                stderrBytes: 0,
-                stdoutBytes: 2,
-                termination: "exited",
-            },
-        );
+        const completed = await history.completed("call-1", "2026-07-07T00:00:03.000Z", {
+            exitCode: 0,
+            output: { stdout: "ok" },
+            stderrBytes: 0,
+            stdoutBytes: 2,
+            termination: "exited",
+        });
         assert.equal(completed.status, "completed");
         assert.equal(completed.exitCode, 0);
         assert.equal(completed.stdoutBytes, 2);
         assert.equal(completed.termination, "exited");
         assert.equal(completed.inputSummary, '{"command":"pwd"}');
-        assert.equal(
-            (completed.input as { input?: unknown } | undefined)?.input,
-            patch,
-        );
+        assert.equal((completed.input as { input?: unknown } | undefined)?.input, patch);
         assert.deepEqual(completed.output, { stdout: "ok" });
         assert.equal(completed.source, "cli");
         assert.equal(completed.workspace, "/projects/alpha");
 
-        const completedSecond = await history.completed(
-            "call-2",
-            "2026-07-07T00:00:03.500Z",
-            {
-                exitCode: 0,
-                stderrBytes: 0,
-                stdoutBytes: 3,
-                termination: "exited",
-            },
-        );
+        const completedSecond = await history.completed("call-2", "2026-07-07T00:00:03.500Z", {
+            exitCode: 0,
+            stderrBytes: 0,
+            stdoutBytes: 3,
+            termination: "exited",
+        });
         assert.equal(completedSecond.status, "completed");
         await history.started(
             "call-3",
@@ -1435,33 +1399,23 @@ test("LogStoreInstance and ToolCallHistory write and query per-instance records"
             ["call-3"],
         );
         assert.deepEqual(
-            (await history.read({ after: "call-1" })).map(
-                (record) => record.callId,
-            ),
+            (await history.read({ after: "call-1" })).map((record) => record.callId),
             ["call-2", "call-3"],
         );
         assert.deepEqual(
-            (await history.read({ before: "call-3", limit: 1 })).map(
-                (record) => record.callId,
-            ),
+            (await history.read({ before: "call-3", limit: 1 })).map((record) => record.callId),
             ["call-2"],
         );
         assert.deepEqual(
-            (await history.read({ source: "mcp" })).map(
-                (record) => record.callId,
-            ),
+            (await history.read({ source: "mcp" })).map((record) => record.callId),
             ["call-3"],
         );
         assert.deepEqual(
-            (await history.read({ status: "completed" })).map(
-                (record) => record.callId,
-            ),
+            (await history.read({ status: "completed" })).map((record) => record.callId),
             ["call-1", "call-2"],
         );
         assert.deepEqual(
-            (await history.read({ toolName: "bash_run" })).map(
-                (record) => record.callId,
-            ),
+            (await history.read({ toolName: "bash_run" })).map((record) => record.callId),
             ["call-1", "call-2", "call-3"],
         );
         database.close();
@@ -1470,10 +1424,7 @@ test("LogStoreInstance and ToolCallHistory write and query per-instance records"
     }
 });
 
-function createV1AuditDatabase(
-    filePath: string,
-    record: InstanceLogEntry,
-): void {
+function createV1AuditDatabase(filePath: string, record: InstanceLogEntry): void {
     const require = createRequire(import.meta.url);
     const originalEmitWarning = process.emitWarning;
     process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
@@ -1481,18 +1432,14 @@ function createV1AuditDatabase(
         const type =
             typeof args[0] === "string"
                 ? args[0]
-                : typeof args[0] === "object" &&
-                    args[0] !== null &&
-                    "type" in args[0]
+                : typeof args[0] === "object" && args[0] !== null && "type" in args[0]
                   ? String((args[0] as { type?: unknown }).type)
                   : undefined;
-        if (type === "ExperimentalWarning" && message.includes("SQLite"))
-            return;
+        if (type === "ExperimentalWarning" && message.includes("SQLite")) return;
         Reflect.apply(originalEmitWarning, process, [warning, ...args]);
     }) as typeof process.emitWarning;
     try {
-        const { DatabaseSync } =
-            require("node:sqlite") as typeof import("node:sqlite");
+        const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
         const database = new DatabaseSync(filePath);
         const payload = JSON.stringify(record);
         database.exec(`
@@ -1509,12 +1456,7 @@ function createV1AuditDatabase(
             .prepare(
                 "INSERT INTO audit_records(collection, occurred_at_ms, payload_bytes, payload) VALUES (?, ?, ?, ?)",
             )
-            .run(
-                "logs",
-                Date.parse(record.at),
-                Buffer.byteLength(payload, "utf8"),
-                payload,
-            );
+            .run("logs", Date.parse(record.at), Buffer.byteLength(payload, "utf8"), payload);
         database.close();
     } finally {
         process.emitWarning = originalEmitWarning;
@@ -1523,8 +1465,7 @@ function createV1AuditDatabase(
 
 function createFutureAuditDatabase(filePath: string, version: number): void {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(filePath);
     try {
         database.exec(`
@@ -1539,8 +1480,7 @@ function createFutureAuditDatabase(filePath: string, version: number): void {
 
 function readAuditUserVersion(filePath: string): number {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(filePath);
     try {
         return readAuditUserVersionFromDatabase(database);
@@ -1555,15 +1495,12 @@ function readRawAuditSchema(filePath: string): {
     userVersion: number;
 } {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(filePath);
     try {
         const tables = (
             database
-                .prepare(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-                )
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
                 .all() as Array<{ name: string }>
         ).map((row) => row.name);
         const sentinel = (
@@ -1581,16 +1518,10 @@ function readRawAuditSchema(filePath: string): {
     }
 }
 
-function readAuditUserVersionFromDatabase(
-    database: import("node:sqlite").DatabaseSync,
-): number {
+function readAuditUserVersionFromDatabase(database: import("node:sqlite").DatabaseSync): number {
     return Number(
-        Object.values(
-            database.prepare("PRAGMA user_version").get() as Record<
-                string,
-                number
-            >,
-        )[0] ?? 0,
+        Object.values(database.prepare("PRAGMA user_version").get() as Record<string, number>)[0] ??
+            0,
     );
 }
 
@@ -1599,8 +1530,7 @@ function readStoredAuditRow(filePath: string): {
     payload: string;
 } {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(filePath);
     try {
         return database
@@ -1615,13 +1545,12 @@ function readStoredAuditRow(filePath: string): {
 
 function readAuditRecordCount(filePath: string): number {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(filePath);
     try {
-        const row = database
-            .prepare("SELECT COUNT(*) AS count FROM audit_records")
-            .get() as { count: number };
+        const row = database.prepare("SELECT COUNT(*) AS count FROM audit_records").get() as {
+            count: number;
+        };
         return row.count;
     } finally {
         database.close();

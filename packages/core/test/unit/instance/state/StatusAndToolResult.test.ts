@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    createRemoteError,
-    runtimeErrorCodes,
-} from "@portable-devshell/shared";
+import { createRemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
 
 import {
     normalizeLifecycleStatus,
@@ -67,14 +64,8 @@ test("worker status parser returns structured diagnostics for malformed and unkn
     assert.throws(
         () => parseWorkerStatus(largePayload, "local-one"),
         (error: unknown) => {
-            assert.equal(
-                readField(error, "code"),
-                runtimeErrorCodes.workerStatusFailed,
-            );
-            const details = readField(error, "details") as Record<
-                string,
-                unknown
-            >;
+            assert.equal(readField(error, "code"), runtimeErrorCodes.workerStatusFailed);
+            const details = readField(error, "details") as Record<string, unknown>;
             assert.equal(details.instance, "local-one");
             assert.equal((details.stdoutTail as string).length, 4000);
             assert.match(details.stdoutTail as string, /TAIL$/u);
@@ -83,20 +74,13 @@ test("worker status parser returns structured diagnostics for malformed and unkn
     );
     assert.throws(
         () => parseWorkerStatus("[]", "local-one"),
-        (error: unknown) =>
-            readField(error, "code") === runtimeErrorCodes.workerStatusFailed,
+        (error: unknown) => readField(error, "code") === runtimeErrorCodes.workerStatusFailed,
     );
     assert.throws(
         () => parseWorkerStatus('{"state":"paused"}', "local-one"),
         (error: unknown) => {
-            assert.equal(
-                readField(error, "code"),
-                runtimeErrorCodes.workerStatusFailed,
-            );
-            const details = readField(error, "details") as Record<
-                string,
-                unknown
-            >;
+            assert.equal(readField(error, "code"), runtimeErrorCodes.workerStatusFailed);
+            const details = readField(error, "details") as Record<string, unknown>;
             assert.equal(details.state, "paused");
             return true;
         },
@@ -104,19 +88,10 @@ test("worker status parser returns structured diagnostics for malformed and unkn
 });
 
 test("tool scheduler error classification covers queue timeout and both cancellation codes", () => {
-    assert.equal(
-        readNonRunningSchedulerStatus(runtimeErrorCodes.toolQueueTimeout),
-        "queueTimeout",
-    );
-    assert.equal(
-        readNonRunningSchedulerStatus(runtimeErrorCodes.toolCallCancelled),
-        "cancelled",
-    );
+    assert.equal(readNonRunningSchedulerStatus(runtimeErrorCodes.toolQueueTimeout), "queueTimeout");
+    assert.equal(readNonRunningSchedulerStatus(runtimeErrorCodes.toolCallCancelled), "cancelled");
     assert.equal(readNonRunningSchedulerStatus("tool.cancelled"), "cancelled");
-    assert.equal(
-        readNonRunningSchedulerStatus(runtimeErrorCodes.toolSchedulerFull),
-        undefined,
-    );
+    assert.equal(readNonRunningSchedulerStatus(runtimeErrorCodes.toolSchedulerFull), undefined);
 });
 
 test("tool scheduler normalization canonicalizes retryable scheduler failures and preserves other errors", () => {
@@ -126,10 +101,7 @@ test("tool scheduler normalization canonicalizes retryable scheduler failures an
     });
     const normalized = normalizeToolSchedulerError(cancelled);
     assert.notEqual(normalized, cancelled);
-    assert.equal(
-        readField(normalized, "code"),
-        runtimeErrorCodes.toolCallCancelled,
-    );
+    assert.equal(readField(normalized, "code"), runtimeErrorCodes.toolCallCancelled);
     assert.equal(readField(normalized, "retryable"), true);
     assert.deepEqual(readField(normalized, "details"), {
         operationId: "operation-1",
@@ -142,10 +114,7 @@ test("tool scheduler normalization canonicalizes retryable scheduler failures an
         retryable: false,
     });
     const normalizedFull = normalizeToolSchedulerError(full);
-    assert.equal(
-        readField(normalizedFull, "code"),
-        runtimeErrorCodes.toolSchedulerFull,
-    );
+    assert.equal(readField(normalizedFull, "code"), runtimeErrorCodes.toolSchedulerFull);
     assert.equal(readField(normalizedFull, "retryable"), true);
 
     const unrelated = new Error("unrelated");
@@ -162,10 +131,7 @@ test("tool cancellation guard ignores active signals and reports client cancella
     assert.throws(
         () => throwIfToolCallAborted(cancelled.signal),
         (error: unknown) => {
-            assert.equal(
-                readField(error, "code"),
-                runtimeErrorCodes.toolCallCancelled,
-            );
+            assert.equal(readField(error, "code"), runtimeErrorCodes.toolCallCancelled);
             assert.equal(readField(error, "retryable"), true);
             assert.deepEqual(readField(error, "details"), {
                 reason: "user stopped",
@@ -236,10 +202,7 @@ test("command result extraction supports direct process fields and diagnostic-on
         },
     );
     assert.equal(asCommandResult(null), undefined);
-    assert.equal(
-        asCommandResult({ details: { causeMessage: "no exit code" } }),
-        undefined,
-    );
+    assert.equal(asCommandResult({ details: { causeMessage: "no exit code" } }), undefined);
 });
 
 test("command and bash result serializers omit invalid optionals and calculate UTF-8 byte lengths", () => {

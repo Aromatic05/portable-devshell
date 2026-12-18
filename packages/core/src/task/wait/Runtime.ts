@@ -10,20 +10,17 @@ import {
 import type { WaitApi } from "../Api.js";
 import { WAIT_HANDOFF_MS, WAIT_SYNC_MS } from "./index.js";
 
-export function installWaitToolCallRewrite(
-    hooks: ToolCallHooks,
-    wait: WaitApi,
-): () => void {
+export function installWaitToolCallRewrite(hooks: ToolCallHooks, wait: WaitApi): () => void {
     return hooks.registerContributor(() => ({
-            rewrites: [
-                {
-                    hook: "520-wait-detach",
-                    id: "task-wait",
-                    rewrite: (input) => rewriteWaitToolCall(input, wait),
-                },
-            ],
-            release() {},
-        }));
+        rewrites: [
+            {
+                hook: "520-wait-detach",
+                id: "task-wait",
+                rewrite: (input) => rewriteWaitToolCall(input, wait),
+            },
+        ],
+        release() {},
+    }));
 }
 
 /** Run at the destination Instance so detached tasks use its Worker and state. */
@@ -32,9 +29,17 @@ export async function rewriteWaitToolCall(
     wait: WaitApi,
 ): Promise<ToolCallHookValue> {
     const { value } = input;
-    if (input.direction === "inbound" && value.kind === "call" && value.context.contextMode !== "stateless")
+    if (
+        input.direction === "inbound" &&
+        value.kind === "call" &&
+        value.context.contextMode !== "stateless"
+    )
         return rewriteInbound(value);
-    if (input.direction !== "outbound" || value.kind !== "result" || value.context.contextMode === "stateless")
+    if (
+        input.direction !== "outbound" ||
+        value.kind !== "result" ||
+        value.context.contextMode === "stateless"
+    )
         return value;
     const output = Input.asRecord(value.payload);
     const targetId = Input.asRecord(output?.task)?.id;
@@ -46,10 +51,12 @@ export async function rewriteWaitToolCall(
     } catch (error) {
         // The task is already running; failure to register its observer must
         // not discard the result needed to continue polling it.
-        const code = error instanceof RemoteError &&
-            (error.code === "wait.commitUncertain" || error.code === "wait.commitDurabilityUnconfirmed")
-            ? error.code
-            : "wait.registrationFailed";
+        const code =
+            error instanceof RemoteError &&
+            (error.code === "wait.commitUncertain" ||
+                error.code === "wait.commitDurabilityUnconfirmed")
+                ? error.code
+                : "wait.registrationFailed";
         const { detached: _detached, ...running } = output;
         return {
             ...value,
@@ -57,7 +64,8 @@ export async function rewriteWaitToolCall(
                 ...running,
                 waitError: {
                     code,
-                    message: "Durable Wait registration was not confirmed. Continue with task_input using the returned task ID and cursor; do not repeat the original call.",
+                    message:
+                        "Durable Wait registration was not confirmed. Continue with task_input using the returned task ID and cursor; do not repeat the original call.",
                 },
             },
         };
@@ -69,7 +77,8 @@ export function isWaitHandoffCandidate(value: ToolCallHookValue): boolean {
     if (value.kind !== "call" || value.context.contextMode === "stateless") return false;
     const input = Input.asRecord(value.payload);
     const waitMs = milliseconds(input?.waitMs) ?? 0;
-    return value.toolName === "bash_run" ? waitMs >= WAIT_HANDOFF_MS
+    return value.toolName === "bash_run"
+        ? waitMs >= WAIT_HANDOFF_MS
         : value.toolName === "task_input" && input?.untilExit === true && waitMs >= WAIT_SYNC_MS;
 }
 
@@ -90,23 +99,14 @@ function rewriteInbound(value: ToolCallHookValue): ToolCallHookValue {
 }
 
 function isHandoff(toolName: string, output: Record<string, JsonValue>): boolean {
-    if (output.termination !== "running" || output.waitReason !== "timeout")
-        return false;
-    if (toolName === "bash_run")
-        return (milliseconds(output.waitMs) ?? 0) >= WAIT_HANDOFF_MS;
+    if (output.termination !== "running" || output.waitReason !== "timeout") return false;
+    if (toolName === "bash_run") return (milliseconds(output.waitMs) ?? 0) >= WAIT_HANDOFF_MS;
     if (toolName === "task_input")
-        return (
-            output.untilExit === true &&
-            (milliseconds(output.waitMs) ?? 0) >= WAIT_SYNC_MS
-        );
+        return output.untilExit === true && (milliseconds(output.waitMs) ?? 0) >= WAIT_SYNC_MS;
     return false;
 }
 
-function detachInput(
-    callId: string,
-    targetId: string,
-    value: ToolCallHookValue,
-): WaitDetachInput {
+function detachInput(callId: string, targetId: string, value: ToolCallHookValue): WaitDetachInput {
     return {
         callId,
         ...(value.context.ctxId === undefined ? {} : { ctxId: value.context.ctxId }),
@@ -114,9 +114,7 @@ function detachInput(
         source: value.context.source,
         targetId,
         toolName: value.toolName,
-        ...(value.context.workspace === undefined
-            ? {}
-            : { workspace: value.context.workspace }),
+        ...(value.context.workspace === undefined ? {} : { workspace: value.context.workspace }),
     };
 }
 

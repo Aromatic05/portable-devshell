@@ -3,10 +3,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type {
-    ContextApi,
-    ContextRuntime,
-} from "../../control/src/context/Api.ts";
+import type { ContextApi, ContextRuntime } from "../../control/src/context/Api.ts";
 import { createContextRuntime } from "../../control/src/context/index.ts";
 import { installContextTools } from "../../control/src/context/tool/Runtime.ts";
 import type {
@@ -28,26 +25,17 @@ import {
     McpEndpointDispatch,
     type McpEndpointDispatchOptions,
 } from "../src/endpoint/dispatch/Dispatch.ts";
-import {
-    McpEndpoint,
-    type McpEndpointOptions,
-} from "../src/endpoint/Endpoint.ts";
+import { McpEndpoint, type McpEndpointOptions } from "../src/endpoint/Endpoint.ts";
 import { McpHost } from "../src/server/Host.ts";
 import { McpServer } from "../src/server/index.ts";
 import { HttpHost } from "../src/testing/Http.ts";
-import type {
-    McpHostConfig,
-    McpHostInstanceConfig,
-} from "../src/server/Host.ts";
+import type { McpHostConfig, McpHostInstanceConfig } from "../src/server/Host.ts";
 import {
     createTestWorkerToolRuntime,
     createTestWorkerInstance,
     type TestWorkerInstanceFields,
 } from "./support/WorkerInstance.ts";
-import {
-    TestToolSource,
-    type TestToolRegistration,
-} from "./support/ToolSource.ts";
+import { TestToolSource, type TestToolRegistration } from "./support/ToolSource.ts";
 
 export interface TestContextRuntime extends Omit<ContextRuntime, "close">, ContextApi {
     close(): Promise<void>;
@@ -68,19 +56,16 @@ export interface TestMcpRuntimeOptions {
     endpoint?: Endpoint;
     tools?: ToolCallApi;
     resolveTarget?: ToolCallTargetResolver;
-    configureToolCalls?: (
-        runtime: ReturnType<typeof createToolCallRuntime>,
-    ) => void;
+    configureToolCalls?: (runtime: ReturnType<typeof createToolCallRuntime>) => void;
     toolSource?: TestToolSource;
 }
 
 export function createTestContextRuntime(
     options: Pick<TestMcpRuntimeOptions, "contextFile"> = {},
 ): TestContextRuntime {
-    const contextFile = options.contextFile ?? join(
-        tmpdir(),
-        `portable-devshell-test-context-${randomUUID()}.jsonl`,
-    );
+    const contextFile =
+        options.contextFile ??
+        join(tmpdir(), `portable-devshell-test-context-${randomUUID()}.jsonl`);
     const removeContextFile = options.contextFile === undefined;
     const runtime = createContextRuntime({
         contextFile,
@@ -112,21 +97,19 @@ export function createTestContextEnvironment(
     return createTestContextRuntime(options).environment;
 }
 
-export function createTestEndpointDispatch(
-    options: McpEndpointDispatchOptions,
-) {
+export function createTestEndpointDispatch(options: McpEndpointDispatchOptions) {
     return new McpEndpointDispatch(options);
 }
 
-export function createTestToolCallApi(
-    resolveTarget?: ToolCallTargetResolver,
-): ToolCallApi {
+export function createTestToolCallApi(resolveTarget?: ToolCallTargetResolver): ToolCallApi {
     return createToolCallRuntime({
-        resolveTarget: resolveTarget ?? (() => ({
-            async dispatch() {
-                throw new Error("Test MCP tool target is not configured.");
-            },
-        })),
+        resolveTarget:
+            resolveTarget ??
+            (() => ({
+                async dispatch() {
+                    throw new Error("Test MCP tool target is not configured.");
+                },
+            })),
     }).api;
 }
 
@@ -187,11 +170,13 @@ export function createTestMcpRuntimeState(
     });
     const context = createContextTransport(contexts);
     const toolCallRuntime = createToolCallRuntime({
-        resolveTarget: options.resolveTarget ?? (() => ({
-            async dispatch() {
-                throw new Error("Test MCP tool target is not configured.");
-            },
-        })),
+        resolveTarget:
+            options.resolveTarget ??
+            (() => ({
+                async dispatch() {
+                    throw new Error("Test MCP tool target is not configured.");
+                },
+            })),
     });
     const toolSource = options.toolSource ?? new TestToolSource();
     const closeContextTools = installContextTools(
@@ -222,8 +207,7 @@ export function createTestMcpRuntimeState(
     };
 }
 
-export interface TestMcpHostConfig
-    extends Omit<McpHostConfig, "toolSource" | "instances"> {
+export interface TestMcpHostConfig extends Omit<McpHostConfig, "toolSource" | "instances"> {
     instances: readonly TestMcpHostInstanceConfig[];
     contextFile?: string;
     tools?: ToolCallApi;
@@ -242,10 +226,7 @@ export interface TestMcpHostInstanceConfig extends McpHostInstanceConfig {
 export class TestMcpHost extends McpHost {
     readonly contexts: TestContextRuntime;
     readonly #testRuntime: TestMcpRuntimeState;
-    readonly #toolRegistrations = new Map<
-        string,
-        TestToolRegistration
-    >();
+    readonly #toolRegistrations = new Map<string, TestToolRegistration>();
     readonly #listWorkerTools = new Map<string, () => readonly ToolDefinition[]>();
 
     constructor(config: TestMcpHostConfig, runtime?: TestMcpRuntimeState) {
@@ -257,48 +238,50 @@ export class TestMcpHost extends McpHost {
             toolSource: configuredToolSource,
             ...hostConfig
         } = config;
-        const toolSource =
-            configuredToolSource ?? runtime?.toolSource ?? new TestToolSource();
-        const targetResolver = resolveTarget ?? ((instance: string) => {
-            const target = config.instances
-                .find((entry) => entry.name === instance)
-                ?.worker?.target?.();
-            if (target !== undefined) return target;
-            throw new Error(`Test MCP target is not configured for ${instance}.`);
-        });
-        const testRuntime = runtime ?? createTestMcpRuntimeState({
-            contextFile,
-            tools,
-            resolveTarget: targetResolver,
-            configureToolCalls,
-            toolSource,
-            storageDir: hostConfig.storageDir,
-            mcpAppLeaseFile: hostConfig.mcpAppLeaseFile,
-        });
-        const toolRegistrations: [
-            string,
-            TestToolRegistration,
-        ][] = [];
-        const workerToolListings: [
-            string,
-            () => readonly ToolDefinition[],
-        ][] = [];
+        const toolSource = configuredToolSource ?? runtime?.toolSource ?? new TestToolSource();
+        const targetResolver =
+            resolveTarget ??
+            ((instance: string) => {
+                const target = config.instances
+                    .find((entry) => entry.name === instance)
+                    ?.worker?.target?.();
+                if (target !== undefined) return target;
+                throw new Error(`Test MCP target is not configured for ${instance}.`);
+            });
+        const testRuntime =
+            runtime ??
+            createTestMcpRuntimeState({
+                contextFile,
+                tools,
+                resolveTarget: targetResolver,
+                configureToolCalls,
+                toolSource,
+                storageDir: hostConfig.storageDir,
+                mcpAppLeaseFile: hostConfig.mcpAppLeaseFile,
+            });
+        const toolRegistrations: [string, TestToolRegistration][] = [];
+        const workerToolListings: [string, () => readonly ToolDefinition[]][] = [];
         for (const instance of config.instances) {
             const listTools = instance.worker?.listTools;
             if (listTools !== undefined) {
-                toolRegistrations.push(
-                    [instance.name, toolSource.register(instance.name, listTools())],
-                );
+                toolRegistrations.push([
+                    instance.name,
+                    toolSource.register(instance.name, listTools()),
+                ]);
                 workerToolListings.push([instance.name, listTools]);
             }
         }
-        super({
-            ...hostConfig,
-            instances: config.instances.map(({ worker: _worker, ...instance }) => instance),
-            toolSource,
-        }, testRuntime.state, {
-            acquire: (address) => new HttpHost(address),
-        });
+        super(
+            {
+                ...hostConfig,
+                instances: config.instances.map(({ worker: _worker, ...instance }) => instance),
+                toolSource,
+            },
+            testRuntime.state,
+            {
+                acquire: (address) => new HttpHost(address),
+            },
+        );
         for (const [name, registration] of toolRegistrations)
             this.#toolRegistrations.set(name, registration);
         for (const [name, listTools] of workerToolListings)
@@ -321,8 +304,7 @@ export class TestMcpHost extends McpHost {
         await super.stop().catch((error) => failures.push(error));
         this.#testRuntime.closeContextTools();
         this.#testRuntime.toolCallRuntime.close();
-        for (const registration of this.#toolRegistrations.values())
-            registration.dispose();
+        for (const registration of this.#toolRegistrations.values()) registration.dispose();
         await this.contexts.close().catch((error) => failures.push(error));
         if (failures.length > 0)
             throw new AggregateError(failures, "Test MCP host shutdown failed.");
@@ -399,26 +381,40 @@ function createContextChangeStream(
     fromRevision: number,
 ): EventStreamPort<ContextChangeEvent> {
     const readCtxIds = (detail: unknown): string[] | undefined =>
-        typeof detail === "object" && detail !== null && !Array.isArray(detail) && Array.isArray((detail as { ctxIds?: unknown }).ctxIds)
-            ? ((detail as { ctxIds: unknown[] }).ctxIds.filter((item): item is string => typeof item === "string"))
+        typeof detail === "object" &&
+        detail !== null &&
+        !Array.isArray(detail) &&
+        Array.isArray((detail as { ctxIds?: unknown }).ctxIds)
+            ? (detail as { ctxIds: unknown[] }).ctxIds.filter(
+                  (item): item is string => typeof item === "string",
+              )
             : undefined;
     const initial = contexts.registry.objectRegistry.readChangesSince(fromRevision);
     const queue: Array<
         | { kind: "event"; event: ContextChangeEvent }
-        | { details?: never; gap: { fromSeq: number; lastSeq: number; nextSeq: number }; kind: "gap" }
-    > = initial.kind === "gap"
-        ? [{
-              kind: "gap",
-              gap: {
-                  fromSeq: fromRevision,
-                  lastSeq: initial.latestRevision,
-                  nextSeq: initial.oldestAvailableRevision,
-              },
-          }]
-        : initial.changes.flatMap((change) => {
-              const ctxIds = change.kind === "context" ? readCtxIds(change.detail) : undefined;
-              return ctxIds === undefined ? [] : [{ kind: "event" as const, event: { ctxIds, revision: change.revision } }];
-          });
+        | {
+              details?: never;
+              gap: { fromSeq: number; lastSeq: number; nextSeq: number };
+              kind: "gap";
+          }
+    > =
+        initial.kind === "gap"
+            ? [
+                  {
+                      kind: "gap",
+                      gap: {
+                          fromSeq: fromRevision,
+                          lastSeq: initial.latestRevision,
+                          nextSeq: initial.oldestAvailableRevision,
+                      },
+                  },
+              ]
+            : initial.changes.flatMap((change) => {
+                  const ctxIds = change.kind === "context" ? readCtxIds(change.detail) : undefined;
+                  return ctxIds === undefined
+                      ? []
+                      : [{ kind: "event" as const, event: { ctxIds, revision: change.revision } }];
+              });
     const waiters: Array<(message: (typeof queue)[number] | { kind: "closed" }) => void> = [];
     let closed = false;
     const unsubscribe = contexts.registry.objectRegistry.onChange((change) => {
@@ -440,14 +436,14 @@ function createContextChangeStream(
             for (const waiter of waiters.splice(0)) waiter({ kind: "closed" });
         },
         async next() {
-            const message = queue.shift() ?? (closed
-                ? { kind: "closed" as const }
-                : await new Promise<(typeof queue)[number] | { kind: "closed" }>((resolve) => waiters.push(resolve)));
-            return message.kind === "event"
-                ? message
-                : message.kind === "gap"
-                  ? message
-                  : message;
+            const message =
+                queue.shift() ??
+                (closed
+                    ? { kind: "closed" as const }
+                    : await new Promise<(typeof queue)[number] | { kind: "closed" }>((resolve) =>
+                          waiters.push(resolve),
+                      ));
+            return message.kind === "event" ? message : message.kind === "gap" ? message : message;
         },
     };
 }

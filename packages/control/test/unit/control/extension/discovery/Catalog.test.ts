@@ -9,38 +9,75 @@ import { createControlExtensionPointRegistry } from "../../../../../src/extensio
 import { capDecl, capManifest } from "../host/SandboxHarness.ts";
 
 const POINT = capabilityObjects.id;
-const manifest = (id: string, generation: string, extensions: ExtensionManifest["extensions"]): ExtensionManifest =>
-    capManifest(id, generation, { extensions, name: `${id}-${generation}` });
+const manifest = (
+    id: string,
+    generation: string,
+    extensions: ExtensionManifest["extensions"],
+): ExtensionManifest => capManifest(id, generation, { extensions, name: `${id}-${generation}` });
 
 test("Extension catalog validates domain declarations without runtime bindings", () => {
     const catalog = new ExtensionCatalog(createControlExtensionPointRegistry());
     const exampleCap = capDecl("example", { summary: "Run example." });
-    catalog.replace("example", "a", manifest("example", "a", {
-        [POINT]: [exampleCap],
-        "web.applications": [{ id: "example-web", title: "Example Web" }],
-    }));
+    catalog.replace(
+        "example",
+        "a",
+        manifest("example", "a", {
+            [POINT]: [exampleCap],
+            "web.applications": [{ id: "example-web", title: "Example Web" }],
+        }),
+    );
 
     assert.equal(catalog.getExtension("example")?.manifest.name, "example-a");
     assert.deepEqual(catalog.get(POINT, "example"), {
-        declaration: exampleCap, extensionId: "example", generation: "a", id: "example", pointId: POINT,
+        declaration: exampleCap,
+        extensionId: "example",
+        generation: "a",
+        id: "example",
+        pointId: POINT,
     });
     assert.deepEqual(catalog.get("web.applications", "example-web")?.declaration, {
-        id: "example-web", title: "Example Web",
+        id: "example-web",
+        title: "Example Web",
     });
 });
 
 test("Extension catalog rejects unsupported or invalid point declarations before activation", () => {
     const catalog = new ExtensionCatalog(createControlExtensionPointRegistry());
     assert.throws(
-        () => catalog.replace("example", "a", manifest("example", "a", { "future.unknown": [{ id: "future" }] })),
+        () =>
+            catalog.replace(
+                "example",
+                "a",
+                manifest("example", "a", { "future.unknown": [{ id: "future" }] }),
+            ),
         /unsupported Extension Point future\.unknown/u,
     );
     assert.throws(
-        () => catalog.replace("example", "a", manifest("example", "a", { "web.applications": [{ id: "example", title: "" }] })),
+        () =>
+            catalog.replace(
+                "example",
+                "a",
+                manifest("example", "a", { "web.applications": [{ id: "example", title: "" }] }),
+            ),
         /title must be a non-empty trimmed string/u,
     );
     assert.throws(
-        () => catalog.replace("example", "a", manifest("example", "a", { [POINT]: [{ id: "example", irVersion: 1, methods: [], scopeLevel: "control", summary: "" }] })),
+        () =>
+            catalog.replace(
+                "example",
+                "a",
+                manifest("example", "a", {
+                    [POINT]: [
+                        {
+                            id: "example",
+                            irVersion: 1,
+                            methods: [],
+                            scopeLevel: "control",
+                            summary: "",
+                        },
+                    ],
+                }),
+            ),
         /requires a non-empty summary/u,
     );
     assert.equal(catalog.getExtension("example"), undefined);
@@ -48,10 +85,14 @@ test("Extension catalog rejects unsupported or invalid point declarations before
 
 test("Extension catalog permits independent points with the same id", () => {
     const catalog = new ExtensionCatalog(createControlExtensionPointRegistry());
-    catalog.replace("overlay", "a", manifest("overlay", "a", {
-        [POINT]: [capDecl("status", { summary: "Status capability." })],
-        "web.applications": [{ id: "status", title: "Status Web" }],
-    }));
+    catalog.replace(
+        "overlay",
+        "a",
+        manifest("overlay", "a", {
+            [POINT]: [capDecl("status", { summary: "Status capability." })],
+            "web.applications": [{ id: "status", title: "Status Web" }],
+        }),
+    );
     assert.equal(catalog.get(POINT, "status")?.declaration.id, "status");
     assert.equal(catalog.get("web.applications", "status")?.declaration.title, "Status Web");
 });
@@ -61,13 +102,33 @@ test("Extension catalog detects conflicts across inactive Extensions and keeps r
     catalog.replace("first", "a", manifest("first", "a", { [POINT]: [capDecl("shared")] }));
 
     assert.throws(
-        () => catalog.replace("second", "a", manifest("second", "a", { [POINT]: [capDecl("shared")] })),
+        () =>
+            catalog.replace(
+                "second",
+                "a",
+                manifest("second", "a", { [POINT]: [capDecl("shared")] }),
+            ),
         /registration conflict for capability\.objects\/shared: second and first/u,
     );
     assert.equal(catalog.get(POINT, "shared")?.extensionId, "first");
 
     assert.throws(
-        () => catalog.replace("first", "b", manifest("first", "b", { [POINT]: [{ id: "shared", irVersion: 1, methods: [], scopeLevel: "control", summary: "" }] })),
+        () =>
+            catalog.replace(
+                "first",
+                "b",
+                manifest("first", "b", {
+                    [POINT]: [
+                        {
+                            id: "shared",
+                            irVersion: 1,
+                            methods: [],
+                            scopeLevel: "control",
+                            summary: "",
+                        },
+                    ],
+                }),
+            ),
         /requires a non-empty summary/u,
     );
     assert.equal(catalog.getExtension("first")?.generation, "a");

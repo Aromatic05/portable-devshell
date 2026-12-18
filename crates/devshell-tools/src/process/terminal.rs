@@ -1,12 +1,12 @@
 use super::model::TaskCursor;
 use super::scope::*;
-use devshell_worker_core::instance::InstanceName;
-use devshell_worker_core::process_host::{
-    ProcessHostFactory, validate_terminal_dimensions, validate_terminal_name,
-};
 use crate::contract::{catalog_entry_with_meta, serialize};
 use crate::{
     ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName, ToolRegistry,
+};
+use devshell_worker_core::instance::InstanceName;
+use devshell_worker_core::process_host::{
+    ProcessHostFactory, validate_terminal_dimensions, validate_terminal_name,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -248,9 +248,7 @@ impl ToolHandler for TerminalTool {
                     TaskManageCommand::List => {
                         require_read(&call)?;
                         let Some(client) =
-                            self.process_host
-                                .connect(&self.instance)
-                                .map_err(error)?
+                            self.process_host.connect(&self.instance).map_err(error)?
                         else {
                             return serialize(TaskManageOutput {
                                 tasks: Some(Vec::new()),

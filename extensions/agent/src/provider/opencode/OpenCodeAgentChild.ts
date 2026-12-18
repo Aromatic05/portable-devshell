@@ -23,9 +23,7 @@ let stopping = false;
 
 process.on("message", (value: unknown) => {
     void onMessage(value as OpenCodeParentMessage).catch((error) => {
-        process.stderr.write(
-            `${toError(error).stack ?? toError(error).message}\n`,
-        );
+        process.stderr.write(`${toError(error).stack ?? toError(error).message}\n`);
     });
 });
 process.on("disconnect", () => {
@@ -40,8 +38,7 @@ process.on("SIGINT", () => {
 
 const ownerWatchdog = setInterval(
     () => {
-        if (Date.now() - lastOwnerHeartbeat > ownerHeartbeatTimeoutMs)
-            void shutdownAndExit(0);
+        if (Date.now() - lastOwnerHeartbeat > ownerHeartbeatTimeoutMs) void shutdownAndExit(0);
     },
     Math.max(50, Math.min(1_000, Math.floor(ownerHeartbeatTimeoutMs / 2))),
 );
@@ -180,9 +177,7 @@ class OpenCodeRuntime {
 
         const stream = acp.ndJsonStream(
             Writable.toWeb(child.stdin),
-            Readable.toWeb(
-                child.stdout,
-            ) as unknown as ReadableStream<Uint8Array>,
+            Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>,
         );
         const connection = new acp.ClientSideConnection(
             () => ({
@@ -210,12 +205,7 @@ class OpenCodeRuntime {
                     },
                 ],
             });
-            const runtime = new OpenCodeRuntime(
-                connection,
-                mcp,
-                child,
-                session.sessionId,
-            );
+            const runtime = new OpenCodeRuntime(connection, mcp, child, session.sessionId);
             mcp.bind(runtime);
             return runtime;
         } catch (error) {
@@ -226,8 +216,7 @@ class OpenCodeRuntime {
     }
 
     prompt(message: string): void {
-        if (this.#stopped)
-            throw new Error("OpenCode Agent is already stopped.");
+        if (this.#stopped) throw new Error("OpenCode Agent is already stopped.");
         if (this.#activeTurn !== undefined)
             throw new Error("OpenCode Agent already has an active turn.");
         const turn = this.#connection
@@ -256,9 +245,7 @@ class OpenCodeRuntime {
         if (this.#stopped) return;
         this.#stopped = true;
         if (this.#activeTurn !== undefined) {
-            await this.#connection
-                .cancel({ sessionId: this.#sessionId })
-                .catch(() => undefined);
+            await this.#connection.cancel({ sessionId: this.#sessionId }).catch(() => undefined);
             await this.#activeTurn.catch(() => undefined);
         }
         for (const pending of this.#toolCalls.values())
@@ -266,23 +253,15 @@ class OpenCodeRuntime {
         this.#toolCalls.clear();
         await this.#mcp.close();
         this.#process.kill("SIGTERM");
-        await waitForExit(this.#process, 2_000).catch(() =>
-            this.#process.kill("SIGKILL"),
-        );
+        await waitForExit(this.#process, 2_000).catch(() => this.#process.kill("SIGKILL"));
     }
 
-    async callTool(
-        toolName: string,
-        input: unknown,
-    ): Promise<OpenCodeToolCallOutcome> {
-        if (this.#stopped)
-            throw new Error("OpenCode Agent is already stopped.");
+    async callTool(toolName: string, input: unknown): Promise<OpenCodeToolCallOutcome> {
+        if (this.#stopped) throw new Error("OpenCode Agent is already stopped.");
         const callId = randomUUID();
-        const response = new Promise<OpenCodeToolCallOutcome>(
-            (resolve, reject) => {
-                this.#toolCalls.set(callId, { resolve, reject });
-            },
-        );
+        const response = new Promise<OpenCodeToolCallOutcome>((resolve, reject) => {
+            this.#toolCalls.set(callId, { resolve, reject });
+        });
         send({
             callId,
             input: input as never,
@@ -293,22 +272,16 @@ class OpenCodeRuntime {
         return await response.finally(() => this.#toolCalls.delete(callId));
     }
 
-    acceptToolResult(
-        message: Extract<OpenCodeParentMessage, { type: "tool.result" }>,
-    ): void {
+    acceptToolResult(message: Extract<OpenCodeParentMessage, { type: "tool.result" }>): void {
         const pending = this.#toolCalls.get(message.callId);
         if (pending === undefined) return;
         if (message.ok) {
             pending.resolve({
-                ...(message.images === undefined
-                    ? {}
-                    : { images: message.images }),
+                ...(message.images === undefined ? {} : { images: message.images }),
                 text: message.result ?? "",
             });
         } else {
-            pending.reject(
-                new Error(message.error ?? "DevShell tool call failed."),
-            );
+            pending.reject(new Error(message.error ?? "DevShell tool call failed."));
         }
     }
 }
@@ -325,9 +298,7 @@ class McpToolBridge {
         this.url = url;
     }
 
-    static async start(
-        tools: readonly AgentModelToolDefinition[],
-    ): Promise<McpToolBridge> {
+    static async start(tools: readonly AgentModelToolDefinition[]): Promise<McpToolBridge> {
         const mcp = new McpServer({
             name: "portable-devshell",
             version: "0.7.2",
@@ -338,23 +309,13 @@ class McpToolBridge {
                 tool.name,
                 {
                     description: tool.description,
-                    inputSchema: fromJsonSchema(
-                        tool.inputSchema as Record<string, unknown>,
-                    ),
+                    inputSchema: fromJsonSchema(tool.inputSchema as Record<string, unknown>),
                 },
                 async (input) => {
-                    if (
-                        bridge.current === undefined ||
-                        bridge.current.#runtime === undefined
-                    ) {
-                        throw new Error(
-                            "OpenCode DevShell tool bridge is not bound.",
-                        );
+                    if (bridge.current === undefined || bridge.current.#runtime === undefined) {
+                        throw new Error("OpenCode DevShell tool bridge is not bound.");
                     }
-                    const result = await bridge.current.#runtime.callTool(
-                        tool.name,
-                        input,
-                    );
+                    const result = await bridge.current.#runtime.callTool(tool.name, input);
                     return {
                         content: [
                             { text: result.text, type: "text" as const },
@@ -387,21 +348,14 @@ class McpToolBridge {
         const address = http.address();
         if (address === null || typeof address === "string") {
             await mcp.close();
-            throw new Error(
-                "OpenCode MCP bridge did not obtain a TCP address.",
-            );
+            throw new Error("OpenCode MCP bridge did not obtain a TCP address.");
         }
-        bridge.current = new McpToolBridge(
-            http,
-            mcp,
-            `http://127.0.0.1:${address.port}/mcp`,
-        );
+        bridge.current = new McpToolBridge(http, mcp, `http://127.0.0.1:${address.port}/mcp`);
         return bridge.current;
     }
 
     bind(runtime: OpenCodeRuntime): void {
-        if (this.#runtime !== undefined)
-            throw new Error("OpenCode MCP bridge is already bound.");
+        if (this.#runtime !== undefined) throw new Error("OpenCode MCP bridge is already bound.");
         this.#runtime = runtime;
     }
 
@@ -412,8 +366,7 @@ class McpToolBridge {
 }
 
 function requireRuntime(): OpenCodeRuntime {
-    if (runtime === undefined)
-        throw new Error("OpenCode provider child is not initialized.");
+    if (runtime === undefined) throw new Error("OpenCode provider child is not initialized.");
     return runtime;
 }
 
@@ -431,9 +384,7 @@ async function shutdownAndExit(code: number): Promise<void> {
     process.exitCode = code;
 }
 
-async function waitForSpawn(
-    child: ChildProcessWithoutNullStreams,
-): Promise<void> {
+async function waitForSpawn(child: ChildProcessWithoutNullStreams): Promise<void> {
     if (child.pid !== undefined) return;
     await new Promise<void>((resolve, reject) => {
         child.once("spawn", resolve);
@@ -449,11 +400,7 @@ async function waitForExit(
     await new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(() => {
             cleanup();
-            reject(
-                new Error(
-                    "OpenCode ACP process did not exit after termination.",
-                ),
-            );
+            reject(new Error("OpenCode ACP process did not exit after termination."));
         }, timeoutMs);
         const cleanup = () => {
             clearTimeout(timeout);
@@ -492,9 +439,7 @@ async function listen(server: HttpServer): Promise<void> {
 async function closeServer(server: HttpServer): Promise<void> {
     if (!server.listening) return;
     await new Promise<void>((resolve, reject) => {
-        server.close((error) =>
-            error === undefined ? resolve() : reject(error),
-        );
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
     });
 }
 

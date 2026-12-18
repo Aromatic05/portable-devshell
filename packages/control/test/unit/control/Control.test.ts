@@ -81,7 +81,9 @@ test("Control becomes ready without waiting for historical cleanup recovery", as
     let backgroundAttempted = false;
     const control = new Control({
         configStore: {
-            async readOrCreate() { return createDefaultControlConfig(); },
+            async readOrCreate() {
+                return createDefaultControlConfig();
+            },
         } as never,
         factory: {
             async create(options: { instances: { reconcile(): Promise<void> } }) {
@@ -101,7 +103,9 @@ test("Control becomes ready without waiting for historical cleanup recovery", as
                         async prepare() {},
                         async startTransport() {},
                         async startHosts() {},
-                        markReady() { ready = true; },
+                        markReady() {
+                            ready = true;
+                        },
                         async stop() {},
                     },
                 };
@@ -136,8 +140,7 @@ test("recovery attempts independent pending debts while a sibling provider never
             },
             async reconcileCleanupDebt(name: string) {
                 attempted.push(name);
-                if (name === "blocked-ssh")
-                    await new Promise<void>(() => undefined);
+                if (name === "blocked-ssh") await new Promise<void>(() => undefined);
             },
         },
         toolCallEndpoint: {},
@@ -145,27 +148,32 @@ test("recovery attempts independent pending debts while a sibling provider never
     const controller = new AbortController();
     void instances.reconcile(controller.signal);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(attempted, [
-        "blocked-ssh", "healthy-container", "healthy-3", "healthy-4",
-        "healthy-5", "healthy-6",
-    ], "a stalled first slot must not starve fifth and sixth debts");
+    assert.deepEqual(
+        attempted,
+        ["blocked-ssh", "healthy-container", "healthy-3", "healthy-4", "healthy-5", "healthy-6"],
+        "a stalled first slot must not starve fifth and sixth debts",
+    );
     controller.abort();
 });
 
 test("recovery fences a retired Control generation against same-name runtime reuse", async () => {
     const instances = new ControlInstances();
     const config = createDefaultControlConfig();
-    config.instances = [
-        normalizeConfigInstanceDraft({ name: "reused-local", provider: "local" }),
-    ];
+    config.instances = [normalizeConfigInstanceDraft({ name: "reused-local", provider: "local" })];
     await instances.load(config);
     let complete!: () => void;
     let started!: () => void;
-    const pending = new Promise<void>((resolve) => { complete = resolve; });
-    const entered = new Promise<void>((resolve) => { started = resolve; });
+    const pending = new Promise<void>((resolve) => {
+        complete = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+        started = resolve;
+    });
     const actualCleanup: string[] = [];
     let cleared = 0;
-    instances.onRecoveryFenceCleared(() => { cleared++; });
+    instances.onRecoveryFenceCleared(() => {
+        cleared++;
+    });
     instances.attachRuntime({
         editor: {
             async listCleanupDebts() {
@@ -184,8 +192,11 @@ test("recovery fences a retired Control generation against same-name runtime reu
     await instances.close();
     instances.reset();
     await instances.load(config);
-    assert.equal(instances.registry.get("reused-local"), undefined,
-        "a new Control must not create a same-name generation before the old retirement settles");
+    assert.equal(
+        instances.registry.get("reused-local"),
+        undefined,
+        "a new Control must not create a same-name generation before the old retirement settles",
+    );
     complete();
     await oldRecovery;
     assert.deepEqual(actualCleanup, ["old-generation-retired"]);
@@ -198,21 +209,36 @@ test("recovery fences a retired Control generation against same-name runtime reu
 
 test("Control restart quarantines an in-flight old cleanup until a fresh configuration load", async (t) => {
     const xdgRuntimeDir = await createTestTempDirectory("control-cross-generation-cleanup");
-    t.after(async () => { await rm(xdgRuntimeDir, { recursive: true, force: true }); });
+    t.after(async () => {
+        await rm(xdgRuntimeDir, { recursive: true, force: true });
+    });
     const config = createDefaultControlConfig();
-    config.instances = [normalizeConfigInstanceDraft({
-        name: "reused-local", provider: "local",
-    })];
+    config.instances = [
+        normalizeConfigInstanceDraft({
+            name: "reused-local",
+            provider: "local",
+        }),
+    ];
     const resources = new Map<string, number>();
     let generation = 0;
     let unblock!: () => void;
     let oldStarted!: () => void;
     let thirdStarted!: () => void;
-    const oldPending = new Promise<void>((resolve) => { unblock = resolve; });
-    const oldEntered = new Promise<void>((resolve) => { oldStarted = resolve; });
-    const thirdReady = new Promise<void>((resolve) => { thirdStarted = resolve; });
+    const oldPending = new Promise<void>((resolve) => {
+        unblock = resolve;
+    });
+    const oldEntered = new Promise<void>((resolve) => {
+        oldStarted = resolve;
+    });
+    const thirdReady = new Promise<void>((resolve) => {
+        thirdStarted = resolve;
+    });
     const control = new Control({
-        configStore: { async readOrCreate() { return config; } } as never,
+        configStore: {
+            async readOrCreate() {
+                return config;
+            },
+        } as never,
         factory: {
             async create(options: { instances: ControlInstances }) {
                 const current = ++generation;
@@ -236,12 +262,17 @@ test("Control restart quarantines an in-flight old cleanup until a fresh configu
                 if (current === 3) thirdStarted();
                 return {
                     state: {
-                        async initialize() {}, async start() {},
-                        async reconcile() {}, async close() {},
+                        async initialize() {},
+                        async start() {},
+                        async reconcile() {},
+                        async close() {},
                     },
                     server: {
-                        async prepare() {}, async startTransport() {},
-                        async startHosts() {}, markReady() {}, async stop() {},
+                        async prepare() {},
+                        async startTransport() {},
+                        async startHosts() {},
+                        markReady() {},
+                        async stop() {},
                     },
                 };
             },
@@ -253,13 +284,19 @@ test("Control restart quarantines an in-flight old cleanup until a fresh configu
         await oldEntered;
         await control.restart();
         assert.equal(generation, 2);
-        assert.equal(resources.get("reused-local"), 1,
-            "a new Control generation must defer loading the still-retiring name");
+        assert.equal(
+            resources.get("reused-local"),
+            1,
+            "a new Control generation must defer loading the still-retiring name",
+        );
         unblock();
         await thirdReady;
         assert.equal(generation, 3);
-        assert.equal(resources.get("reused-local"), 3,
-            "old cleanup completed before the replacement resource was admitted");
+        assert.equal(
+            resources.get("reused-local"),
+            3,
+            "old cleanup completed before the replacement resource was admitted",
+        );
     } finally {
         unblock();
         await control.stop();
@@ -276,9 +313,7 @@ test("concurrent restart then shutdown preserves lifecycle request order", async
     const firstStopGate = new Promise<void>((resolve) => {
         releaseFirstStop = resolve;
     });
-    let controls:
-        | { restart(): Promise<void>; shutdown(): Promise<void> }
-        | undefined;
+    let controls: { restart(): Promise<void>; shutdown(): Promise<void> } | undefined;
     let runtimeNumber = 0;
     const server = new Control({
         configStore: {
@@ -287,10 +322,7 @@ test("concurrent restart then shutdown preserves lifecycle request order", async
             },
         } as never,
         factory: {
-            async create(options: {
-                restart(): Promise<void>;
-                shutdown(): Promise<void>;
-            }) {
+            async create(options: { restart(): Promise<void>; shutdown(): Promise<void> }) {
                 controls ??= options;
                 runtimeNumber += 1;
                 const current = runtimeNumber;
@@ -378,18 +410,20 @@ test("composition failure closes loaded instances before retry", async (t) => {
     const root = await createTestTempDirectory("control-server-compose");
     t.after(async () => await rm(root, { force: true, recursive: true }));
     const config = createDefaultControlConfig();
-    config.instances = [
-        normalizeConfigInstanceDraft({ name: "local", provider: "local" }),
-    ];
+    config.instances = [normalizeConfigInstanceDraft({ name: "local", provider: "local" })];
     const failure = new Error("composition failed");
     const generations: import("@portable-devshell/core/instance").Instance[] = [];
     const server = new Control({
-        configStore: { async readOrCreate() { return config; } } as never,
+        configStore: {
+            async readOrCreate() {
+                return config;
+            },
+        } as never,
         homeDirectory: root,
         factory: {
-            async create({ instances }: Parameters<
-                import("../../../src/Factory.ts").ControlFactory["create"]
-            >[0]) {
+            async create({
+                instances,
+            }: Parameters<import("../../../src/Factory.ts").ControlFactory["create"]>[0]) {
                 generations.push(instances.registry.get("local")!);
                 throw failure;
             },
@@ -409,19 +443,21 @@ test("failed startup cleanup retains instance owner for explicit stop retry", as
     const root = await createTestTempDirectory("control-server-cleanup-retry");
     t.after(async () => await rm(root, { force: true, recursive: true }));
     const config = createDefaultControlConfig();
-    config.instances = [
-        normalizeConfigInstanceDraft({ name: "retry-local", provider: "local" }),
-    ];
+    config.instances = [normalizeConfigInstanceDraft({ name: "retry-local", provider: "local" })];
     const failure = new Error("composition failed");
     const cleanupFailure = new Error("instance close failed");
     let restoreInstanceClose!: () => void;
     const server = new Control({
-        configStore: { async readOrCreate() { return config; } } as never,
+        configStore: {
+            async readOrCreate() {
+                return config;
+            },
+        } as never,
         homeDirectory: root,
         factory: {
-            async create({ instances }: Parameters<
-                import("../../../src/Factory.ts").ControlFactory["create"]
-            >[0]) {
+            async create({
+                instances,
+            }: Parameters<import("../../../src/Factory.ts").ControlFactory["create"]>[0]) {
                 const instance = instances.registry.get("retry-local")!;
                 const close = instance.close.bind(instance);
                 restoreInstanceClose = () => {

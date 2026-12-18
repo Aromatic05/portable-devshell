@@ -50,9 +50,8 @@ pub(super) fn ownership(
     home: Option<&Path>,
 ) -> Result<Ownership, String> {
     // Match the entire generated argument list after its quoted or unquoted executable.
-    static EXEC: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^(?:"(?:\\.|[^"\\])*"|[^\s"]+) (.*)$"#).unwrap()
-    });
+    static EXEC: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^(?:"(?:\\.|[^"\\])*"|[^\s"]+) (.*)$"#).unwrap());
     let expected = supervisor_args(instance, home);
     file_ownership(path, |content| {
         let mut service_section = false;
@@ -159,7 +158,11 @@ pub fn install(
 ) -> Result<ServiceStatus, String> {
     let unit = service_name(&spec.instance);
     let path = unit_path(unit_dir, &spec.instance);
-    let owner = ownership(&path, &spec.instance, spec.devshell_home_override.as_deref())?;
+    let owner = ownership(
+        &path,
+        &spec.instance,
+        spec.devshell_home_override.as_deref(),
+    )?;
     owner.reject_foreign()?;
     is_available(runner)?;
 

@@ -7,10 +7,7 @@ import test from "node:test";
 import { CONTROL_PROTOCOL_VERSION, Endpoint, LocalChannel, Rpc } from "@portable-devshell/shared";
 import { resolveControlSocketPath } from "@portable-devshell/shared/testing";
 
-import {
-    createCliClients,
-    negotiateCliControl,
-} from "../../src/transport/Client.js";
+import { createCliClients, negotiateCliControl } from "../../src/transport/Client.js";
 import {
     createTestIpcPath,
     installUniqueWindowsTestIdentity,
@@ -87,9 +84,7 @@ test("module CLI clients perform control rpc over unix socket", async (t) => {
     t.after(async () => {
         clients.close?.();
         await new Promise<void>((resolve, reject) => {
-            server.close((error) =>
-                error === undefined ? resolve() : reject(error),
-            );
+            server.close((error) => (error === undefined ? resolve() : reject(error)));
         });
         await rm(runtimeRoot, { force: true, recursive: true });
     });
@@ -100,17 +95,12 @@ test("module CLI clients perform control rpc over unix socket", async (t) => {
     assert.equal(instances[0]?.name, "demo-local");
     assert.equal(instances[0]?.snapshot.status, "stopped");
     assert.equal(logs[0]?.message, "ready\n");
-    assert.deepEqual(methods, [
-        "server.hello",
-        "instance.listInstances",
-        "process.readLogs",
-    ]);
+    assert.deepEqual(methods, ["server.hello", "instance.listInstances", "process.readLogs"]);
 });
 
 test("CliMain negotiates Control before a control-plane business request", async (t) => {
     const runtimeRoot = await createTestTempDirectory("cli-control-main");
-    const restoreWindowsIdentity =
-        installUniqueWindowsTestIdentity("cli-control-main");
+    const restoreWindowsIdentity = installUniqueWindowsTestIdentity("cli-control-main");
     t.after(restoreWindowsIdentity);
     const socketPath = resolveControlSocketPath(runtimeRoot);
     const methods: string[] = [];
@@ -163,19 +153,13 @@ test("CliMain negotiates Control before a control-plane business request", async
     const cli = new CliMain({ stderr, stdout, xdgRuntimeDir: runtimeRoot });
     t.after(async () => {
         await new Promise<void>((resolve, reject) => {
-            server.close((error) =>
-                error === undefined ? resolve() : reject(error),
-            );
+            server.close((error) => (error === undefined ? resolve() : reject(error)));
         });
         await rm(runtimeRoot, { force: true, recursive: true });
     });
 
     assert.equal(await cli.run(["overview"]), 0);
-    assert.deepEqual(methods, [
-        "server.hello",
-        "extension.cliCommands",
-        "overview.get",
-    ]);
+    assert.deepEqual(methods, ["server.hello", "extension.cliCommands", "overview.get"]);
     assert.equal(stderr.flush(), "");
     assert.equal(stdout.flush(), "{}\n");
 });

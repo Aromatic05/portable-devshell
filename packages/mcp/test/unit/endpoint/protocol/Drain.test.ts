@@ -5,7 +5,11 @@ import { McpEndpointBinding } from "../../../../src/protocol/Binding.ts";
 import { McpProtocolRoute } from "../../../../src/protocol/Route.ts";
 import { HttpHost } from "../../../../src/testing/Http.ts";
 import { createTestMcpEndpoint } from "../../../ContextRuntime.ts";
-import { modernRequestInit, modernRpcRequest, postModern } from "../../../integration/ModernProtocol.ts";
+import {
+    modernRequestInit,
+    modernRpcRequest,
+    postModern,
+} from "../../../integration/ModernProtocol.ts";
 
 function createRoute() {
     const http = new HttpHost({ listenHost: "127.0.0.1", listenPort: 0 });
@@ -26,9 +30,13 @@ test("MCP generation stops admission but allows accepted work to drain", async (
     const { http, protocol, binding } = createRoute();
     const originalHandle = binding.handleRequest.bind(binding);
     let admit!: () => void;
-    const admitted = new Promise<void>((resolve) => { admit = resolve; });
+    const admitted = new Promise<void>((resolve) => {
+        admit = resolve;
+    });
     let proceed!: () => void;
-    const gate = new Promise<void>((resolve) => { proceed = resolve; });
+    const gate = new Promise<void>((resolve) => {
+        proceed = resolve;
+    });
     binding.handleRequest = async (request, response, body) => {
         admit();
         await gate;
@@ -57,7 +65,9 @@ test("MCP generation stops admission but allows accepted work to drain", async (
 test("replacing an instance route group leaves an admitted tool SSE response on its original binding", async () => {
     const { http, protocol, binding } = createRoute();
     let proceed!: () => void;
-    const gate = new Promise<void>((resolve) => { proceed = resolve; });
+    const gate = new Promise<void>((resolve) => {
+        proceed = resolve;
+    });
     binding.handleRequest = async (_request, response) => {
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.write(": accepted\n\n");
@@ -93,10 +103,17 @@ test("replacing an instance route group leaves an admitted tool SSE response on 
 test("MCP final forced drain closes the old straggler after its grace period", async () => {
     const { http, protocol, binding } = createRoute();
     let admit!: () => void;
-    const admitted = new Promise<void>((resolve) => { admit = resolve; });
+    const admitted = new Promise<void>((resolve) => {
+        admit = resolve;
+    });
     let proceed!: () => void;
-    const gate = new Promise<void>((resolve) => { proceed = resolve; });
-    binding.handleRequest = async () => { admit(); await gate; };
+    const gate = new Promise<void>((resolve) => {
+        proceed = resolve;
+    });
+    binding.handleRequest = async () => {
+        admit();
+        await gate;
+    };
     await http.start();
     try {
         const url = urlFor(http);
@@ -124,9 +141,13 @@ test("lost HTTP connection does not poison the next MCP request", async () => {
     const { http, protocol, binding } = createRoute();
     const original = binding.handleRequest.bind(binding);
     let admitted!: () => void;
-    const entered = new Promise<void>((resolve) => { admitted = resolve; });
+    const entered = new Promise<void>((resolve) => {
+        admitted = resolve;
+    });
     let proceed!: () => void;
-    const gate = new Promise<void>((resolve) => { proceed = resolve; });
+    const gate = new Promise<void>((resolve) => {
+        proceed = resolve;
+    });
     let first = true;
     binding.handleRequest = async (request, response, body) => {
         if (first) {
@@ -144,7 +165,10 @@ test("lost HTTP connection does not poison the next MCP request", async () => {
         const interrupted = fetch(url, {
             ...modernRequestInit("server/discover", request),
             signal: controller.signal,
-        }).then(() => false, () => true);
+        }).then(
+            () => false,
+            () => true,
+        );
         await entered;
         controller.abort();
         proceed();
@@ -152,7 +176,7 @@ test("lost HTTP connection does not poison the next MCP request", async () => {
         const resumed = await postModern(url, "reconnected", "server/discover");
         assert.equal(resumed.status, 200);
         assert.match(resumed.headers.get("content-type") ?? "", /^application\/json\b/iu);
-        const result = await resumed.json() as { result?: { supportedVersions?: string[] } };
+        const result = (await resumed.json()) as { result?: { supportedVersions?: string[] } };
         assert.ok(result.result?.supportedVersions?.includes("2026-07-28"));
     } finally {
         proceed();

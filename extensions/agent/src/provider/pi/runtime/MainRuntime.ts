@@ -3,20 +3,14 @@ import {
     type DevshellPiToolSession,
     type PiExtensionApiLike,
 } from "../adapt/Bridge.js";
-import {
-    PiToolExposureController,
-    type PiToolExposureSurface,
-} from "../adapt/ToolExposure.js";
+import { PiToolExposureController, type PiToolExposureSurface } from "../adapt/ToolExposure.js";
 import { PiAgentProfileCatalog } from "../profile/Loader.js";
 import {
     PiSubagentRuntime,
     type PiSubagentGuiLike,
     type PiSubagentMainState,
 } from "../subagent/Runtime.js";
-import {
-    attachPiSubagentTools,
-    PI_SUBAGENT_TOOL_NAMES,
-} from "../subagent/Tools.js";
+import { attachPiSubagentTools, PI_SUBAGENT_TOOL_NAMES } from "../subagent/Tools.js";
 import type { PiModelRuntimeLike, PiSdkModule } from "./Sdk.js";
 
 export class PiMainRuntime {
@@ -56,10 +50,7 @@ export class PiMainRuntime {
         };
     }
 
-    bindMain(
-        main: () => PiSubagentMainState,
-        surface: PiToolExposureSurface,
-    ): void {
+    bindMain(main: () => PiSubagentMainState, surface: PiToolExposureSurface): void {
         this.#subagents.bindMain(main);
         this.#toolExposure = new PiToolExposureController(surface, {
             expanded: PI_SUBAGENT_TOOL_NAMES,

@@ -8,9 +8,16 @@ describe("Goals page", () => {
         const domains = new WebTestDomains();
         domains.setInstances([{ name: "alpha" }]);
         Object.assign(domains.goals, { load: async () => undefined });
-        domains.goals.set({ instances: {
-            alpha: { goals: [], failure: new Error("goal read failed"), lastSeq: 0, status: "reconnecting" },
-        } } as never);
+        domains.goals.set({
+            instances: {
+                alpha: {
+                    goals: [],
+                    failure: new Error("goal read failed"),
+                    lastSeq: 0,
+                    status: "reconnecting",
+                },
+            },
+        } as never);
         render(withWebDomains(domains, <Goals />));
         expect(await screen.findByText(/goal read failed/u)).toBeInTheDocument();
         expect(screen.queryByText("No active Workspace Goals.")).not.toBeInTheDocument();
@@ -20,13 +27,31 @@ describe("Goals page", () => {
         const domains = new WebTestDomains();
         domains.setInstances([{ name: "alpha" }]);
         Object.assign(domains.goals, { load: async () => undefined });
-        domains.goals.set({ instances: { alpha: { goals: [{
-            goalId: "goal-1", objective: "Ship beta", status: "active", revision: 2,
-            note: "Progress lives in Memory", workspace: "/project/alpha",
-        }], lastSeq: 1, status: "ready" } }, status: "ready" } as never);
+        domains.goals.set({
+            instances: {
+                alpha: {
+                    goals: [
+                        {
+                            goalId: "goal-1",
+                            objective: "Ship beta",
+                            status: "active",
+                            revision: 2,
+                            note: "Progress lives in Memory",
+                            workspace: "/project/alpha",
+                        },
+                    ],
+                    lastSeq: 1,
+                    status: "ready",
+                },
+            },
+            status: "ready",
+        } as never);
         render(withWebDomains(domains, <Goals />));
         expect(await screen.findByText("Ship beta")).toBeInTheDocument();
-        expect(screen.getByText("Ship beta").closest("article")).toHaveAttribute("data-goal-status", "active");
+        expect(screen.getByText("Ship beta").closest("article")).toHaveAttribute(
+            "data-goal-status",
+            "active",
+        );
         expect(screen.getByText("Progress lives in Memory")).toBeInTheDocument();
     });
 });

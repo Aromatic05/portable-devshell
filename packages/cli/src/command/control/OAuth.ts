@@ -1,8 +1,5 @@
 import { CliArgs } from "../Args.js";
-import {
-    generateOAuth2ApprovalToken,
-    type ConfigView,
-} from "@portable-devshell/shared";
+import { generateOAuth2ApprovalToken, type ConfigView } from "@portable-devshell/shared";
 
 import { CliRenderError } from "../../app/Failure.js";
 import type { CliParsedCommand } from "../Parse.js";
@@ -23,9 +20,7 @@ export function parseOAuthCommand(argv: readonly string[]): CliParsedCommand {
         case "approve":
         case "deny":
             if (argv.length !== 2)
-                throw CliRenderError.usage(
-                    `oauth ${argv[0]} requires <approvalId>`,
-                );
+                throw CliRenderError.usage(`oauth ${argv[0]} requires <approvalId>`);
             return {
                 approvalId: CliArgs.required(argv[1], "approvalId is required"),
                 decision: argv[0],
@@ -55,12 +50,8 @@ function parseOAuthApprovalCommand(argv: readonly string[]): CliParsedCommand {
     }
 }
 
-function expectNoExtraOrEmpty<T extends CliParsedCommand>(
-    argv: readonly string[],
-    value: T,
-): T {
-    if (argv.length > 1)
-        throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
+function expectNoExtraOrEmpty<T extends CliParsedCommand>(argv: readonly string[], value: T): T {
+    if (argv.length > 1) throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
     return value;
 }
 
@@ -93,10 +84,7 @@ export async function executeOAuthCommand(
             return await enableTokenApproval(context, true);
         case "oauth.decide":
             context.writeJson(
-                await context.clients.mcp.decideApproval(
-                    command.approvalId,
-                    command.decision,
-                ),
+                await context.clients.mcp.decideApproval(command.approvalId, command.decision),
             );
             return true;
         default:
@@ -104,12 +92,10 @@ export async function executeOAuthCommand(
     }
 }
 
-
 async function showApprovalStatus(context: CliDispatchContext): Promise<true> {
     const config = (await context.clients.config.get()) as unknown as ConfigView;
     const mode = config.mcp.oauth2.approval;
-    const tokenConfigured =
-        mode === "token" && typeof config.mcp.oauth2.token === "string";
+    const tokenConfigured = mode === "token" && typeof config.mcp.oauth2.token === "string";
     context.writeValue(
         { mode, tokenConfigured },
         `OAuth2 approval mode: ${mode}\nToken: ${tokenConfigured ? "configured" : "not configured"}\n`,
@@ -117,14 +103,10 @@ async function showApprovalStatus(context: CliDispatchContext): Promise<true> {
     return true;
 }
 
-async function enableTokenApproval(
-    context: CliDispatchContext,
-    rotate: boolean,
-): Promise<true> {
+async function enableTokenApproval(context: CliDispatchContext, rotate: boolean): Promise<true> {
     const config = (await context.clients.config.get()) as unknown as ConfigView;
     const alreadyConfigured =
-        config.mcp.oauth2.approval === "token" &&
-        typeof config.mcp.oauth2.token === "string";
+        config.mcp.oauth2.approval === "token" && typeof config.mcp.oauth2.token === "string";
     if (alreadyConfigured && !rotate) {
         context.writeValue(
             { mode: "token", tokenConfigured: true },

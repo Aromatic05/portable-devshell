@@ -162,22 +162,29 @@ function memoryCursor() {
     let seq: number | undefined;
     return {
         readCursor: async () => seq,
-        writeCursor: async (_instance: string, value: number) => { seq = value; },
+        writeCursor: async (_instance: string, value: number) => {
+            seq = value;
+        },
     };
 }
 
 function release(seq: number, at = "2026-11-26T00:01:00.000Z"): ExtensionInstanceEvent {
     return {
-        at, data: { terminalId: `process-${seq}`, generation: 1, releasedAt: at, workspace: "/repo/" },
-        instanceName: "alpha", seq, type: "terminal.controlReleased",
+        at,
+        data: { terminalId: `process-${seq}`, generation: 1, releasedAt: at, workspace: "/repo/" },
+        instanceName: "alpha",
+        seq,
+        type: "terminal.controlReleased",
     };
 }
 
 function activeContext(ctxId: string) {
     return {
         createdAt: "2026-11-26T00:00:00.000Z",
-        ctxId, environments: [{ instance: "alpha", workspace: "/repo" }],
-        expiresAt: "2026-11-27T00:00:00.000Z", lastAccessedAt: "2026-11-26T00:00:00.000Z",
+        ctxId,
+        environments: [{ instance: "alpha", workspace: "/repo" }],
+        expiresAt: "2026-11-27T00:00:00.000Z",
+        lastAccessedAt: "2026-11-26T00:00:00.000Z",
         status: "active" as const,
     };
 }
@@ -185,7 +192,10 @@ function activeContext(ctxId: string) {
 function deferred() {
     let resolve!: () => void;
     let reject!: (reason: unknown) => void;
-    const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+    const promise = new Promise<void>((done, fail) => {
+        resolve = done;
+        reject = fail;
+    });
     return { promise, resolve, reject };
 }
 
@@ -193,25 +203,38 @@ function watchSource(lastSeq = 10) {
     const watches: ExtensionInstanceEventWatch[] = [];
     const finishes: Array<ReturnType<typeof deferred>> = [];
     const snapshot = async (name: string) => ({
-        connectionState: "connected" as const, daemonState: "running" as const,
-        lastSeq, name, ready: true, status: "ready" as const,
+        connectionState: "connected" as const,
+        daemonState: "running" as const,
+        lastSeq,
+        name,
+        ready: true,
+        status: "ready" as const,
     });
     let snapshots = 0;
     const instanceObserve: ExtensionInstanceObserveCapability = {
-        list: async () => [], readLogs: async () => [], refresh: snapshot,
-        snapshot: async (name) => { snapshots += 1; return await snapshot(name); },
+        list: async () => [],
+        readLogs: async () => [],
+        refresh: snapshot,
+        snapshot: async (name) => {
+            snapshots += 1;
+            return await snapshot(name);
+        },
         watchEvents: async (_name, watch) => {
             const finished = deferred();
             watches.push(watch);
             finishes.push(finished);
             const abort = () => finished.resolve();
             watch.signal.addEventListener("abort", abort, { once: true });
-            try { await finished.promise; }
-            finally { watch.signal.removeEventListener("abort", abort); }
+            try {
+                await finished.promise;
+            } finally {
+                watch.signal.removeEventListener("abort", abort);
+            }
         },
     };
     return {
-        instanceObserve, finishes,
+        instanceObserve,
+        finishes,
         snapshotCount: () => snapshots,
         async watch(index: number) {
             const deadline = Date.now() + 2_000;
@@ -237,9 +260,13 @@ for (const path of ["live", "reconnect"] as const) {
         const cursor = memoryCursor();
         const queued: string[] = [];
         const watcher = new TerminalHandoffWatcher({
-            ...cursor, ...source, reconnectDelayMs: 0,
+            ...cursor,
+            ...source,
+            reconnectDelayMs: 0,
             contextObserve: { list: async () => [activeContext("repo")] },
-            queue: async (_instance, _id, text) => { queued.push(text); },
+            queue: async (_instance, _id, text) => {
+                queued.push(text);
+            },
         });
         t.after(() => watcher.close());
         watcher.sync(instances);
@@ -252,7 +279,10 @@ for (const path of ["live", "reconnect"] as const) {
         assert.equal(await cursor.readCursor(), 13);
         await resumed.onEvent(release(14));
         await resumed.onEvent(release(15));
-        assert.deepEqual(queued.map((text) => text.match(/process-\d+/u)?.[0]), ["process-14", "process-15"]);
+        assert.deepEqual(
+            queued.map((text) => text.match(/process-\d+/u)?.[0]),
+            ["process-14", "process-15"],
+        );
         assert.equal(await cursor.readCursor(), 15);
         assert.equal(source.snapshotCount(), 1);
     });
@@ -264,11 +294,15 @@ test("a failed Context lookup fences already scheduled handoffs and gaps until r
     const queued: string[] = [];
     let listCalls = 0;
     const watcher = new TerminalHandoffWatcher({
-        ...cursor, ...source, reconnectDelayMs: 0,
-        contextObserve: { list: async () => {
-            if (++listCalls === 1) throw new TypeError("lookup failed while processing seq");
-            return [activeContext("repo")];
-        } },
+        ...cursor,
+        ...source,
+        reconnectDelayMs: 0,
+        contextObserve: {
+            list: async () => {
+                if (++listCalls === 1) throw new TypeError("lookup failed while processing seq");
+                return [activeContext("repo")];
+            },
+        },
         queue: async (_instance, _id, text, selectRecipient) => {
             assert.equal(await selectRecipient(), "repo");
             queued.push(text);
@@ -287,7 +321,10 @@ test("a failed Context lookup fences already scheduled handoffs and gaps until r
     assert.equal(retry.fromSeq, 11);
     await retry.onEvent(release(11));
     await retry.onEvent(release(12));
-    assert.deepEqual(queued.map((text) => text.match(/process-\d+/u)?.[0]), ["process-11", "process-12"]);
+    assert.deepEqual(
+        queued.map((text) => text.match(/process-\d+/u)?.[0]),
+        ["process-11", "process-12"],
+    );
     assert.equal(await cursor.readCursor(), 12);
     assert.equal(source.snapshotCount(), 1);
 });
@@ -308,24 +345,33 @@ test("a lost Comment commit reply replays from the durable checkpoint to the ori
     });
     function open(source: ReturnType<typeof watchSource>, reconnectDelayMs = 5_000) {
         const store = new MessageStore({
-            instanceName: "alpha", filePath,
+            instanceName: "alpha",
+            filePath,
             openDatabase: async () => {
                 const db = await databaseConnection(filePath);
-                return { ...db, async transaction(work) {
-                    const result = await db.transaction(work);
-                    if (loseCommit) {
-                        loseCommit = false;
-                        throw new Error("lost SQLite commit response");
-                    }
-                    return result;
-                } };
+                return {
+                    ...db,
+                    async transaction(work) {
+                        const result = await db.transaction(work);
+                        if (loseCommit) {
+                            loseCommit = false;
+                            throw new Error("lost SQLite commit response");
+                        }
+                        return result;
+                    },
+                };
             },
         });
-        const comments = new CommentService({ instanceName: "alpha", store,
-            appendEvent: async (_type, data) => { published.push(data); },
+        const comments = new CommentService({
+            instanceName: "alpha",
+            store,
+            appendEvent: async (_type, data) => {
+                published.push(data);
+            },
         });
         const watcher = new TerminalHandoffWatcher({
-            ...source, reconnectDelayMs,
+            ...source,
+            reconnectDelayMs,
             contextObserve: { list: async () => [activeContext(recipient)] },
             readCursor: () => store.readHandoffCursor(),
             writeCursor: async (_instance, seq) => {
@@ -365,8 +411,10 @@ test("a lost Comment commit reply replays from the durable checkpoint to the ori
     await replay.onEvent(event);
     assert.equal(newSource.snapshotCount(), 0);
     assert.equal(await restarted.store.readHandoffCursor(), 11);
-    assert.deepEqual((await restarted.comments.list()).map(({ id, ctxId }) => ({ id, ctxId })),
-        [{ id: admitted[0]!.id, ctxId: "before-restart" }]);
+    assert.deepEqual(
+        (await restarted.comments.list()).map(({ id, ctxId }) => ({ id, ctxId })),
+        [{ id: admitted[0]!.id, ctxId: "before-restart" }],
+    );
     assert.equal(published.length, 1);
 
     // A replacement source explicitly rejects the old high cursor. A new
@@ -382,5 +430,8 @@ test("a lost Comment commit reply replays from the durable checkpoint to the ori
     assert.equal(fromStart.fromSeq, 1);
     assert.equal(await reset.store.readHandoffCursor(), 0);
     await fromStart.onEvent(release(11, "2026-11-26T00:05:00.000Z"));
-    assert.deepEqual((await reset.comments.list()).map((item) => item.ctxId).sort(), ["after-restart", "before-restart"]);
+    assert.deepEqual((await reset.comments.list()).map((item) => item.ctxId).sort(), [
+        "after-restart",
+        "before-restart",
+    ]);
 });

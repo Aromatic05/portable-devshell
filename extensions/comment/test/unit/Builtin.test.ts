@@ -18,10 +18,7 @@ import {
 
 test("Comment Extension declares stable ToolCall hook priorities", () => {
     const manifest = JSON.parse(
-        readFileSync(
-            new URL("../../src/devshell-extension.json", import.meta.url),
-            "utf8",
-        ),
+        readFileSync(new URL("../../src/devshell-extension.json", import.meta.url), "utf8"),
     ) as {
         extensions?: Record<string, Array<{ hook?: string; id?: string }>>;
     };
@@ -104,10 +101,14 @@ test("Comment Extension activates from observe and event-publish capabilities wi
                 async appendEvent() {},
             },
             contextObserve: {
-                async list() { return []; },
+                async list() {
+                    return [];
+                },
             },
             workerExecute: {
-                async openSession() { throw new Error("unused Worker"); },
+                async openSession() {
+                    throw new Error("unused Worker");
+                },
             },
         },
         paths: {
@@ -167,9 +168,7 @@ test("Comment Extension activates from observe and event-publish capabilities wi
             {
                 signal: new AbortController().signal,
                 async requestInterface() {
-                    throw new Error(
-                        "Comment review must not request a host interface",
-                    );
+                    throw new Error("Comment review must not request a host interface");
                 },
             },
         ),
@@ -177,7 +176,8 @@ test("Comment Extension activates from observe and event-publish capabilities wi
     );
     assert.equal(lists, 2);
 
-    const reported: Array<{ instance: string; ctxId: string; message: string; callId: string }> = [];
+    const reported: Array<{ instance: string; ctxId: string; message: string; callId: string }> =
+        [];
     const progressMcp = projectCapabilityObjectToMcp(
         progressCapabilityDescriptor,
         createProgressCapabilityBinding(

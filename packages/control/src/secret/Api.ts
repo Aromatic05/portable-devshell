@@ -1,16 +1,7 @@
 import type { ExtensionSecretSlotDeclaration } from "@portable-devshell/extension";
-import type {
-    SecretPersistence,
-    SecretVisibility,
-} from "@portable-devshell/extension/secret";
+import type { SecretPersistence, SecretVisibility } from "@portable-devshell/extension/secret";
 
-export type ContextSecretSource =
-    | "cli"
-    | "webui"
-    | "tui"
-    | "worker-file"
-    | "ssh-file"
-    | "stdin";
+export type ContextSecretSource = "cli" | "webui" | "tui" | "worker-file" | "ssh-file" | "stdin";
 
 export interface ContextSecretSummary {
     readonly bytes: number;
@@ -63,9 +54,7 @@ export interface PersistentSecretStoreApi {
         readonly scope?: string;
         readonly visibilities?: readonly SecretVisibility[];
     }): readonly PersistentSecretSummary[];
-    listActiveForMasking(
-        scopes?: readonly string[],
-    ): readonly ResolvedPersistentSecret[];
+    listActiveForMasking(scopes?: readonly string[]): readonly ResolvedPersistentSecret[];
     set(input: PersistentSecretSetInput): PersistentSecretSummary;
 }
 
@@ -108,15 +97,8 @@ export interface ContextSecretStoreApi {
     clearContext(ctxId: string): void;
     delete(ctxId: string, key: string): boolean;
     list(ctxId: string): readonly ContextSecretSummary[];
-    listActiveForMasking(
-        ctxId: string,
-        instance?: string,
-    ): readonly ResolvedContextSecret[];
-    readBytes(
-        ctxId: string,
-        key: string,
-        instance?: string,
-    ): ResolvedContextSecret | undefined;
+    listActiveForMasking(ctxId: string, instance?: string): readonly ResolvedContextSecret[];
+    readBytes(ctxId: string, key: string, instance?: string): ResolvedContextSecret | undefined;
     resolveForRewrite(
         ctxId: string,
         key: string,

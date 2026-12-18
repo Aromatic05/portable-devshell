@@ -1,11 +1,4 @@
-import {
-    act,
-    fireEvent,
-    render,
-    screen,
-    waitFor,
-    within,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { asInstanceName } from "@portable-devshell/shared";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,9 +20,7 @@ import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
 
 import { deferred } from "../../support/BetaMatrixHarness.js";
 
-const activeLastAccessedAt = new Date(
-    Date.now() - 5 * 60 * 1_000,
-).toISOString();
+const activeLastAccessedAt = new Date(Date.now() - 5 * 60 * 1_000).toISOString();
 
 const baseInstances = [
     {
@@ -82,9 +73,7 @@ const state: WebState = {
     operations: {},
 };
 
-function alphaContext(
-    overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
+function alphaContext(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return {
         createdAt: "2026-09-01T00:00:00Z",
         ctxId: "ctx-old-active",
@@ -244,10 +233,19 @@ describe("Messages", () => {
     it("clears a previous Load older failure on successful retry", async () => {
         const domains = alphaDomains();
         vi.spyOn(domains.messages, "loadContext").mockImplementation(async (instance, ctxId) => {
-            domains.messages.patch({ context: { instance, ctxId, entries: baseMessageEntries,
-                historyBefore: "comment-1", historyExhausted: false, loading: false } });
+            domains.messages.patch({
+                context: {
+                    instance,
+                    ctxId,
+                    entries: baseMessageEntries,
+                    historyBefore: "comment-1",
+                    historyExhausted: false,
+                    loading: false,
+                },
+            });
         });
-        const older = vi.spyOn(domains.messages, "loadOlderContext")
+        const older = vi
+            .spyOn(domains.messages, "loadOlderContext")
             .mockRejectedValueOnce(new Error("Page temporarily unavailable"))
             .mockResolvedValueOnce(1);
         await renderMessages(domains, threadRoute, messageStore());
@@ -262,44 +260,82 @@ describe("Messages", () => {
         const domains = alphaDomains();
         const store = messageStore();
         await renderMessages(domains, threadRoute, store);
-        fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Queued successfully" } });
+        fireEvent.change(screen.getByLabelText("Comment"), {
+            target: { value: "Queued successfully" },
+        });
         fireEvent.click(screen.getByRole("button", { name: "Send Comment" }));
         await screen.findByText("Message queued.");
         const failedAt = "2026-09-02T10:02:00Z";
-        const failed = { ...baseMessageEntries[0]!, status: "failed",
-            text: "Queued successfully", error: "Context has been disabled", failedAt };
-        act(() => domains.messages.patch({ context: {
-            ...domains.messages.state.context, entries: [failed],
-        } }));
+        const failed = {
+            ...baseMessageEntries[0]!,
+            status: "failed",
+            text: "Queued successfully",
+            error: "Context has been disabled",
+            failedAt,
+        };
+        act(() =>
+            domains.messages.patch({
+                context: {
+                    ...domains.messages.state.context,
+                    entries: [failed],
+                },
+            }),
+        );
         const error = within(screen.getByRole("log")).getByRole("alert");
         expect(error).toHaveTextContent("Context has been disabled");
         expect(error).toHaveTextContent("A disabled Context requires a new Context");
         expect(error.querySelector("time")).toHaveAttribute("datetime", failedAt);
-        expect(selectWebMessageEntries(projection(domains), "alpha", "ctx-old-active")[0]).toEqual(expect.objectContaining({
-            error: "Context has been disabled", failedAt,
-        }));
+        expect(selectWebMessageEntries(projection(domains), "alpha", "ctx-old-active")[0]).toEqual(
+            expect.objectContaining({
+                error: "Context has been disabled",
+                failedAt,
+            }),
+        );
     });
 
     it("reads Context history instead of the bounded Instance preview and offers older pages", async () => {
         const domains = alphaDomains();
-        domains.setMessageHistory("alpha", [{
-            createdAt: "2026-09-02T11:00:00Z", ctxId: "ctx-unrelated",
-            id: "recent", kind: "comment", status: "delivered", text: "Other Context preview",
-        }]);
-        const scoped = [{
-            createdAt: "2026-09-02T09:00:00Z", ctxId: "ctx-old-active",
-            id: "older", kind: "comment", status: "delivered", text: "Scoped old Comment",
-        }];
-        const loadContext = vi.spyOn(domains.messages, "loadContext")
+        domains.setMessageHistory("alpha", [
+            {
+                createdAt: "2026-09-02T11:00:00Z",
+                ctxId: "ctx-unrelated",
+                id: "recent",
+                kind: "comment",
+                status: "delivered",
+                text: "Other Context preview",
+            },
+        ]);
+        const scoped = [
+            {
+                createdAt: "2026-09-02T09:00:00Z",
+                ctxId: "ctx-old-active",
+                id: "older",
+                kind: "comment",
+                status: "delivered",
+                text: "Scoped old Comment",
+            },
+        ];
+        const loadContext = vi
+            .spyOn(domains.messages, "loadContext")
             .mockImplementation(async (instance, ctxId) => {
-                domains.messages.patch({ context: {
-                    instance, ctxId, entries: scoped, historyBefore: "older",
-                    historyExhausted: false, loading: false,
-                } });
+                domains.messages.patch({
+                    context: {
+                        instance,
+                        ctxId,
+                        entries: scoped,
+                        historyBefore: "older",
+                        historyExhausted: false,
+                        loading: false,
+                    },
+                });
             });
         const loadOlder = vi.spyOn(domains.messages, "loadOlderContext").mockResolvedValue(0);
         await renderMessages(domains, threadRoute, webStore(domains));
-        expect(loadContext).toHaveBeenCalledWith("alpha", "ctx-old-active", expect.any(AbortSignal));
+        expect(loadContext).toHaveBeenCalledWith(
+            "alpha",
+            "ctx-old-active",
+            expect.any(AbortSignal),
+        );
         expect(screen.getByText("Scoped old Comment")).toBeInTheDocument();
         expect(screen.queryByText("Other Context preview")).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Load older Comments and Reports" }));
@@ -318,9 +354,7 @@ describe("Messages", () => {
             }),
         ]);
 
-        domains.setContexts([
-            alphaContext({ lastAccessedAt: "2026-09-02T09:20:00Z" }),
-        ]);
+        domains.setContexts([alphaContext({ lastAccessedAt: "2026-09-02T09:20:00Z" })]);
         domains.setMessageHistory("alpha", []);
         domains.setMessages("alpha", []);
         expect(selectWebMessageSessions(projection(domains), now)).toEqual([]);
@@ -329,9 +363,7 @@ describe("Messages", () => {
     it("partitions loaded messages into active and history sessions", () => {
         const now = Date.parse("2026-09-02T10:05:00Z");
         const domains = alphaDomains();
-        domains.setContexts([
-            alphaContext({ lastAccessedAt: "2026-09-02T10:00:00Z" }),
-        ]);
+        domains.setContexts([alphaContext({ lastAccessedAt: "2026-09-02T10:00:00Z" })]);
         domains.setMessageHistory("alpha", [
             ...baseMessageEntries,
             {
@@ -345,9 +377,7 @@ describe("Messages", () => {
         ]);
 
         expect(
-            selectWebMessageSessions(projection(domains), now).map(
-                (session) => session.ctxId,
-            ),
+            selectWebMessageSessions(projection(domains), now).map((session) => session.ctxId),
         ).toEqual(["ctx-old-active"]);
         expect(
             selectWebMessageHistorySessions(projection(domains), now).map(
@@ -399,9 +429,10 @@ describe("Messages", () => {
         ]);
 
         expect(
-            selectWebMessageSessions(projection(domains), now).map(
-                ({ ctxId, title }) => ({ ctxId, title }),
-            ),
+            selectWebMessageSessions(projection(domains), now).map(({ ctxId, title }) => ({
+                ctxId,
+                title,
+            })),
         ).toEqual([
             { ctxId: "ctx-second", title: "Review the Messages navigation." },
             {
@@ -413,13 +444,7 @@ describe("Messages", () => {
 
     it("projects canonical Message entries into one chronological message", () => {
         const domains = alphaDomains();
-        expect(
-            selectWebMessageEntries(
-                projection(domains),
-                "alpha",
-                "ctx-old-active",
-            ),
-        ).toEqual([
+        expect(selectWebMessageEntries(projection(domains), "alpha", "ctx-old-active")).toEqual([
             expect.objectContaining({
                 kind: "comment",
                 text: "Check the route model.",
@@ -436,11 +461,7 @@ describe("Messages", () => {
         expect(
             buildMessageMarkdown({
                 ctxId: "ctx-old-active",
-                entries: selectWebMessageEntries(
-                    projection(domains),
-                    "alpha",
-                    "ctx-old-active",
-                ),
+                entries: selectWebMessageEntries(projection(domains), "alpha", "ctx-old-active"),
                 instance: "alpha",
                 title: "portable-devshell",
             }),
@@ -470,22 +491,14 @@ describe("Messages", () => {
     });
 
     it("downloads the current message from the composer", async () => {
-        const createObjectURLDescriptor = Object.getOwnPropertyDescriptor(
-            URL,
-            "createObjectURL",
-        );
-        const revokeObjectURLDescriptor = Object.getOwnPropertyDescriptor(
-            URL,
-            "revokeObjectURL",
-        );
+        const createObjectURLDescriptor = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+        const revokeObjectURLDescriptor = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
         const createObjectURL = vi.fn(() => "blob:message");
         const revokeObjectURL = vi.fn();
         const click = vi
             .spyOn(HTMLAnchorElement.prototype, "click")
             .mockImplementation(function () {
-                expect(this.download).toBe(
-                    "Check-the-route-model.-alpha-ctx-old-active.md",
-                );
+                expect(this.download).toBe("Check-the-route-model.-alpha-ctx-old-active.md");
                 expect(this.href).toBe("blob:message");
             });
         Object.defineProperty(URL, "createObjectURL", {
@@ -501,9 +514,7 @@ describe("Messages", () => {
             const domains = alphaDomains();
             await renderMessages(domains, threadRoute, webStore(domains));
 
-            fireEvent.click(
-                screen.getByRole("button", { name: /^Export Markdown/u }),
-            );
+            fireEvent.click(screen.getByRole("button", { name: /^Export Markdown/u }));
 
             await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
             expect(createObjectURL.mock.calls[0]?.[0]).toBeInstanceOf(Blob);
@@ -514,20 +525,12 @@ describe("Messages", () => {
             if (createObjectURLDescriptor === undefined) {
                 Reflect.deleteProperty(URL, "createObjectURL");
             } else {
-                Object.defineProperty(
-                    URL,
-                    "createObjectURL",
-                    createObjectURLDescriptor,
-                );
+                Object.defineProperty(URL, "createObjectURL", createObjectURLDescriptor);
             }
             if (revokeObjectURLDescriptor === undefined) {
                 Reflect.deleteProperty(URL, "revokeObjectURL");
             } else {
-                Object.defineProperty(
-                    URL,
-                    "revokeObjectURL",
-                    revokeObjectURLDescriptor,
-                );
+                Object.defineProperty(URL, "revokeObjectURL", revokeObjectURLDescriptor);
             }
         }
     });
@@ -537,25 +540,19 @@ describe("Messages", () => {
         const queueContextMessage = vi.spyOn(domains.messages, "queue");
         await renderMessages(domains, threadRoute, webStore(domains));
 
-        expect(
-            screen.getByRole("log", { name: "Message history" }),
-        ).toHaveTextContent("Check the route model.");
-        expect(
-            screen.getByRole("log", { name: "Message history" }),
-        ).toHaveTextContent("Route model is now green.");
+        expect(screen.getByRole("log", { name: "Message history" })).toHaveTextContent(
+            "Check the route model.",
+        );
+        expect(screen.getByRole("log", { name: "Message history" })).toHaveTextContent(
+            "Route model is now green.",
+        );
         const composer = screen.getByRole("textbox", { name: "Comment" });
         expect(composer.closest("form")).toHaveClass("messages-composer");
-        expect(
-            screen.getByRole("button", { name: /^Export Markdown/u }),
-        ).toBeEnabled();
-        fireEvent.click(
-            screen.getByRole("button", { name: "Open messages" }),
-        );
+        expect(screen.getByRole("button", { name: /^Export Markdown/u })).toBeEnabled();
+        fireEvent.click(screen.getByRole("button", { name: "Open messages" }));
         expect(document.querySelector(".messages-sidebar")).toHaveClass("open");
         fireEvent.focus(composer);
-        expect(document.querySelector(".messages-sidebar")).not.toHaveClass(
-            "open",
-        );
+        expect(document.querySelector(".messages-sidebar")).not.toHaveClass("open");
         fireEvent.change(composer, {
             target: { value: "Continue from Messages." },
         });
@@ -568,28 +565,25 @@ describe("Messages", () => {
                 expect.any(AbortSignal),
             ),
         );
-        expect(
-            within(composer.closest("form")!).getByRole("status"),
-        ).toHaveTextContent("Message queued.");
-        expect(
-            screen.getByRole("link", { name: "Open in Audit" }),
-        ).toHaveAttribute("href", "#/audit/context/alpha/ctx-old-active");
+        expect(within(composer.closest("form")!).getByRole("status")).toHaveTextContent(
+            "Message queued.",
+        );
+        expect(screen.getByRole("link", { name: "Open in Audit" })).toHaveAttribute(
+            "href",
+            "#/audit/context/alpha/ctx-old-active",
+        );
     });
     it("adds text directives from the composer control menu without structured message metadata", async () => {
         const domains = alphaDomains();
         const queueContextMessage = vi.spyOn(domains.messages, "queue");
         await renderMessages(domains, threadRoute, webStore(domains));
         const composer = screen.getByRole("textbox", { name: "Comment" });
-        fireEvent.click(
-            screen.getByRole("button", { name: "Add message control" }),
-        );
+        fireEvent.click(screen.getByRole("button", { name: "Add message control" }));
         expect(screen.getByRole("button", { name: /^Push/u })).toBeEnabled();
         expect(screen.getByRole("button", { name: /^Stop/u })).toBeEnabled();
         expect(screen.getByRole("button", { name: /^Resume/u })).toBeEnabled();
         fireEvent.click(screen.getByRole("button", { name: /^Push/u }));
-        expect(
-            within(composer.closest("form")!).getByText("#push"),
-        ).toBeVisible();
+        expect(within(composer.closest("form")!).getByText("#push")).toBeVisible();
         fireEvent.change(composer, {
             target: { value: "Answer before continuing." },
         });
@@ -607,30 +601,26 @@ describe("Messages", () => {
         const domains = alphaDomains();
         const queueContextMessage = vi.spyOn(domains.messages, "queue");
         await renderMessages(domains, threadRoute, webStore(domains));
-        const form = screen
-            .getByRole("textbox", { name: "Comment" })
-            .closest("form")!;
-        fireEvent.click(
-            screen.getByRole("button", { name: "Add message control" }),
-        );
+        const form = screen.getByRole("textbox", { name: "Comment" }).closest("form")!;
+        fireEvent.click(screen.getByRole("button", { name: "Add message control" }));
         fireEvent.click(screen.getByRole("button", { name: /^Stop/u }));
         fireEvent.submit(form);
         await waitFor(() =>
             expect(queueContextMessage).toHaveBeenNthCalledWith(
-                1, "alpha",
+                1,
+                "alpha",
                 "ctx-old-active",
                 "#stop",
                 expect.any(AbortSignal),
             ),
         );
-        fireEvent.click(
-            screen.getByRole("button", { name: "Add message control" }),
-        );
+        fireEvent.click(screen.getByRole("button", { name: "Add message control" }));
         fireEvent.click(screen.getByRole("button", { name: /^Resume/u }));
         fireEvent.submit(form);
         await waitFor(() =>
             expect(queueContextMessage).toHaveBeenNthCalledWith(
-                2, "alpha",
+                2,
+                "alpha",
                 "ctx-old-active",
                 "#resume",
                 expect.any(AbortSignal),
@@ -642,15 +632,24 @@ describe("Messages", () => {
         const domains = alphaDomains();
         const request = deferred<Awaited<ReturnType<typeof domains.messages.queue>>>();
         let signal!: AbortSignal;
-        const queueContextMessage = vi.spyOn(domains.messages, "queue").mockImplementation((_instance: string, _ctxId: string, _text: string, requestSignal?: AbortSignal) => {
-            signal = requestSignal!;
-            return request.promise;
-        });
+        const queueContextMessage = vi
+            .spyOn(domains.messages, "queue")
+            .mockImplementation(
+                (_instance: string, _ctxId: string, _text: string, requestSignal?: AbortSignal) => {
+                    signal = requestSignal!;
+                    return request.promise;
+                },
+            );
         await renderMessages(domains, threadRoute, webStore(domains));
         const composer = screen.getByRole("textbox", { name: "Comment" });
         fireEvent.change(composer, { target: { value: "Message A" } });
         fireEvent.submit(composer.closest("form")!);
-        expect(queueContextMessage).toHaveBeenCalledExactlyOnceWith("alpha", "ctx-old-active", "Message A", expect.any(AbortSignal));
+        expect(queueContextMessage).toHaveBeenCalledExactlyOnceWith(
+            "alpha",
+            "ctx-old-active",
+            "Message A",
+            expect.any(AbortSignal),
+        );
         expect(signal.aborted).toBe(false);
         expect(composer).toBeEnabled();
         expect(screen.getByRole("button", { name: "Send Comment" })).toBeDisabled();
@@ -666,9 +665,13 @@ describe("Messages", () => {
     it("shows history load failure without claiming the thread is empty", async () => {
         const domains = alphaDomains();
         domains.setMessageHistory("alpha", []);
-        domains.messages.patch({ failures: { "message-history:alpha": new Error("History unavailable") } });
+        domains.messages.patch({
+            failures: { "message-history:alpha": new Error("History unavailable") },
+        });
         await renderMessages(domains, threadRoute, messageStore());
-        expect(within(screen.getByRole("log")).getByRole("alert")).toHaveTextContent("History unavailable");
+        expect(within(screen.getByRole("log")).getByRole("alert")).toHaveTextContent(
+            "History unavailable",
+        );
         expect(screen.queryByText("No Comments or Reports yet.")).not.toBeInTheDocument();
     });
 
@@ -683,9 +686,7 @@ describe("Messages", () => {
         fireEvent.change(composer, { target: { value: "Keep this draft." } });
         fireEvent.submit(composer.closest("form")!);
 
-        const error = await within(composer.closest("form")!).findByRole(
-            "alert",
-        );
+        const error = await within(composer.closest("form")!).findByRole("alert");
         expect(error).toHaveTextContent("Control connection was lost.");
         expect(composer).toHaveValue("Keep this draft.");
     });
@@ -718,9 +719,7 @@ describe("Messages", () => {
             );
             await act(async () => undefined);
             await waitFor(() =>
-                expect(scrollIntoView.mock.calls.length).toBeGreaterThan(
-                    initialCalls,
-                ),
+                expect(scrollIntoView.mock.calls.length).toBeGreaterThan(initialCalls),
             );
         } finally {
             if (original === undefined) {
@@ -785,33 +784,22 @@ describe("Messages", () => {
             navigate,
         );
 
-        expect(
-            view.container.querySelector(".messages-sidebar"),
-        ).not.toHaveClass("open");
+        expect(view.container.querySelector(".messages-sidebar")).not.toHaveClass("open");
         const trigger = screen.getByRole("button", {
             name: "Open messages",
         });
         fireEvent.click(trigger);
-        expect(view.container.querySelector(".messages-sidebar")).toHaveClass(
-            "open",
-        );
-        fireEvent.click(
-            screen.getByRole("button", { name: /Check the route model/u }),
-        );
+        expect(view.container.querySelector(".messages-sidebar")).toHaveClass("open");
+        fireEvent.click(screen.getByRole("button", { name: /Check the route model/u }));
         expect(navigate).toHaveBeenCalledWith(threadRoute);
-        expect(
-            view.container.querySelector(".messages-sidebar"),
-        ).not.toHaveClass("open");
+        expect(view.container.querySelector(".messages-sidebar")).not.toHaveClass("open");
         await waitFor(() => expect(trigger).toHaveFocus());
     });
 
     it("renames a message through server preferences and restores it in a new browser", async () => {
         localStorage.clear();
         const domains = twoActiveDomains();
-        const updateMessagePreferences = vi.spyOn(
-            domains.messagePreferences,
-            "update",
-        );
+        const updateMessagePreferences = vi.spyOn(domains.messagePreferences, "update");
         const first = await renderMessages(
             domains,
             { page: "messages", view: "contexts" },
@@ -828,11 +816,15 @@ describe("Messages", () => {
         });
         fireEvent.click(screen.getByRole("button", { name: "Save title" }));
         await waitFor(() =>
-            expect(updateMessagePreferences).toHaveBeenNthCalledWith(2, {
-                titles: {
-                    "alpha\u0000ctx-second": "Messages navigation review",
+            expect(updateMessagePreferences).toHaveBeenNthCalledWith(
+                2,
+                {
+                    titles: {
+                        "alpha\u0000ctx-second": "Messages navigation review",
+                    },
                 },
-            }, expect.any(AbortSignal)),
+                expect.any(AbortSignal),
+            ),
         );
 
         first.unmount();
@@ -844,28 +836,19 @@ describe("Messages", () => {
                 },
             },
         });
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            webStore(domains),
-        );
+        await renderMessages(domains, { page: "messages", view: "contexts" }, webStore(domains));
         expect(
             screen.getByRole("button", { name: /Messages navigation review/u }),
         ).toBeInTheDocument();
         expect(
-            localStorage.getItem(
-                "portable-devshell:web:conversation-preferences:v1",
-            ),
+            localStorage.getItem("portable-devshell:web:conversation-preferences:v1"),
         ).toBeNull();
     });
 
     it("persists manual ordering through server preferences instead of browser storage", async () => {
         localStorage.clear();
         const domains = twoActiveDomains();
-        const updateMessagePreferences = vi.spyOn(
-            domains.messagePreferences,
-            "update",
-        );
+        const updateMessagePreferences = vi.spyOn(domains.messagePreferences, "update");
         const first = await renderMessages(
             domains,
             { page: "messages", view: "contexts" },
@@ -875,22 +858,12 @@ describe("Messages", () => {
         const rows = list.querySelectorAll<HTMLElement>(".message-row");
         expect(rows).toHaveLength(2);
         expect(rows[0]).toHaveTextContent("Review the Messages navigation.");
-        expect(rows[1]).toHaveTextContent(
-            "Investigate the first regression in Audit.",
-        );
-        expect(
-            screen.queryByRole("button", { name: /Move .* up/u }),
-        ).not.toBeInTheDocument();
-        expect(
-            screen.queryByRole("button", { name: /Move .* down/u }),
-        ).not.toBeInTheDocument();
-        expect(
-            screen.queryByRole("button", { name: /Rename ctx-/u }),
-        ).not.toBeInTheDocument();
+        expect(rows[1]).toHaveTextContent("Investigate the first regression in Audit.");
+        expect(screen.queryByRole("button", { name: /Move .* up/u })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /Move .* down/u })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /Rename ctx-/u })).not.toBeInTheDocument();
 
-        const handles = list.querySelectorAll<HTMLElement>(
-            ".message-drag-handle",
-        );
+        const handles = list.querySelectorAll<HTMLElement>(".message-drag-handle");
         const originalElementFromPoint = document.elementFromPoint;
         Object.defineProperty(document, "elementFromPoint", {
             configurable: true,
@@ -907,55 +880,47 @@ describe("Messages", () => {
             value: originalElementFromPoint,
         });
         await waitFor(() =>
-            expect(updateMessagePreferences).toHaveBeenNthCalledWith(2, {
-                orderByWorkspace: {
-                    "/work/portable-devshell": [
-                        "alpha\u0000ctx-first",
-                        "alpha\u0000ctx-second",
-                    ],
+            expect(updateMessagePreferences).toHaveBeenNthCalledWith(
+                2,
+                {
+                    orderByWorkspace: {
+                        "/work/portable-devshell": [
+                            "alpha\u0000ctx-first",
+                            "alpha\u0000ctx-second",
+                        ],
+                    },
                 },
-            }, expect.any(AbortSignal)),
+                expect.any(AbortSignal),
+            ),
         );
-        expect(
-            list.querySelectorAll<HTMLElement>(".message-row")[0],
-        ).toHaveTextContent("Investigate the first regression in Audit.");
+        expect(list.querySelectorAll<HTMLElement>(".message-row")[0]).toHaveTextContent(
+            "Investigate the first regression in Audit.",
+        );
 
         first.unmount();
         domains.messagePreferences.patch({
             preferences: {
                 ...domains.messagePreferences.state.preferences,
                 orderByWorkspace: {
-                    "/work/portable-devshell": [
-                        "alpha\u0000ctx-first",
-                        "alpha\u0000ctx-second",
-                    ],
+                    "/work/portable-devshell": ["alpha\u0000ctx-first", "alpha\u0000ctx-second"],
                 },
                 workspaceOrder: ["/work/portable-devshell"],
             },
         });
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            webStore(domains),
-        );
+        await renderMessages(domains, { page: "messages", view: "contexts" }, webStore(domains));
         expect(
             screen
                 .getByRole("navigation", { name: "Messages" })
                 .querySelectorAll<HTMLElement>(".message-row")[0],
         ).toHaveTextContent("Investigate the first regression in Audit.");
         expect(
-            localStorage.getItem(
-                "portable-devshell:web:conversation-preferences:v1",
-            ),
+            localStorage.getItem("portable-devshell:web:conversation-preferences:v1"),
         ).toBeNull();
     });
 
     it("soft-hides messages and whole projects and restores them from Hidden", async () => {
         const domains = twoActiveDomains();
-        const updateMessagePreferences = vi.spyOn(
-            domains.messagePreferences,
-            "update",
-        );
+        const updateMessagePreferences = vi.spyOn(domains.messagePreferences, "update");
         const navigate = vi.fn();
         await renderMessages(
             domains,
@@ -973,9 +938,13 @@ describe("Messages", () => {
             }),
         );
         await waitFor(() =>
-            expect(updateMessagePreferences).toHaveBeenNthCalledWith(2, {
-                hiddenContexts: { "ctx-second": true },
-            }, expect.any(AbortSignal)),
+            expect(updateMessagePreferences).toHaveBeenNthCalledWith(
+                2,
+                {
+                    hiddenContexts: { "ctx-second": true },
+                },
+                expect.any(AbortSignal),
+            ),
         );
         expect(
             screen.queryByRole("button", {
@@ -998,24 +967,32 @@ describe("Messages", () => {
             }),
         );
         await waitFor(() =>
-            expect(updateMessagePreferences).toHaveBeenNthCalledWith(3, {
-                hiddenContexts: { "ctx-second": null },
-            }, expect.any(AbortSignal)),
+            expect(updateMessagePreferences).toHaveBeenNthCalledWith(
+                3,
+                {
+                    hiddenContexts: { "ctx-second": null },
+                },
+                expect.any(AbortSignal),
+            ),
         );
 
         fireEvent.click(screen.getByRole("button", { name: "Current" }));
         fireEvent.click(
-            within(
-                screen.getByRole("group", { name: "portable-devshell" }),
-            ).getByRole("button", { name: "Hide project" }),
+            within(screen.getByRole("group", { name: "portable-devshell" })).getByRole("button", {
+                name: "Hide project",
+            }),
         );
         await waitFor(() =>
-            expect(updateMessagePreferences).toHaveBeenNthCalledWith(4, {
-                hiddenContexts: {
-                    "ctx-first": true,
-                    "ctx-second": true,
+            expect(updateMessagePreferences).toHaveBeenNthCalledWith(
+                4,
+                {
+                    hiddenContexts: {
+                        "ctx-first": true,
+                        "ctx-second": true,
+                    },
                 },
-            }, expect.any(AbortSignal)),
+                expect.any(AbortSignal),
+            ),
         );
         expect(
             screen.queryByRole("button", {
@@ -1039,16 +1016,9 @@ describe("Messages", () => {
         });
         const key = "portable-devshell:web:conversation-preferences:v1";
         localStorage.setItem(key, stale);
-        const updateMessagePreferences = vi.spyOn(
-            domains.messagePreferences,
-            "update",
-        );
+        const updateMessagePreferences = vi.spyOn(domains.messagePreferences, "update");
 
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            webStore(domains),
-        );
+        await renderMessages(domains, { page: "messages", view: "contexts" }, webStore(domains));
 
         expect(screen.getByRole("button", { name: /Server title/u })).toBeInTheDocument();
         expect(screen.queryByRole("button", { name: /Legacy title/u })).not.toBeInTheDocument();
@@ -1060,7 +1030,8 @@ describe("Messages", () => {
         expect(updateMessagePreferences).not.toHaveBeenCalledWith(
             expect.objectContaining({
                 titles: { "alpha\u0000ctx-second": "Legacy title" },
-            }), expect.any(AbortSignal),
+            }),
+            expect.any(AbortSignal),
         );
         expect(localStorage.getItem(key)).toBe(stale);
     });
@@ -1073,16 +1044,9 @@ describe("Messages", () => {
         });
         const key = "portable-devshell:web:conversation-preferences:v1";
         localStorage.setItem(key, stale);
-        const updateMessagePreferences = vi.spyOn(
-            domains.messagePreferences,
-            "update",
-        );
+        const updateMessagePreferences = vi.spyOn(domains.messagePreferences, "update");
 
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            webStore(domains),
-        );
+        await renderMessages(domains, { page: "messages", view: "contexts" }, webStore(domains));
 
         expect(
             screen.getByRole("button", { name: /Investigate the first regression/u }),
@@ -1093,7 +1057,8 @@ describe("Messages", () => {
         expect(updateMessagePreferences).not.toHaveBeenCalledWith(
             expect.objectContaining({
                 hiddenContexts: { "ctx-first": true, "ctx-second": true },
-            }), expect.any(AbortSignal),
+            }),
+            expect.any(AbortSignal),
         );
         expect(localStorage.getItem(key)).toBe(stale);
     });
@@ -1112,43 +1077,36 @@ describe("Messages", () => {
                 workspaceOrder: ["/work/hidden", "/work/portable-devshell"],
             },
         });
-        const updateMessagePreferences = vi.spyOn(
-            domains.messagePreferences,
-            "update",
-        );
+        const updateMessagePreferences = vi.spyOn(domains.messagePreferences, "update");
 
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            webStore(domains),
-        );
+        await renderMessages(domains, { page: "messages", view: "contexts" }, webStore(domains));
 
         await waitFor(() =>
-            expect(updateMessagePreferences).toHaveBeenCalledExactlyOnceWith({
-                ifMissing: true,
-                orderByWorkspace: {
-                    "/work/portable-devshell": [
-                        "alpha\u0000ctx-second",
-                        "alpha\u0000ctx-first",
-                    ],
+            expect(updateMessagePreferences).toHaveBeenCalledExactlyOnceWith(
+                {
+                    ifMissing: true,
+                    orderByWorkspace: {
+                        "/work/portable-devshell": [
+                            "alpha\u0000ctx-second",
+                            "alpha\u0000ctx-first",
+                        ],
+                    },
                 },
-            }, expect.any(AbortSignal)),
+                expect.any(AbortSignal),
+            ),
         );
         expect(updateMessagePreferences).not.toHaveBeenCalledWith(
             expect.objectContaining({
                 workspaceOrder: ["/work/portable-devshell"],
-            }), expect.any(AbortSignal),
+            }),
+            expect.any(AbortSignal),
         );
     });
 
     it("keeps an idle Current message in place until the user archives idle messages", async () => {
         const domains = twoActiveDomains();
         const store = webStore(domains);
-        const view = await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            store,
-        );
+        const view = await renderMessages(domains, { page: "messages", view: "contexts" }, store);
         expect(
             screen.getByRole("button", {
                 name: /Investigate the first regression/u,
@@ -1169,13 +1127,7 @@ describe("Messages", () => {
                 createdAt: idleAt,
             })),
         );
-        view.rerender(
-            messagesElement(
-                domains,
-                { page: "messages", view: "contexts" },
-                store,
-            ),
-        );
+        view.rerender(messagesElement(domains, { page: "messages", view: "contexts" }, store));
         await act(async () => undefined);
 
         expect(
@@ -1183,18 +1135,14 @@ describe("Messages", () => {
                 name: /Investigate the first regression/u,
             }),
         ).toHaveTextContent("idle");
-        fireEvent.click(
-            screen.getByRole("button", { name: "Clear idle from Current" }),
-        );
+        fireEvent.click(screen.getByRole("button", { name: "Clear idle from Current" }));
         expect(
             screen.queryByRole("button", {
                 name: /Investigate the first regression/u,
             }),
         ).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "History" }));
-        fireEvent.click(
-            screen.getByRole("button", { name: /portable-devshell/u }),
-        );
+        fireEvent.click(screen.getByRole("button", { name: /portable-devshell/u }));
         expect(
             screen.getByRole("button", {
                 name: /Investigate the first regression/u,
@@ -1206,9 +1154,7 @@ describe("Messages", () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date("2026-09-22T10:00:00.000Z"));
         const domains = twoActiveDomains();
-        const almostIdleAt = new Date(
-            Date.now() - 30 * 60 * 1_000 + 10_000,
-        ).toISOString();
+        const almostIdleAt = new Date(Date.now() - 30 * 60 * 1_000 + 10_000).toISOString();
         domains.setContexts(
             domains.context.state.contexts.map((context) =>
                 context.ctxId === "ctx-first"
@@ -1223,17 +1169,11 @@ describe("Messages", () => {
         domains.setMessageHistory(
             "alpha",
             domains.messages.state.instances.alpha.entries.map((entry) =>
-                entry.ctxId === "ctx-first"
-                    ? { ...entry, createdAt: almostIdleAt }
-                    : entry,
+                entry.ctxId === "ctx-first" ? { ...entry, createdAt: almostIdleAt } : entry,
             ),
         );
         const store = webStore(domains);
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            store,
-        );
+        await renderMessages(domains, { page: "messages", view: "contexts" }, store);
         const contextRefresh = vi.spyOn(domains.context, "refresh");
         const message = screen.getByRole("button", {
             name: /Investigate the first regression/u,
@@ -1257,9 +1197,7 @@ describe("Messages", () => {
         fireEvent.click(trigger);
         expect(screen.getByLabelText("Message controls")).toBeInTheDocument();
         fireEvent.keyDown(document, { key: "Escape" });
-        expect(
-            screen.queryByLabelText("Message controls"),
-        ).not.toBeInTheDocument();
+        expect(screen.queryByLabelText("Message controls")).not.toBeInTheDocument();
         await waitFor(() => expect(trigger).toHaveFocus());
     });
 
@@ -1276,11 +1214,7 @@ describe("Messages", () => {
                 text: "Historical message.",
             },
         ]);
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            webStore(domains),
-        );
+        await renderMessages(domains, { page: "messages", view: "contexts" }, webStore(domains));
 
         const active = screen.getByRole("button", { name: "Current" });
         const history = screen.getByRole("button", { name: "History" });
@@ -1288,9 +1222,7 @@ describe("Messages", () => {
         expect(history.closest(".messages-sidebar-heading")).not.toBeNull();
         expect(active).toHaveAttribute("aria-pressed", "true");
         expect(history).toHaveAttribute("aria-pressed", "false");
-        expect(
-            screen.getByRole("button", { name: /Check the route model/u }),
-        ).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /Check the route model/u })).toBeInTheDocument();
         expect(
             screen.queryByRole("button", { name: /Historical message/u }),
         ).not.toBeInTheDocument();
@@ -1304,9 +1236,7 @@ describe("Messages", () => {
         ).not.toBeInTheDocument();
         const groupToggle = screen.getByRole("button", { name: /alpha/u });
         fireEvent.click(groupToggle);
-        expect(
-            screen.getByRole("button", { name: /Historical message/u }),
-        ).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /Historical message/u })).toBeInTheDocument();
     });
 
     it("groups history messages by workspace and lets each workspace collapse", async () => {
@@ -1368,21 +1298,18 @@ describe("Messages", () => {
             name: "Messages",
         });
         const groups = within(messageList).getAllByRole("group");
-        expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual(
-            ["portable-devshell", "efilinux"],
-        );
+        expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual([
+            "portable-devshell",
+            "efilinux",
+        ]);
         const portableToggle = within(groups[0]!).getByRole("button", {
             name: /portable-devshell/u,
         });
         expect(portableToggle).toHaveAttribute("aria-expanded", "false");
-        expect(
-            within(groups[0]!).queryByText("ctx-project-new"),
-        ).not.toBeInTheDocument();
+        expect(within(groups[0]!).queryByText("ctx-project-new")).not.toBeInTheDocument();
         fireEvent.click(portableToggle);
         expect(portableToggle).toHaveAttribute("aria-expanded", "true");
-        expect(
-            within(groups[0]!).getAllByText(/portable-devshell · ctx-projec/u),
-        ).toHaveLength(2);
+        expect(within(groups[0]!).getAllByText(/portable-devshell · ctx-projec/u)).toHaveLength(2);
 
         domains.setContexts([
             {
@@ -1402,32 +1329,22 @@ describe("Messages", () => {
             ...domains.context.state.contexts,
         ]);
         view.rerender(
-            messagesElement(
-                domains,
-                { page: "messages", view: "contexts" },
-                webStore(domains),
-            ),
+            messagesElement(domains, { page: "messages", view: "contexts" }, webStore(domains)),
         );
         await act(async () => undefined);
         const stableGroups = within(
             screen.getByRole("navigation", { name: "Messages" }),
         ).getAllByRole("group");
-        expect(
-            stableGroups.map((group) => group.getAttribute("aria-label")),
-        ).toEqual(["portable-devshell", "efilinux"]);
+        expect(stableGroups.map((group) => group.getAttribute("aria-label"))).toEqual([
+            "portable-devshell",
+            "efilinux",
+        ]);
     });
 
     it("renames a message from the row action menu", async () => {
         const domains = twoActiveDomains();
-        const updateMessagePreferences = vi.spyOn(
-            domains.messagePreferences,
-            "update",
-        );
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            webStore(domains),
-        );
+        const updateMessagePreferences = vi.spyOn(domains.messagePreferences, "update");
+        await renderMessages(domains, { page: "messages", view: "contexts" }, webStore(domains));
 
         const reviewRow = screen
             .getByRole("button", { name: /Review the Messages navigation/u })
@@ -1437,33 +1354,27 @@ describe("Messages", () => {
                 name: "Message actions",
             }),
         );
-        fireEvent.click(
-            within(reviewRow).getByRole("button", { name: "Rename" }),
-        );
-        expect(
-            screen.queryByLabelText(/^Actions for Review/u),
-        ).not.toBeInTheDocument();
+        fireEvent.click(within(reviewRow).getByRole("button", { name: "Rename" }));
+        expect(screen.queryByLabelText(/^Actions for Review/u)).not.toBeInTheDocument();
         fireEvent.change(screen.getByLabelText("Message title"), {
             target: { value: "Renamed from the menu" },
         });
         fireEvent.click(screen.getByRole("button", { name: "Save title" }));
         await waitFor(() =>
-            expect(updateMessagePreferences).toHaveBeenNthCalledWith(2, {
-                titles: { "alpha\u0000ctx-second": "Renamed from the menu" },
-            }, expect.any(AbortSignal)),
+            expect(updateMessagePreferences).toHaveBeenNthCalledWith(
+                2,
+                {
+                    titles: { "alpha\u0000ctx-second": "Renamed from the menu" },
+                },
+                expect.any(AbortSignal),
+            ),
         );
     });
 
     it("closes the message action menu with Escape and keeps the sidebar open", async () => {
         const domains = twoActiveDomains();
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            webStore(domains),
-        );
-        fireEvent.click(
-            screen.getByRole("button", { name: "Open messages" }),
-        );
+        await renderMessages(domains, { page: "messages", view: "contexts" }, webStore(domains));
+        fireEvent.click(screen.getByRole("button", { name: "Open messages" }));
         const reviewRow = screen
             .getByRole("button", { name: /Review the Messages navigation/u })
             .closest(".message-row")!;
@@ -1471,30 +1382,19 @@ describe("Messages", () => {
             name: "Message actions",
         });
         fireEvent.click(trigger);
-        expect(
-            screen.getByLabelText(/^Actions for Review/u),
-        ).toBeInTheDocument();
+        expect(screen.getByLabelText(/^Actions for Review/u)).toBeInTheDocument();
 
         fireEvent.keyDown(document, { key: "Escape" });
 
-        expect(
-            screen.queryByLabelText(/^Actions for Review/u),
-        ).not.toBeInTheDocument();
+        expect(screen.queryByLabelText(/^Actions for Review/u)).not.toBeInTheDocument();
         expect(document.querySelector(".messages-sidebar")).toHaveClass("open");
         await waitFor(() => expect(trigger).toHaveFocus());
     });
 
     it("reorders messages from the row action menu and disables boundary moves", async () => {
         const domains = twoActiveDomains();
-        const updateMessagePreferences = vi.spyOn(
-            domains.messagePreferences,
-            "update",
-        );
-        await renderMessages(
-            domains,
-            { page: "messages", view: "contexts" },
-            webStore(domains),
-        );
+        const updateMessagePreferences = vi.spyOn(domains.messagePreferences, "update");
+        await renderMessages(domains, { page: "messages", view: "contexts" }, webStore(domains));
         const list = screen.getByRole("navigation", { name: "Messages" });
         const rows = list.querySelectorAll<HTMLElement>(".message-row");
         expect(rows[0]).toHaveTextContent("Review the Messages navigation.");
@@ -1514,24 +1414,26 @@ describe("Messages", () => {
             }),
         );
         expect(screen.getByRole("button", { name: "Move up" })).toBeEnabled();
-        expect(
-            screen.getByRole("button", { name: "Move down" }),
-        ).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Move down" })).toBeDisabled();
         fireEvent.click(screen.getByRole("button", { name: "Move up" }));
 
         await waitFor(() =>
-            expect(updateMessagePreferences).toHaveBeenNthCalledWith(2, {
-                orderByWorkspace: {
-                    "/work/portable-devshell": [
-                        "alpha\u0000ctx-first",
-                        "alpha\u0000ctx-second",
-                    ],
+            expect(updateMessagePreferences).toHaveBeenNthCalledWith(
+                2,
+                {
+                    orderByWorkspace: {
+                        "/work/portable-devshell": [
+                            "alpha\u0000ctx-first",
+                            "alpha\u0000ctx-second",
+                        ],
+                    },
                 },
-            }, expect.any(AbortSignal)),
+                expect.any(AbortSignal),
+            ),
         );
-        expect(
-            list.querySelectorAll<HTMLElement>(".message-row")[0],
-        ).toHaveTextContent("Investigate the first regression in Audit.");
+        expect(list.querySelectorAll<HTMLElement>(".message-row")[0]).toHaveTextContent(
+            "Investigate the first regression in Audit.",
+        );
     });
 
     it("shows a draft length hint only near the maximum length", async () => {
@@ -1539,14 +1441,10 @@ describe("Messages", () => {
         await renderMessages(domains, threadRoute, webStore(domains));
         const composer = screen.getByRole("textbox", { name: "Comment" });
         const form = composer.closest("form")!;
-        expect(
-            within(form).queryByText(/\d+ \/ 20000/u),
-        ).not.toBeInTheDocument();
+        expect(within(form).queryByText(/\d+ \/ 20000/u)).not.toBeInTheDocument();
 
         fireEvent.change(composer, { target: { value: "a".repeat(18_000) } });
-        expect(
-            within(form).queryByText(/\d+ \/ 20000/u),
-        ).not.toBeInTheDocument();
+        expect(within(form).queryByText(/\d+ \/ 20000/u)).not.toBeInTheDocument();
 
         fireEvent.change(composer, { target: { value: "a".repeat(18_001) } });
         expect(within(form).getByText("18001 / 20000")).toBeInTheDocument();
@@ -1555,15 +1453,13 @@ describe("Messages", () => {
     it("formats message timestamps compactly relative to the current date", () => {
         const now = new Date(2026, 8, 27, 12, 0, 0);
         expect(formatMessageDate("not-a-date", now)).toBe("not-a-date");
-        expect(
-            formatMessageDate(new Date(2026, 8, 27, 9, 30).toISOString(), now),
-        ).not.toMatch(/\d{4}/u);
-        expect(
-            formatMessageDate(new Date(2026, 2, 2, 9, 30).toISOString(), now),
-        ).not.toMatch(/\d{4}/u);
-        expect(
-            formatMessageDate(new Date(2025, 8, 27, 9, 30).toISOString(), now),
-        ).toMatch(/2025/u);
+        expect(formatMessageDate(new Date(2026, 8, 27, 9, 30).toISOString(), now)).not.toMatch(
+            /\d{4}/u,
+        );
+        expect(formatMessageDate(new Date(2026, 2, 2, 9, 30).toISOString(), now)).not.toMatch(
+            /\d{4}/u,
+        );
+        expect(formatMessageDate(new Date(2025, 8, 27, 9, 30).toISOString(), now)).toMatch(/2025/u);
     });
 
     it("owns queue success in the composer and clears it after five seconds", async () => {
@@ -1573,10 +1469,14 @@ describe("Messages", () => {
         vi.useFakeTimers();
         const composer = screen.getByRole("textbox", { name: "Comment" });
         fireEvent.change(composer, { target: { value: "Queue once" } });
-        await act(async () => { fireEvent.submit(composer.closest("form")!); });
+        await act(async () => {
+            fireEvent.submit(composer.closest("form")!);
+        });
         expect(screen.getAllByText("Message queued.")).toHaveLength(1);
         expect(store.state.notice).toBeUndefined();
-        await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(5_000);
+        });
         expect(screen.queryByText("Message queued.")).not.toBeInTheDocument();
     });
 });

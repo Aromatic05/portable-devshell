@@ -64,8 +64,7 @@ test(
         const openClient = (host: string) =>
             new Endpoint({
                 host,
-                connectChannel: (signal) =>
-                    LocalChannel.connect(server.socketPath, { signal }),
+                connectChannel: (signal) => LocalChannel.connect(server.socketPath, { signal }),
             });
 
         const ownerClient = openClient("tui-owner");
@@ -144,10 +143,7 @@ test(
         // Unauthorized port (`core`) over ControlServer Gateway is denied cleanly.
         const gwCoreRpc = new Rpc(await ownerClient.connect(workerHost, "core"));
         t.after(() => gwCoreRpc.close());
-        await assert.rejects(
-            () => gwCoreRpc.request("worker.handshake", {}),
-            /denied/i,
-        );
+        await assert.rejects(() => gwCoreRpc.request("worker.handshake", {}), /denied/i);
 
         // 3. P0-3 & P1-5: Open a real terminal via Control and query authoritative terminalScope.
         const termTransport = createTerminalTransport(ownerClient, "alpha-local");
@@ -160,10 +156,19 @@ test(
             targetHost: workerHost,
             publicKey: await ownerClient.securePublicKey(),
             allowedPorts: ["terminal"],
-            metadata: { terminalId: opened.terminalId, generation: opened.generation, takeover: false },
+            metadata: {
+                terminalId: opened.terminalId,
+                generation: opened.generation,
+                takeover: false,
+            },
         };
-        const issued = await peerPort.invoke("authorize", request) as SignedPeerCredential & {
-            terminalScope: { terminalId: string; generation: number; allowTakeover: boolean; seqOffset: number };
+        const issued = (await peerPort.invoke("authorize", request)) as SignedPeerCredential & {
+            terminalScope: {
+                terminalId: string;
+                generation: number;
+                allowTakeover: boolean;
+                seqOffset: number;
+            };
         };
         const scope = issued.terminalScope;
         assert.equal(scope.terminalId, opened.terminalId);
@@ -171,8 +176,11 @@ test(
         assert.equal(scope.allowTakeover, false);
         await ownerClient.installPeerCredential(issued);
         const attached = await createTerminalTransport(ownerClient, workerHost).attach({
-            terminalId: scope.terminalId, generation: scope.generation,
-            seqOffset: scope.seqOffset, fromSeq: 0, takeover: false,
+            terminalId: scope.terminalId,
+            generation: scope.generation,
+            seqOffset: scope.seqOffset,
+            fromSeq: 0,
+            takeover: false,
         });
         t.after(() => attached.close());
         assert.equal((await attached.next()).kind, "seed");
@@ -209,9 +217,6 @@ test(
             () => `waiting for ${workerHost} to go offline`,
         );
 
-        await assert.rejects(
-            () => peerPort.invoke("authorize", request),
-            /unavailable/i,
-        );
+        await assert.rejects(() => peerPort.invoke("authorize", request), /unavailable/i);
     },
 );

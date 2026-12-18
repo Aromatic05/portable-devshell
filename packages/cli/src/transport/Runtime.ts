@@ -20,10 +20,7 @@ export interface CliClientRuntimeStartOptions {
     signal?: AbortSignal;
 }
 
-export type CliClientRuntime = Omit<
-    ProcessTransport,
-    "start" | "subscribe"
-> & {
+export type CliClientRuntime = Omit<ProcessTransport, "start" | "subscribe"> & {
     start(
         relay?: CliClientRuntimeTerminalRelay,
         options?: CliClientRuntimeStartOptions,
@@ -40,8 +37,7 @@ export function createCliRuntimeAdapter(
         ...runtime,
         start: async (relay, options) =>
             await startInteractive(endpoint, instance, relay, options?.signal),
-        subscribe: async (fromSeq) =>
-            new CliClientEventStream(await runtime.subscribe(fromSeq)),
+        subscribe: async (fromSeq) => new CliClientEventStream(await runtime.subscribe(fromSeq)),
     };
 }
 
@@ -56,9 +52,7 @@ async function startInteractive(
     }
     let protocol: Stream;
     try {
-        protocol = new Stream(
-            await endpoint.connect(instance, PROCESS_PORT, signal),
-        );
+        protocol = new Stream(await endpoint.connect(instance, PROCESS_PORT, signal));
     } catch (error) {
         if (signal?.aborted) {
             throw toAbortedStartError(signal.reason);
@@ -126,7 +120,9 @@ function attachRelayInput(
         rejectFailure = reject;
     });
     const send = (name: "input" | "eof", payload?: { data: string }) =>
-        void stream.send({ name, ...(payload === undefined ? {} : { payload }) }).catch(rejectFailure);
+        void stream
+            .send({ name, ...(payload === undefined ? {} : { payload }) })
+            .catch(rejectFailure);
     const onData = (chunk: string | Buffer) => {
         const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         send("input", { data: value.toString("base64") });
@@ -146,9 +142,7 @@ function attachRelayInput(
     return { cleanup, failure };
 }
 
-function toAbortedStartError(
-    reason: unknown,
-): Error & { code: "transport.aborted" } {
+function toAbortedStartError(reason: unknown): Error & { code: "transport.aborted" } {
     const message =
         reason instanceof Error
             ? reason.message
@@ -185,9 +179,7 @@ export function enableRawRelayMode(input: NodeJS.ReadableStream): () => void {
     return () => input.setRawMode(previous === true);
 }
 
-function isRawModeCapable(
-    input: NodeJS.ReadableStream,
-): input is NodeJS.ReadableStream & {
+function isRawModeCapable(input: NodeJS.ReadableStream): input is NodeJS.ReadableStream & {
     isRaw?: boolean;
     isTTY?: boolean;
     setRawMode(mode: boolean): void;

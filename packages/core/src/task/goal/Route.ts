@@ -12,18 +12,19 @@ interface GoalTaskRouteInstancePort {
     goal: Pick<GoalApi, "list" | "read">;
 }
 
-
-
-
-
 export function createGoalTaskRouteModule(
     instance: GoalTaskRouteInstancePort,
 ): ControlPortDefinition {
     return routeModule("task", {
         getGoal: async (request) => {
             const payload = request.payload;
-            if (typeof payload !== "object" || payload === null || Array.isArray(payload) ||
-                typeof payload.ctxId !== "string" || payload.ctxId.length === 0)
+            if (
+                typeof payload !== "object" ||
+                payload === null ||
+                Array.isArray(payload) ||
+                typeof payload.ctxId !== "string" ||
+                payload.ctxId.length === 0
+            )
                 throw createRemoteError({
                     code: controlErrorCodes.invalidTarget,
                     message: "task.getGoal requires a Context ID.",

@@ -18,8 +18,17 @@ export async function runTestspaceExtensionSmoke() {
     const generation = initial.activeGeneration;
     assert.equal(generation, initial.selectedGeneration);
     assert.ok(typeof generation === "string" && generation.length > 0);
-    const manifestPath = join(root, "home", ".local", "share", "portable-devshell", "extensions",
-        extensionId, generation, "devshell-extension.json");
+    const manifestPath = join(
+        root,
+        "home",
+        ".local",
+        "share",
+        "portable-devshell",
+        "extensions",
+        extensionId,
+        generation,
+        "devshell-extension.json",
+    );
     const original = await readFile(manifestPath);
     const broken = JSON.parse(original.toString());
     assert.equal(broken.id, extensionId);
@@ -70,8 +79,12 @@ export async function runTestspaceExtensionSmoke() {
 async function assertSubscriberRetirement() {
     await withTestspaceControlConnection(process.env.XDG_RUNTIME_DIR, async (shared, endpoint) => {
         const extension = shared.createExtensionRuntimeTransport(endpoint);
-        const lastSeq = (await shared.createProcessTransport(endpoint, "testspace-local").snapshot()).lastSeq;
-        const stream = await shared.createMessageTransport(endpoint).subscribe("testspace-local", lastSeq + 1);
+        const lastSeq = (
+            await shared.createProcessTransport(endpoint, "testspace-local").snapshot()
+        ).lastSeq;
+        const stream = await shared
+            .createMessageTransport(endpoint)
+            .subscribe("testspace-local", lastSeq + 1);
         let timer;
         try {
             const closed = (async () => {
@@ -87,7 +100,10 @@ async function assertSubscriberRetirement() {
             await Promise.race([
                 closed,
                 new Promise((_, reject) => {
-                    timer = setTimeout(() => reject(new Error("Retired Extension subscriber did not close.")), 5_000);
+                    timer = setTimeout(
+                        () => reject(new Error("Retired Extension subscriber did not close.")),
+                        5_000,
+                    );
                 }),
             ]);
             for (let attempt = 0; attempt < 50; attempt++) {
@@ -95,8 +111,11 @@ async function assertSubscriberRetirement() {
                 if (record.retired.length === 0) return;
                 await new Promise((resolve) => setTimeout(resolve, 100));
             }
-            assert.deepEqual((await extension.get(extensionId)).retired, [],
-                "An old Extension runtime still owns stream leases after reload.");
+            assert.deepEqual(
+                (await extension.get(extensionId)).retired,
+                [],
+                "An old Extension runtime still owns stream leases after reload.",
+            );
         } finally {
             clearTimeout(timer);
             stream.close();
@@ -109,10 +128,13 @@ async function inspect() {
 }
 
 async function extension(operation) {
-    return await withTestspaceControlConnection(process.env.XDG_RUNTIME_DIR, async (shared, endpoint) => {
-        const client = shared.createExtensionRuntimeTransport(endpoint);
-        return await client[operation](extensionId);
-    });
+    return await withTestspaceControlConnection(
+        process.env.XDG_RUNTIME_DIR,
+        async (shared, endpoint) => {
+            const client = shared.createExtensionRuntimeTransport(endpoint);
+            return await client[operation](extensionId);
+        },
+    );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

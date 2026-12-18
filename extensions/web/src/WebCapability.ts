@@ -8,15 +8,25 @@ import {
     optStr,
     strictObj,
 } from "@portable-devshell/extension/capability";
-import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
-import type { WebCallContext, WebFetchInput, WebRepoInput, WebRuntime, WebSearchInput } from "./WebRuntime.js";
+import type {
+    CodeObjectBinding,
+    CodeObjectInvocationContext,
+} from "@portable-devshell/extension/code";
+import type {
+    WebCallContext,
+    WebFetchInput,
+    WebRepoInput,
+    WebRuntime,
+    WebSearchInput,
+} from "./WebRuntime.js";
 
 const optEnum = <T extends readonly string[]>(values: T) =>
     Type.Optional(Type.Union(values.map((v) => Type.Literal(v))));
 
 export const webCapability = defineCapabilityObject({
     cli: {
-        summary: "Search the web, fetch pages/PDFs into directory artifacts, and research repositories on a Worker",
+        summary:
+            "Search the web, fetch pages/PDFs into directory artifacts, and research repositories on a Worker",
         title: "Web Research",
     },
     id: "web",
@@ -38,7 +48,8 @@ export const webCapability = defineCapabilityObject({
                 query: nonEmpty,
             }),
             name: "search",
-            summary: "Run deterministic web search and materialize a read-only directory artifact (index.md, meta.json, results.json, results.md).",
+            summary:
+                "Run deterministic web search and materialize a read-only directory artifact (index.md, meta.json, results.json, results.md).",
         },
         {
             cli: { positionals: ["url"] },
@@ -51,11 +62,17 @@ export const webCapability = defineCapabilityObject({
                 url: nonEmpty,
             }),
             name: "fetch",
-            summary: "Fetch a webpage, PDF, or arXiv paper on the Worker and materialize a read-only directory artifact (index.md, meta.json, content.md, source/).",
+            summary:
+                "Fetch a webpage, PDF, or arXiv paper on the Worker and materialize a read-only directory artifact (index.md, meta.json, content.md, source/).",
         },
         {
-            cli: { flagNames: { asArtifact: "artifact" }, positionals: ["repo", "question"], variadicPositional: true },
-            example: "await devshell.web.repo({ repo: 'owner/repo', question: 'How is routing structured?' })",
+            cli: {
+                flagNames: { asArtifact: "artifact" },
+                positionals: ["repo", "question"],
+                variadicPositional: true,
+            },
+            example:
+                "await devshell.web.repo({ repo: 'owner/repo', question: 'How is routing structured?' })",
             input: strictObj({
                 asArtifact: optBool,
                 backend: optEnum(["auto", "deepwiki", "github"]),
@@ -64,7 +81,8 @@ export const webCapability = defineCapabilityObject({
                 repo: nonEmpty,
             }),
             name: "repo",
-            summary: "Research a GitHub repository via DeepWiki (primary) or GitHub API (fallback).",
+            summary:
+                "Research a GitHub repository via DeepWiki (primary) or GitHub API (fallback).",
         },
         {
             example: "await devshell.web.doctor()",
@@ -94,7 +112,11 @@ export const webCapability = defineCapabilityObject({
         },
         {
             audiences: ["native"],
-            cli: { aliases: ["runtime install"], optionalInstance: true, positionals: ["target", "directory"] },
+            cli: {
+                aliases: ["runtime install"],
+                optionalInstance: true,
+                positionals: ["target", "directory"],
+            },
             input: strictObj({ directory: optStr, target: optStr }),
             mutating: true,
             name: "runtimeInstall",
@@ -103,7 +125,11 @@ export const webCapability = defineCapabilityObject({
         },
         {
             audiences: ["native"],
-            cli: { aliases: ["runtime use"], optionalInstance: true, positionals: ["target", "generation"] },
+            cli: {
+                aliases: ["runtime use"],
+                optionalInstance: true,
+                positionals: ["target", "generation"],
+            },
             input: strictObj({ generation: optStr, target: optStr }),
             mutating: true,
             name: "runtimeUse",
@@ -124,7 +150,12 @@ export const webCapability = defineCapabilityObject({
             input: strictObj({
                 instance: optStr,
                 key: nonEmpty,
-                value: Type.Union([Type.String(), Type.Number(), Type.Boolean(), Type.Array(Type.String())]),
+                value: Type.Union([
+                    Type.String(),
+                    Type.Number(),
+                    Type.Boolean(),
+                    Type.Array(Type.String()),
+                ]),
             }),
             mutating: true,
             name: "configSet",
@@ -134,7 +165,8 @@ export const webCapability = defineCapabilityObject({
     ],
     requiresWorkspace: false,
     scopeLevel: "instance",
-    summary: "Worker-side web search, URL/PDF fetch (materialized as real read-only directory artifacts), and repository research.",
+    summary:
+        "Worker-side web search, URL/PDF fetch (materialized as real read-only directory artifacts), and repository research.",
 });
 
 export const webCapabilityDescriptor = webCapability.descriptor;
@@ -162,7 +194,9 @@ function toCallContext(ctx: CodeObjectInvocationContext, method: string): WebCal
     ctx.signal.throwIfAborted();
     assertNativeOwnerIfNative(ctx, method);
     return {
-        ...(ctx.allowedExtensions === undefined ? {} : { allowedExtensions: ctx.allowedExtensions }),
+        ...(ctx.allowedExtensions === undefined
+            ? {}
+            : { allowedExtensions: ctx.allowedExtensions }),
         ...(ctx.ctxId === undefined ? {} : { ctxId: ctx.ctxId }),
         instance: requireInstance(ctx),
         signal: ctx.signal,
@@ -189,7 +223,10 @@ function parseConfigValue(key: string, raw: ExtensionJsonValue): unknown {
     if (key === "allowPrivateHosts") {
         return raw.trim().startsWith("[")
             ? JSON.parse(raw)
-            : raw.split(",").map((item) => item.trim()).filter(Boolean);
+            : raw
+                  .split(",")
+                  .map((item) => item.trim())
+                  .filter(Boolean);
     }
     if (key === "artifactTtlSeconds") return Number(raw);
     if (key === "defaultBrowserFallback") return raw === "true";
@@ -207,7 +244,9 @@ export function createWebCapabilityBinding(web: WebRuntime): CodeObjectBinding {
             ctx.signal.throwIfAborted();
             assertOwner(ctx, "configList");
             if (args.instance !== undefined) {
-                throw new Error("Web config settings are global across instances; omit --instance.");
+                throw new Error(
+                    "Web config settings are global across instances; omit --instance.",
+                );
             }
             return (await web.store.settings()) as unknown as ExtensionJsonValue;
         },
@@ -215,7 +254,9 @@ export function createWebCapabilityBinding(web: WebRuntime): CodeObjectBinding {
             ctx.signal.throwIfAborted();
             assertOwner(ctx, "configSet");
             if (args.instance !== undefined) {
-                throw new Error("Web config settings are global across instances; omit --instance.");
+                throw new Error(
+                    "Web config settings are global across instances; omit --instance.",
+                );
             }
             const key = args.key as string;
             return (await web.store.setSetting(
@@ -244,15 +285,20 @@ export function createWebCapabilityBinding(web: WebRuntime): CodeObjectBinding {
                 "directory",
                 "devshell web runtime install [instance] <runtime-directory>",
             );
-            return await web.install(instance, resolve(ctx.workingDirectory ?? ".", value), ctx.signal);
+            return await web.install(
+                instance,
+                resolve(ctx.workingDirectory ?? ".", value),
+                ctx.signal,
+            );
         },
         runtimeList: async (args, ctx) => {
             ctx.signal.throwIfAborted();
             assertOwner(ctx, "runtimeList");
             const runtimes = await web.store.runtimes();
-            const filtered = args.instance === undefined
-                ? runtimes
-                : runtimes.filter((entry) => entry.instance === args.instance);
+            const filtered =
+                args.instance === undefined
+                    ? runtimes
+                    : runtimes.filter((entry) => entry.instance === args.instance);
             return filtered as unknown as ExtensionJsonValue;
         },
         runtimeUse: async (args, ctx) => {

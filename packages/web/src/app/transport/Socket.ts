@@ -8,10 +8,7 @@ import {
 
 import { webRoutePath } from "./Route.js";
 
-export type BrowserWebSocketFactory = (
-    url: string,
-    protocols: string[],
-) => WebSocket;
+export type BrowserWebSocketFactory = (url: string, protocols: string[]) => WebSocket;
 
 export interface ConnectBrowserWebChannelOptions {
     readonly factory?: BrowserWebSocketFactory;
@@ -27,9 +24,7 @@ export async function connectBrowserWebChannel(
     options?: Omit<ConnectBrowserWebChannelOptions, "factory" | "url">,
 ): Promise<Channel> {
     const resolvedFactory =
-        factory ??
-        ((value: string, protocols: string[]) =>
-            new WebSocket(value, protocols));
+        factory ?? ((value: string, protocols: string[]) => new WebSocket(value, protocols));
     // Preserve unit-test WebSocket injection behavior when a custom factory is supplied.
     const webrtc = options?.webrtc ?? factory === undefined;
     return await connectBrowserControlChannel(
@@ -38,10 +33,7 @@ export async function connectBrowserWebChannel(
             protocols: [CONTROL_WEB_RPC_SUBPROTOCOL],
             url,
             webSocketFactory: (value, protocols) =>
-                resolvedFactory(
-                    value,
-                    protocols,
-                ) as unknown as WebSocketClientLike,
+                resolvedFactory(value, protocols) as unknown as WebSocketClientLike,
             webrtc,
         },
         signal,

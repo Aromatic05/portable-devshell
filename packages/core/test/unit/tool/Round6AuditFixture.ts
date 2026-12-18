@@ -4,9 +4,16 @@ import { registerApprovalToolCallReview } from "../../../src/approval/execution/
 import { barrier, round4Target } from "./Round4Harness.ts";
 
 export async function durableCalls(h: Awaited<ReturnType<typeof round4Target>>) {
-    const reader = createAuditRuntime({ instanceName: h.instanceName, filePath: h.databasePath, eventBufferSize: 100 });
-    try { return reader.api.toolCalls.readQuery(); }
-    finally { await reader.close(); }
+    const reader = createAuditRuntime({
+        instanceName: h.instanceName,
+        filePath: h.databasePath,
+        eventBufferSize: 100,
+    });
+    try {
+        return reader.api.toolCalls.readQuery();
+    } finally {
+        await reader.close();
+    }
 }
 
 export function approvalRequested(h: Awaited<ReturnType<typeof round4Target>>) {

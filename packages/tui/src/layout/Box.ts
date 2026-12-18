@@ -65,25 +65,14 @@ export function renderExpandableBoxLines(
             text: titleLine,
         },
         ...bodyLines.flatMap((line, index) => {
-            const selected =
-                box.expanded &&
-                box.focused &&
-                box.selectedDetailLineId === line.id;
+            const selected = box.expanded && box.focused && box.selectedDetailLineId === line.id;
 
             if (line.editableValue !== undefined) {
                 const rendered = renderEditableBodyLine(line, innerWidth);
                 return [
                     {
-                        backgroundColor: selected
-                            ? "cyan"
-                            : box.focused
-                              ? "magenta"
-                              : undefined,
-                        color: selected
-                            ? "black"
-                            : box.focused
-                              ? "white"
-                              : lineColor(line.tone),
+                        backgroundColor: selected ? "cyan" : box.focused ? "magenta" : undefined,
+                        color: selected ? "black" : box.focused ? "white" : lineColor(line.tone),
                         dimColor:
                             !selected &&
                             !box.focused &&
@@ -96,27 +85,15 @@ export function renderExpandableBoxLines(
                 ];
             }
 
-            return wrapTerminalText(line.text, innerWidth).map(
-                (wrapped, wrappedIndex) => ({
-                    backgroundColor: selected
-                        ? "cyan"
-                        : box.focused
-                          ? "magenta"
-                          : undefined,
-                    color: selected
-                        ? "black"
-                        : box.focused
-                          ? "white"
-                          : lineColor(line.tone),
-                    dimColor:
-                        !selected &&
-                        !box.focused &&
-                        (line.tone === "muted" || line.disabled === true),
-                    key: `${box.id}-${line.id ?? index}-${wrappedIndex}`,
-                    ...(line.id === undefined ? {} : { lineId: line.id }),
-                    text: renderBodyLine(wrapped, innerWidth),
-                }),
-            );
+            return wrapTerminalText(line.text, innerWidth).map((wrapped, wrappedIndex) => ({
+                backgroundColor: selected ? "cyan" : box.focused ? "magenta" : undefined,
+                color: selected ? "black" : box.focused ? "white" : lineColor(line.tone),
+                dimColor:
+                    !selected && !box.focused && (line.tone === "muted" || line.disabled === true),
+                key: `${box.id}-${line.id ?? index}-${wrappedIndex}`,
+                ...(line.id === undefined ? {} : { lineId: line.id }),
+                text: renderBodyLine(wrapped, innerWidth),
+            }));
         }),
         {
             backgroundColor: box.focused ? "magenta" : undefined,
@@ -127,18 +104,13 @@ export function renderExpandableBoxLines(
     ];
 }
 
-export function measureExpandableBoxHeight(
-    box: TuiBoxModel,
-    requestedInnerWidth = 80,
-): number {
+export function measureExpandableBoxHeight(box: TuiBoxModel, requestedInnerWidth = 80): number {
     const innerWidth = Math.max(24, requestedInnerWidth);
     const bodyLines = box.expanded ? box.expandedLines : box.collapsedLines;
     return bodyLines.reduce(
         (height, line) =>
             height +
-            (line.editableValue === undefined
-                ? wrapTerminalText(line.text, innerWidth).length
-                : 1),
+            (line.editableValue === undefined ? wrapTerminalText(line.text, innerWidth).length : 1),
         2,
     );
 }
@@ -149,17 +121,13 @@ function renderEditableBodyLine(
 ): { segments: Array<{ text: string; underline?: boolean }>; text: string } {
     const editable = line.editableValue!;
     const value = editable.value;
-    const displayValue =
-        value.length === 0 ? (editable.emptyPlaceholder ?? "<empty>") : value;
+    const displayValue = value.length === 0 ? (editable.emptyPlaceholder ?? "<empty>") : value;
     const valueSegments =
         editable.kind === "choice"
             ? [
                   {
                       text: `<${displayValue}>`,
-                      underline:
-                          line.editing === true
-                              ? line.cursorVisible || undefined
-                              : true,
+                      underline: line.editing === true ? line.cursorVisible || undefined : true,
                   },
               ]
             : line.editing === true
@@ -167,15 +135,16 @@ function renderEditableBodyLine(
                     value,
                     line.cursor ?? value.length,
                     line.cursorVisible === true,
-                    Math.max(1, innerWidth - stringWidth(editable.prefix) - stringWidth(editable.suffix ?? "")),
+                    Math.max(
+                        1,
+                        innerWidth -
+                            stringWidth(editable.prefix) -
+                            stringWidth(editable.suffix ?? ""),
+                    ),
                 )
               : [{ text: displayValue, underline: true }];
     const content = fitStyledSegments(
-        [
-            { text: editable.prefix },
-            ...valueSegments,
-            { text: editable.suffix ?? "" },
-        ],
+        [{ text: editable.prefix }, ...valueSegments, { text: editable.suffix ?? "" }],
         innerWidth,
     );
     const segments = [{ text: "│ " }, ...content, { text: " │" }];
@@ -221,8 +190,7 @@ function fitStyledSegments(
             text += item.segment;
             used += nextWidth;
         }
-        if (text.length > 0)
-            output.push({ text, underline: segment.underline });
+        if (text.length > 0) output.push({ text, underline: segment.underline });
         if (used >= width) break;
     }
     if (used < width) output.push({ text: " ".repeat(width - used) });
@@ -236,18 +204,12 @@ function renderTopBorder(
 ): string {
     const maxTitleWidth = Math.max(1, innerWidth - 1);
     const normalizedTitle = truncateTitle(title, maxTitleWidth);
-    const suffixWidth = Math.max(
-        0,
-        innerWidth - stringWidth(normalizedTitle) - 1,
-    );
+    const suffixWidth = Math.max(0, innerWidth - stringWidth(normalizedTitle) - 1);
     return `${frame.topLeft}${frame.horizontal} ${normalizedTitle}${suffixWidth > 0 ? ` ${frame.horizontal.repeat(suffixWidth)}` : ""}${frame.topRight}`;
 }
 
 function renderBodyLine(text: string, innerWidth: number): string {
-    const normalized = padRight(
-        truncateTerminalText(text, innerWidth),
-        innerWidth,
-    );
+    const normalized = padRight(truncateTerminalText(text, innerWidth), innerWidth);
     return `│ ${normalized} │`;
 }
 

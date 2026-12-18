@@ -18,46 +18,89 @@ test("pending runtime original input is private, scoped, and readable over autho
     const h = await round4Target({}, "alpha");
     t.after(() => h.close());
     const contexts = new ContextRegistry();
-    const context = await contexts.create({ principal: "owner", environments: [{ instance: "alpha", workspace: h.directory }] });
-    const foreign = await contexts.create({ principal: "other", environments: [{ instance: "alpha", workspace: h.directory }] });
+    const context = await contexts.create({
+        principal: "owner",
+        environments: [{ instance: "alpha", workspace: h.directory }],
+    });
+    const foreign = await contexts.create({
+        principal: "other",
+        environments: [{ instance: "alpha", workspace: h.directory }],
+    });
     const leases = new McpAppLeaseStore();
     const token = await leases.issue("alpha", context.ctxId);
     const foreignToken = await leases.issue("alpha", foreign.ctxId);
     const ready = barrier();
-    registerApprovalToolCallReview(h.runtime.hooks, { async evaluate(input, signal) {
-        const evaluation = await h.approval.evaluate(input, signal);
-        ready.resolve();
-        return evaluation;
-    } });
+    registerApprovalToolCallReview(h.runtime.hooks, {
+        async evaluate(input, signal) {
+            const evaluation = await h.approval.evaluate(input, signal);
+            ready.resolve();
+            return evaluation;
+        },
+    });
     let executions = 0;
-    h.runtime.hooks.registerExecute("local_effect", async () => { executions++; return {}; });
+    h.runtime.hooks.registerExecute("local_effect", async () => {
+        executions++;
+        return {};
+    });
     const payload = { command: "x".repeat(16000) + "\nTAIL-MCP-PRIVATE" };
-    const call = h.runtime.api.call("alpha", "local_effect", payload,
-        { source: "mcp", ctxId: context.ctxId, workspace: h.directory });
+    const call = h.runtime.api.call("alpha", "local_effect", payload, {
+        source: "mcp",
+        ctxId: context.ctxId,
+        workspace: h.directory,
+    });
     await ready.promise;
     const pending = (await h.approval.listPendingApprovals())[0]!;
     const endpoint = new Endpoint({ host: "approval-input-test" });
     endpoint.connect = async (host, port) => endpoint.bind(`client-${port}`).connect(host, port);
     const rpc = new Rpc(endpoint.bind("approval", "alpha"), {
-        get: (input) => h.approval.getApproval((input as { approvalId: string }).approvalId) as never,
+        get: (input) =>
+            h.approval.getApproval((input as { approvalId: string }).approvalId) as never,
     });
-    t.after(() => { rpc.close(); endpoint.close(); });
+    t.after(() => {
+        rpc.close();
+        endpoint.close();
+    });
     const view = createMcpAppViewModel(endpoint);
-    assert.equal(await view.approvalInput("alpha", context.ctxId, "/wrong-workspace", pending.approvalId), undefined);
-    const snapshot = projectMcpAppSnapshot({ approvals: { approvals: [pending], lastSeq: 1 },
-        ctxId: context.ctxId, workspace: h.directory, instance: "alpha", goal: { goal: null, lastSeq: 1 } });
+    assert.equal(
+        await view.approvalInput("alpha", context.ctxId, "/wrong-workspace", pending.approvalId),
+        undefined,
+    );
+    const snapshot = projectMcpAppSnapshot({
+        approvals: { approvals: [pending], lastSeq: 1 },
+        ctxId: context.ctxId,
+        workspace: h.directory,
+        instance: "alpha",
+        goal: { goal: null, lastSeq: 1 },
+    });
     assert.equal(snapshot.presentation.primary?.inputAvailable, true);
     assert.equal(snapshot.presentation.primary?.detail?.length, 512);
     assert.equal(JSON.stringify(snapshot).includes("TAIL-MCP-PRIVATE"), false);
-    assert.equal(projectMcpAppSnapshot({ approvals: { approvals: [pending], lastSeq: 1 },
-        ctxId: context.ctxId, workspace: h.directory, instance: "beta", goal: { goal: null, lastSeq: 1 } }).presentation.primary, undefined);
+    assert.equal(
+        projectMcpAppSnapshot({
+            approvals: { approvals: [pending], lastSeq: 1 },
+            ctxId: context.ctxId,
+            workspace: h.directory,
+            instance: "beta",
+            goal: { goal: null, lastSeq: 1 },
+        }).presentation.primary,
+        undefined,
+    );
     const routes = new Map<string, (req: IncomingMessage, res: ServerResponse) => unknown>();
-    const stop = installMcpAppLive({ contexts, instance: "alpha", leases,
-        presence: new McpAppPresenceStore(), view,
-        host: { registerRawRoute(method, path, handler) {
-            const key = `${method}:${path}`; routes.set(key, handler);
-            return () => { routes.delete(key); };
-        } } as Pick<McpHttpRoute, "registerRawRoute"> as McpHttpRoute,
+    const stop = installMcpAppLive({
+        contexts,
+        instance: "alpha",
+        leases,
+        presence: new McpAppPresenceStore(),
+        view,
+        host: {
+            registerRawRoute(method, path, handler) {
+                const key = `${method}:${path}`;
+                routes.set(key, handler);
+                return () => {
+                    routes.delete(key);
+                };
+            },
+        } as Pick<McpHttpRoute, "registerRawRoute"> as McpHttpRoute,
     });
     t.after(stop);
     async function read(ctxId: string, bearer?: string) {
@@ -66,14 +109,21 @@ test("pending runtime original input is private, scoped, and readable over autho
         request.url = `/api/live/alpha/workspace/approval-input?ctxId=${ctxId}&approvalId=${pending.approvalId}`;
         request.headers = bearer === undefined ? {} : { authorization: `Bearer ${bearer}` };
         const chunks: Buffer[] = [];
-        const socket = new Duplex({ read() {}, write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk)); done(); } });
+        const socket = new Duplex({
+            read() {},
+            write(chunk, _encoding, done) {
+                chunks.push(Buffer.from(chunk));
+                done();
+            },
+        });
         const response = new ServerResponse(request);
         response.assignSocket(socket as Socket);
         const finished = once(response, "finish");
         await routes.get("get:/api/live/alpha/workspace/approval-input")!(request, response);
         await finished;
         const wire = Buffer.concat(chunks).toString("utf8");
-        socket.destroy(); request.destroy();
+        socket.destroy();
+        request.destroy();
         return { status: response.statusCode, body: wire.slice(wire.indexOf("\r\n\r\n") + 4) };
     }
     const noToken = await read(context.ctxId);

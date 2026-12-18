@@ -93,7 +93,10 @@ describe("Linux real-desktop integration", () => {
             });
 
             try {
-                const probe = (await session.request("probe")) as Record<string, ExtensionJsonValue>;
+                const probe = (await session.request("probe")) as Record<
+                    string,
+                    ExtensionJsonValue
+                >;
                 assert.equal(probe["backend"], "linux");
 
                 const doctor = (await session.request("doctor")) as {
@@ -149,7 +152,12 @@ describe("Linux real-desktop integration", () => {
 
                 // Verify fast JPEG Screencast delivers >= 4 frames in 1.2s with accurate HiDPI scale
                 const ac = new AbortController();
-                const received: Array<{ width: number; height: number; scale: number; bytes: number }> = [];
+                const received: Array<{
+                    width: number;
+                    height: number;
+                    scale: number;
+                    bytes: number;
+                }> = [];
                 const timer = setTimeout(() => ac.abort(), 1200);
                 try {
                     for await (const wireRecord of session.frames(ac.signal)) {
@@ -166,7 +174,10 @@ describe("Linux real-desktop integration", () => {
                 } finally {
                     clearTimeout(timer);
                 }
-                assert.ok(received.length >= 4, `expected >= 4 cast frames in 1.2s, got ${received.length}`);
+                assert.ok(
+                    received.length >= 4,
+                    `expected >= 4 cast frames in 1.2s, got ${received.length}`,
+                );
                 assert.ok(Math.abs(received[0]!.scale - primaryScale) < 0.01);
                 assert.equal(session.viewers, 0);
 
@@ -195,7 +206,19 @@ describe("Linux real-desktop integration", () => {
 
             const xvnc = spawn(
                 "Xvnc",
-                [display, "-SecurityTypes", "None", "-geometry", "1280x720", "-depth", "24", "-rfbport", "0", "-nolisten", "tcp"],
+                [
+                    display,
+                    "-SecurityTypes",
+                    "None",
+                    "-geometry",
+                    "1280x720",
+                    "-depth",
+                    "24",
+                    "-rfbport",
+                    "0",
+                    "-nolisten",
+                    "tcp",
+                ],
                 { stdio: "ignore" },
             );
 
@@ -374,12 +397,14 @@ try {
                 const output = execFileSync(
                     "dbus-run-session",
                     ["--", "node", "--input-type=module", "-e", runnerScript],
-                    { encoding: "utf8", env: x11Env, stdio: ["ignore", "pipe", "pipe"], timeout: 25_000 },
+                    {
+                        encoding: "utf8",
+                        env: x11Env,
+                        stdio: ["ignore", "pipe", "pipe"],
+                        timeout: 25_000,
+                    },
                 );
-                const lastLine = output
-                    .trim()
-                    .split(/\r?\n/u)
-                    .at(-1);
+                const lastLine = output.trim().split(/\r?\n/u).at(-1);
                 assert.ok(lastLine, "X11 driver produced no output");
                 const report = JSON.parse(lastLine) as {
                     castFrames: Array<{ height?: number; width?: number }>;
@@ -393,7 +418,12 @@ try {
                     };
                     focus: { ok?: boolean };
                     gtkEvents: string[];
-                    screenshot: { height?: number; scale?: number; source?: string; width?: number };
+                    screenshot: {
+                        height?: number;
+                        scale?: number;
+                        source?: string;
+                        width?: number;
+                    };
                     targetWindow: { title?: string };
                 };
 
@@ -402,7 +432,14 @@ try {
                 assert.equal(report.doctor.preferredInput, "xdotool");
                 assert.equal(report.doctor.preferredScreenshot, "x11");
                 assert.deepEqual(report.displays, [
-                    { height: 720, id: display, name: "x11-root", primary: true, scale: 1, width: 1280 },
+                    {
+                        height: 720,
+                        id: display,
+                        name: "x11-root",
+                        primary: true,
+                        scale: 1,
+                        width: 1280,
+                    },
                 ]);
                 assert.equal(report.targetWindow.title, "DevShell X11 Target");
                 assert.equal(report.focus.ok, true);

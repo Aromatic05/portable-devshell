@@ -6,7 +6,14 @@ export const CONTROL_MCP_AUTH_MODES = ["none", "oauth2", "token"] as const;
 export const CONTROL_MCP_OAUTH2_APPROVAL_MODES = ["token", "tui"] as const;
 export const CONTROL_SECURITY_MODES = ["disabled", "workspace"] as const;
 export const CONTROL_NETWORK_MODES = ["legacy", "unified"] as const;
-export const CONTROL_INSTANCE_ADMIN_OPERATIONS = ["create", "delete", "disable", "enable", "rename", "update"] as const;
+export const CONTROL_INSTANCE_ADMIN_OPERATIONS = [
+    "create",
+    "delete",
+    "disable",
+    "enable",
+    "rename",
+    "update",
+] as const;
 export const INSTANCE_EXTENSION_ID_PATTERN = /^[a-z][a-z0-9-]*$/u;
 export const INSTANCE_NAME_PATTERN = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$/u;
 
@@ -21,8 +28,12 @@ const trimmedEnum = <T extends readonly [string, ...string[]]>(values: T) =>
     z.preprocess((v) => (typeof v === "string" ? v.trim() : v), z.enum(values));
 const nullableOpt = <T extends z.ZodTypeAny>(schema: T) => schema.nullable().optional();
 const JsonValueSchema: z.ZodType<JsonValue> = z.json() as unknown as z.ZodType<JsonValue>;
-const addConfigIssue = (ctx: z.RefinementCtx, configCode: string, message: string, path?: PropertyKey[]) =>
-    ctx.addIssue({ code: "custom", message, params: { configCode }, ...(path ? { path } : {}) });
+const addConfigIssue = (
+    ctx: z.RefinementCtx,
+    configCode: string,
+    message: string,
+    path?: PropertyKey[],
+) => ctx.addIssue({ code: "custom", message, params: { configCode }, ...(path ? { path } : {}) });
 
 export const ControlProviderKindSchema = trimmedEnum(CONTROL_PROVIDER_KINDS);
 export const ControlMcpAuthModeSchema = trimmedEnum(CONTROL_MCP_AUTH_MODES);
@@ -31,14 +42,16 @@ export const ControlSecurityModeSchema = trimmedEnum(CONTROL_SECURITY_MODES);
 export const ControlNetworkModeSchema = z.preprocess(
     (v) => (typeof v === "string" ? v.trim() : v),
     z.enum(CONTROL_NETWORK_MODES, {
-        error: () => ({ message: 'must be "legacy" or "unified"', params: { configCode: "config.network.mode" } }),
+        error: () => ({
+            message: 'must be "legacy" or "unified"',
+            params: { configCode: "config.network.mode" },
+        }),
     }),
 );
 export const ControlInstanceAdminOperationSchema = z.enum(CONTROL_INSTANCE_ADMIN_OPERATIONS);
-export const ControlSecurityControlInstancesInputSchema = z.union([
-    z.literal("*"),
-    z.array(ControlInstanceAdminOperationSchema),
-]).overwrite((v) => v);
+export const ControlSecurityControlInstancesInputSchema = z
+    .union([z.literal("*"), z.array(ControlInstanceAdminOperationSchema)])
+    .overwrite((v) => v);
 
 function wildcardOrStrings<T extends string>(opts: {
     allowed?: readonly T[];
@@ -46,7 +59,8 @@ function wildcardOrStrings<T extends string>(opts: {
     itemMessage?: string;
     topMessage: string;
 }): z.ZodType<"*" | T[]> {
-    return z.unknown()
+    return z
+        .unknown()
         .superRefine((value, ctx) => {
             if (typeof value === "string") {
                 if (value.trim() !== "*") addConfigIssue(ctx, opts.code, opts.topMessage);
@@ -54,9 +68,11 @@ function wildcardOrStrings<T extends string>(opts: {
             }
             if (!Array.isArray(value)) return addConfigIssue(ctx, opts.code, opts.topMessage);
             for (const [index, entry] of value.entries()) {
-                if (typeof entry !== "string") return addConfigIssue(ctx, "config.type.string", "must be a string", [index]);
+                if (typeof entry !== "string")
+                    return addConfigIssue(ctx, "config.type.string", "must be a string", [index]);
                 const trimmed = entry.trim();
-                if (trimmed.length === 0) return addConfigIssue(ctx, "config.string.empty", "must not be empty", [index]);
+                if (trimmed.length === 0)
+                    return addConfigIssue(ctx, "config.string.empty", "must not be empty", [index]);
                 if (opts.allowed !== undefined) {
                     if (trimmed === "*") return;
                     if (!opts.allowed.includes(trimmed as T)) {
@@ -68,7 +84,9 @@ function wildcardOrStrings<T extends string>(opts: {
         .transform((value) => {
             if (typeof value === "string") return "*" as const;
             const items = (value as string[]).map((entry) => entry.trim());
-            return opts.allowed !== undefined && items.includes("*") ? ("*" as const) : (items as T[]);
+            return opts.allowed !== undefined && items.includes("*")
+                ? ("*" as const)
+                : (items as T[]);
         });
 }
 
@@ -116,32 +134,45 @@ export const ControlToolSchedulerToolLimitSchema = z.strictObject({
     queueDepth: z.number().int().optional(),
 });
 export const ControlToolSchedulerSchema = z.strictObject({
-    byTool: z.record(z.string(), ControlToolSchedulerToolLimitSchema).superRefine((record, ctx) => {
-        for (const toolName of Object.keys(record)) {
-            if (toolName.trim().length === 0) addConfigIssue(ctx, "config.scheduler.toolName", "must not be empty", [toolName]);
-        }
-    }).optional(),
+    byTool: z
+        .record(z.string(), ControlToolSchedulerToolLimitSchema)
+        .superRefine((record, ctx) => {
+            for (const toolName of Object.keys(record)) {
+                if (toolName.trim().length === 0)
+                    addConfigIssue(ctx, "config.scheduler.toolName", "must not be empty", [
+                        toolName,
+                    ]);
+            }
+        })
+        .optional(),
     maxRunning: z.number().int().optional(),
     maxRunningPerSession: z.number().int().optional(),
     queueDepth: z.number().int().optional(),
     queueDepthPerSession: z.number().int().optional(),
     queueTimeoutMs: z.number().int().optional(),
 });
-export const ControlInstanceToolsSchema = z.strictObject({ scheduler: ControlToolSchedulerSchema.optional() });
+export const ControlInstanceToolsSchema = z.strictObject({
+    scheduler: ControlToolSchedulerSchema.optional(),
+});
 
 const executionStageBase = {
     content: JsonValueSchema,
     name: trimmedString,
     phase: trimmedEnum(["daemon", "process"] as const).optional(),
 };
-export const ControlExecutionEnvironmentStageSchema = z.strictObject({ ...executionStageBase, order: z.number().int() });
+export const ControlExecutionEnvironmentStageSchema = z.strictObject({
+    ...executionStageBase,
+    order: z.number().int(),
+});
 export const ControlExecutionSandboxStageSchema = z.strictObject(executionStageBase);
 export const ControlExecutionSchema = z.strictObject({
     environment: z.array(ControlExecutionEnvironmentStageSchema).optional(),
     sandbox: ControlExecutionSandboxStageSchema.optional(),
 });
 
-export const ControlInstanceSshDraftSchema = z.strictObject({ command: opaqueNonEmptyString.optional() });
+export const ControlInstanceSshDraftSchema = z.strictObject({
+    command: opaqueNonEmptyString.optional(),
+});
 export const ControlInstanceWorkspaceDraftSchema = z.strictObject({
     enabled: z.boolean().optional(),
     inlineToolCalls: z.boolean().optional(),
@@ -151,12 +182,21 @@ const extensionToggleEntrySchema = z.strictObject({ enabled: z.boolean().optiona
 const extensionIdGuard = (record: Record<string, unknown>, ctx: z.RefinementCtx) => {
     for (const id of Object.keys(record)) {
         if (!INSTANCE_EXTENSION_ID_PATTERN.test(id)) {
-            addConfigIssue(ctx, "config.extensions.idInvalid", `must match ${INSTANCE_EXTENSION_ID_PATTERN.source}`, [id]);
+            addConfigIssue(
+                ctx,
+                "config.extensions.idInvalid",
+                `must match ${INSTANCE_EXTENSION_ID_PATTERN.source}`,
+                [id],
+            );
         }
     }
 };
-export const ControlInstanceExtensionsDraftSchema = z.record(z.string(), extensionToggleEntrySchema).superRefine(extensionIdGuard);
-export const ControlInstanceExtensionsPatchSchema = z.record(z.string(), extensionToggleEntrySchema.nullable()).superRefine(extensionIdGuard);
+export const ControlInstanceExtensionsDraftSchema = z
+    .record(z.string(), extensionToggleEntrySchema)
+    .superRefine(extensionIdGuard);
+export const ControlInstanceExtensionsPatchSchema = z
+    .record(z.string(), extensionToggleEntrySchema.nullable())
+    .superRefine(extensionIdGuard);
 
 export const InstanceContainerMountSchema = z.strictObject({
     mode: trimmedEnum(["ro", "rw"] as const),
@@ -172,23 +212,51 @@ const managedContainerShape = {
     user: trimmedString.optional(),
 };
 const InstanceContainerDraftUnion = z.discriminatedUnion("mode", [
-    z.strictObject({ ...managedContainerShape, image: trimmedString.optional(), mode: z.literal("preset"), preset: trimmedString }),
     z.strictObject({
         ...managedContainerShape,
-        build: z.strictObject({ context: trimmedString, dockerfile: trimmedString.optional(), tag: trimmedString.optional() }),
+        image: trimmedString.optional(),
+        mode: z.literal("preset"),
+        preset: trimmedString,
+    }),
+    z.strictObject({
+        ...managedContainerShape,
+        build: z.strictObject({
+            context: trimmedString,
+            dockerfile: trimmedString.optional(),
+            tag: trimmedString.optional(),
+        }),
         mode: z.literal("dockerfile"),
     }),
     z.strictObject({
-        compose: z.strictObject({ file: trimmedString, projectName: trimmedString.optional(), service: trimmedString }),
+        compose: z.strictObject({
+            file: trimmedString,
+            projectName: trimmedString.optional(),
+            service: trimmedString,
+        }),
         mode: z.literal("compose"),
     }),
-    z.strictObject({ ...managedContainerShape, image: trimmedString, mode: z.literal("existingImage") }),
-    z.strictObject({ adoptLifecycle: z.boolean().optional(), containerName: trimmedString, mode: z.literal("existingStoppedContainer") }),
+    z.strictObject({
+        ...managedContainerShape,
+        image: trimmedString,
+        mode: z.literal("existingImage"),
+    }),
+    z.strictObject({
+        adoptLifecycle: z.boolean().optional(),
+        containerName: trimmedString,
+        mode: z.literal("existingStoppedContainer"),
+    }),
 ]);
 export const InstanceContainerDraftSchema = z.preprocess(
-    (v) => (typeof v === "object" && v !== null && !Array.isArray(v) && typeof (v as Record<string, unknown>).mode === "string"
-        ? { ...(v as Record<string, unknown>), mode: ((v as Record<string, unknown>).mode as string).trim() }
-        : v),
+    (v) =>
+        typeof v === "object" &&
+        v !== null &&
+        !Array.isArray(v) &&
+        typeof (v as Record<string, unknown>).mode === "string"
+            ? {
+                  ...(v as Record<string, unknown>),
+                  mode: ((v as Record<string, unknown>).mode as string).trim(),
+              }
+            : v,
     InstanceContainerDraftUnion,
 );
 
@@ -197,14 +265,21 @@ export const ConfigOAuth2DraftSchema = z.strictObject({
     requiredScopes: stringArray.optional(),
     resourceName: trimmedString,
 });
-export const ConfigGlobalMcpOAuth2DraftSchema = z.strictObject({
-    approval: ControlMcpOAuth2ApprovalModeSchema.optional(),
-    token: trimmedString.optional(),
-}).superRefine((v, ctx) => {
-    if (v.approval === "tui" && v.token !== undefined) {
-        addConfigIssue(ctx, "config.oauth2.approvalTokenUnexpected", "must be omitted when approval=tui", ["token"]);
-    }
-});
+export const ConfigGlobalMcpOAuth2DraftSchema = z
+    .strictObject({
+        approval: ControlMcpOAuth2ApprovalModeSchema.optional(),
+        token: trimmedString.optional(),
+    })
+    .superRefine((v, ctx) => {
+        if (v.approval === "tui" && v.token !== undefined) {
+            addConfigIssue(
+                ctx,
+                "config.oauth2.approvalTokenUnexpected",
+                "must be omitted when approval=tui",
+                ["token"],
+            );
+        }
+    });
 
 function validateAuthFields(
     mode: "none" | "oauth2" | "token" | undefined,
@@ -216,30 +291,74 @@ function validateAuthFields(
     if (mode === "none") {
         if (key === "auth") {
             if (oauth2 !== undefined || token !== undefined) {
-                addConfigIssue(ctx, "config.auth.unexpectedParameters", "must not configure oauth2 or token when auth=none", ["auth"]);
+                addConfigIssue(
+                    ctx,
+                    "config.auth.unexpectedParameters",
+                    "must not configure oauth2 or token when auth=none",
+                    ["auth"],
+                );
             }
         } else {
-            if (oauth2 !== undefined) addConfigIssue(ctx, "config.auth.unexpectedOauth2", "must be omitted when mode=none", ["oauth2"]);
-            if (token !== undefined) addConfigIssue(ctx, "config.auth.unexpectedToken", "must be omitted when mode=none", ["token"]);
+            if (oauth2 !== undefined)
+                addConfigIssue(
+                    ctx,
+                    "config.auth.unexpectedOauth2",
+                    "must be omitted when mode=none",
+                    ["oauth2"],
+                );
+            if (token !== undefined)
+                addConfigIssue(
+                    ctx,
+                    "config.auth.unexpectedToken",
+                    "must be omitted when mode=none",
+                    ["token"],
+                );
         }
     } else if (mode === "token") {
-        if (oauth2 !== undefined) addConfigIssue(ctx, "config.auth.unexpectedOauth2", `must be omitted when ${key}=token`, ["oauth2"]);
-        if (token === undefined) addConfigIssue(ctx, "config.auth.tokenRequired", `is required when ${key}=token`, ["token"]);
+        if (oauth2 !== undefined)
+            addConfigIssue(
+                ctx,
+                "config.auth.unexpectedOauth2",
+                `must be omitted when ${key}=token`,
+                ["oauth2"],
+            );
+        if (token === undefined)
+            addConfigIssue(ctx, "config.auth.tokenRequired", `is required when ${key}=token`, [
+                "token",
+            ]);
     } else if (mode === "oauth2") {
-        if (token !== undefined) addConfigIssue(ctx, "config.auth.unexpectedToken", `must be omitted when ${key}=oauth2`, ["token"]);
-        if (oauth2 === undefined) addConfigIssue(ctx, "config.auth.oauth2Required", `is required when ${key}=oauth2`, ["oauth2"]);
+        if (token !== undefined)
+            addConfigIssue(
+                ctx,
+                "config.auth.unexpectedToken",
+                `must be omitted when ${key}=oauth2`,
+                ["token"],
+            );
+        if (oauth2 === undefined)
+            addConfigIssue(ctx, "config.auth.oauth2Required", `is required when ${key}=oauth2`, [
+                "oauth2",
+            ]);
     } else if (oauth2 !== undefined || token !== undefined) {
-        addConfigIssue(ctx, "config.auth.authRequired", "is required when configuring oauth2 or token", ["auth"]);
+        addConfigIssue(
+            ctx,
+            "config.auth.authRequired",
+            "is required when configuring oauth2 or token",
+            ["auth"],
+        );
     }
 }
-const validateFlatAuth = (v: { auth?: "none" | "oauth2" | "token"; oauth2?: unknown; token?: unknown }, ctx: z.RefinementCtx) =>
-    validateAuthFields(v.auth, v.oauth2, v.token, "auth", ctx);
+const validateFlatAuth = (
+    v: { auth?: "none" | "oauth2" | "token"; oauth2?: unknown; token?: unknown },
+    ctx: z.RefinementCtx,
+) => validateAuthFields(v.auth, v.oauth2, v.token, "auth", ctx);
 
-export const ConfigMcpAuthDraftSchema = z.strictObject({
-    mode: ControlMcpAuthModeSchema,
-    oauth2: ConfigOAuth2DraftSchema.optional(),
-    token: trimmedString.optional(),
-}).superRefine((v, ctx) => validateAuthFields(v.mode, v.oauth2, v.token, "mode", ctx));
+export const ConfigMcpAuthDraftSchema = z
+    .strictObject({
+        mode: ControlMcpAuthModeSchema,
+        oauth2: ConfigOAuth2DraftSchema.optional(),
+        token: trimmedString.optional(),
+    })
+    .superRefine((v, ctx) => validateAuthFields(v.mode, v.oauth2, v.token, "mode", ctx));
 
 export const ControlMcpModelOutputBudgetSchema = z.strictObject({
     byTool: z.record(z.string(), z.number().int()).optional(),
@@ -247,9 +366,18 @@ export const ControlMcpModelOutputBudgetSchema = z.strictObject({
     maxTokens: z.number().int().optional(),
 });
 
-const controlBaseShape = { artifactDirectTransfer: z.boolean().optional(), logLevel: trimmedString.optional() };
-export const ConfigControlDraftSchema = z.strictObject({ ...controlBaseShape, defaultInstance: trimmedString.optional() });
-export const ConfigControlPatchSchema = z.strictObject({ ...controlBaseShape, defaultInstance: nullableOpt(trimmedString) });
+const controlBaseShape = {
+    artifactDirectTransfer: z.boolean().optional(),
+    logLevel: trimmedString.optional(),
+};
+export const ConfigControlDraftSchema = z.strictObject({
+    ...controlBaseShape,
+    defaultInstance: trimmedString.optional(),
+});
+export const ConfigControlPatchSchema = z.strictObject({
+    ...controlBaseShape,
+    defaultInstance: nullableOpt(trimmedString),
+});
 
 const globalMcpBaseShape = {
     additionalBaseUrls: nullableOpt(stringArray),
@@ -259,8 +387,14 @@ const globalMcpBaseShape = {
     oauth2: ConfigGlobalMcpOAuth2DraftSchema.optional(),
     publicBaseUrl: nullableOpt(trimmedString),
 };
-export const ConfigGlobalMcpDraftSchema = z.strictObject({ ...globalMcpBaseShape, modelOutput: ControlMcpModelOutputBudgetSchema.optional() });
-export const ConfigMcpPatchSchema = z.strictObject({ ...globalMcpBaseShape, modelOutput: nullableOpt(ControlMcpModelOutputBudgetSchema) });
+export const ConfigGlobalMcpDraftSchema = z.strictObject({
+    ...globalMcpBaseShape,
+    modelOutput: ControlMcpModelOutputBudgetSchema.optional(),
+});
+export const ConfigMcpPatchSchema = z.strictObject({
+    ...globalMcpBaseShape,
+    modelOutput: nullableOpt(ControlMcpModelOutputBudgetSchema),
+});
 
 export const ConfigGlobalNetworkDraftSchema = z.strictObject({
     advertisePorts: stringArray.optional(),
@@ -283,14 +417,20 @@ const flatAuthShape = {
     oauth2: ConfigOAuth2DraftSchema.optional(),
     token: trimmedString.optional(),
 };
-export const ConfigWebPatchSchema = z.strictObject({
-    ...flatAuthShape,
-    listenHost: trimmedString.optional(),
-    listenPort: z.number().int().optional(),
-    publicBaseUrl: nullableOpt(trimmedString),
-}).superRefine(validateFlatAuth);
-export const ConfigInstanceMcpDraftSchema = z.strictObject({ ...flatAuthShape, path: trimmedString.optional() }).superRefine(validateFlatAuth);
-export const ConfigInstanceMcpPatchSchema = z.strictObject({ ...flatAuthShape, path: nullableOpt(trimmedString) }).superRefine(validateFlatAuth);
+export const ConfigWebPatchSchema = z
+    .strictObject({
+        ...flatAuthShape,
+        listenHost: trimmedString.optional(),
+        listenPort: z.number().int().optional(),
+        publicBaseUrl: nullableOpt(trimmedString),
+    })
+    .superRefine(validateFlatAuth);
+export const ConfigInstanceMcpDraftSchema = z
+    .strictObject({ ...flatAuthShape, path: trimmedString.optional() })
+    .superRefine(validateFlatAuth);
+export const ConfigInstanceMcpPatchSchema = z
+    .strictObject({ ...flatAuthShape, path: nullableOpt(trimmedString) })
+    .superRefine(validateFlatAuth);
 
 export const ConfigInstanceDraftSchema = z.strictObject({
     alerts: ControlInstanceAlertsSchema.optional(),
@@ -310,11 +450,15 @@ export const ConfigInstanceDraftSchema = z.strictObject({
     podmanBinary: trimmedString.optional(),
     provider: ControlProviderKindSchema,
     reverseInviteReservation: trimmedString.optional(),
-    security: z.strictObject({
-        control: z.strictObject({ instances: SecurityControlInstancesRuntimeSchema.optional() }).optional(),
-        mode: ControlSecurityModeSchema.optional(),
-        remote: SecurityRemoteRuntimeSchema.optional(),
-    }).optional(),
+    security: z
+        .strictObject({
+            control: z
+                .strictObject({ instances: SecurityControlInstancesRuntimeSchema.optional() })
+                .optional(),
+            mode: ControlSecurityModeSchema.optional(),
+            remote: SecurityRemoteRuntimeSchema.optional(),
+        })
+        .optional(),
     ssh: ControlInstanceSshDraftSchema.optional(),
     tags: stringArray.optional(),
     tools: ControlInstanceToolsSchema.optional(),
@@ -335,11 +479,15 @@ export const ConfigInstancePatchSchema = z.strictObject({
     mcp: ConfigInstanceMcpPatchSchema.optional(),
     podmanBinary: nullableOpt(trimmedString),
     provider: ControlProviderKindSchema.optional(),
-    security: z.strictObject({
-        control: nullableOpt(z.strictObject({ instances: nullableOpt(SecurityControlInstancesRuntimeSchema) })),
-        mode: ControlSecurityModeSchema.optional(),
-        remote: SecurityRemoteRuntimeSchema.optional(),
-    }).optional(),
+    security: z
+        .strictObject({
+            control: nullableOpt(
+                z.strictObject({ instances: nullableOpt(SecurityControlInstancesRuntimeSchema) }),
+            ),
+            mode: ControlSecurityModeSchema.optional(),
+            remote: SecurityRemoteRuntimeSchema.optional(),
+        })
+        .optional(),
     ssh: nullableOpt(ControlInstanceSshDraftSchema),
     tags: nullableOpt(stringArray),
     tools: nullableOpt(ControlInstanceToolsSchema),
@@ -356,7 +504,10 @@ export const ConfigDraftSchema = ConfigGlobalDraftSchema.extend({
     instances: z.array(ConfigInstanceDraftSchema).optional(),
 });
 
-export const ConfigUpdateInstanceRequestSchema = z.strictObject({ instanceName: trimmedString, patch: ConfigInstancePatchSchema });
+export const ConfigUpdateInstanceRequestSchema = z.strictObject({
+    instanceName: trimmedString,
+    patch: ConfigInstancePatchSchema,
+});
 export const ConfigUpdateMcpRequestSchema = z.strictObject({ patch: ConfigMcpPatchSchema });
 export const ConfigUpdateWebRequestSchema = z.strictObject({ patch: ConfigWebPatchSchema });
 export const ConfigBatchUpdateRequestSchema = z.strictObject({
@@ -368,12 +519,18 @@ export const ConfigBatchUpdateRequestSchema = z.strictObject({
 export const ConfigInstanceTargetRequestSchema = z.strictObject({ instanceName: trimmedString });
 
 const JsonSchemaSecuritySection = z.strictObject({
-    control: z.strictObject({ instances: ControlSecurityControlInstancesInputSchema.optional() }).optional(),
+    control: z
+        .strictObject({ instances: ControlSecurityControlInstancesInputSchema.optional() })
+        .optional(),
     mode: ControlSecurityModeSchema.optional(),
     remote: z.union([z.literal("*"), stringArray]).optional(),
 });
-const JsonSchemaInstance = ConfigInstanceDraftSchema.extend({ security: JsonSchemaSecuritySection.optional() });
-const JsonSchemaConfigDraft = ConfigDraftSchema.extend({ instances: z.array(JsonSchemaInstance).optional() });
+const JsonSchemaInstance = ConfigInstanceDraftSchema.extend({
+    security: JsonSchemaSecuritySection.optional(),
+});
+const JsonSchemaConfigDraft = ConfigDraftSchema.extend({
+    instances: z.array(JsonSchemaInstance).optional(),
+});
 
 export type ControlConfigJsonSchemaSection = "control" | "mcp" | "network" | "web" | "instance";
 const JSON_SCHEMA_SECTION_MAP = {
@@ -389,7 +546,12 @@ export const CONTROL_CONFIG_CORE_JSON_SCHEMA: Record<string, unknown> = z.toJSON
     { unrepresentable: "any" },
 ) as Record<string, unknown>;
 
-export function getControlConfigCoreJsonSchema(section?: ControlConfigJsonSchemaSection): Record<string, unknown> {
+export function getControlConfigCoreJsonSchema(
+    section?: ControlConfigJsonSchemaSection,
+): Record<string, unknown> {
     if (section === undefined) return structuredClone(CONTROL_CONFIG_CORE_JSON_SCHEMA);
-    return z.toJSONSchema(JSON_SCHEMA_SECTION_MAP[section], { unrepresentable: "any" }) as Record<string, unknown>;
+    return z.toJSONSchema(JSON_SCHEMA_SECTION_MAP[section], { unrepresentable: "any" }) as Record<
+        string,
+        unknown
+    >;
 }

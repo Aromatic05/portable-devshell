@@ -12,9 +12,7 @@ async function collectRelativeFiles(root: string): Promise<string[]> {
     const results: string[] = [];
     async function walk(directory: string): Promise<void> {
         const entries = await readdir(directory, { withFileTypes: true });
-        for (const entry of entries.sort((a, b) =>
-            a.name.localeCompare(b.name),
-        )) {
+        for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
             assert.equal(
                 entry.isSymbolicLink(),
                 false,
@@ -76,10 +74,7 @@ test("builtin skill extension declares, registers, and mirrors the unified devsh
         new URL("../../../../.agents/skills/devshell-admin", import.meta.url),
     );
     const builtinRoot = fileURLToPath(
-        new URL(
-            "../../src/builtin/skills/devshell-admin",
-            import.meta.url,
-        ),
+        new URL("../../src/builtin/skills/devshell-admin", import.meta.url),
     );
 
     const repoFiles = await collectRelativeFiles(repoRoot);

@@ -1,10 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-import type {
-    ExtensionContext,
-    ExtensionJsonValue,
-} from "@portable-devshell/extension";
+import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
 import type { ExtensionProcessCapability } from "@portable-devshell/extension/process";
 
 import { readAgentId, readMessageInput, readStartInput } from "./AgentInput.js";
@@ -18,14 +15,8 @@ import {
     PI_BOOTSTRAP_VERSION,
     PiProviderInstaller,
 } from "../provider/pi/install/ProviderInstaller.js";
-import {
-    PI_WEB_ARCHIVE_FILENAME,
-    PiWebServer,
-} from "../provider/pi/render/PiWebServer.js";
-import {
-    PI_PROVIDER_ID,
-    PI_PROVIDER_VERSION,
-} from "../provider/pi/runtime/Provider.js";
+import { PI_WEB_ARCHIVE_FILENAME, PiWebServer } from "../provider/pi/render/PiWebServer.js";
+import { PI_PROVIDER_ID, PI_PROVIDER_VERSION } from "../provider/pi/runtime/Provider.js";
 
 export const AGENT_WEB_RELATIVE_PATH = "extensions/agent/";
 
@@ -46,21 +37,14 @@ export class AgentExtensionRuntime {
     #piWebServer?: PiWebServer;
     #piWebStarting?: Promise<PiWebServer>;
 
-    constructor(
-        context: ExtensionContext,
-        options: AgentExtensionRuntimeOptions = {},
-    ) {
+    constructor(context: ExtensionContext, options: AgentExtensionRuntimeOptions = {}) {
         this.#context = context;
         const processes = context.capabilities.processes;
         if (processes === undefined)
-            throw new Error(
-                "Agent Extension requires the processes capability.",
-            );
+            throw new Error("Agent Extension requires the processes capability.");
         this.#processes = processes;
         this.#piWebRoot = options.piWebRoot;
-        this.#providers =
-            options.registry ??
-            new AgentProviderRegistry(options.providers ?? []);
+        this.#providers = options.registry ?? new AgentProviderRegistry(options.providers ?? []);
         this.#resolveProvider = options.resolveProvider;
         this.#host = new AgentHost({
             processes,
@@ -98,19 +82,15 @@ export class AgentExtensionRuntime {
     }
 
     async #selectProvider(requested?: string): Promise<string> {
-        if (this.#resolveProvider !== undefined)
-            return await this.#resolveProvider(requested);
+        if (this.#resolveProvider !== undefined) return await this.#resolveProvider(requested);
         if (requested !== undefined) {
             this.#providers.require(requested);
             return requested;
         }
         const providers = this.#providers.list();
         if (providers.length === 1) return providers[0]!.id;
-        if (providers.length === 0)
-            throw new Error("No enabled Agent provider is available.");
-        throw new Error(
-            "Multiple Agent providers are enabled; select one with --provider.",
-        );
+        if (providers.length === 0) throw new Error("No enabled Agent provider is available.");
+        throw new Error("Multiple Agent providers are enabled; select one with --provider.");
     }
 
     async prompt(value: ExtensionJsonValue | undefined): Promise<void> {
@@ -140,17 +120,14 @@ export class AgentExtensionRuntime {
         await this.#host.reload(readAgentId(value));
     }
 
-    async stop(
-        value: ExtensionJsonValue | undefined,
-    ): Promise<AgentHostRecord> {
+    async stop(value: ExtensionJsonValue | undefined): Promise<AgentHostRecord> {
         return await this.#host.stop(readAgentId(value));
     }
 
     async webUpstream(): Promise<URL | undefined> {
         const provider = await this.#selectWebProvider();
         if (provider === PI_PROVIDER_ID) {
-            const webRoot =
-                this.#piWebRoot ?? PiWebServer.resolveDefaultWebRoot();
+            const webRoot = this.#piWebRoot ?? PiWebServer.resolveDefaultWebRoot();
             const hasBuiltWeb =
                 existsSync(join(webRoot, ".next", "standalone", "server.js")) ||
                 existsSync(join(webRoot, PI_WEB_ARCHIVE_FILENAME)) ||
@@ -215,10 +192,7 @@ export class AgentExtensionRuntime {
             return await PiWebServer.start({
                 adaptExtensionPath: PiWebServer.resolveDefaultAdaptExtensionPath(),
                 basePath: "/web/extensions/agent",
-                cacheDirectory: join(
-                    this.#context.paths.stateDirectory,
-                    "pi-web",
-                ),
+                cacheDirectory: join(this.#context.paths.stateDirectory, "pi-web"),
                 ...(managedPi === undefined
                     ? {}
                     : {
@@ -245,9 +219,7 @@ export class AgentExtensionRuntime {
         const pendingPiWeb = this.#piWebStarting;
         const piWeb =
             this.#piWebServer ??
-            (pendingPiWeb === undefined
-                ? undefined
-                : await pendingPiWeb.catch(() => undefined));
+            (pendingPiWeb === undefined ? undefined : await pendingPiWeb.catch(() => undefined));
         this.#piWebServer = undefined;
         if (piWeb !== undefined) {
             await piWeb.stop().catch(() => undefined);

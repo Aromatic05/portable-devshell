@@ -11,11 +11,7 @@ import {
     selectMainScreenModel,
     selectSidebarModel,
 } from "./View.js";
-import {
-    isTerminalSizeSupported,
-    tuiBlockHeight,
-    tuiMainLayoutMetrics,
-} from "../shell/Layout.js";
+import { isTerminalSizeSupported, tuiBlockHeight, tuiMainLayoutMetrics } from "../shell/Layout.js";
 import {
     selectTuiCompactSidebarLine,
     selectTuiSidebarViewport,
@@ -252,18 +248,10 @@ export function buildTuiHitRegions(
         const pageErrorHeight = tuiBlockHeight(main.errorLines);
         const overviewRows = Math.max(
             0,
-            viewportRows -
-                pageErrorHeight -
-                stateRows -
-                (main.statusLine === undefined ? 0 : 1),
+            viewportRows - pageErrorHeight - stateRows - (main.statusLine === undefined ? 0 : 1),
         );
-        const overviewViewport = selectTuiOverviewInstanceViewport(
-            state,
-            reader,
-            overviewRows,
-        );
-        const mainY =
-            contentY + globalErrorHeight + pageErrorHeight + stateRows;
+        const overviewViewport = selectTuiOverviewInstanceViewport(state, reader, overviewRows);
+        const mainY = contentY + globalErrorHeight + pageErrorHeight + stateRows;
         const firstInstanceY = mainY + 4 + overview.meters.length;
         regions.push({
             height: Math.max(1, overviewRows),
@@ -286,8 +274,7 @@ export function buildTuiHitRegions(
 
     const stateRows = main.loadState.kind === "ready" ? 0 : 1;
     const pageErrorHeight = tuiBlockHeight(main.errorLines);
-    const mainY =
-        contentY + globalErrorHeight + 1 + pageErrorHeight + stateRows;
+    const mainY = contentY + globalErrorHeight + 1 + pageErrorHeight + stateRows;
     const boxViewportRows = Math.max(
         0,
         viewportRows -
@@ -298,10 +285,7 @@ export function buildTuiHitRegions(
             (main.emptyState === undefined ? 0 : 1),
     );
     const scrollOffset = state.ui.scrollOffsets[metrics.scrollKey] ?? 0;
-    const visibleEnd = Math.min(
-        metrics.totalLines,
-        scrollOffset + boxViewportRows,
-    );
+    const visibleEnd = Math.min(metrics.totalLines, scrollOffset + boxViewportRows);
 
     regions.push({
         height: boxViewportRows,
@@ -312,12 +296,7 @@ export function buildTuiHitRegions(
     });
     for (const box of main.boxes) {
         const range = metrics.boxRanges[box.id];
-        if (
-            range === undefined ||
-            range.start >= visibleEnd ||
-            range.end <= scrollOffset
-        )
-            continue;
+        if (range === undefined || range.start >= visibleEnd || range.end <= scrollOffset) continue;
         const lines = renderExpandableBoxLines(box, boxInnerWidth);
         if (range.start >= scrollOffset) {
             regions.push({
@@ -329,15 +308,8 @@ export function buildTuiHitRegions(
             });
         }
         const firstBodyOffset = Math.max(1, scrollOffset - range.start);
-        const endBodyOffset = Math.min(
-            lines.length - 1,
-            visibleEnd - range.start,
-        );
-        for (
-            let offset = firstBodyOffset;
-            offset < endBodyOffset;
-            offset += 1
-        ) {
+        const endBodyOffset = Math.min(lines.length - 1, visibleEnd - range.start);
+        for (let offset = firstBodyOffset; offset < endBodyOffset; offset += 1) {
             const line = lines[offset];
             if (line === undefined) continue;
             regions.push({
@@ -345,9 +317,7 @@ export function buildTuiHitRegions(
                 target: {
                     boxId: box.id,
                     kind: "boxBody",
-                    ...(line.lineId === undefined
-                        ? {}
-                        : { lineId: line.lineId }),
+                    ...(line.lineId === undefined ? {} : { lineId: line.lineId }),
                 },
                 width: mainWidth,
                 x: mainX,
@@ -357,11 +327,7 @@ export function buildTuiHitRegions(
     }
 
     if (state.ui.selectedPage === "terminal") {
-        pushTerminalTabRegions(
-            regions,
-            mainX,
-            contentY + globalErrorHeight + 1,
-        );
+        pushTerminalTabRegions(regions, mainX, contentY + globalErrorHeight + 1);
     }
 
     return regions;
@@ -402,26 +368,22 @@ function buildTuiOverlayHitRegions(
 
     const approval = reader
         .approval(overlay.instance)
-        .approvals.find(
-            (candidate) => candidate.approvalId === overlay.approvalId,
-        );
+        .approvals.find((candidate) => candidate.approvalId === overlay.approvalId);
     if (approval === undefined) return [];
     const toolCall = reader.toolCalls.instances[overlay.instance]?.calls.find(
         (candidate) => candidate.callId === approval.callId,
     );
-    return projectTuiApprovalActions(approval, toolCall, frame).map(
-        (action) => ({
-            height: 1,
-            target: {
-                action: action.action,
-                kind: "overlayAction" as const,
-                overlay: "approval" as const,
-            },
-            width: action.width,
-            x: action.x,
-            y: action.y,
-        }),
-    );
+    return projectTuiApprovalActions(approval, toolCall, frame).map((action) => ({
+        height: 1,
+        target: {
+            action: action.action,
+            kind: "overlayAction" as const,
+            overlay: "approval" as const,
+        },
+        width: action.width,
+        x: action.x,
+        y: action.y,
+    }));
 }
 
 export function tuiScreenSelectionColumnBounds(
@@ -443,10 +405,7 @@ export function tuiScreenSelectionColumnBounds(
         return undefined;
     }
     const row = Math.floor(y);
-    if (
-        row < sidebar.sidebar.y ||
-        row >= sidebar.sidebar.y + sidebar.sidebar.height
-    ) {
+    if (row < sidebar.sidebar.y || row >= sidebar.sidebar.y + sidebar.sidebar.height) {
         return undefined;
     }
     const mainStart = geometry.contentX;
@@ -481,11 +440,7 @@ export function hitTargetAt(
     return undefined;
 }
 
-function pushTerminalTabRegions(
-    regions: TuiHitRegion[],
-    startX: number,
-    y: number,
-): void {
+function pushTerminalTabRegions(regions: TuiHitRegion[], startX: number, y: number): void {
     let tabX = startX;
     for (const tab of tuiTerminalTabs) {
         const width = tuiTerminalTabLabel(tab).length + 2;

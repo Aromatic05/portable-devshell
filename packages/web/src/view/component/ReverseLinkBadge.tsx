@@ -17,18 +17,14 @@ export function formatReverseLinkLabel(
     if (reverse.linkMode === undefined) return undefined;
     const mode = reverseLinkModeLabel(reverse.linkMode);
     const scoped =
-        reverse.endpointScope === undefined
-            ? mode
-            : `${mode} (${reverse.endpointScope})`;
+        reverse.endpointScope === undefined ? mode : `${mode} (${reverse.endpointScope})`;
     if (options?.includeRtt !== false && reverse.rttMs !== undefined) {
         return `${scoped} · ${reverse.rttMs}ms`;
     }
     return scoped;
 }
 
-export function formatReverseLinkTitle(
-    reverse: ReverseInstanceStatus,
-): string | undefined {
+export function formatReverseLinkTitle(reverse: ReverseInstanceStatus): string | undefined {
     if (reverse.linkMode === undefined) return undefined;
     const parts = [
         `Worker → Control via ${reverseLinkModeLabel(reverse.linkMode)}${reverse.endpointScope === undefined ? "" : ` (${reverse.endpointScope})`}`,
@@ -59,11 +55,7 @@ export function ReverseLinkBadge({
     );
 }
 
-export function ReverseDirectProbeDetails({
-    probe,
-}: {
-    probe?: ReverseDirectProbeSummary;
-}) {
+export function ReverseDirectProbeDetails({ probe }: { probe?: ReverseDirectProbeSummary }) {
     if (probe === undefined) return null;
     return (
         <details className="hint">
@@ -77,15 +69,9 @@ export function ReverseDirectProbeDetails({
                         <li key={`${candidate.endpoint}-${index}`}>
                             <code>{candidate.endpoint}</code> ({candidate.scope}):{" "}
                             {candidate.outcome}
-                            {candidate.stage === undefined
-                                ? ""
-                                : ` [${candidate.stage}]`}
-                            {candidate.rttMs === undefined
-                                ? ""
-                                : ` ${candidate.rttMs}ms`}
-                            {candidate.error === undefined
-                                ? ""
-                                : ` — ${candidate.error}`}
+                            {candidate.stage === undefined ? "" : ` [${candidate.stage}]`}
+                            {candidate.rttMs === undefined ? "" : ` ${candidate.rttMs}ms`}
+                            {candidate.error === undefined ? "" : ` — ${candidate.error}`}
                         </li>
                     ))}
                 </ul>

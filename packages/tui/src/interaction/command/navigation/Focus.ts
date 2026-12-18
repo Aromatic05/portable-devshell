@@ -2,7 +2,11 @@ import { Format } from "@portable-devshell/shared";
 import { renderExpandableBoxLines } from "../../../layout/Box.js";
 import type { TuiAppStore } from "../../../state/store/App.js";
 import type { TuiInteractionProjection } from "../../Projection.js";
-import { overviewInstanceViewportRows, tuiMessagesHistoryRows, tuiBlockHeight } from "../../../terminal/Public.js";
+import {
+    overviewInstanceViewportRows,
+    tuiMessagesHistoryRows,
+    tuiBlockHeight,
+} from "../../../terminal/Public.js";
 
 interface CommandFocusOptions {
     mainBoxInnerColumns?(): number;
@@ -28,9 +32,7 @@ export class TuiCommandDispatcherFocus {
     }
 
     syncMainFocus(): void {
-        const boxIds = this.#projection.selectMainBoxIds(
-            this.#store.getState(),
-        );
+        const boxIds = this.#projection.selectMainBoxIds(this.#store.getState());
         if (boxIds.length === 0) {
             this.#store.setMainFocusId(undefined);
             return;
@@ -45,17 +47,13 @@ export class TuiCommandDispatcherFocus {
     expandedKey(boxId: string): string {
         const state = this.#store.getState();
         return (
-            this.#projection
-                .selectMainScreenModel(state)
-                .boxes.find((box) => box.id === boxId)?.expandedKey ??
-            `${state.ui.selectedPage}:${state.ui.selectedInstance}:${boxId}`
+            this.#projection.selectMainScreenModel(state).boxes.find((box) => box.id === boxId)
+                ?.expandedKey ?? `${state.ui.selectedPage}:${state.ui.selectedInstance}:${boxId}`
         );
     }
 
     instanceNameFromBox(boxId: string | undefined): string | undefined {
-        return boxId?.startsWith("instance:")
-            ? boxId.slice("instance:".length)
-            : undefined;
+        return boxId?.startsWith("instance:") ? boxId.slice("instance:".length) : undefined;
     }
 
     approvalIdFromBox(boxId: string): string | undefined {
@@ -84,9 +82,7 @@ export class TuiCommandDispatcherFocus {
         const current = Format.clamp(stored ?? 0, 0, max);
         const next = Format.clamp(delta === 0 ? current : current + delta, 0, max);
         const target =
-            state.ui.selectedPage === "messages" && next === max
-                ? Number.MAX_SAFE_INTEGER
-                : next;
+            state.ui.selectedPage === "messages" && next === max ? Number.MAX_SAFE_INTEGER : next;
         if (stored === target || (stored === undefined && target === 0)) {
             return true;
         }
@@ -100,9 +96,7 @@ export class TuiCommandDispatcherFocus {
         const max = this.maxMainScrollOffset();
         const next = Format.clamp(offset, 0, max);
         const target =
-            state.ui.selectedPage === "messages" && next === max
-                ? Number.MAX_SAFE_INTEGER
-                : next;
+            state.ui.selectedPage === "messages" && next === max ? Number.MAX_SAFE_INTEGER : next;
         const stored = state.ui.scrollOffsets[key];
         if (stored === target || (stored === undefined && target === 0)) {
             return true;
@@ -127,10 +121,13 @@ export class TuiCommandDispatcherFocus {
             return;
         }
 
-        const box = this.#projection.selectMainScreenModel(state).boxes.find((item) => item.id === boxId);
+        const box = this.#projection
+            .selectMainScreenModel(state)
+            .boxes.find((item) => item.id === boxId);
         if (box?.expanded === true && box.selectedDetailLineId !== undefined) {
-            const row = renderExpandableBoxLines(box, this.#mainFlowColumns(state))
-                .findIndex((line) => line.lineId === box.selectedDetailLineId);
+            const row = renderExpandableBoxLines(box, this.#mainFlowColumns(state)).findIndex(
+                (line) => line.lineId === box.selectedDetailLineId,
+            );
             if (row >= 0) range = { start: range.start + row, end: range.start + row + 1 };
         }
 

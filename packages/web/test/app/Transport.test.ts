@@ -15,30 +15,21 @@ import {
     type WebSocketClientLike,
 } from "@portable-devshell/shared";
 
-import {
-    connectBrowserWebChannel,
-    rpcUrl,
-} from "../../src/app/transport/Socket.js";
+import { connectBrowserWebChannel, rpcUrl } from "../../src/app/transport/Socket.js";
 import { webRoutePath } from "../../src/app/transport/Route.js";
 import { createWebDomainSession } from "../../src/app/transport/Client.js";
 
 describe("WebChannel", () => {
     it("writes raw binary data and notifies close once", async () => {
         const socket = new FakeSocket();
-        const channel = new WebChannel(
-            socket as unknown as WebSocketClientLike,
-        );
+        const channel = new WebChannel(socket as unknown as WebSocketClientLike);
         let closeCount = 0;
         channel.onClose(() => (closeCount += 1));
         socket.open();
 
-        await channel.write(
-            new TextEncoder().encode('{"name":"server.status"}'),
-        );
+        await channel.write(new TextEncoder().encode('{"name":"server.status"}'));
 
-        expect(new TextDecoder().decode(socket.sent[0]!)).toBe(
-            '{"name":"server.status"}',
-        );
+        expect(new TextDecoder().decode(socket.sent[0]!)).toBe('{"name":"server.status"}');
         socket.serverClose();
         socket.serverClose();
         expect(closeCount).toBe(1);
@@ -47,9 +38,7 @@ describe("WebChannel", () => {
 
     it("delivers ordered ArrayBuffer and Blob messages as raw data chunks", async () => {
         const socket = new FakeSocket();
-        const channel = new WebChannel(
-            socket as unknown as WebSocketClientLike,
-        );
+        const channel = new WebChannel(socket as unknown as WebSocketClientLike);
         socket.open();
         const chunks: string[] = [];
         let resolveFrames!: () => void;
@@ -75,9 +64,7 @@ describe("WebChannel", () => {
 
     it("closes when an open send throws", async () => {
         const socket = new FakeSocket();
-        const channel = new WebChannel(
-            socket as unknown as WebSocketClientLike,
-        );
+        const channel = new WebChannel(socket as unknown as WebSocketClientLike);
         socket.open();
         socket.failOnSend();
         const errors: Error[] = [];
@@ -85,9 +72,7 @@ describe("WebChannel", () => {
             if (error !== undefined) errors.push(error);
         });
 
-        await expect(channel.write(new Uint8Array([1]))).rejects.toThrow(
-            "send failed",
-        );
+        await expect(channel.write(new Uint8Array([1]))).rejects.toThrow("send failed");
 
         expect(channel.closed).toBe(true);
         expect(errors).toHaveLength(1);
@@ -100,12 +85,8 @@ describe("WebChannel", () => {
             protocol: "https:",
         } as Location;
 
-        expect(webRoutePath(location.pathname, "/rpc")).toBe(
-            "/devshell/web/rpc",
-        );
-        expect(rpcUrl(location)).toBe(
-            "wss://controller.example/devshell/web/rpc",
-        );
+        expect(webRoutePath(location.pathname, "/rpc")).toBe("/devshell/web/rpc");
+        expect(rpcUrl(location)).toBe("wss://controller.example/devshell/web/rpc");
         expect(webRoutePath("/unexpected", "/rpc")).toBe("/web/rpc");
     });
 
@@ -116,14 +97,10 @@ describe("WebChannel", () => {
         let factoryCalls = 0;
 
         await expect(
-            connectBrowserWebChannel(
-                controller.signal,
-                "ws://controller.test/web/rpc",
-                () => {
-                    factoryCalls += 1;
-                    return new FakeSocket() as unknown as WebSocket;
-                },
-            ),
+            connectBrowserWebChannel(controller.signal, "ws://controller.test/web/rpc", () => {
+                factoryCalls += 1;
+                return new FakeSocket() as unknown as WebSocket;
+            }),
         ).rejects.toBe(reason);
         expect(factoryCalls).toBe(0);
     });
@@ -147,9 +124,7 @@ describe("WebChannel", () => {
 
 describe("WebRtcDataChannel & connectBrowserControlChannel", () => {
     it("derives WebRTC config and offer URLs from RPC WebSocket URL", () => {
-        expect(
-            deriveWebRtcEndpoints("wss://dev.example.com/devshell/web/rpc"),
-        ).toEqual({
+        expect(deriveWebRtcEndpoints("wss://dev.example.com/devshell/web/rpc")).toEqual({
             configUrl: "https://dev.example.com/devshell/web/webrtc/config",
             offerUrl: "https://dev.example.com/devshell/web/webrtc/offer",
         });
@@ -213,8 +188,7 @@ describe("WebRtcDataChannel & connectBrowserControlChannel", () => {
                 };
             },
             onLinkChange: (link) => links.push(link),
-            peerConnectionFactory: () =>
-                pc as unknown as RtcPeerConnectionLike,
+            peerConnectionFactory: () => pc as unknown as RtcPeerConnectionLike,
             protocols: ["devshell-control-rpc.v1"],
             url: "wss://controller.test/web/rpc",
             webSocketFactory: () => {
@@ -230,9 +204,7 @@ describe("WebRtcDataChannel & connectBrowserControlChannel", () => {
             mode: "webrtc",
             rttMs: 2,
         });
-        expect(links[0]?.diagnostics?.stunServers).toEqual([
-            "stun:stun.example:3478",
-        ]);
+        expect(links[0]?.diagnostics?.stunServers).toEqual(["stun:stun.example:3478"]);
         channel.close();
     });
 
@@ -300,10 +272,7 @@ class FakeRtcPeerConnection extends EventTarget {
     readonly #dc: FakeRtcDataChannel;
     readonly #stats?: { candidateType: string; rttSec: number };
 
-    constructor(
-        dc: FakeRtcDataChannel,
-        stats?: { candidateType: string; rttSec: number },
-    ) {
+    constructor(dc: FakeRtcDataChannel, stats?: { candidateType: string; rttSec: number }) {
         super();
         this.#dc = dc;
         this.#stats = stats;
@@ -317,10 +286,7 @@ class FakeRtcPeerConnection extends EventTarget {
         return { sdp: "v=0\r\noffer", type: "offer" };
     }
 
-    async setLocalDescription(desc: {
-        sdp?: string;
-        type: string;
-    }): Promise<void> {
+    async setLocalDescription(desc: { sdp?: string; type: string }): Promise<void> {
         this.localDescription = desc;
     }
 

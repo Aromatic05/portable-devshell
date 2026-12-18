@@ -74,10 +74,26 @@ test("Agent model tool results retain Comment advice and user instructions", () 
         "User requested a change of direction",
     ];
     const results: Array<[string, Record<string, JsonValue>]> = [
-        ["file_read", { files: [{ path: "example.ts", view: "content", content: "1:hello", nextSelector: "2" }] }],
+        [
+            "file_read",
+            {
+                files: [
+                    { path: "example.ts", view: "content", content: "1:hello", nextSelector: "2" },
+                ],
+            },
+        ],
         ["bash_run", { stdout: "ok", stderr: "", exitCode: 0 }],
         ["file_edit", { operations: [{ action: "patch", path: "example.ts", status: "applied" }] }],
-        ["task_input", { task: { id: "task-1", status: "0" }, stdout: "done", stderr: "", termination: "exited", exitCode: 0 }],
+        [
+            "task_input",
+            {
+                task: { id: "task-1", status: "0" },
+                stdout: "done",
+                stderr: "",
+                termination: "exited",
+                exitCode: 0,
+            },
+        ],
     ];
     for (const [toolName, value] of results) {
         const text = projectAgentModelToolResult(toolName, { ...value, comment });
@@ -114,22 +130,33 @@ test("Agent success renderers do not swallow a structured tool error", () => {
 
 test("256-operation Agent edit projection preserves the middle failure and batch outcomes", () => {
     const operations = Array.from({ length: 256 }, (_, index) => ({
-        action: "write", path: `src/feature-${index}-${"x".repeat(60)}.ts`,
+        action: "write",
+        path: `src/feature-${index}-${"x".repeat(60)}.ts`,
         status: index < 127 ? "applied" : index === 127 ? "failed" : "notExecuted",
-        ...(index === 127 ? { error: { code: "file.writeFailed", message: "D-FAILURE-MUST-SURVIVE: Permission denied" } } : {}),
+        ...(index === 127
+            ? {
+                  error: {
+                      code: "file.writeFailed",
+                      message: "D-FAILURE-MUST-SURVIVE: Permission denied",
+                  },
+              }
+            : {}),
     }));
     const text = projectAgentModelToolResult("file_edit", { operations });
     assert.ok(text.length <= 12_000);
     assert.ok(text.includes(operations[127]!.path));
     assert.match(text, /file.writeFailed: D-FAILURE-MUST-SURVIVE: Permission denied/u);
-    assert.match(text, /totalOperations=256 appliedOperations=127 failedOperations=1 notExecutedOperations=128/u);
+    assert.match(
+        text,
+        /totalOperations=256 appliedOperations=127 failedOperations=1 notExecutedOperations=128/u,
+    );
     assert.equal(operations[127]!.status, "failed");
 });
 
 test("Agent edit summary keeps all-success batches successful", () => {
-    const text = projectAgentModelToolResult("file_edit", { operations: [
-        { action: "write", path: "a.ts", status: "applied", addedLines: 1 },
-    ] });
+    const text = projectAgentModelToolResult("file_edit", {
+        operations: [{ action: "write", path: "a.ts", status: "applied", addedLines: 1 }],
+    });
     assert.match(text, /appliedOperations=1 failedOperations=0 notExecutedOperations=0/u);
     assert.match(text, /write a.ts applied \+1/u);
     assert.doesNotMatch(text, /error=/u);
@@ -223,15 +250,28 @@ test("Agent Code Mode and remote env flags default to enabled and honor opt-out 
 
 test("Agent complete process result omits internal metadata and empty streams", () => {
     const result = {
-        termination: "exited", exitCode: 0, durationMs: 12, stdout: "hello\n", stderr: "",
-        stdoutBytes: 6, stderrBytes: 0, stdoutTruncated: false, stderrTruncated: false,
-        task: { id: "task-1", status: "0", pty: false }, cursor: "tc3_done",
-        stdoutPath: "/.devshell/tool-results/hidden/stdout", stdoutArtifact: { handle: "hidden" },
-        waitReason: "terminal", waitMs: 10000,
+        termination: "exited",
+        exitCode: 0,
+        durationMs: 12,
+        stdout: "hello\n",
+        stderr: "",
+        stdoutBytes: 6,
+        stderrBytes: 0,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        task: { id: "task-1", status: "0", pty: false },
+        cursor: "tc3_done",
+        stdoutPath: "/.devshell/tool-results/hidden/stdout",
+        stdoutArtifact: { handle: "hidden" },
+        waitReason: "terminal",
+        waitMs: 10000,
     };
     const snapshot = structuredClone(result);
     for (const name of ["bash_run", "task_input"]) {
-        assert.equal(projectAgentModelToolResult(name, result), "exitCode=0 durationMs=12\nstdout:\nhello\n");
+        assert.equal(
+            projectAgentModelToolResult(name, result),
+            "exitCode=0 durationMs=12\nstdout:\nhello\n",
+        );
     }
     assert.deepEqual(result, snapshot);
 });
@@ -248,10 +288,7 @@ test("Agent bash/task projection preserves handoff without echoing wait paramete
         stdout: "building...",
         stderr: "",
     });
-    assert.match(
-        detachedResult,
-        /^detached=true$/mu,
-    );
+    assert.match(detachedResult, /^detached=true$/mu);
     assert.match(detachedResult, /^task=task-1$/mu);
     assert.match(detachedResult, /^cursor="cur-1"$/mu);
     assert.doesNotMatch(detachedResult, /termination=|waitReason=|waitMs=|untilExit=/u);
@@ -294,7 +331,11 @@ test("Agent clipped task_input output without an artifact directs read-only poll
         assert.match(text, /\[tool result truncated:/u, name);
         assert.match(text, /^stdoutProjectionClipped=true$/mu, name);
         assert.match(text, /Do not rerun the command or resend input/u, name);
-        assert.match(text, /Observe the existing task with its returned ID and cursor; omit input/u, name);
+        assert.match(
+            text,
+            /Observe the existing task with its returned ID and cursor; omit input/u,
+            name,
+        );
         assert.ok(text.includes("task=process-1"), name);
         assert.ok(text.includes(`cursor=${JSON.stringify(result.cursor)}`), name);
         assert.doesNotMatch(text, /^waitReason=/mu, name);
@@ -339,7 +380,6 @@ test("Agent keeps artifact recovery available alongside an unrecoverable clipped
     assert.match(text, /Observe the existing task with its returned ID and cursor; omit input/u);
 });
 
-
 test("Agent exposes uncertain durable Wait registration without suggesting replay", () => {
     const text = projectAgentModelToolResult("bash_run", {
         termination: "running",
@@ -347,26 +387,41 @@ test("Agent exposes uncertain durable Wait registration without suggesting repla
         cursor: "tc3_cursor",
         waitError: {
             code: "wait.registrationFailed",
-            message: "Durable Wait registration was not confirmed. Continue with task_input using the returned task ID and cursor; do not repeat the original call.",
+            message:
+                "Durable Wait registration was not confirmed. Continue with task_input using the returned task ID and cursor; do not repeat the original call.",
         },
     });
-    assert.match(text, /^waitError=\{"code":"wait.registrationFailed","message":"Durable Wait registration was not confirmed\. Continue with task_input using the returned task ID and cursor; do not repeat the original call\."\}$/mu);
+    assert.match(
+        text,
+        /^waitError=\{"code":"wait.registrationFailed","message":"Durable Wait registration was not confirmed\. Continue with task_input using the returned task ID and cursor; do not repeat the original call\."\}$/mu,
+    );
     assert.match(text, /Continue with task_input/u);
     assert.doesNotMatch(text, /rerun the original call/u);
 });
 
-
 test("model projection preserves successful and failed creation handles when comments exhaust the budget", () => {
     const taskId = "process-00000000-0000-4000-8000-000000000001";
     const comment = ["user instruction ".repeat(20_000)];
-    assert.match(projectAgentModelToolResult("bash_run", {
-        task: { id: taskId }, termination: "running", comment,
-    }), new RegExp(`^task=${taskId}\\n`, "u"));
-    assert.match(projectAgentModelToolResult("task_manage", {
-        comment,
-        error: { code: "process.hostFailed", message: "read failed", retryable: false,
-            details: { taskId, taskStart: "confirmed" } },
-    }), new RegExp(`^taskId=${taskId} taskStart=confirmed.*do not repeat the creation call`, "u"));
+    assert.match(
+        projectAgentModelToolResult("bash_run", {
+            task: { id: taskId },
+            termination: "running",
+            comment,
+        }),
+        new RegExp(`^task=${taskId}\\n`, "u"),
+    );
+    assert.match(
+        projectAgentModelToolResult("task_manage", {
+            comment,
+            error: {
+                code: "process.hostFailed",
+                message: "read failed",
+                retryable: false,
+                details: { taskId, taskStart: "confirmed" },
+            },
+        }),
+        new RegExp(`^taskId=${taskId} taskStart=confirmed.*do not repeat the creation call`, "u"),
+    );
 });
 
 test("task observation keeps its cursor and terminal outcome when comments consume the result budget", () => {
@@ -374,8 +429,13 @@ test("task observation keeps its cursor and terminal outcome when comments consu
     const cursor = "tc3_resume";
     const comment = ["x".repeat(13_000)];
     const text = projectAgentModelToolResult("task_input", {
-        task: { id: taskId, status: "exited" }, cursor, termination: "exited",
-        exitCode: 0, waitReason: "terminal", stdoutPath: "/.devshell/tool-results/example/stdout", comment,
+        task: { id: taskId, status: "exited" },
+        cursor,
+        termination: "exited",
+        exitCode: 0,
+        waitReason: "terminal",
+        stdoutPath: "/.devshell/tool-results/example/stdout",
+        comment,
     });
     assert.match(text, /^task=process-/u);
     assert.ok(text.includes('cursor="tc3_resume"'));
@@ -383,8 +443,13 @@ test("task observation keeps its cursor and terminal outcome when comments consu
     assert.ok(text.includes("exitCode=0"));
     assert.ok(text.includes("stdoutRecovery=/.devshell/tool-results/example/stdout"));
     const cancelled = projectAgentModelToolResult("task_input", {
-        error: { code: "core.toolCallCancelled", message: "cancelled", retryable: false,
-            details: { taskId, cursor } }, comment,
+        error: {
+            code: "core.toolCallCancelled",
+            message: "cancelled",
+            retryable: false,
+            details: { taskId, cursor },
+        },
+        comment,
     });
     assert.match(cancelled, /^taskId=process-/u);
     assert.ok(cancelled.includes('cursor="tc3_resume"'));
@@ -449,13 +514,20 @@ test("Agent model tool projection defaults to code_eval + auto-remote while hidi
     ];
 
     const defaultTools = projectAgentModelTools(catalog);
-    assert.deepEqual(defaultTools.map((t) => t.name), ["bash_run", "code_eval"]);
-    const defaultBashProps = (defaultTools[0]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
+    assert.deepEqual(
+        defaultTools.map((t) => t.name),
+        ["bash_run", "code_eval"],
+    );
+    const defaultBashProps = (
+        defaultTools[0]!.inputSchema as { properties?: Record<string, unknown> }
+    ).properties!;
     assert.equal(defaultBashProps.ctxId, undefined);
     assert.ok(defaultBashProps.instance !== undefined);
     assert.equal(defaultBashProps.purpose, undefined);
     assert.equal(defaultBashProps.explanation, undefined);
-    const defaultCodeProps = (defaultTools[1]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
+    const defaultCodeProps = (
+        defaultTools[1]!.inputSchema as { properties?: Record<string, unknown> }
+    ).properties!;
     assert.equal(defaultCodeProps.ctxId, undefined);
     assert.equal(defaultCodeProps.instance, undefined);
     assert.ok(defaultCodeProps.source !== undefined);
@@ -464,8 +536,13 @@ test("Agent model tool projection defaults to code_eval + auto-remote while hidi
         codeMode: false,
         remoteManagement: false,
     });
-    assert.deepEqual(localOnlyTools.map((t) => t.name), ["bash_run"]);
-    const localBashProps = (localOnlyTools[0]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
+    assert.deepEqual(
+        localOnlyTools.map((t) => t.name),
+        ["bash_run"],
+    );
+    const localBashProps = (
+        localOnlyTools[0]!.inputSchema as { properties?: Record<string, unknown> }
+    ).properties!;
     assert.equal(localBashProps.instance, undefined);
 });
 
@@ -555,11 +632,7 @@ test("Agent task handles map short integer IDs and manage default cursors across
 
     // 3. Routine poll with handle `1` auto-resolves UUID and injects stored cursor.
     assert.equal(hasExplicitAgentTaskCursor("task_input", { task: 1 }), false);
-    const pollInput = prepareAgentModelToolInput(
-        "task_input",
-        { task: 1 },
-        { taskHandles },
-    );
+    const pollInput = prepareAgentModelToolInput("task_input", { task: 1 }, { taskHandles });
     assert.deepEqual(pollInput, {
         cursor: "tc3_cursor_1",
         task: "process-550e8400-e29b-41d4-a716-446655440000",
@@ -591,10 +664,7 @@ test("Agent task handles map short integer IDs and manage default cursors across
     });
 
     // 6. Explicit non-empty cursor passes through and does not regress default cursor when updateCursor=false.
-    assert.equal(
-        hasExplicitAgentTaskCursor("task_input", { cursor: "tc3_old", task: 1 }),
-        true,
-    );
+    assert.equal(hasExplicitAgentTaskCursor("task_input", { cursor: "tc3_old", task: 1 }), true);
     const explicitInput = prepareAgentModelToolInput(
         "task_input",
         { cursor: "tc3_old", task: 1 },
@@ -606,10 +676,9 @@ test("Agent task handles map short integer IDs and manage default cursors across
     });
 
     // 7. task_inspect and task_manage resolve handles in input and rewrite IDs in output.
-    assert.deepEqual(
-        prepareAgentModelToolInput("task_inspect", { task: 1 }, { taskHandles }),
-        { task: "process-550e8400-e29b-41d4-a716-446655440000" },
-    );
+    assert.deepEqual(prepareAgentModelToolInput("task_inspect", { task: 1 }, { taskHandles }), {
+        task: "process-550e8400-e29b-41d4-a716-446655440000",
+    });
     const inspectText = projectAgentModelToolResult(
         "task_inspect",
         {
@@ -663,11 +732,7 @@ test("Agent task handles map short integer IDs and manage default cursors across
     );
 
     assert.deepEqual(
-        prepareAgentModelToolInput(
-            "task_manage",
-            { command: "close", task: 2 },
-            { taskHandles },
-        ),
+        prepareAgentModelToolInput("task_manage", { command: "close", task: 2 }, { taskHandles }),
         { command: "close", task: "process-terminal-2" },
     );
     const closeText = projectAgentModelToolResult(
@@ -991,7 +1056,11 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
 
     for (const tool of projected) {
         const serialized = JSON.stringify(tool.inputSchema);
-        assert.doesNotMatch(serialized, /"\$schema"|"\$defs"|"title"|"default"|"minLength":1|"minItems":1|"additionalProperties":false/u, tool.name);
+        assert.doesNotMatch(
+            serialized,
+            /"\$schema"|"\$defs"|"title"|"default"|"minLength":1|"minItems":1|"additionalProperties":false/u,
+            tool.name,
+        );
     }
 
     const codeEval = projected.find((entry) => entry.name === "code_eval")!;
@@ -1002,7 +1071,8 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
 
     for (const name of ["task_input", "task_inspect", "task_manage"]) {
         const tool = projected.find((entry) => entry.name === name)!;
-        const props = (tool.inputSchema as { properties: Record<string, { type: string }> }).properties;
+        const props = (tool.inputSchema as { properties: Record<string, { type: string }> })
+            .properties;
         assert.equal(props.task?.type, "integer", name);
     }
 
@@ -1031,9 +1101,13 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
             {
                 ...rawCatalog.find((entry) => entry.name === "task_manage")!,
                 inputSchema: {
-                    ...(rawCatalog.find((entry) => entry.name === "task_manage")!.inputSchema as Record<string, unknown>),
+                    ...(rawCatalog.find((entry) => entry.name === "task_manage")!
+                        .inputSchema as Record<string, unknown>),
                     properties: {
-                        ...((rawCatalog.find((entry) => entry.name === "task_manage")!.inputSchema as { properties: Record<string, unknown> }).properties),
+                        ...(
+                            rawCatalog.find((entry) => entry.name === "task_manage")!
+                                .inputSchema as { properties: Record<string, unknown> }
+                        ).properties,
                         instance: { type: "string" },
                     },
                 },
@@ -1041,7 +1115,9 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
         ],
         { remoteManagement: true, taskHandles: true },
     )[0]!;
-    const remoteTaskManageProps = (remoteTaskManage.inputSchema as { properties: Record<string, { type?: string }> }).properties;
+    const remoteTaskManageProps = (
+        remoteTaskManage.inputSchema as { properties: Record<string, { type?: string }> }
+    ).properties;
     assert.equal(remoteTaskManageProps.instance?.type, "string");
     assert.equal(remoteTaskManageProps.task?.type, "integer");
     assert.equal("shell" in remoteTaskManageProps, false);
@@ -1049,7 +1125,14 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
     assert.equal("rows" in remoteTaskManageProps, false);
 
     const taskInput = projected.find((entry) => entry.name === "task_input")!;
-    const taskInputProps = (taskInput.inputSchema as { properties: Record<string, { description?: string; items?: { type?: string }; type?: string }> }).properties;
+    const taskInputProps = (
+        taskInput.inputSchema as {
+            properties: Record<
+                string,
+                { description?: string; items?: { type?: string }; type?: string }
+            >;
+        }
+    ).properties;
     assert.equal(taskInputProps.input?.type, "array");
     assert.equal(taskInputProps.input?.items?.type, "string");
     assert.match(taskInputProps.input?.description ?? "", /tmux send-keys/u);
@@ -1057,25 +1140,40 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
     assert.match(taskInputProps.literal?.description ?? "", /tmux send-keys -l/u);
 
     const bash = projected.find((entry) => entry.name === "bash_run")!;
-    const bashProps = (bash.inputSchema as { properties: Record<string, Record<string, unknown>> }).properties;
+    const bashProps = (bash.inputSchema as { properties: Record<string, Record<string, unknown>> })
+        .properties;
     assert.deepEqual(bashProps.env?.additionalProperties, { type: ["string", "null"] });
 
     // Regression budget guard: keep full 8 core tools + code_eval compact (both local-only and remote-enabled).
     const coreOnly = projected.filter((tool) => tool.name !== "code_eval");
     const coreBytes = JSON.stringify(coreOnly).length;
     const allBytes = JSON.stringify(projected).length;
-    assert.ok(coreBytes <= 6_400, `Core 8 remote-enabled projected schemas grew too large: ${coreBytes} chars`);
-    assert.ok(allBytes <= 7_300, `Core 8 + code_eval remote-enabled projected schemas grew too large: ${allBytes} chars`);
+    assert.ok(
+        coreBytes <= 6_400,
+        `Core 8 remote-enabled projected schemas grew too large: ${coreBytes} chars`,
+    );
+    assert.ok(
+        allBytes <= 7_300,
+        `Core 8 + code_eval remote-enabled projected schemas grew too large: ${allBytes} chars`,
+    );
 
     const localProjected = projectAgentModelTools(rawCatalog, {
         codeMode: true,
         remoteManagement: false,
         taskHandles: true,
     });
-    const localCoreBytes = JSON.stringify(localProjected.filter((tool) => tool.name !== "code_eval")).length;
+    const localCoreBytes = JSON.stringify(
+        localProjected.filter((tool) => tool.name !== "code_eval"),
+    ).length;
     const localAllBytes = JSON.stringify(localProjected).length;
-    assert.ok(localCoreBytes <= 5_400, `Core 8 local projected schemas grew too large: ${localCoreBytes} chars`);
-    assert.ok(localAllBytes <= 6_300, `Core 8 + code_eval local projected schemas grew too large: ${localAllBytes} chars`);
+    assert.ok(
+        localCoreBytes <= 5_400,
+        `Core 8 local projected schemas grew too large: ${localCoreBytes} chars`,
+    );
+    assert.ok(
+        localAllBytes <= 6_300,
+        `Core 8 + code_eval local projected schemas grew too large: ${localAllBytes} chars`,
+    );
 });
 
 test("Agent model tool result renderers honor custom maxCharacters semanticBudget across all tools", () => {
@@ -1118,7 +1216,10 @@ test("Agent model tool result renderers honor custom maxCharacters semanticBudge
             files: [
                 {
                     path: "src/search.ts",
-                    content: Array.from({ length: 100 }, (_, i) => `*${i + 1}:${"m".repeat(40)}`).join("\n"),
+                    content: Array.from(
+                        { length: 100 },
+                        (_, i) => `*${i + 1}:${"m".repeat(40)}`,
+                    ).join("\n"),
                 },
             ],
         },
@@ -1149,7 +1250,10 @@ test("Agent model tool result renderers honor custom maxCharacters semanticBudge
         },
         { maxCharacters },
     );
-    assert.ok(describeText.length <= maxCharacters, `code_eval describe length=${describeText.length}`);
+    assert.ok(
+        describeText.length <= maxCharacters,
+        `code_eval describe length=${describeText.length}`,
+    );
     assert.match(describeText, /semantic preview clipped/u);
     assert.match(describeText, /projectionClipped=true/u);
 

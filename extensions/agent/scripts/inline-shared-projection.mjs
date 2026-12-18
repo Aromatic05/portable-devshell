@@ -5,14 +5,8 @@ import { fileURLToPath } from "node:url";
 const extensionRoot = fileURLToPath(new URL("../", import.meta.url));
 const sharedDistRoot = resolve(extensionRoot, "../../packages/shared/dist");
 const builtinDistRoot = resolve(extensionRoot, "dist/builtin");
-const targetProjectionRoot = resolve(
-    builtinDistRoot,
-    "provider/_shared",
-);
-const projectionModulePath = resolve(
-    builtinDistRoot,
-    "provider/AgentToolProjection.js",
-);
+const targetProjectionRoot = resolve(builtinDistRoot, "provider/_shared");
+const projectionModulePath = resolve(builtinDistRoot, "provider/AgentToolProjection.js");
 
 const VENDORED_SHARED_ENTRYPOINTS = [
     "execution/toolcall/AgentTaskHandles.js",
@@ -20,8 +14,7 @@ const VENDORED_SHARED_ENTRYPOINTS = [
     "execution/toolcall/Type.js",
 ];
 
-const RELATIVE_IMPORT_PATTERN =
-    /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/gu;
+const RELATIVE_IMPORT_PATTERN = /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/gu;
 const BARE_IMPORT_PATTERN =
     /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^."'/][^"']*)["']/gu;
 const INTERNAL_DEVSHELL_IMPORT_PATTERN =
@@ -36,9 +29,7 @@ async function collectVendoredFiles(entrypoints) {
         visited.add(relativePath);
         const sourcePath = resolve(sharedDistRoot, relativePath);
         const sourceText = await readFile(sourcePath, "utf8");
-        const bareImports = [...sourceText.matchAll(BARE_IMPORT_PATTERN)].map(
-            (match) => match[1],
-        );
+        const bareImports = [...sourceText.matchAll(BARE_IMPORT_PATTERN)].map((match) => match[1]);
         if (bareImports.length > 0) {
             throw new Error(
                 `Vendored shared projection module ${relativePath} must not have external imports: ${bareImports.join(", ")}`,
@@ -59,9 +50,7 @@ async function collectVendoredFiles(entrypoints) {
 }
 
 async function main() {
-    const vendoredFiles = await collectVendoredFiles(
-        VENDORED_SHARED_ENTRYPOINTS,
-    );
+    const vendoredFiles = await collectVendoredFiles(VENDORED_SHARED_ENTRYPOINTS);
     for (const relativePath of vendoredFiles) {
         const sourcePath = join(sharedDistRoot, relativePath);
         const destPath = join(targetProjectionRoot, relativePath);
@@ -93,9 +82,7 @@ async function main() {
     await writeFile(projectionModulePath, rewritten, "utf8");
 
     await assertNoInternalDevshellImports(builtinDistRoot);
-    await assertNoInternalDevshellImportsFromEntrypoint(
-        resolve(extensionRoot, "dist/index.js"),
-    );
+    await assertNoInternalDevshellImportsFromEntrypoint(resolve(extensionRoot, "dist/index.js"));
 }
 
 async function assertNoInternalDevshellImportsFromEntrypoint(entryFile) {

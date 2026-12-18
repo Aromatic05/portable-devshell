@@ -30,14 +30,21 @@ export class TuiKeyDispatcher {
         }
         if (press.paste) {
             switch (mode) {
-                case "contextMessage": return [{ text: press.input, type: "contextMessage.append" }];
+                case "contextMessage":
+                    return [{ text: press.input, type: "contextMessage.append" }];
                 case "form":
-                case "wizard": return [{ text: press.input, type: "editor.append" }];
-                case "search": return [{ text: press.input, type: "search.append" }];
-                case "toolForm": return [{ text: press.input, type: "toolForm.append" }];
-                case "reverseInvitesForm": return [{ text: press.input, type: "reverseInvites.form.append" }];
-                case "reverseMigrationForm": return [{ text: press.input, type: "reverseMigration.form.append" }];
-                default: return [];
+                case "wizard":
+                    return [{ text: press.input, type: "editor.append" }];
+                case "search":
+                    return [{ text: press.input, type: "search.append" }];
+                case "toolForm":
+                    return [{ text: press.input, type: "toolForm.append" }];
+                case "reverseInvitesForm":
+                    return [{ text: press.input, type: "reverseInvites.form.append" }];
+                case "reverseMigrationForm":
+                    return [{ text: press.input, type: "reverseMigration.form.append" }];
+                default:
+                    return [];
             }
         }
         return normalizeKeyPresses(press).flatMap((normalized) =>
@@ -45,10 +52,7 @@ export class TuiKeyDispatcher {
         );
     }
 
-    #dispatchNormalized(
-        mode: Exclude<TuiMode, "terminal">,
-        press: TuiKeyPress,
-    ): TuiUiIntent[] {
+    #dispatchNormalized(mode: Exclude<TuiMode, "terminal">, press: TuiKeyPress): TuiUiIntent[] {
         const globalIntent = this.#global(mode, press);
         if (globalIntent !== undefined) {
             return [globalIntent];
@@ -89,9 +93,7 @@ export class TuiKeyDispatcher {
 
     #global(mode: TuiMode, press: TuiKeyPress): TuiUiIntent | undefined {
         if (press.key.ctrl && press.input === "d") {
-            return mode === "form" || mode === "wizard"
-                ? undefined
-                : { type: "app.requestQuit" };
+            return mode === "form" || mode === "wizard" ? undefined : { type: "app.requestQuit" };
         }
         if (press.key.escape || press.input === "\u001B") {
             return { type: "ui.cancel" };
@@ -189,14 +191,10 @@ export class TuiKeyDispatcher {
 
     #forReverseInvitesForm(press: TuiKeyPress): TuiUiIntent[] {
         if ((press.key.tab && press.key.shift) || press.key.upArrow) {
-            return [
-                { direction: "previous", type: "reverseInvites.form.moveField" },
-            ];
+            return [{ direction: "previous", type: "reverseInvites.form.moveField" }];
         }
         if (press.key.tab || press.key.downArrow) {
-            return [
-                { direction: "next", type: "reverseInvites.form.moveField" },
-            ];
+            return [{ direction: "next", type: "reverseInvites.form.moveField" }];
         }
         if (press.key.leftArrow) {
             return [{ delta: -1, type: "reverseInvites.form.stepValue" }];
@@ -211,9 +209,7 @@ export class TuiKeyDispatcher {
             return [{ type: "reverseInvites.form.submit" }];
         }
         if (press.input.length > 0 && !press.key.ctrl) {
-            return [
-                { text: press.input, type: "reverseInvites.form.append" },
-            ];
+            return [{ text: press.input, type: "reverseInvites.form.append" }];
         }
         return [];
     }
@@ -269,9 +265,7 @@ export class TuiKeyDispatcher {
             ];
         }
         if (press.key.tab || press.key.downArrow) {
-            return [
-                { direction: "next", type: "reverseMigration.form.moveField" },
-            ];
+            return [{ direction: "next", type: "reverseMigration.form.moveField" }];
         }
         if (press.key.backspace) return [{ type: "reverseMigration.form.backspace" }];
         if (press.key.delete) return [{ type: "reverseMigration.form.delete" }];
@@ -285,9 +279,7 @@ export class TuiKeyDispatcher {
             return [{ type: "reverseMigration.form.submit" }];
         }
         if (press.input.length > 0 && !press.key.ctrl) {
-            return [
-                { text: press.input, type: "reverseMigration.form.append" },
-            ];
+            return [{ text: press.input, type: "reverseMigration.form.append" }];
         }
         return [];
     }
@@ -341,7 +333,8 @@ export class TuiKeyDispatcher {
     }
 
     #forContextMessage(press: TuiKeyPress): TuiUiIntent[] {
-        if (press.key.ctrl && press.input.toLowerCase() === "o") return [{ type: "history.loadOlder" }];
+        if (press.key.ctrl && press.input.toLowerCase() === "o")
+            return [{ type: "history.loadOlder" }];
         if (press.key.ctrl && press.input.toLowerCase() === "r") return [{ type: "page.reload" }];
         if (press.key.backspace) return [{ type: "contextMessage.backspace" }];
         if (press.key.delete) return [{ type: "contextMessage.delete" }];
@@ -349,14 +342,10 @@ export class TuiKeyDispatcher {
             return [{ type: "contextMessage.submit" }];
         }
         if (press.key.leftArrow) {
-            return [
-                { direction: "left", type: "contextMessage.cursorMove" },
-            ];
+            return [{ direction: "left", type: "contextMessage.cursorMove" }];
         }
         if (press.key.rightArrow) {
-            return [
-                { direction: "right", type: "contextMessage.cursorMove" },
-            ];
+            return [{ direction: "right", type: "contextMessage.cursorMove" }];
         }
         if (press.key.pageUp) return [{ type: "screen.pageUp" }];
         if (press.key.pageDown) return [{ type: "screen.pageDown" }];
@@ -423,7 +412,8 @@ export class TuiKeyDispatcher {
     }
 
     #forMainScopes(press: TuiKeyPress): TuiUiIntent[] {
-        if (press.key.ctrl && press.input.toLowerCase() === "o") return [{ type: "history.loadOlder" }];
+        if (press.key.ctrl && press.input.toLowerCase() === "o")
+            return [{ type: "history.loadOlder" }];
         const instanceIndex = shiftedInstanceIndex(press);
         if (instanceIndex !== undefined) {
             return [{ index: instanceIndex, type: "instance.selectIndex" }];
@@ -539,9 +529,7 @@ function normalizeKeyPresses(press: TuiKeyPress): TuiKeyPress[] {
     }
     const text = press.input.slice(0, trailingNewline.index);
     return [
-        ...(text.length === 0
-            ? []
-            : [{ ...press, input: text }]),
+        ...(text.length === 0 ? [] : [{ ...press, input: text }]),
         { ...press, input: "", key: { ...press.key, return: true } },
     ];
 }

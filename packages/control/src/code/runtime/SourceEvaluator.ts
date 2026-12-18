@@ -1,8 +1,5 @@
 import { tokenizer, tokTypes } from "acorn";
-import type {
-    QuickJSContext,
-    QuickJSHandle,
-} from "quickjs-emscripten";
+import type { QuickJSContext, QuickJSHandle } from "quickjs-emscripten";
 
 const JS_EVAL_TYPE_GLOBAL = 0;
 const JS_EVAL_FLAG_STRICT = 1 << 3;
@@ -49,18 +46,11 @@ export function evaluateUserSource(
             : { unwrapValueProp: false, value: empty.value };
     }
 
-    const asyncFlags =
-        JS_EVAL_TYPE_GLOBAL |
-        JS_EVAL_FLAG_STRICT |
-        JS_EVAL_FLAG_ASYNC;
+    const asyncFlags = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT | JS_EVAL_FLAG_ASYNC;
 
     // 1. Single object/expression literal (e.g. `{ ok: true }` or `await devshell.instance.list()`)
     const expression = `(${objectExpressionSource(source)}\n)`; // A trailing // comment must not consume the closing parenthesis.
-    const exprCheck = vm.evalCode(
-        expression,
-        filename,
-        asyncFlags | JS_EVAL_FLAG_COMPILE_ONLY,
-    );
+    const exprCheck = vm.evalCode(expression, filename, asyncFlags | JS_EVAL_FLAG_COMPILE_ONLY);
     if (exprCheck.error === undefined) {
         exprCheck.value.dispose();
         const evaluated = vm.evalCode(expression, filename, asyncFlags);
@@ -71,11 +61,7 @@ export function evaluateUserSource(
     exprCheck.error.dispose();
 
     // 2. Multi-statement script without top-level `return`: native QuickJS async completion value
-    const scriptCheck = vm.evalCode(
-        source,
-        filename,
-        asyncFlags | JS_EVAL_FLAG_COMPILE_ONLY,
-    );
+    const scriptCheck = vm.evalCode(source, filename, asyncFlags | JS_EVAL_FLAG_COMPILE_ONLY);
     if (scriptCheck.error === undefined) {
         scriptCheck.value.dispose();
         const evaluated = vm.evalCode(source, filename, asyncFlags);
@@ -87,11 +73,7 @@ export function evaluateUserSource(
 
     // 3. Script using top-level `return`: wrap in async IIFE
     const wrapped = `(async () => {\n${source}\n})()`;
-    const evaluated = vm.evalCode(
-        wrapped,
-        filename,
-        JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT,
-    );
+    const evaluated = vm.evalCode(wrapped, filename, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
     return evaluated.error !== undefined
         ? { error: evaluated.error }
         : { unwrapValueProp: false, value: evaluated.value };

@@ -36,38 +36,25 @@ export class SandboxProcessRuntimeManager {
     readonly #pendingProcessEvents = new Map<string, PendingProcessEvents>();
     #inFlightProcessStarts = 0;
 
-    createCapability(
-        requestCapability: SandboxCapabilityRequester,
-    ): ExtensionProcessCapability {
+    createCapability(requestCapability: SandboxCapabilityRequester): ExtensionProcessCapability {
         return Object.freeze({
-            start: async (
-                input: ExtensionProcessStartInput,
-            ): Promise<ExtensionManagedProcess> => {
+            start: async (input: ExtensionProcessStartInput): Promise<ExtensionManagedProcess> => {
                 const request: SandboxProcessStartInput = {
                     command: input.command,
-                    ...(input.args === undefined
-                        ? {}
-                        : { args: [...input.args] }),
+                    ...(input.args === undefined ? {} : { args: [...input.args] }),
                     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
                     ...(input.environment === undefined
                         ? {}
                         : { environment: { ...input.environment } }),
-                    ...(input.messages === undefined
-                        ? {}
-                        : { messages: input.messages }),
+                    ...(input.messages === undefined ? {} : { messages: input.messages }),
                 };
                 this.#inFlightProcessStarts += 1;
                 try {
-                    const opened = await requestCapability(
-                        "processes.start",
-                        request,
-                    );
+                    const opened = await requestCapability("processes.start", request);
                     let resolveClosed!: (exit: ExtensionProcessExit) => void;
-                    const closed = new Promise<ExtensionProcessExit>(
-                        (resolve) => {
-                            resolveClosed = resolve;
-                        },
-                    );
+                    const closed = new Promise<ExtensionProcessExit>((resolve) => {
+                        resolveClosed = resolve;
+                    });
                     const runtime: SandboxProcessRuntime = {
                         closed,
                         messageListeners: new Set(),
@@ -76,9 +63,7 @@ export class SandboxProcessRuntimeManager {
                         stdoutListeners: new Set(),
                     };
                     this.#processes.set(opened.processId, runtime);
-                    const pending = this.#pendingProcessEvents.get(
-                        opened.processId,
-                    );
+                    const pending = this.#pendingProcessEvents.get(opened.processId);
                     if (pending !== undefined) {
                         this.#pendingProcessEvents.delete(opened.processId);
                     }
@@ -86,18 +71,15 @@ export class SandboxProcessRuntimeManager {
                         closed,
                         onMessage: (listener) => {
                             runtime.messageListeners.add(listener);
-                            return () =>
-                                runtime.messageListeners.delete(listener);
+                            return () => runtime.messageListeners.delete(listener);
                         },
                         onStderr: (listener) => {
                             runtime.stderrListeners.add(listener);
-                            return () =>
-                                runtime.stderrListeners.delete(listener);
+                            return () => runtime.stderrListeners.delete(listener);
                         },
                         onStdout: (listener) => {
                             runtime.stdoutListeners.add(listener);
-                            return () =>
-                                runtime.stdoutListeners.delete(listener);
+                            return () => runtime.stdoutListeners.delete(listener);
                         },
                         send: async (message) => {
                             await requestCapability("processes.send", {
@@ -119,11 +101,7 @@ export class SandboxProcessRuntimeManager {
                         },
                     };
                     if (pending !== undefined) {
-                        this.#schedulePendingFlush(
-                            opened.processId,
-                            runtime,
-                            pending,
-                        );
+                        this.#schedulePendingFlush(opened.processId, runtime, pending);
                     }
                     return Object.freeze(managed);
                 } finally {
@@ -195,18 +173,13 @@ export class SandboxProcessRuntimeManager {
         pending: PendingProcessEvents,
     ): void {
         const hasBufferedOutput =
-            pending.messages.length > 0 ||
-            pending.stderr.length > 0 ||
-            pending.stdout.length > 0;
+            pending.messages.length > 0 || pending.stderr.length > 0 || pending.stdout.length > 0;
         if (hasBufferedOutput) {
             runtime.pendingFlush = pending;
             setImmediate(() => {
                 const buffered = runtime.pendingFlush;
                 runtime.pendingFlush = undefined;
-                if (
-                    buffered === undefined ||
-                    this.#processes.get(processId) !== runtime
-                ) {
+                if (buffered === undefined || this.#processes.get(processId) !== runtime) {
                     return;
                 }
                 for (const message of buffered.messages) {
@@ -225,11 +198,7 @@ export class SandboxProcessRuntimeManager {
                     }
                 }
                 if (buffered.exit !== undefined) {
-                    this.#closeProcessRuntime(
-                        processId,
-                        runtime,
-                        buffered.exit,
-                    );
+                    this.#closeProcessRuntime(processId, runtime, buffered.exit);
                 }
             });
             return;
@@ -239,15 +208,11 @@ export class SandboxProcessRuntimeManager {
         }
     }
 
-    #pendingProcessEvent(
-        processId: string,
-    ): PendingProcessEvents | undefined {
+    #pendingProcessEvent(processId: string): PendingProcessEvents | undefined {
         if (this.#inFlightProcessStarts === 0) return undefined;
         let pending = this.#pendingProcessEvents.get(processId);
         if (pending === undefined) {
-            while (
-                this.#pendingProcessEvents.size >= MAX_PENDING_PROCESS_EVENTS
-            ) {
+            while (this.#pendingProcessEvents.size >= MAX_PENDING_PROCESS_EVENTS) {
                 const oldest = this.#pendingProcessEvents.keys().next().value;
                 if (oldest === undefined) break;
                 this.#pendingProcessEvents.delete(oldest);

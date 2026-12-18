@@ -113,7 +113,10 @@ function classifyIpv4(
     address: string,
 ): { priority: number; scope: ReverseDirectCandidate["scope"] } | undefined {
     const parts = address.split(".").map(Number);
-    if (parts.length !== 4 || parts.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+    if (
+        parts.length !== 4 ||
+        parts.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)
+    ) {
         return undefined;
     }
     const [a, b] = parts as [number, number, number, number];
@@ -135,7 +138,7 @@ function classifyIpv4(
 function classifyAdvertiseScope(hostPort: string): ReverseDirectCandidate["scope"] {
     const host = hostPort.startsWith("[")
         ? hostPort.slice(1, hostPort.indexOf("]"))
-        : hostPort.split(":")[0] ?? "";
+        : (hostPort.split(":")[0] ?? "");
     const ipv4 = classifyIpv4(host);
     if (ipv4?.scope === "mesh") return "mesh";
     return "campus";
@@ -148,9 +151,7 @@ function normalizeAdvertiseHostPort(raw: string, defaultPort: number): string | 
     const withoutScheme = trimmed.replace(/^(?:https?|wss?):\/\//iu, "").replace(/\/.*$/u, "");
     if (withoutScheme.length === 0) return undefined;
     if (withoutScheme.startsWith("[")) {
-        return /\]:\d+$/u.test(withoutScheme)
-            ? withoutScheme
-            : `${withoutScheme}:${defaultPort}`;
+        return /\]:\d+$/u.test(withoutScheme) ? withoutScheme : `${withoutScheme}:${defaultPort}`;
     }
     const firstColon = withoutScheme.indexOf(":");
     const colonIndex = withoutScheme.lastIndexOf(":");

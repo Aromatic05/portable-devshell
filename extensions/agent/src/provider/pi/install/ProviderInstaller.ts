@@ -46,9 +46,7 @@ export class PiProviderInstaller {
         this.#bootstrapVersion = options.version;
     }
 
-    async ensureInstalled(
-        runtime: AgentProviderRuntimePaths,
-    ): Promise<PiProviderInstallation> {
+    async ensureInstalled(runtime: AgentProviderRuntimePaths): Promise<PiProviderInstallation> {
         if (this.#resolved !== undefined) return await this.#resolved;
         const resolving = this.#ensureInstallation(runtime).finally(() => {
             if (this.#resolved === resolving) this.#resolved = undefined;
@@ -59,9 +57,7 @@ export class PiProviderInstaller {
         return installation;
     }
 
-    async #ensureInstallation(
-        runtime: AgentProviderRuntimePaths,
-    ): Promise<PiProviderInstallation> {
+    async #ensureInstallation(runtime: AgentProviderRuntimePaths): Promise<PiProviderInstallation> {
         const existing = await resolveManagedInstallation(
             runtime.installationDirectory,
             runtime.stateDirectory,
@@ -70,22 +66,16 @@ export class PiProviderInstaller {
         if (existing !== undefined) return existing;
 
         const seedRoot = runtime.prefixDirectory;
-        const seedPackageRoot = join(
-            seedRoot,
-            "node_modules",
-            ...this.#packageName.split("/"),
-        );
-        const seedManifest = await readPackageManifest(seedPackageRoot).catch(
-            (error) => {
-                if (isMissingFile(error)) {
-                    throw new Error(
-                        "Pi Provider runtime is not installed. Run devshell agent provider install pi first.",
-                        { cause: error },
-                    );
-                }
-                throw error;
-            },
-        );
+        const seedPackageRoot = join(seedRoot, "node_modules", ...this.#packageName.split("/"));
+        const seedManifest = await readPackageManifest(seedPackageRoot).catch((error) => {
+            if (isMissingFile(error)) {
+                throw new Error(
+                    "Pi Provider runtime is not installed. Run devshell agent provider install pi first.",
+                    { cause: error },
+                );
+            }
+            throw error;
+        });
         if (
             seedManifest.name !== this.#packageName ||
             seedManifest.version !== this.#bootstrapVersion
@@ -108,11 +98,7 @@ export class PiProviderInstaller {
             runtime.providerDirectory,
             ".install-bootstrap-" + process.pid + "-" + Date.now(),
         );
-        const releaseRoot = join(
-            stagingRoot,
-            "releases",
-            this.#bootstrapVersion,
-        );
+        const releaseRoot = join(stagingRoot, "releases", this.#bootstrapVersion);
         try {
             await mkdir(dirname(releaseRoot), { recursive: true });
             await cp(seedRoot, releaseRoot, {
@@ -132,11 +118,9 @@ export class PiProviderInstaller {
                 ) + "\n",
                 { mode: 0o600 },
             );
-            await writeFile(
-                join(stagingRoot, "current-version"),
-                this.#bootstrapVersion + "\n",
-                { mode: 0o600 },
-            );
+            await writeFile(join(stagingRoot, "current-version"), this.#bootstrapVersion + "\n", {
+                mode: 0o600,
+            });
             await writeFile(join(stagingRoot, "update"), "", { mode: 0o600 });
             try {
                 await rename(stagingRoot, runtime.installationDirectory);
@@ -153,9 +137,7 @@ export class PiProviderInstaller {
             this.#packageName,
         );
         if (installed === undefined) {
-            throw new Error(
-                "Pi bootstrap did not produce a readable managed installation.",
-            );
+            throw new Error("Pi bootstrap did not produce a readable managed installation.");
         }
         return installed;
     }
@@ -203,26 +185,17 @@ export async function syncManagedPiInstallation(
     }
 
     const seedRoot = runtime.prefixDirectory;
-    const seedPackageRoot = join(
-        seedRoot,
-        "node_modules",
-        ...packageName.split("/"),
-    );
-    const seedManifest = await readPackageManifest(seedPackageRoot).catch(
-        (error) => {
-            if (isMissingFile(error)) {
-                throw new Error(
-                    "Pi Provider runtime is not installed. Run devshell agent provider install pi first.",
-                    { cause: error },
-                );
-            }
-            throw error;
-        },
-    );
-    if (
-        seedManifest.name !== packageName ||
-        seedManifest.version !== version
-    ) {
+    const seedPackageRoot = join(seedRoot, "node_modules", ...packageName.split("/"));
+    const seedManifest = await readPackageManifest(seedPackageRoot).catch((error) => {
+        if (isMissingFile(error)) {
+            throw new Error(
+                "Pi Provider runtime is not installed. Run devshell agent provider install pi first.",
+                { cause: error },
+            );
+        }
+        throw error;
+    });
+    if (seedManifest.name !== packageName || seedManifest.version !== version) {
         throw new Error(
             "Client-installed Pi bootstrap version mismatch: expected " +
                 packageName +
@@ -267,22 +240,15 @@ export async function syncManagedPiInstallation(
             await rename(stagingReleaseRoot, targetReleaseRoot);
         } catch (error) {
             if (movedPrevious) {
-                await rename(previousReleaseBackup, targetReleaseRoot).catch(
-                    () => undefined,
-                );
+                await rename(previousReleaseBackup, targetReleaseRoot).catch(() => undefined);
                 movedPrevious = false;
             }
             throw error;
         }
         await writeFile(versionTmpPath, version + "\n", { mode: 0o600 });
-        await rename(
-            versionTmpPath,
-            join(runtime.installationDirectory, "current-version"),
-        );
+        await rename(versionTmpPath, join(runtime.installationDirectory, "current-version"));
     } finally {
-        await rm(stagingReleaseRoot, { force: true, recursive: true }).catch(
-            () => undefined,
-        );
+        await rm(stagingReleaseRoot, { force: true, recursive: true }).catch(() => undefined);
         await rm(versionTmpPath, { force: true }).catch(() => undefined);
         if (movedPrevious) {
             await rm(previousReleaseBackup, {
@@ -298,9 +264,7 @@ export async function syncManagedPiInstallation(
         packageName,
     );
     if (updated === undefined) {
-        throw new Error(
-            "Pi managed installation update did not produce a readable installation.",
-        );
+        throw new Error("Pi managed installation update did not produce a readable installation.");
     }
     return updated;
 }
@@ -329,16 +293,10 @@ async function resolveManagedInstallation(
                 join(managedInstallRoot, MANAGED_INSTALL_MARKER),
         );
     }
-    const version = (
-        await readFile(join(managedInstallRoot, "current-version"), "utf8")
-    ).trim();
+    const version = (await readFile(join(managedInstallRoot, "current-version"), "utf8")).trim();
     assertReleaseVersion(version);
     const releaseRoot = join(managedInstallRoot, "releases", version);
-    const packageRoot = join(
-        releaseRoot,
-        "node_modules",
-        ...packageName.split("/"),
-    );
+    const packageRoot = join(releaseRoot, "node_modules", ...packageName.split("/"));
     const manifest = await readPackageManifest(packageRoot);
     if (manifest.name !== packageName || manifest.version !== version) {
         throw new Error(
@@ -362,12 +320,11 @@ async function resolveManagedInstallation(
     };
 }
 
-async function readPackageManifest(
-    packageRoot: string,
-): Promise<Record<string, unknown>> {
-    return JSON.parse(
-        await readFile(join(packageRoot, "package.json"), "utf8"),
-    ) as Record<string, unknown>;
+async function readPackageManifest(packageRoot: string): Promise<Record<string, unknown>> {
+    return JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8")) as Record<
+        string,
+        unknown
+    >;
 }
 
 async function resolvePackageEntrypoint(
@@ -394,18 +351,13 @@ async function resolvePackageEntrypoint(
     if (relativeEntrypoint === undefined && typeof manifest.main === "string") {
         relativeEntrypoint = manifest.main;
     }
-    const entrypoint = resolve(
-        packageRoot,
-        relativeEntrypoint ?? "dist/index.js",
-    );
+    const entrypoint = resolve(packageRoot, relativeEntrypoint ?? "dist/index.js");
     await readFile(entrypoint);
     return entrypoint;
 }
 
 function assertReleaseVersion(value: string): void {
-    if (
-        !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(value)
-    ) {
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(value)) {
         throw new Error("Invalid active Pi version: " + JSON.stringify(value));
     }
 }

@@ -25,10 +25,7 @@ import { createTestObjectRegistry } from "../../support/ObjectRegistry.ts";
 import { createCodeTargetRouting } from "../../../src/code/Routing.ts";
 import type { ContextApi } from "../../../src/context/Api.ts";
 import { createContextRuntime } from "../../../src/context/index.ts";
-import {
-    contextToolDefinitions,
-    installContextTools,
-} from "../../../src/context/Public.ts";
+import { contextToolDefinitions, installContextTools } from "../../../src/context/Public.ts";
 import { ObjectRegistry } from "../../../src/object/Public.ts";
 import { WorkspaceEnvStore } from "../../../src/instance/env/Store.ts";
 import {
@@ -40,8 +37,7 @@ function createBoundRegistry() {
     const runtime = createToolCallRuntime({
         resolveTarget: () => ({
             dispatch: async (request) => {
-                if (request.execute === undefined)
-                    throw new Error("no execute registered");
+                if (request.execute === undefined) throw new Error("no execute registered");
                 return (await request.execute(
                     request.callId,
                     request.value.payload,
@@ -166,10 +162,7 @@ test("Context environ_info exposes only comment and explicit Context identity", 
 test("Context registers definitions and executes environ_info through ToolCall hook", async () => {
     const { registry, toolRuntime, unbind } = createBoundRegistry();
 
-    const contextFile = join(
-        tmpdir(),
-        `portable-devshell-context-${randomUUID()}.jsonl`,
-    );
+    const contextFile = join(tmpdir(), `portable-devshell-context-${randomUUID()}.jsonl`);
     const runtime = createContextRuntime({
         contextFile,
         environment: () => environmentTransport,
@@ -192,23 +185,16 @@ test("Context registers definitions and executes environ_info through ToolCall h
                 baseEnvironment.attachRemote(ctxId, handle, workspace, signal),
             ensurePrepared: (ctxId, instance, workspace) =>
                 baseEnvironment.ensurePrepared(ctxId, instance, workspace),
-            maskRemote: (ctxId, handle) =>
-                baseEnvironment.maskRemote(ctxId, handle),
+            maskRemote: (ctxId, handle) => baseEnvironment.maskRemote(ctxId, handle),
             prepareLocal: async (ctxId, instance, workspace, options) => {
                 externalPrincipal = options?.external?.principal;
                 preparedCtxId = ctxId;
-                return await baseEnvironment.prepareLocal(
-                    ctxId,
-                    instance,
-                    workspace,
-                    options,
-                );
+                return await baseEnvironment.prepareLocal(ctxId, instance, workspace, options);
             },
             rollbackUndisclosed: (ctxId, instance, workspace) =>
                 baseEnvironment.rollbackUndisclosed(ctxId, instance, workspace),
         },
-        reconcileInstance: (instance) =>
-            runtime.api.reconcileInstance(instance),
+        reconcileInstance: (instance) => runtime.api.reconcileInstance(instance),
         registry: runtime.api.registry,
         renew: (ctxId) => runtime.api.renew(ctxId),
         resolve: (input) => runtime.api.resolve(input),
@@ -220,10 +206,7 @@ test("Context registers definitions and executes environ_info through ToolCall h
         process: () => processTransport,
     });
     try {
-        assert.equal(
-            registry.get("local", "environ_info")?.definition.name,
-            "environ_info",
-        );
+        assert.equal(registry.get("local", "environ_info")?.definition.name, "environ_info");
         const result = await toolRuntime.api.call(
             "local",
             "environ_info",
@@ -288,20 +271,30 @@ test("repeated environ_info keeps the Context temporary directory and reports it
         process: () => processTransport,
     });
     const bootstrap = async (session: string) =>
-        await toolRuntime.api.call("local", "environ_info", { workspace: "/repo" }, {
-            contextMode: "openai-session",
-            externalBindings: [{ kind: "openai/session", value: session }],
-            principal: "alice",
-            source: "mcp",
-        }) as Record<string, JsonValue>;
-    try {
-        await assert.rejects(
-            toolRuntime.api.call("local", "environ_info", {}, {
+        (await toolRuntime.api.call(
+            "local",
+            "environ_info",
+            { workspace: "/repo" },
+            {
                 contextMode: "openai-session",
-                externalBindings: [{ kind: "openai/session", value: "chat-1" }],
+                externalBindings: [{ kind: "openai/session", value: session }],
                 principal: "alice",
                 source: "mcp",
-            }),
+            },
+        )) as Record<string, JsonValue>;
+    try {
+        await assert.rejects(
+            toolRuntime.api.call(
+                "local",
+                "environ_info",
+                {},
+                {
+                    contextMode: "openai-session",
+                    externalBindings: [{ kind: "openai/session", value: "chat-1" }],
+                    principal: "alice",
+                    source: "mcp",
+                },
+            ),
             { code: controlErrorCodes.invalidTarget, message: "workspace is required." },
         );
         assert.deepEqual(await runtime.api.registry.list(), []);
@@ -357,22 +350,29 @@ test("environ_info survives Comment Memory failures and timeouts without treatin
                 throw new Error("Comment sandbox unavailable: PRIVATE_PATH");
             if (phase === "stalled")
                 return await new Promise<never>((_resolve, reject) => {
-                    signal?.addEventListener("abort",
-                        () => reject(new Error("Comment status cancelled")), { once: true });
+                    signal?.addEventListener(
+                        "abort",
+                        () => reject(new Error("Comment status cancelled")),
+                        { once: true },
+                    );
                 });
             return selectedMemory;
         },
         modelCommands: () => ["memory"],
         process: () => processTransport,
     });
-    const bootstrap = async () => await toolRuntime.api.call(
-        "local", "environ_info", { workspace: "/repo" }, {
-            contextMode: "openai-session",
-            externalBindings: [{ kind: "openai/session", value: "existing-chat" }],
-            principal: "alice",
-            source: "mcp",
-        },
-    ) as Record<string, JsonValue>;
+    const bootstrap = async () =>
+        (await toolRuntime.api.call(
+            "local",
+            "environ_info",
+            { workspace: "/repo" },
+            {
+                contextMode: "openai-session",
+                externalBindings: [{ kind: "openai/session", value: "existing-chat" }],
+                principal: "alice",
+                source: "mcp",
+            },
+        )) as Record<string, JsonValue>;
     try {
         const failed = await bootstrap();
         assert.deepEqual(failed, { comment: ["Memory: unavailable"] });
@@ -382,8 +382,10 @@ test("environ_info survives Comment Memory failures and timeouts without treatin
         const started = Date.now();
         const timeout = await bootstrap();
         assert.deepEqual(timeout, failed);
-        assert.ok(Date.now() - started < 6_000,
-            "optional Comment status cannot indefinitely block environ_info");
+        assert.ok(
+            Date.now() - started < 6_000,
+            "optional Comment status cannot indefinitely block environ_info",
+        );
 
         phase = "recovered";
         const recovered = await bootstrap();
@@ -445,25 +447,44 @@ test("T4 environ tools preserve structured unavailable and offline error contrac
         leaseInstance,
         process: () => processTransport,
     });
-    const context = { contextMode: "explicit" as const, principal: "alice", source: "mcp" as const };
+    const context = {
+        contextMode: "explicit" as const,
+        principal: "alice",
+        source: "mcp" as const,
+    };
     try {
-        const help = await toolRuntime.api.call(
-            "local", "environ_remote", { command: "help" }, context,
-        ) as { command: string; details: { commands: Array<{ command: string }> } };
+        const help = (await toolRuntime.api.call(
+            "local",
+            "environ_remote",
+            { command: "help" },
+            context,
+        )) as { command: string; details: { commands: Array<{ command: string }> } };
         assert.equal(help.command, "help");
-        assert.deepEqual(help.details.commands.map((entry) => entry.command), ["help", "attach", "mask"]);
-        const prepared = await toolRuntime.api.call(
-            "local", "environ_info", { workspace: "/repo" }, context,
-        ) as { ctxId: string };
+        assert.deepEqual(
+            help.details.commands.map((entry) => entry.command),
+            ["help", "attach", "mask"],
+        );
+        const prepared = (await toolRuntime.api.call(
+            "local",
+            "environ_info",
+            { workspace: "/repo" },
+            context,
+        )) as { ctxId: string };
         const remote = await runtime.api.registry.referenceInstance(prepared.ctxId, "remote-test");
         assert.ok(remote);
         const remoteHandle = remote.handle;
         assert.ok(typeof remoteHandle === "string");
         assert.match(remoteHandle, /^ih-/u);
         await assert.rejects(
-            toolRuntime.api.call("local", "environ_remote", {
-                command: "attach", handle: remoteHandle,
-            }, context),
+            toolRuntime.api.call(
+                "local",
+                "environ_remote",
+                {
+                    command: "attach",
+                    handle: remoteHandle,
+                },
+                context,
+            ),
             (error: unknown) => {
                 const body = toRemoteErrorBody(error);
                 assert.equal(body?.code, runtimeErrorCodes.reverseSelfManagedOffline);
@@ -473,21 +494,39 @@ test("T4 environ tools preserve structured unavailable and offline error contrac
             },
         );
         await assert.rejects(
-            toolRuntime.api.call("local", "environ_remote", {
-                command: "mask", handle: remoteHandle,
-            }, { ...context, principal: "bob" }),
+            toolRuntime.api.call(
+                "local",
+                "environ_remote",
+                {
+                    command: "mask",
+                    handle: remoteHandle,
+                },
+                { ...context, principal: "bob" },
+            ),
             (error: unknown) => toRemoteErrorBody(error)?.code === contextErrorCodes.invalid,
         );
-        const masked = await toolRuntime.api.call("local", "environ_remote", {
-            command: "mask", handle: remoteHandle,
-        }, context) as { ctxId: string; details: { masked: boolean; instance: string } };
+        const masked = (await toolRuntime.api.call(
+            "local",
+            "environ_remote",
+            {
+                command: "mask",
+                handle: remoteHandle,
+            },
+            context,
+        )) as { ctxId: string; details: { masked: boolean; instance: string } };
         assert.equal(masked.ctxId, prepared.ctxId);
         assert.deepEqual(masked.details, { masked: true, instance: "remote-test" });
         instanceAvailable = false;
         await assert.rejects(
-            toolRuntime.api.call("local", "environ_info", { workspace: "/repo" }, {
-                ...context, ctxId: prepared.ctxId,
-            }),
+            toolRuntime.api.call(
+                "local",
+                "environ_info",
+                { workspace: "/repo" },
+                {
+                    ...context,
+                    ctxId: prepared.ctxId,
+                },
+            ),
             (error: unknown) => {
                 const body = toRemoteErrorBody(error);
                 assert.equal(body?.code, runtimeErrorCodes.instanceNotReady);
@@ -514,13 +553,19 @@ test("concurrent environ_info calls cannot restore an older Workspace-declared p
         process: () => processTransport,
         runtime: (instance) => ({
             ...instanceRuntimeTransport,
-            async releaseReference() { releasedReferences.push(instance); },
+            async releaseReference() {
+                releasedReferences.push(instance);
+            },
         }),
     });
     let notifyMemoryStarted!: () => void;
     let resumeMemory!: () => void;
-    const memoryStarted = new Promise<void>((resolve) => { notifyMemoryStarted = resolve; });
-    const memoryMayFinish = new Promise<void>((resolve) => { resumeMemory = resolve; });
+    const memoryStarted = new Promise<void>((resolve) => {
+        notifyMemoryStarted = resolve;
+    });
+    const memoryMayFinish = new Promise<void>((resolve) => {
+        resumeMemory = resolve;
+    });
     const uninstall = installContextTools(runtime.api, registry, {
         environment: () => environmentTransport,
         leaseInstance: () => ({ release() {} }),
@@ -552,12 +597,16 @@ test("concurrent environ_info calls cannot restore an older Workspace-declared p
     });
     await runtime.initialize();
     const { ctxId } = await runtime.api.registry.create({
-        environments: [{ instance: "local" }], principal: "local",
+        environments: [{ instance: "local" }],
+        principal: "local",
     });
-    const prepare = (workspace: string) => toolRuntime.api.call(
-        "local", "environ_info", { ctxId, workspace },
-        { contextMode: "explicit", source: "mcp" },
-    );
+    const prepare = (workspace: string) =>
+        toolRuntime.api.call(
+            "local",
+            "environ_info",
+            { ctxId, workspace },
+            { contextMode: "explicit", source: "mcp" },
+        );
 
     const a = prepare("/local-a");
     await memoryStarted;
@@ -567,8 +616,14 @@ test("concurrent environ_info calls cannot restore an older Workspace-declared p
         resumeMemory();
         await a;
     }
-    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, "/local-b");
-    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "peer"))?.workspace, "/peer/local-b");
+    assert.equal(
+        (await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace,
+        "/local-b",
+    );
+    assert.equal(
+        (await runtime.api.registry.resolveEnvironment(ctxId, "peer"))?.workspace,
+        "/peer/local-b",
+    );
     assert.deepEqual(releasedReferences, []);
 });
 
@@ -597,27 +652,33 @@ test("switching to an undeclared Workspace releases automatic peers but retains 
         process: () => processTransport,
         runtime: (instance: string): InstanceRuntimeTransport => ({
             ...instanceRuntimeTransport,
-            async releaseReference() { releasedReferences.push(instance); },
+            async releaseReference() {
+                releasedReferences.push(instance);
+            },
         }),
     };
     let runtime = createContextRuntime(runtimeOptions);
-    const bind = () => installContextTools(runtime.api, registry, {
-        ...runtimeOptions,
-        workspaceEnv: {
-            isRemoteAllowed: () => true,
-            resolve: async (instance, workspace) => workspace !== "/with-env" ? undefined : ({
-                environments: [
-                    { instance: "automatic", workspace: "/automatic" },
-                    { instance: "explicit", workspace: "/explicit" },
-                ],
-                filePath: "unused",
-                instance,
-                key: "unused",
-                version: 1,
-                workspace,
-            }),
-        },
-    });
+    const bind = () =>
+        installContextTools(runtime.api, registry, {
+            ...runtimeOptions,
+            workspaceEnv: {
+                isRemoteAllowed: () => true,
+                resolve: async (instance, workspace) =>
+                    workspace !== "/with-env"
+                        ? undefined
+                        : {
+                              environments: [
+                                  { instance: "automatic", workspace: "/automatic" },
+                                  { instance: "explicit", workspace: "/explicit" },
+                              ],
+                              filePath: "unused",
+                              instance,
+                              key: "unused",
+                              version: 1,
+                              workspace,
+                          },
+            },
+        });
     let uninstall = bind();
     t.after(async () => {
         uninstall();
@@ -627,17 +688,29 @@ test("switching to an undeclared Workspace releases automatic peers but retains 
     });
     await runtime.initialize();
     const { ctxId } = await runtime.api.registry.create({
-        environments: [{ instance: "local" }], principal: "local",
+        environments: [{ instance: "local" }],
+        principal: "local",
     });
-    const call = (tool: string, input: Record<string, JsonValue>) => toolRuntime.api.call(
-        "local", tool, { ctxId, ...input }, { contextMode: "explicit", source: "mcp" },
-    );
+    const call = (tool: string, input: Record<string, JsonValue>) =>
+        toolRuntime.api.call(
+            "local",
+            tool,
+            { ctxId, ...input },
+            { contextMode: "explicit", source: "mcp" },
+        );
     await call("environ_info", { workspace: "/with-env" });
-    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "automatic"))?.workspace, "/automatic");
+    assert.equal(
+        (await runtime.api.registry.resolveEnvironment(ctxId, "automatic"))?.workspace,
+        "/automatic",
+    );
     const reference = await runtime.api.registry.referenceInstance(ctxId, "explicit");
     assert.ok(reference?.handle);
     // Explicitly claim the existing binding using the same-workspace fast path.
-    await call("environ_remote", { command: "attach", handle: reference.handle, workspace: "/explicit" });
+    await call("environ_remote", {
+        command: "attach",
+        handle: reference.handle,
+        workspace: "/explicit",
+    });
 
     uninstall();
     runtime.close();
@@ -649,26 +722,46 @@ test("switching to an undeclared Workspace releases automatic peers but retains 
     await call("environ_info", { workspace: "/without-env" });
 
     assert.equal(await runtime.api.registry.resolveEnvironment(ctxId, "automatic"), undefined);
-    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "explicit"))?.workspace, "/explicit");
+    assert.equal(
+        (await runtime.api.registry.resolveEnvironment(ctxId, "explicit"))?.workspace,
+        "/explicit",
+    );
     assert.equal(warn.mock.callCount(), 1);
-    assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(ctxId), [{
-        cleanup: { deferWhileActive: true, instance: "automatic", kind: "alerts", workspace: "/automatic" },
-        ctxId,
-    }]);
+    assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(ctxId), [
+        {
+            cleanup: {
+                deferWhileActive: true,
+                instance: "automatic",
+                kind: "alerts",
+                workspace: "/automatic",
+            },
+            ctxId,
+        },
+    ]);
     uninstall();
     runtime.close();
     runtime = createContextRuntime(runtimeOptions);
     await runtime.initialize();
     uninstall = bind();
     await call("environ_info", { workspace: "/third" });
-    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, "/third");
-    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "explicit"))?.workspace, "/explicit");
+    assert.equal(
+        (await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace,
+        "/third",
+    );
+    assert.equal(
+        (await runtime.api.registry.resolveEnvironment(ctxId, "explicit"))?.workspace,
+        "/explicit",
+    );
     await assert.rejects(runtime.api.reconcileInstance("automatic"), /cleanup was incomplete/u);
 
     automaticOffline = false;
     await runtime.reconcile();
     assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(ctxId), []);
-    assert.deepEqual(releasedAlerts.sort(), ["automatic:/automatic", "local:/with-env", "local:/without-env"]);
+    assert.deepEqual(releasedAlerts.sort(), [
+        "automatic:/automatic",
+        "local:/with-env",
+        "local:/without-env",
+    ]);
     assert.deepEqual(releasedReferences, ["automatic"]);
 });
 
@@ -678,10 +771,23 @@ for (const anchor of ["local", "remote"]) {
         const home = await mkdtemp(join(tmpdir(), "pds-env-read-error-"));
         const checkout = join(home, "project");
         await mkdir(checkout);
-        const store = new WorkspaceEnvStore(instance => instance === "local", createTestObjectRegistry(t));
-        const record = await store.set(anchor === "local"
-            ? { instance: "local", workspace: checkout, environments: [{ instance: "remote", workspace: "/project" }] }
-            : { instance: "remote", workspace: "/project", environments: [{ instance: "local", workspace: checkout }] });
+        const store = new WorkspaceEnvStore(
+            (instance) => instance === "local",
+            createTestObjectRegistry(t),
+        );
+        const record = await store.set(
+            anchor === "local"
+                ? {
+                      instance: "local",
+                      workspace: checkout,
+                      environments: [{ instance: "remote", workspace: "/project" }],
+                  }
+                : {
+                      instance: "remote",
+                      workspace: "/project",
+                      environments: [{ instance: "local", workspace: checkout }],
+                  },
+        );
         const options = {
             contextFile: join(home, "context.jsonl"),
             environment: () => environmentTransport,
@@ -695,7 +801,10 @@ for (const anchor of ["local", "remote"]) {
             ...options,
             workspaceEnv: {
                 isRemoteAllowed: () => true,
-                resolve: (instance, workspace) => readFailed ? Promise.reject(new Error("unreadable declaration")) : store.resolve(instance, workspace),
+                resolve: (instance, workspace) =>
+                    readFailed
+                        ? Promise.reject(new Error("unreadable declaration"))
+                        : store.resolve(instance, workspace),
             },
         });
         t.after(async () => {
@@ -705,17 +814,38 @@ for (const anchor of ["local", "remote"]) {
             await rm(home, { recursive: true, force: true });
         });
         await runtime.initialize();
-        const { ctxId } = await runtime.api.registry.create({ environments: [{ instance: "local" }], principal: "local" });
-        const info = () => toolRuntime.api.call("local", "environ_info", { ctxId, workspace: checkout }, { contextMode: "explicit", source: "mcp" });
+        const { ctxId } = await runtime.api.registry.create({
+            environments: [{ instance: "local" }],
+            principal: "local",
+        });
+        const info = () =>
+            toolRuntime.api.call(
+                "local",
+                "environ_info",
+                { ctxId, workspace: checkout },
+                { contextMode: "explicit", source: "mcp" },
+            );
         await info();
-        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace, "/project");
+        assert.equal(
+            (await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace,
+            "/project",
+        );
         readFailed = true;
-        const result = await info() as { comment: string[] };
-        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace, "/project");
-        assert.ok(result.comment.includes("Workspace env unavailable: declaration could not be read."));
+        const result = (await info()) as { comment: string[] };
+        assert.equal(
+            (await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace,
+            "/project",
+        );
+        assert.ok(
+            result.comment.includes("Workspace env unavailable: declaration could not be read."),
+        );
 
         readFailed = false;
-        await store.unset({ instance: record.instance, targetInstance: record.environments[0]!.instance, workspace: record.workspace });
+        await store.unset({
+            instance: record.instance,
+            targetInstance: record.environments[0]!.instance,
+            workspace: record.workspace,
+        });
         await info();
         assert.equal(await runtime.api.registry.resolveEnvironment(ctxId, "remote"), undefined);
     });
@@ -731,20 +861,32 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
         await mkdir(destination);
         const corruptWorkspace = join(home, corruptDeclaration);
         await mkdir(corruptWorkspace, { recursive: true });
-        const store = new WorkspaceEnvStore(instance => instance === "local", createTestObjectRegistry(t));
-        await store.set({ instance: "local", workspace: original, environments: [{ instance: "automatic", workspace: "/original" }] });
-        await store.set({ instance: "local", workspace: corruptWorkspace, environments: [{ instance: "automatic", workspace: "/other" }] });
+        const store = new WorkspaceEnvStore(
+            (instance) => instance === "local",
+            createTestObjectRegistry(t),
+        );
+        await store.set({
+            instance: "local",
+            workspace: original,
+            environments: [{ instance: "automatic", workspace: "/original" }],
+        });
+        await store.set({
+            instance: "local",
+            workspace: corruptWorkspace,
+            environments: [{ instance: "automatic", workspace: "/other" }],
+        });
         let cleanupAttempts = 0;
         let corruptUnreadable = false;
         const options = {
             contextFile: join(home, "context.jsonl"),
-            environment: () => ({
-                ...environmentTransport,
-                async releaseAlerts(workspace) {
-                    if (workspace === original && cleanupAttempts++ === 0)
-                        throw new Error("transient cleanup RPC failure");
-                },
-            } satisfies EnvironmentTransport),
+            environment: () =>
+                ({
+                    ...environmentTransport,
+                    async releaseAlerts(workspace) {
+                        if (workspace === original && cleanupAttempts++ === 0)
+                            throw new Error("transient cleanup RPC failure");
+                    },
+                }) satisfies EnvironmentTransport,
             leaseInstance: () => ({ release() {} }),
             process: () => processTransport,
             runtime: () => instanceRuntimeTransport,
@@ -754,7 +896,10 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
             ...options,
             workspaceEnv: {
                 isRemoteAllowed: () => true,
-                resolve: (instance, workspace) => corruptUnreadable ? Promise.reject(new Error("unreadable declaration")) : store.resolve(instance, workspace),
+                resolve: (instance, workspace) =>
+                    corruptUnreadable
+                        ? Promise.reject(new Error("unreadable declaration"))
+                        : store.resolve(instance, workspace),
             },
         });
         t.after(async () => {
@@ -764,38 +909,87 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
             await rm(home, { recursive: true, force: true });
         });
         await runtime.initialize();
-        const { ctxId } = await runtime.api.registry.create({ environments: [{ instance: "local" }], principal: "local" });
-        const call = (tool: string, input: Record<string, JsonValue>) => toolRuntime.api.call(
-            "local", tool, { ctxId, ...input }, { contextMode: "explicit", source: "mcp" },
-        );
+        const { ctxId } = await runtime.api.registry.create({
+            environments: [{ instance: "local" }],
+            principal: "local",
+        });
+        const call = (tool: string, input: Record<string, JsonValue>) =>
+            toolRuntime.api.call(
+                "local",
+                tool,
+                { ctxId, ...input },
+                { contextMode: "explicit", source: "mcp" },
+            );
         await call("environ_info", { workspace: original });
-        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "automatic"))?.workspace, "/original");
+        assert.equal(
+            (await runtime.api.registry.resolveEnvironment(ctxId, "automatic"))?.workspace,
+            "/original",
+        );
         const automatic = await runtime.api.registry.referenceInstance(ctxId, "automatic");
         assert.ok(automatic?.handle);
         const manual = await runtime.api.registry.referenceInstance(ctxId, "manual");
         assert.ok(manual?.handle);
-        await call("environ_remote", { command: "attach", handle: manual.handle, workspace: "/manual" });
-        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace, "/manual");
+        await call("environ_remote", {
+            command: "attach",
+            handle: manual.handle,
+            workspace: "/manual",
+        });
+        assert.equal(
+            (await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace,
+            "/manual",
+        );
 
         corruptUnreadable = true;
-        await assert.rejects(call("environ_info", { workspace: destination }), /Context environment cleanup was incomplete/u);
-        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, destination);
+        await assert.rejects(
+            call("environ_info", { workspace: destination }),
+            /Context environment cleanup was incomplete/u,
+        );
+        assert.equal(
+            (await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace,
+            destination,
+        );
         assert.equal(await runtime.api.registry.resolveEnvironment(ctxId, "automatic"), undefined);
 
-        const result = await call("environ_info", { workspace: destination }) as { comment: string[] };
+        const result = (await call("environ_info", { workspace: destination })) as {
+            comment: string[];
+        };
         assert.equal(cleanupAttempts, 2);
         assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(ctxId), []);
-        assert.ok(result.comment.includes("Workspace env unavailable: declaration could not be read."));
-        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, destination);
-        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace, "/manual");
+        assert.ok(
+            result.comment.includes("Workspace env unavailable: declaration could not be read."),
+        );
+        assert.equal(
+            (await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace,
+            destination,
+        );
+        assert.equal(
+            (await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace,
+            "/manual",
+        );
 
         const resolver = createCodeTargetRouting({ contexts: runtime.api });
-        const principal = { audience: "model", ctxId, instance: "local", localOwner: true, requestId: "workspace-switch" } as const;
-        const resolvedInstance = await resolver.resolveTargetInstance(principal, "local", automatic.handle);
-        await assert.rejects(resolver.resolveTargetWorkspace({
-            activeInstance: "local", activeWorkspace: destination, principal, resolvedInstance,
-            signal: new AbortController().signal,
-        }), (error) => toRemoteErrorBody(error)?.code === contextErrorCodes.workspaceRequired);
+        const principal = {
+            audience: "model",
+            ctxId,
+            instance: "local",
+            localOwner: true,
+            requestId: "workspace-switch",
+        } as const;
+        const resolvedInstance = await resolver.resolveTargetInstance(
+            principal,
+            "local",
+            automatic.handle,
+        );
+        await assert.rejects(
+            resolver.resolveTargetWorkspace({
+                activeInstance: "local",
+                activeWorkspace: destination,
+                principal,
+                resolvedInstance,
+                signal: new AbortController().signal,
+            }),
+            (error) => toRemoteErrorBody(error)?.code === contextErrorCodes.workspaceRequired,
+        );
     });
 }
 
@@ -807,10 +1001,23 @@ for (const anchor of ["local", "remote"]) {
         const linkedCheckout = join(home, "linked-project");
         await mkdir(realCheckout);
         await symlink(realCheckout, linkedCheckout);
-        const store = new WorkspaceEnvStore(instance => instance === "local", createTestObjectRegistry(t));
-        await store.set(anchor === "local"
-            ? { instance: "local", workspace: linkedCheckout, environments: [{ instance: "remote", workspace: "/project" }] }
-            : { instance: "remote", workspace: "/project", environments: [{ instance: "local", workspace: linkedCheckout }] });
+        const store = new WorkspaceEnvStore(
+            (instance) => instance === "local",
+            createTestObjectRegistry(t),
+        );
+        await store.set(
+            anchor === "local"
+                ? {
+                      instance: "local",
+                      workspace: linkedCheckout,
+                      environments: [{ instance: "remote", workspace: "/project" }],
+                  }
+                : {
+                      instance: "remote",
+                      workspace: "/project",
+                      environments: [{ instance: "local", workspace: linkedCheckout }],
+                  },
+        );
         const options = {
             contextFile: join(home, "context.jsonl"),
             environment: () => environmentTransport,
@@ -821,7 +1028,10 @@ for (const anchor of ["local", "remote"]) {
         const runtime = createContextRuntime(options);
         const uninstall = installContextTools(runtime.api, registry, {
             ...options,
-            workspaceEnv: { isRemoteAllowed: () => true, resolve: (instance, workspace) => store.resolve(instance, workspace) },
+            workspaceEnv: {
+                isRemoteAllowed: () => true,
+                resolve: (instance, workspace) => store.resolve(instance, workspace),
+            },
         });
         t.after(async () => {
             uninstall();
@@ -830,8 +1040,19 @@ for (const anchor of ["local", "remote"]) {
             await rm(home, { recursive: true, force: true });
         });
         await runtime.initialize();
-        const { ctxId } = await runtime.api.registry.create({ environments: [{ instance: "local" }], principal: "local" });
-        await toolRuntime.api.call("local", "environ_info", { ctxId, workspace: linkedCheckout }, { contextMode: "explicit", source: "mcp" });
-        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace, "/project");
+        const { ctxId } = await runtime.api.registry.create({
+            environments: [{ instance: "local" }],
+            principal: "local",
+        });
+        await toolRuntime.api.call(
+            "local",
+            "environ_info",
+            { ctxId, workspace: linkedCheckout },
+            { contextMode: "explicit", source: "mcp" },
+        );
+        assert.equal(
+            (await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace,
+            "/project",
+        );
     });
 }

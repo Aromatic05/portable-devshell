@@ -45,14 +45,20 @@ export class ExtensionPageService<TRequest, TSnapshot> {
         return this.#extensions
             .listDeclarations(this.#pointId)
             .map((registration) => {
-                const declaration = registration.declaration as { readonly id: string; readonly title: string };
+                const declaration = registration.declaration as {
+                    readonly id: string;
+                    readonly title: string;
+                };
                 return Object.freeze({
                     extensionId: registration.extensionId,
                     id: declaration.id,
                     title: declaration.title,
                 });
             })
-            .sort((left, right) => left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
+            .sort(
+                (left, right) =>
+                    left.title.localeCompare(right.title) || left.id.localeCompare(right.id),
+            );
     }
 
     async invoke(
@@ -60,15 +66,20 @@ export class ExtensionPageService<TRequest, TSnapshot> {
         request: TRequest,
         context: ExtensionPageInvocationContext,
     ): Promise<TSnapshot> {
-        const { lease, registration } = await this.#extensions.acquireRegistration(this.#pointId, pageId);
+        const { lease, registration } = await this.#extensions.acquireRegistration(
+            this.#pointId,
+            pageId,
+        );
         try {
             if (typeof registration.binding !== "function") {
                 throw new TypeError(`${this.#label} page ${pageId} has an invalid binding.`);
             }
-            const snapshot = await (registration.binding as (req: TRequest, ctx: ExtensionPageInvocationContext) => Promise<TSnapshot> | TSnapshot)(
-                request,
-                Object.freeze(context),
-            );
+            const snapshot = await (
+                registration.binding as (
+                    req: TRequest,
+                    ctx: ExtensionPageInvocationContext,
+                ) => Promise<TSnapshot> | TSnapshot
+            )(request, Object.freeze(context));
             return this.#validate(snapshot, pageId);
         } finally {
             lease.release();
@@ -80,10 +91,16 @@ export function parseTitledPointDeclaration(
     value: ExtensionPointDeclaration,
     pointId: string,
 ): { readonly id: string; readonly title: string } {
-    const record = value as ExtensionPointDeclaration & Record<string, ExtensionJsonValue | undefined>;
+    const record = value as ExtensionPointDeclaration &
+        Record<string, ExtensionJsonValue | undefined>;
     const unknown = Object.keys(record).find((key) => key !== "id" && key !== "title");
-    if (unknown !== undefined) throw new TypeError(`${pointId} declaration has unknown field ${unknown}.`);
-    if (typeof record.title !== "string" || record.title.length === 0 || record.title.trim() !== record.title) {
+    if (unknown !== undefined)
+        throw new TypeError(`${pointId} declaration has unknown field ${unknown}.`);
+    if (
+        typeof record.title !== "string" ||
+        record.title.length === 0 ||
+        record.title.trim() !== record.title
+    ) {
         throw new TypeError(`${pointId} declaration title must be a non-empty trimmed string.`);
     }
     return Object.freeze({ id: value.id, title: record.title });
@@ -97,8 +114,13 @@ export interface PageSandboxConfig {
 }
 
 export function createPageSandboxSupport<
-    TRequest extends { readonly kind: "read" } | { readonly kind: "action"; readonly actionId: string },
-    TInvocation extends { readonly localOwner?: boolean; readonly requestId: string; readonly signal: AbortSignal },
+    TRequest extends
+        { readonly kind: "read" } | { readonly kind: "action"; readonly actionId: string },
+    TInvocation extends {
+        readonly localOwner?: boolean;
+        readonly requestId: string;
+        readonly signal: AbortSignal;
+    },
     TSnapshot,
 >(config: PageSandboxConfig) {
     type Binding = (request: TRequest, invocation: TInvocation) => Promise<TSnapshot> | TSnapshot;
@@ -108,7 +130,9 @@ export function createPageSandboxSupport<
         context: ExtensionPointValidationContext,
     ): Binding => {
         if (typeof binding !== "function") {
-            throw new TypeError(`Extension ${context.extensionId} ${config.pointId}/${context.id} binding must be a function.`);
+            throw new TypeError(
+                `Extension ${context.extensionId} ${config.pointId}/${context.id} binding must be a function.`,
+            );
         }
         return binding as Binding;
     };
@@ -135,7 +159,10 @@ export function createPageSandboxSupport<
     };
 
     const codec: ExtensionSandboxPointCodec = Object.freeze({
-        describeBinding(binding: unknown, context: ExtensionPointValidationContext): ExtensionJsonValue {
+        describeBinding(
+            binding: unknown,
+            context: ExtensionPointValidationContext,
+        ): ExtensionJsonValue {
             validateBinding(binding, context);
             return Object.freeze({ kind: "page" });
         },
@@ -148,7 +175,10 @@ export function createPageSandboxSupport<
         ): Promise<unknown> {
             const fn = validateBinding(binding, context);
             const value = Input.record(input, `${config.label} page invocation`);
-            const invocation = Input.record(value.context, `${config.label} page invocation context`);
+            const invocation = Input.record(
+                value.context,
+                `${config.label} page invocation context`,
+            );
             const callContext = {
                 ...(config.includeLocalOwnerInWireContext
                     ? { localOwner: Input.boolean(invocation.localOwner, "localOwner") }
@@ -170,7 +200,9 @@ export function createPageSandboxSupport<
             `Extension ${context.extensionId} ${config.pointId}/${context.id} sandbox descriptor`,
         );
         if (value.kind !== "page" || Object.keys(value).some((key) => key !== "kind")) {
-            throw new TypeError(`Extension ${context.extensionId} ${config.pointId}/${context.id} sandbox descriptor is invalid.`);
+            throw new TypeError(
+                `Extension ${context.extensionId} ${config.pointId}/${context.id} sandbox descriptor is invalid.`,
+            );
         }
         return async (request, invocation) =>
             (await bridge.invokeBinding(
@@ -178,7 +210,9 @@ export function createPageSandboxSupport<
                 context.id,
                 {
                     context: {
-                        ...(config.includeLocalOwnerInWireContext ? { localOwner: invocation.localOwner === true } : {}),
+                        ...(config.includeLocalOwnerInWireContext
+                            ? { localOwner: invocation.localOwner === true }
+                            : {}),
                         requestId: invocation.requestId,
                     },
                     request: request as unknown as ExtensionJsonValue,

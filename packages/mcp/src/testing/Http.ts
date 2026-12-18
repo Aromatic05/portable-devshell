@@ -1,10 +1,5 @@
 import { Input } from "@portable-devshell/shared";
-import {
-    createServer,
-    type IncomingMessage,
-    type Server,
-    type ServerResponse,
-} from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
 import express, {
@@ -20,13 +15,7 @@ import { McpAuthProviderToken } from "../oauth/Provider.js";
 import { McpOAuthProtectedResource } from "../oauth/Route.js";
 import { McpEndpointBinding } from "../protocol/Binding.js";
 
-type JsonValue =
-    | boolean
-    | number
-    | null
-    | string
-    | JsonValue[]
-    | { [key: string]: JsonValue };
+type JsonValue = boolean | number | null | string | JsonValue[] | { [key: string]: JsonValue };
 
 export interface HttpHostOptions {
     auth?: McpAuthConfig;
@@ -47,10 +36,7 @@ const MCP_FORCE_CLOSE_WAIT_MS = 1_000;
 export class HttpHost {
     readonly #app = express();
     readonly #auth?: McpAuthConfig;
-    readonly #bindings = new Map<
-        string,
-        { auth?: McpAuthConfig; binding: McpEndpointBinding }
-    >();
+    readonly #bindings = new Map<string, { auth?: McpAuthConfig; binding: McpEndpointBinding }>();
     readonly #listenHost: string;
     readonly #listenPort: number;
     readonly #oauth?: McpOAuthProtectedResource;
@@ -62,19 +48,11 @@ export class HttpHost {
     readonly #sockets = new Set<Duplex>();
     readonly #upgradeHandlers = new Map<
         string,
-        (
-            request: IncomingMessage,
-            socket: Duplex,
-            head: Buffer,
-        ) => void | Promise<void>
+        (request: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>
     >();
     readonly #upgradePrefixHandlers = new Map<
         string,
-        (
-            request: IncomingMessage,
-            socket: Duplex,
-            head: Buffer,
-        ) => void | Promise<void>
+        (request: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>
     >();
     #server?: Server;
 
@@ -84,8 +62,7 @@ export class HttpHost {
         this.#listenPort = options.listenPort;
         this.#oauth = options.oauth;
         this.#publicBaseUrl = options.publicBaseUrl;
-        this.#shutdownGraceMs =
-            options.shutdownGraceMs ?? MCP_SHUTDOWN_GRACE_MS;
+        this.#shutdownGraceMs = options.shutdownGraceMs ?? MCP_SHUTDOWN_GRACE_MS;
         this.#app.disable("x-powered-by");
     }
 
@@ -114,9 +91,7 @@ export class HttpHost {
                     : (this.#upgradeHandlers.get(pathname) ??
                       this.#findUpgradePrefixHandler(pathname));
             if (handler === undefined) {
-                socket.end(
-                    "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n",
-                );
+                socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
                 return;
             }
             void Promise.resolve(handler(request, socket, head)).catch(() => {
@@ -126,9 +101,7 @@ export class HttpHost {
 
         await new Promise<void>((resolve, reject) => {
             this.#server?.once("error", reject);
-            this.#server?.listen(this.#listenPort, this.#listenHost, () =>
-                resolve(),
-            );
+            this.#server?.listen(this.#listenPort, this.#listenHost, () => resolve());
         });
     }
 
@@ -186,49 +159,46 @@ export class HttpHost {
     registerRawRoute(
         method: "delete" | "get" | "head" | "options" | "post",
         path: string,
-        handler: (
-            request: IncomingMessage,
-            response: ServerResponse,
-        ) => void | Promise<void>,
+        handler: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>,
     ): () => void {
         return this.#registerRequestHandler(
             (routeHandler) => this.#app[method](path, routeHandler),
             (request, response) =>
-                handler(
-                    request as IncomingMessage,
-                    response as unknown as ServerResponse,
-                ),
+                handler(request as IncomingMessage, response as unknown as ServerResponse),
         );
     }
 
     /** Compatibility for MCP tests while the production host is Control-owned. */
     registerMiddleware(
         path: string,
-        handler: (request: IncomingMessage, response: ServerResponse, next: () => void) => void | Promise<void>,
+        handler: (
+            request: IncomingMessage,
+            response: ServerResponse,
+            next: () => void,
+        ) => void | Promise<void>,
     ): () => void {
         let active = true;
         this.#app.use(path, (request: Request, response: Response, next: NextFunction) => {
-            if (!active) { next(); return; }
+            if (!active) {
+                next();
+                return;
+            }
             void Promise.resolve(handler(request, response, next)).catch(next);
         });
-        return () => { active = false; };
+        return () => {
+            active = false;
+        };
     }
 
     registerRawPrefix(
         path: string,
-        handler: (
-            request: IncomingMessage,
-            response: ServerResponse,
-        ) => void | Promise<void>,
+        handler: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>,
     ): () => void {
         const prefix = normalizeRoutePrefix(path);
         return this.#registerRequestHandler(
             (routeHandler) => this.#app.use(prefix, routeHandler),
             (request, response) =>
-                handler(
-                    request as IncomingMessage,
-                    response as unknown as ServerResponse,
-                ),
+                handler(request as IncomingMessage, response as unknown as ServerResponse),
         );
     }
 
@@ -243,11 +213,7 @@ export class HttpHost {
     ): () => void {
         return this.#registerRequestHandler(
             (routeHandler) =>
-                this.#app[method](
-                    path,
-                    ...this.#createAuthHandlers(path),
-                    routeHandler,
-                ),
+                this.#app[method](path, ...this.#createAuthHandlers(path), routeHandler),
             (request, response) => {
                 const auth = readRequestAuth(request);
                 if (auth === undefined) {
@@ -273,20 +239,15 @@ export class HttpHost {
                 next();
                 return;
             }
-            void Promise.resolve(handler(request, response)).catch(
-                (error: unknown) => {
-                    if (!response.headersSent) {
-                        response.status(500).json({
-                            error:
-                                error instanceof Error
-                                    ? error.message
-                                    : "Internal server error",
-                        });
-                        return;
-                    }
-                    response.end();
-                },
-            );
+            void Promise.resolve(handler(request, response)).catch((error: unknown) => {
+                if (!response.headersSent) {
+                    response.status(500).json({
+                        error: error instanceof Error ? error.message : "Internal server error",
+                    });
+                    return;
+                }
+                response.end();
+            });
         });
         return () => {
             active = false;
@@ -319,25 +280,19 @@ export class HttpHost {
                 response.setHeader("Referrer-Policy", "no-referrer");
                 response.setHeader("X-Content-Type-Options", "nosniff");
                 if (/[/\\]assets[/\\].+\.[A-Za-z0-9]+$/u.test(filePath)) {
-                    response.setHeader(
-                        "Cache-Control",
-                        "public, max-age=31536000, immutable",
-                    );
+                    response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
                     return;
                 }
                 response.setHeader("Cache-Control", "no-cache");
             },
         });
-        this.#app.use(
-            path,
-            (request: Request, response: Response, next: NextFunction) => {
-                if (!active) {
-                    next();
-                    return;
-                }
-                staticDirectory(request, response, next);
-            },
-        );
+        this.#app.use(path, (request: Request, response: Response, next: NextFunction) => {
+            if (!active) {
+                next();
+                return;
+            }
+            staticDirectory(request, response, next);
+        });
         return () => {
             active = false;
         };
@@ -345,11 +300,7 @@ export class HttpHost {
 
     registerUpgradeHandler(
         path: string,
-        handler: (
-            request: IncomingMessage,
-            socket: Duplex,
-            head: Buffer,
-        ) => void | Promise<void>,
+        handler: (request: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>,
     ): () => void {
         this.#upgradeHandlers.set(path, handler);
         return () => {
@@ -361,11 +312,7 @@ export class HttpHost {
 
     registerUpgradePrefix(
         path: string,
-        handler: (
-            request: IncomingMessage,
-            socket: Duplex,
-            head: Buffer,
-        ) => void | Promise<void>,
+        handler: (request: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>,
     ): () => void {
         const prefix = normalizeRoutePrefix(path);
         this.#upgradePrefixHandlers.set(prefix, handler);
@@ -376,11 +323,7 @@ export class HttpHost {
         };
     }
 
-    registerBinding(
-        path: string,
-        binding: McpEndpointBinding,
-        auth?: McpAuthConfig,
-    ): void {
+    registerBinding(path: string, binding: McpEndpointBinding, auth?: McpAuthConfig): void {
         this.#bindings.set(path, { auth, binding });
         const resourceServerUrl = this.#toPublicResourceUrl(path);
         const activateOAuth =
@@ -426,33 +369,21 @@ export class HttpHost {
                 try {
                     const current = this.#bindings.get(path);
                     if (current === undefined) {
-                        response
-                            .status(404)
-                            .json({ error: "Instance endpoint not found" });
+                        response.status(404).json({ error: "Instance endpoint not found" });
                         return;
                     }
-                    const body = await this.#readJsonBody(
-                        request as IncomingMessage,
-                    );
-                    await current.binding.handleRequest(
-                        request,
-                        response,
-                        body,
-                    );
+                    const body = await this.#readJsonBody(request as IncomingMessage);
+                    await current.binding.handleRequest(request, response, body);
                 } catch (error) {
                     if (response.headersSent) {
                         response.end();
                         return;
                     }
                     if (error instanceof McpHttpInputError) {
-                        response
-                            .status(error.statusCode)
-                            .json({ error: error.message });
+                        response.status(error.statusCode).json({ error: error.message });
                         return;
                     }
-                    response
-                        .status(500)
-                        .json({ error: "Internal server error" });
+                    response.status(500).json({ error: "Internal server error" });
                 }
             },
         );
@@ -476,47 +407,36 @@ export class HttpHost {
             resourceServerUrl !== undefined
         ) {
             this.#oauth.registerResource(resourceServerUrl, auth.oauth2);
-            routeHandlers.push(
-                this.#oauth.requestAuthHandler(resourceServerUrl, auth.oauth2),
-            );
+            routeHandlers.push(this.#oauth.requestAuthHandler(resourceServerUrl, auth.oauth2));
             this.#app.use(
                 this.#oauthProtectedResourceMetadataPath(resourceServerUrl),
-                this.#oauth.protectedResourceMetadataHandler(
-                    resourceServerUrl,
-                    auth.oauth2,
-                ),
+                this.#oauth.protectedResourceMetadataHandler(resourceServerUrl, auth.oauth2),
             );
         } else if (auth?.provider === "oauth2") {
             routeHandlers.push((_request: Request, response: Response) => {
-                response
-                    .status(503)
-                    .json({ error: "OAuth authentication is unavailable" });
+                response.status(503).json({ error: "OAuth authentication is unavailable" });
             });
         } else if (auth?.provider === "token") {
-            routeHandlers.push(
-                (request: Request, response: Response, next: NextFunction) => {
-                    const requestAuth = new McpAuthProviderToken(
-                        auth.token,
-                    ).authenticate(request.headers.authorization);
-                    if (requestAuth === undefined) {
-                        response.status(401).json({ error: "Unauthorized" });
-                        return;
-                    }
-                    setRequestAuth(request, requestAuth);
-                    next();
-                },
-            );
+            routeHandlers.push((request: Request, response: Response, next: NextFunction) => {
+                const requestAuth = new McpAuthProviderToken(auth.token).authenticate(
+                    request.headers.authorization,
+                );
+                if (requestAuth === undefined) {
+                    response.status(401).json({ error: "Unauthorized" });
+                    return;
+                }
+                setRequestAuth(request, requestAuth);
+                next();
+            });
         } else {
-            routeHandlers.push(
-                (request: Request, _response: Response, next: NextFunction) => {
-                    setRequestAuth(request, {
-                        clientId: "local",
-                        scopes: [],
-                        token: "local",
-                    });
-                    next();
-                },
-            );
+            routeHandlers.push((request: Request, _response: Response, next: NextFunction) => {
+                setRequestAuth(request, {
+                    clientId: "local",
+                    scopes: [],
+                    token: "local",
+                });
+                next();
+            });
         }
         return routeHandlers;
     }
@@ -534,22 +454,21 @@ export class HttpHost {
                 this.#oauth !== undefined &&
                 resourceServerUrl !== undefined
             ) {
-                void this.#oauth.requestAuthHandler(
-                    resourceServerUrl,
-                    auth.oauth2,
-                )(request, response, next);
+                void this.#oauth.requestAuthHandler(resourceServerUrl, auth.oauth2)(
+                    request,
+                    response,
+                    next,
+                );
                 return;
             }
             if (auth.provider === "oauth2") {
-                response
-                    .status(503)
-                    .json({ error: "OAuth authentication is unavailable" });
+                response.status(503).json({ error: "OAuth authentication is unavailable" });
                 return;
             }
             if (auth.provider === "token") {
-                const requestAuth = new McpAuthProviderToken(
-                    auth.token,
-                ).authenticate(request.headers.authorization);
+                const requestAuth = new McpAuthProviderToken(auth.token).authenticate(
+                    request.headers.authorization,
+                );
                 if (requestAuth === undefined) {
                     response.status(401).json({ error: "Unauthorized" });
                     return;
@@ -579,21 +498,14 @@ export class HttpHost {
         if (this.#auth?.provider === "oauth2") {
             return true;
         }
-        return [...this.#bindings.values()].some(
-            (binding) => binding.auth?.provider === "oauth2",
-        );
+        return [...this.#bindings.values()].some((binding) => binding.auth?.provider === "oauth2");
     }
 
     async #readJsonBody(request: IncomingMessage): Promise<JsonValue> {
         const chunks: Buffer[] = [];
         let totalBytes = 0;
-        const contentLength = readContentLength(
-            request.headers["content-length"],
-        );
-        if (
-            contentLength !== undefined &&
-            contentLength > MCP_MAX_REQUEST_BODY_BYTES
-        ) {
+        const contentLength = readContentLength(request.headers["content-length"]);
+        if (contentLength !== undefined && contentLength > MCP_MAX_REQUEST_BODY_BYTES) {
             request.resume();
             throw new McpHttpInputError(
                 413,
@@ -620,14 +532,9 @@ export class HttpHost {
 
         let value: unknown;
         try {
-            value = JSON.parse(
-                Buffer.concat(chunks, totalBytes).toString("utf8"),
-            ) as unknown;
+            value = JSON.parse(Buffer.concat(chunks, totalBytes).toString("utf8")) as unknown;
         } catch {
-            throw new McpHttpInputError(
-                400,
-                "Request body must contain valid JSON.",
-            );
+            throw new McpHttpInputError(400, "Request body must contain valid JSON.");
         }
         return Input.asRecord<Record<string, JsonValue>>(value) ?? {};
     }
@@ -652,11 +559,7 @@ export class HttpHost {
     #findUpgradePrefixHandler(
         pathname: string,
     ):
-        | ((
-              request: IncomingMessage,
-              socket: Duplex,
-              head: Buffer,
-          ) => void | Promise<void>)
+        | ((request: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>)
         | undefined {
         let match:
             | {
@@ -694,9 +597,7 @@ function delay(milliseconds: number): Promise<void> {
     });
 }
 
-function readContentLength(
-    value: string | string[] | undefined,
-): number | undefined {
+function readContentLength(value: string | string[] | undefined): number | undefined {
     const source = Array.isArray(value) ? value[0] : value;
     if (source === undefined || !/^\d+$/u.test(source)) {
         return undefined;
@@ -717,24 +618,17 @@ function readRequestPathname(request: IncomingMessage): string | undefined {
 }
 
 function normalizeRoutePrefix(path: string): string {
-    if (!path.startsWith("/"))
-        throw new TypeError("HTTP route prefix must start with '/'.");
+    if (!path.startsWith("/")) throw new TypeError("HTTP route prefix must start with '/'.");
     return path === "/" ? "/" : path.replace(/\/+$/u, "");
 }
 
 function routePrefixMatches(pathname: string, prefix: string): boolean {
-    return (
-        prefix === "/" ||
-        pathname === prefix ||
-        pathname.startsWith(`${prefix}/`)
-    );
+    return prefix === "/" || pathname === prefix || pathname.startsWith(`${prefix}/`);
 }
 
 function joinUrlPaths(basePathname: string, nextPathname: string): string {
     const base = basePathname === "/" ? "" : basePathname.replace(/\/+$/u, "");
-    const next = nextPathname.startsWith("/")
-        ? nextPathname
-        : `/${nextPathname}`;
+    const next = nextPathname.startsWith("/") ? nextPathname : `/${nextPathname}`;
     return `${base}${next}`;
 }
 

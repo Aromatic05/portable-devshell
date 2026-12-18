@@ -4,21 +4,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import {
-    extname,
-    isAbsolute,
-    join,
-    parse,
-    posix,
-    relative,
-    resolve,
-    sep,
-    win32,
-} from "node:path";
+import { extname, isAbsolute, join, parse, posix, relative, resolve, sep, win32 } from "node:path";
 
-const require = createRequire(
-    new URL("../../packages/control/package.json", import.meta.url),
-);
+const require = createRequire(new URL("../../packages/control/package.json", import.meta.url));
 const toml = require("smol-toml");
 const TESTSPACE_OWNER_FILE = ".portable-devshell-testspace-owner.json";
 const TESTSPACE_OWNER_KIND = "portable-devshell-testspace";
@@ -42,9 +30,7 @@ export function resolveTestspaceRoot(repositoryRoot, configuredRoot) {
         );
     }
     if (root === parse(root).root) {
-        throw new Error(
-            "DEVSHELL_TESTSPACE_ROOT must not be a filesystem root.",
-        );
+        throw new Error("DEVSHELL_TESTSPACE_ROOT must not be a filesystem root.");
     }
     return root;
 }
@@ -89,8 +75,7 @@ export async function assertTestspaceRootOwned(repositoryRoot, root) {
 
 export async function removeOwnedTestspaceRoot(repositoryRoot, root) {
     const resolvedRoot = resolve(root);
-    if (!(await assertTestspaceRootOwned(repositoryRoot, resolvedRoot)))
-        return false;
+    if (!(await assertTestspaceRootOwned(repositoryRoot, resolvedRoot))) return false;
 
     await rm(resolvedRoot, { force: true, recursive: true });
     return true;
@@ -98,9 +83,7 @@ export async function removeOwnedTestspaceRoot(repositoryRoot, root) {
 
 async function readTestspaceOwner(root) {
     try {
-        return JSON.parse(
-            await readFile(join(root, TESTSPACE_OWNER_FILE), "utf8"),
-        );
+        return JSON.parse(await readFile(join(root, TESTSPACE_OWNER_FILE), "utf8"));
     } catch {
         return undefined;
     }
@@ -151,11 +134,7 @@ export function sanitizeWorkerEnvironment(baseEnvironment = process.env) {
     return environment;
 }
 
-export function resetTestspacePodmanStorage(
-    homeDirectory,
-    runtimeDirectory,
-    options = {},
-) {
+export function resetTestspacePodmanStorage(homeDirectory, runtimeDirectory, options = {}) {
     const platform = options.platform ?? process.platform;
     if (platform === "win32") return false;
     const exists = options.exists ?? existsSync;
@@ -163,13 +142,7 @@ export function resetTestspacePodmanStorage(
         options.ensureRuntime ??
         ((directory) => mkdirSync(directory, { mode: 0o700, recursive: true }));
     const spawn = options.spawn ?? spawnSync;
-    const storageDirectory = join(
-        homeDirectory,
-        ".local",
-        "share",
-        "containers",
-        "storage",
-    );
+    const storageDirectory = join(homeDirectory, ".local", "share", "containers", "storage");
     if (!exists(storageDirectory)) return false;
 
     ensureRuntime(runtimeDirectory);
@@ -187,10 +160,7 @@ export function resetTestspacePodmanStorage(
     return true;
 }
 
-export function removeTestspaceDockerContainers(
-    instanceConfigDirectory,
-    options = {},
-) {
+export function removeTestspaceDockerContainers(instanceConfigDirectory, options = {}) {
     const exists = options.exists ?? existsSync;
     const list = options.list ?? readdirSync;
     const read = options.read ?? ((path) => readFileSync(path, "utf8"));
@@ -202,17 +172,13 @@ export function removeTestspaceDockerContainers(
     })
         .filter((entry) => entry.isFile() && extname(entry.name) === ".toml")
         .flatMap((entry) => {
-            const config = toml.parse(
-                read(join(instanceConfigDirectory, entry.name)),
-            );
+            const config = toml.parse(read(join(instanceConfigDirectory, entry.name)));
             if (
                 config.provider !== "docker" ||
                 typeof config.name !== "string" ||
                 typeof config.container !== "object" ||
                 config.container === null ||
-                !["preset", "dockerfile", "existingImage"].includes(
-                    config.container.mode,
-                )
+                !["preset", "dockerfile", "existingImage"].includes(config.container.mode)
             ) {
                 return [];
             }
@@ -243,11 +209,28 @@ export function removeTestspaceDockerContainers(
     return [...new Set(containerNames)].sort();
 }
 
-export async function retireTestspaceProcessHost({ devshellHome, instanceName, runtimeDirectory, workerPath }) {
+export async function retireTestspaceProcessHost({
+    devshellHome,
+    instanceName,
+    runtimeDirectory,
+    workerPath,
+}) {
     if (!existsSync(join(devshellHome, instanceName, "state", "process-host.lock"))) return false;
-    const env = { ...process.env, PORTABLE_DEVSHELL_HOME: devshellHome, XDG_RUNTIME_DIR: runtimeDirectory, LOCALAPPDATA: runtimeDirectory };
-    for (const name of Object.keys(env)) if (name.startsWith("DEVSHELL_WORKER_INTERNAL_")) delete env[name];
-    const retired = spawnSync(workerPath, ["retire", "--instance", instanceName], { env, encoding: "utf8" });
-    if (retired.status !== 0) throw new Error(retired.stderr || retired.error?.message || "failed to retire testspace process host");
+    const env = {
+        ...process.env,
+        PORTABLE_DEVSHELL_HOME: devshellHome,
+        XDG_RUNTIME_DIR: runtimeDirectory,
+        LOCALAPPDATA: runtimeDirectory,
+    };
+    for (const name of Object.keys(env))
+        if (name.startsWith("DEVSHELL_WORKER_INTERNAL_")) delete env[name];
+    const retired = spawnSync(workerPath, ["retire", "--instance", instanceName], {
+        env,
+        encoding: "utf8",
+    });
+    if (retired.status !== 0)
+        throw new Error(
+            retired.stderr || retired.error?.message || "failed to retire testspace process host",
+        );
     return true;
 }

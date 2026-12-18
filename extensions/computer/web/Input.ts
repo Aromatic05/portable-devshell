@@ -39,29 +39,45 @@ export class DesktopInput {
             this.canvas.setPointerCapture(e.pointerId);
             this.pressedPointers.add(e.pointerId);
             e.preventDefault();
-            void this.enqueue({ button: BUTTONS[e.button] ?? "left", type: "down", ...this.coords(e) });
+            void this.enqueue({
+                button: BUTTONS[e.button] ?? "left",
+                type: "down",
+                ...this.coords(e),
+            });
         });
         this.canvas.addEventListener("pointerup", (e) => {
             this.pressedPointers.delete(e.pointerId);
             e.preventDefault();
-            void this.enqueue({ button: BUTTONS[e.button] ?? "left", type: "up", ...this.coords(e) });
+            void this.enqueue({
+                button: BUTTONS[e.button] ?? "left",
+                type: "up",
+                ...this.coords(e),
+            });
         });
         this.canvas.addEventListener("contextmenu", (e) => {
             e.preventDefault();
         });
-        this.canvas.addEventListener("pointercancel", () => { void this.release(); });
+        this.canvas.addEventListener("pointercancel", () => {
+            void this.release();
+        });
         this.canvas.addEventListener("lostpointercapture", (e) => {
             // Normal pointerup also releases capture. Keep held keyboard modifiers.
             if (this.pressedPointers.has(e.pointerId)) void this.release();
         });
-        this.canvas.addEventListener("blur", () => { void this.release(); });
+        this.canvas.addEventListener("blur", () => {
+            void this.release();
+        });
         document.addEventListener("visibilitychange", () => {
             if (document.hidden) void this.release();
         });
-        this.canvas.addEventListener("wheel", (e) => {
-            e.preventDefault();
-            void this.enqueue({ dx: e.deltaX, dy: e.deltaY, type: "wheel", ...this.coords(e) });
-        }, { passive: false });
+        this.canvas.addEventListener(
+            "wheel",
+            (e) => {
+                e.preventDefault();
+                void this.enqueue({ dx: e.deltaX, dy: e.deltaY, type: "wheel", ...this.coords(e) });
+            },
+            { passive: false },
+        );
         this.canvas.addEventListener("keydown", (e) => {
             if (e.isComposing || e.key === "Process" || e.key === "Dead") return;
             if (e.shiftKey && e.key === "Escape") {

@@ -31,10 +31,7 @@ export class OperationalOverviewInstanceCollector {
         },
     ) {}
 
-    async collect(
-        descriptor: Instance,
-        now: Date,
-    ): Promise<OperationalOverviewInstanceCollection> {
+    async collect(descriptor: Instance, now: Date): Promise<OperationalOverviewInstanceCollection> {
         const name = asInstanceName(descriptor.config.name);
         const alerts: OperationalOverviewAlert[] = [];
         const read = async <T>(
@@ -52,21 +49,17 @@ export class OperationalOverviewInstanceCollector {
         const process = createProcessTransport(this.options.endpoint, name);
         const approval = createApprovalTransport(this.options.endpoint, name);
         const tools = createToolTransport(this.options.endpoint, name);
-        const snapshotEnvelope = await read(
-            "snapshot",
-            () => process.snapshot(),
-            {
+        const snapshotEnvelope = await read("snapshot", () => process.snapshot(), {
+            lastSeq: 0,
+            snapshot: {
+                connectionState: "failed",
+                daemonState: "failed",
                 lastSeq: 0,
-                snapshot: {
-                    connectionState: "failed",
-                    daemonState: "failed",
-                    lastSeq: 0,
-                    name,
-                    ready: false,
-                    status: "failed",
-                },
+                name,
+                ready: false,
+                status: "failed",
             },
-        );
+        });
         const snapshot = snapshotEnvelope.snapshot;
         alerts.push(...createSnapshotAlerts(name, snapshot));
         const [pending, records, failure] = await Promise.all([
@@ -84,11 +77,7 @@ export class OperationalOverviewInstanceCollector {
             ),
             read(
                 "tool failures",
-                () =>
-                    tools.readFailureSummary(
-                        now.getTime() - 24 * 60 * 60 * 1000,
-                        now.getTime(),
-                    ),
+                () => tools.readFailureSummary(now.getTime() - 24 * 60 * 60 * 1000, now.getTime()),
                 { count: 0 },
             ),
         ]);

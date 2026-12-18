@@ -41,9 +41,7 @@ export function ExtensionsManagerPage({
     const [showBuiltin, setShowBuiltin] = useState(false);
 
     const normalizedQuery = query.trim().toLowerCase();
-    const installedById = new Map(
-        state.extensions.map((record) => [record.id, record]),
-    );
+    const installedById = new Map(state.extensions.map((record) => [record.id, record]));
 
     const optionalInstalled = state.extensions
         .filter((record) => !isBuiltinExtensionId(record.id))
@@ -65,8 +63,7 @@ export function ExtensionsManagerPage({
     const hasBuiltinFailure = builtinInstalled.some(
         (record) => record.failure !== undefined || record.state === "failed",
     );
-    const builtinExpanded =
-        showBuiltin || normalizedQuery.length > 0 || hasBuiltinFailure;
+    const builtinExpanded = showBuiltin || normalizedQuery.length > 0 || hasBuiltinFailure;
 
     async function handleRefresh(): Promise<void> {
         if (disabled || refreshing) return;
@@ -84,9 +81,7 @@ export function ExtensionsManagerPage({
     async function runMutation<T>(
         key: string,
         action: () => Promise<T>,
-        formatResult:
-            | string
-            | ((result: T) => { kind: "error" | "notice"; text: string }),
+        formatResult: string | ((result: T) => { kind: "error" | "notice"; text: string }),
     ): Promise<void> {
         if (disabled || busyId !== undefined) return;
         setBusyId(key);
@@ -164,18 +159,13 @@ export function ExtensionsManagerPage({
                                     onClick={() =>
                                         void runMutation(
                                             `reload:${record.id}`,
-                                            () =>
-                                                domains.extension.reload(
-                                                    record.id,
-                                                ),
+                                            () => domains.extension.reload(record.id),
                                             `Reloaded extension "${record.id}".`,
                                         )
                                     }
                                     type="button"
                                 >
-                                    {busyId === `reload:${record.id}`
-                                        ? "Reloading…"
-                                        : "Reload"}
+                                    {busyId === `reload:${record.id}` ? "Reloading…" : "Reload"}
                                 </button>
                             </li>
                         ))}
@@ -202,8 +192,7 @@ export function ExtensionsManagerPage({
                                 onDisable={() =>
                                     void runMutation(
                                         `disable:${record.id}`,
-                                        () =>
-                                            domains.extension.disable(record.id),
+                                        () => domains.extension.disable(record.id),
                                         `Disabled extension "${record.id}".`,
                                     )
                                 }
@@ -226,8 +215,7 @@ export function ExtensionsManagerPage({
                                         extensionId: record.id,
                                         name:
                                             record.name ??
-                                            findOfficialExtensionById(record.id)
-                                                ?.name ??
+                                            findOfficialExtensionById(record.id)?.name ??
                                             record.id,
                                         purge,
                                     })
@@ -264,22 +252,14 @@ export function ExtensionsManagerPage({
                                 <div className="extension-card-head">
                                     <div>
                                         <h3>{entry.name}</h3>
-                                        <span className="extension-card-id">
-                                            {entry.id}
-                                        </span>
+                                        <span className="extension-card-id">{entry.id}</span>
                                     </div>
-                                    <span className="extension-pill available">
-                                        Available
-                                    </span>
+                                    <span className="extension-pill available">Available</span>
                                 </div>
-                                <p className="extension-card-desc">
-                                    {entry.description}
-                                </p>
+                                <p className="extension-card-desc">{entry.description}</p>
                                 <div className="extension-card-meta">
                                     <span>Category: {entry.category}</span>
-                                    <span>
-                                        Surfaces: {entry.surfaces.join(", ")}
-                                    </span>
+                                    <span>Surfaces: {entry.surfaces.join(", ")}</span>
                                     <span>
                                         Runtime:{" "}
                                         {entry.runtime.kind === "release-tarball"
@@ -292,18 +272,14 @@ export function ExtensionsManagerPage({
                                 {entry.runtime.kind === "on-demand" ? (
                                     <p className="hint">
                                         After install, run{" "}
-                                        <code>
-                                            {entry.runtime.prepareCommand}
-                                        </code>{" "}
-                                        to pull Chromium on demand.
+                                        <code>{entry.runtime.prepareCommand}</code> to pull Chromium
+                                        on demand.
                                     </p>
                                 ) : null}
                                 <div className="extension-card-actions">
                                     <button
                                         className="primary"
-                                        disabled={
-                                            disabled || busyId !== undefined
-                                        }
+                                        disabled={disabled || busyId !== undefined}
                                         onClick={() =>
                                             void runMutation(
                                                 `install:${entry.id}`,
@@ -312,30 +288,20 @@ export function ExtensionsManagerPage({
                                                         entry.id as OfficialExtensionId,
                                                     ),
                                                 (result) => {
-                                                    const runtime =
-                                                        result.runtimeInstall;
-                                                    if (
-                                                        runtime?.status ===
-                                                        "skipped"
-                                                    ) {
+                                                    const runtime = result.runtimeInstall;
+                                                    if (runtime?.status === "skipped") {
                                                         return {
                                                             kind: "error",
                                                             text: `Installed "${entry.id}", but runtime install was skipped (${runtime.reason ?? "unknown error"}). ${runtime.hint ?? ""}`.trim(),
                                                         };
                                                     }
-                                                    if (
-                                                        runtime?.status ===
-                                                        "on-demand"
-                                                    ) {
+                                                    if (runtime?.status === "on-demand") {
                                                         return {
                                                             kind: "notice",
                                                             text: `Installed official extension "${entry.id}". ${runtime.hint ?? ""}`.trim(),
                                                         };
                                                     }
-                                                    if (
-                                                        runtime?.status ===
-                                                        "installed"
-                                                    ) {
+                                                    if (runtime?.status === "installed") {
                                                         return {
                                                             kind: "notice",
                                                             text: `Installed official extension "${entry.id}" and its runtime.`,
@@ -386,8 +352,7 @@ export function ExtensionsManagerPage({
                                 onDisable={() =>
                                     void runMutation(
                                         `disable:${record.id}`,
-                                        () =>
-                                            domains.extension.disable(record.id),
+                                        () => domains.extension.disable(record.id),
                                         `Disabled extension "${record.id}".`,
                                     )
                                 }
@@ -420,13 +385,9 @@ export function ExtensionsManagerPage({
 
             {pendingRemoval === undefined ? null : (
                 <ConfirmationDialog
-                    actionLabel={
-                        pendingRemoval.purge ? "Remove & Purge" : "Remove"
-                    }
+                    actionLabel={pendingRemoval.purge ? "Remove & Purge" : "Remove"}
                     busy={busyId === `remove:${pendingRemoval.extensionId}`}
-                    busyLabel={
-                        pendingRemoval.purge ? "Purging…" : "Removing…"
-                    }
+                    busyLabel={pendingRemoval.purge ? "Purging…" : "Removing…"}
                     description={
                         pendingRemoval.purge
                             ? `Remove "${pendingRemoval.name}" (${pendingRemoval.extensionId}) and permanently delete its databases, cached runtimes, and extension:${pendingRemoval.extensionId} secrets?`
@@ -437,11 +398,7 @@ export function ExtensionsManagerPage({
                         const target = pendingRemoval;
                         void runMutation(
                             `remove:${target.extensionId}`,
-                            () =>
-                                domains.extension.remove(
-                                    target.extensionId,
-                                    target.purge,
-                                ),
+                            () => domains.extension.remove(target.extensionId, target.purge),
                             target.purge
                                 ? `Removed "${target.extensionId}" and purged stored data.`
                                 : `Removed "${target.extensionId}".`,
@@ -497,9 +454,7 @@ function InstalledExtensionCard({
                         {record.version ? ` · v${record.version}` : ""}
                     </span>
                 </div>
-                <span className={`extension-pill ${status.tone}`}>
-                    {status.label}
-                </span>
+                <span className={`extension-pill ${status.tone}`}>{status.label}</span>
             </div>
 
             {catalog?.description === undefined ? null : (
@@ -529,9 +484,7 @@ function InstalledExtensionCard({
                     <button
                         disabled={disabled}
                         key={`page:${page.id}`}
-                        onClick={() =>
-                            navigate({ id: page.id, page: "extension" })
-                        }
+                        onClick={() => navigate({ id: page.id, page: "extension" })}
                         type="button"
                     >
                         Open {page.title}
@@ -551,24 +504,12 @@ function InstalledExtensionCard({
 
                 {record.enabled ? (
                     <>
-                        <button
-                            disabled={disabled || isBusy}
-                            onClick={onReload}
-                            type="button"
-                        >
-                            {busyId === `reload:${record.id}`
-                                ? "Reloading…"
-                                : "Reload"}
+                        <button disabled={disabled || isBusy} onClick={onReload} type="button">
+                            {busyId === `reload:${record.id}` ? "Reloading…" : "Reload"}
                         </button>
                         {record.id === "comment" ? null : (
-                            <button
-                                disabled={disabled || isBusy}
-                                onClick={onDisable}
-                                type="button"
-                            >
-                                {busyId === `disable:${record.id}`
-                                    ? "Disabling…"
-                                    : "Disable"}
+                            <button disabled={disabled || isBusy} onClick={onDisable} type="button">
+                                {busyId === `disable:${record.id}` ? "Disabling…" : "Disable"}
                             </button>
                         )}
                     </>
@@ -579,9 +520,7 @@ function InstalledExtensionCard({
                         onClick={onEnable}
                         type="button"
                     >
-                        {busyId === `enable:${record.id}`
-                            ? "Enabling…"
-                            : "Enable"}
+                        {busyId === `enable:${record.id}` ? "Enabling…" : "Enable"}
                     </button>
                 )}
 
@@ -626,10 +565,7 @@ function statusPresentation(record: ExtensionPublicRuntimeRecord): {
     return { label: "Active", tone: "active" };
 }
 
-function matchesInstalledQuery(
-    record: ExtensionPublicRuntimeRecord,
-    query: string,
-): boolean {
+function matchesInstalledQuery(record: ExtensionPublicRuntimeRecord, query: string): boolean {
     if (!query) return true;
     const catalog = findOfficialExtensionById(record.id);
     return [
@@ -645,10 +581,7 @@ function matchesInstalledQuery(
         .includes(query);
 }
 
-function matchesCatalogQuery(
-    entry: OfficialExtensionCatalogEntry,
-    query: string,
-): boolean {
+function matchesCatalogQuery(entry: OfficialExtensionCatalogEntry, query: string): boolean {
     if (!query) return true;
     return [entry.id, entry.name, entry.category, entry.description]
         .join(" ")

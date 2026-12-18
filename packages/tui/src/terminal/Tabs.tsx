@@ -1,10 +1,7 @@
 import { Box, Text } from "ink";
 import type { TuiTerminalTab } from "../state/route/Model.js";
 
-export const tuiTerminalTabs: readonly TuiTerminalTab[] = [
-    "instances",
-    "sessions",
-];
+export const tuiTerminalTabs: readonly TuiTerminalTab[] = ["instances", "sessions"];
 export function tuiTerminalTabLabel(tab: TuiTerminalTab): string {
     return tab === "instances" ? "Instances" : "Sessions";
 }

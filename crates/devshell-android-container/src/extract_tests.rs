@@ -55,7 +55,9 @@ fn unpack_tar_extracts_normal_nested_entries() {
         dir_hdr.set_entry_type(EntryType::Directory);
         dir_hdr.set_size(0);
         dir_hdr.set_mode(0o555);
-        builder.append_data(&mut dir_hdr, "etc/cadir", Cursor::new(&[][..])).unwrap();
+        builder
+            .append_data(&mut dir_hdr, "etc/cadir", Cursor::new(&[][..]))
+            .unwrap();
 
         let payload = b"hello-rootfs";
         let mut file_hdr = Header::new_gnu();
@@ -63,7 +65,11 @@ fn unpack_tar_extracts_normal_nested_entries() {
         file_hdr.set_size(payload.len() as u64);
         file_hdr.set_mode(0o644);
         builder
-            .append_data(&mut file_hdr, "etc/cadir/cert.pem", Cursor::new(&payload[..]))
+            .append_data(
+                &mut file_hdr,
+                "etc/cadir/cert.pem",
+                Cursor::new(&payload[..]),
+            )
             .unwrap();
         builder.finish().unwrap();
     }
@@ -123,7 +129,9 @@ fn valid_archive_keeps_old_rootfs_until_arch_bootstrap_succeeds() {
             header.set_entry_type(EntryType::Regular);
             header.set_size(payload.len() as u64);
             header.set_mode(0o755);
-            builder.append_data(&mut header, path, &payload[..]).unwrap();
+            builder
+                .append_data(&mut header, path, &payload[..])
+                .unwrap();
         }
         builder.finish().unwrap();
     };
@@ -131,11 +139,17 @@ fn valid_archive_keeps_old_rootfs_until_arch_bootstrap_succeeds() {
     write_archive(&["README"]);
     let error = extract_rootfs(&archive, &dest, None, Some("x64")).unwrap_err();
     assert!(error.contains("not an Arch rootfs"), "{error}");
-    assert_eq!(fs::read_to_string(dest.join("marker")).unwrap(), "old-rootfs");
+    assert_eq!(
+        fs::read_to_string(dest.join("marker")).unwrap(),
+        "old-rootfs"
+    );
 
     write_archive(&["usr/bin/bash", "usr/bin/pacman", "etc"]);
     extract_rootfs(&archive, &dest, None, Some("x64")).unwrap_err();
-    assert_eq!(fs::read_to_string(dest.join("marker")).unwrap(), "old-rootfs");
+    assert_eq!(
+        fs::read_to_string(dest.join("marker")).unwrap(),
+        "old-rootfs"
+    );
 
     write_archive(&["root.x86_64/usr/bin/bash", "root.x86_64/usr/bin/pacman"]);
     extract_rootfs(&archive, &dest, None, Some("x64")).unwrap();
@@ -143,4 +157,3 @@ fn valid_archive_keeps_old_rootfs_until_arch_bootstrap_succeeds() {
     assert!(!dest.join("marker").exists());
     fs::remove_dir_all(&root).unwrap();
 }
-

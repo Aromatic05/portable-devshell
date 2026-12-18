@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
 import { useToolCallDisplay } from "./Preferences.js";
-import { ToolCallCard, readToolCallResult, readToolCallWidgetPayload,
-    restoreToolCallInput, restoreToolCallResult, type ToolCallImage, type ToolCallResult } from "./ToolCall.js";
+import {
+    ToolCallCard,
+    readToolCallResult,
+    readToolCallWidgetPayload,
+    restoreToolCallInput,
+    restoreToolCallResult,
+    type ToolCallImage,
+    type ToolCallResult,
+} from "./ToolCall.js";
 
 declare const __MCPAPP_VERSION__: string;
 
@@ -27,10 +34,13 @@ export function ToolCallInline() {
                     const restoredImages = resultImages(restored);
                     const prevImages = resultImages(previous);
                     const refs = outputImageRefs(restored.output);
-                    return restoredImages.length === 0 && prevImages.length > 0 && refs.length > 0 &&
+                    return restoredImages.length === 0 &&
+                        prevImages.length > 0 &&
+                        refs.length > 0 &&
                         restored.name === previous?.name &&
                         sameRefList(refs, outputImageRefs(previous?.output))
-                        ? { ...restored, image: prevImages[0], images: prevImages } : restored;
+                        ? { ...restored, image: prevImages[0], images: prevImages }
+                        : restored;
                 });
             const restoredInput = restoreToolCallInput(globals);
             if (restoredInput !== undefined) setInput(restoredInput);
@@ -52,15 +62,22 @@ export function ToolCallInline() {
                 setInput(params.arguments);
             if (message?.method === "ui/notifications/tool-result" && params) {
                 refresh();
-                const globalMeta = record(record((window as Window & { openai?: unknown }).openai)?.toolResponseMetadata);
+                const globalMeta = record(
+                    record((window as Window & { openai?: unknown }).openai)?.toolResponseMetadata,
+                );
                 const widget = readToolCallWidgetPayload(globalMeta)?.result;
                 const next = readToolCallResult(record(params.result) ?? params);
                 const nextImages = resultImages(next);
-                if (nextImages.length > 0 && (!widget?.name || !next?.name || widget.name === next.name)) {
+                if (
+                    nextImages.length > 0 &&
+                    (!widget?.name || !next?.name || widget.name === next.name)
+                ) {
                     const nativeRefs = outputImageRefs(next?.output);
                     const widgetRefs = outputImageRefs(widget?.output);
-                    const current = widget && (nativeRefs.length === 0 || sameRefList(nativeRefs, widgetRefs))
-                        ? widget : next!;
+                    const current =
+                        widget && (nativeRefs.length === 0 || sameRefList(nativeRefs, widgetRefs))
+                            ? widget
+                            : next!;
                     setResult({ ...current, image: nextImages[0], images: nextImages });
                 } else if (!widget && next) setResult(next);
             }
@@ -71,36 +88,51 @@ export function ToolCallInline() {
         // standard protocol, but lazy-load the SDK instead of bundling it with
         // every high-frequency ToolCall card.
         if (!(window as Window & { openai?: unknown }).openai) {
-            void import("@modelcontextprotocol/ext-apps/app-with-deps").then((sdk) => {
-                if (!active) return;
-                const app = new sdk.App(
-                    { name: "portable-devshell-toolcall", version: __MCPAPP_VERSION__ },
-                    { availableDisplayModes: ["inline"] },
-                    { autoResize: false },
-                );
-                closeSdk = () => { void (app as typeof app & { close(): Promise<void> }).close(); };
-                const theme = () => {
-                    const context = app.getHostContext();
-                    if (context?.theme === "light" || context?.theme === "dark")
-                        sdk.applyDocumentTheme(context.theme);
-                    if (context?.styles?.variables) sdk.applyHostStyleVariables(context.styles.variables);
-                    if (context?.styles?.css?.fonts) sdk.applyHostFonts(context.styles.css.fonts);
-                };
-                app.onhostcontextchanged = theme;
-                app.ontoolinput = (value) => { if (active) setInput(value.arguments); };
-                app.ontoolresult = (value) => {
+            void import("@modelcontextprotocol/ext-apps/app-with-deps")
+                .then((sdk) => {
                     if (!active) return;
-                    const input = readToolCallWidgetPayload(record(value._meta))?.input;
-                    if (input !== undefined) setInput(input);
-                    const next = readToolCallResult(value);
-                    if (next) setResult(next);
-                };
-                void app.connect().then(() => {
-                    if (!active) return;
-                    theme();
-                    stopSize = app.setupSizeChangedNotifications();
-                }).catch(() => { /* Static result rendering remains available. */ });
-            }).catch(() => { /* Do not remount or retry this static result. */ });
+                    const app = new sdk.App(
+                        { name: "portable-devshell-toolcall", version: __MCPAPP_VERSION__ },
+                        { availableDisplayModes: ["inline"] },
+                        { autoResize: false },
+                    );
+                    closeSdk = () => {
+                        void (app as typeof app & { close(): Promise<void> }).close();
+                    };
+                    const theme = () => {
+                        const context = app.getHostContext();
+                        if (context?.theme === "light" || context?.theme === "dark")
+                            sdk.applyDocumentTheme(context.theme);
+                        if (context?.styles?.variables)
+                            sdk.applyHostStyleVariables(context.styles.variables);
+                        if (context?.styles?.css?.fonts)
+                            sdk.applyHostFonts(context.styles.css.fonts);
+                    };
+                    app.onhostcontextchanged = theme;
+                    app.ontoolinput = (value) => {
+                        if (active) setInput(value.arguments);
+                    };
+                    app.ontoolresult = (value) => {
+                        if (!active) return;
+                        const input = readToolCallWidgetPayload(record(value._meta))?.input;
+                        if (input !== undefined) setInput(input);
+                        const next = readToolCallResult(value);
+                        if (next) setResult(next);
+                    };
+                    void app
+                        .connect()
+                        .then(() => {
+                            if (!active) return;
+                            theme();
+                            stopSize = app.setupSizeChangedNotifications();
+                        })
+                        .catch(() => {
+                            /* Static result rendering remains available. */
+                        });
+                })
+                .catch(() => {
+                    /* Do not remount or retry this static result. */
+                });
         }
         return () => {
             active = false;
@@ -111,8 +143,15 @@ export function ToolCallInline() {
         };
     }, []);
 
-    return <ToolCallCard name={initialName} input={input} result={result}
-        enabled={enabled} onEnabledChange={setEnabled} />;
+    return (
+        <ToolCallCard
+            name={initialName}
+            input={input}
+            result={result}
+            enabled={enabled}
+            onEnabledChange={setEnabled}
+        />
+    );
 }
 
 function resultImages(result: ToolCallResult | undefined): readonly ToolCallImage[] {
@@ -144,5 +183,6 @@ function sameRefList(left: readonly string[], right: readonly string[]): boolean
 
 function record(value: unknown): Record<string, unknown> | undefined {
     return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value as Record<string, unknown> : undefined;
+        ? (value as Record<string, unknown>)
+        : undefined;
 }

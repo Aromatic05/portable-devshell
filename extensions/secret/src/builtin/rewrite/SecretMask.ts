@@ -1,20 +1,12 @@
 import type { SecretRewriteValue } from "@portable-devshell/extension/secret";
 
-export type SecretMaskMap = Readonly<
-    Record<string, string | SecretRewriteValue>
->;
+export type SecretMaskMap = Readonly<Record<string, string | SecretRewriteValue>>;
 
 const SECRET_PREFIX = `$` + `{SECRET:`;
 const SECRET_B64_PREFIX = `$` + `{SECRET_B64:`;
-const SECRET_REFERENCE_SEGMENT = new RegExp(
-    `(\\` + `$\\{(?:SECRET|SECRET_B64):[^{}]+\\})`,
-    "gu",
-);
+const SECRET_REFERENCE_SEGMENT = new RegExp(`(\\` + `$\\{(?:SECRET|SECRET_B64):[^{}]+\\})`, "gu");
 
-export function maskSecretValues(
-    text: string,
-    environment: SecretMaskMap,
-): string {
+export function maskSecretValues(text: string, environment: SecretMaskMap): string {
     const candidates: Array<{
         placeholder: string;
         value: string;
@@ -66,19 +58,14 @@ export function maskSecretValues(
     }
     if (byValue.size === 0) return text;
 
-    const values = [...byValue.keys()].sort(
-        (left, right) => right.length - left.length,
-    );
+    const values = [...byValue.keys()].sort((left, right) => right.length - left.length);
     const pattern = new RegExp(values.map(escapeRegExp).join("|"), "gu");
     return text
         .split(SECRET_REFERENCE_SEGMENT)
         .map((segment) =>
             knownReferences.has(segment)
                 ? segment
-                : segment.replace(
-                      pattern,
-                      (value) => byValue.get(value)!,
-                  ),
+                : segment.replace(pattern, (value) => byValue.get(value)!),
         )
         .join("");
 }

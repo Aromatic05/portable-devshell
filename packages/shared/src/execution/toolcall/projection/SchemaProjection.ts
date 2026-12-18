@@ -6,7 +6,7 @@ import {
     CONSUMER_ONLY_INPUT_PROPERTIES,
     REMOTE_CONSUMER_ONLY_INPUT_PROPERTIES,
     REMOTE_INSTANCE_INPUT_DESCRIPTION,
-        toolSupportsRemoteInstance,
+    toolSupportsRemoteInstance,
     toolSupportsTaskHandles,
     type AgentModelToolDefinitionLike,
     type AgentModelToolProjectionOptions,
@@ -24,11 +24,7 @@ export function modelToolsUseTaskHandles(
         return false;
     }
     const properties = (schema as Record<string, unknown>).properties;
-    if (
-        typeof properties !== "object" ||
-        properties === null ||
-        Array.isArray(properties)
-    ) {
+    if (typeof properties !== "object" || properties === null || Array.isArray(properties)) {
         return false;
     }
     const taskProperty = (properties as Record<string, unknown>).task;
@@ -58,9 +54,7 @@ export function projectAgentModelTools(
         .map((tool) => {
             const spec = AGENT_TOOL_SPECS.get(tool.name);
             if (spec === undefined) {
-                throw new Error(
-                    `Missing Agent model tool projection: ${tool.name}`,
-                );
+                throw new Error(`Missing Agent model tool projection: ${tool.name}`);
             }
             const compact = spec.compact;
             const description =
@@ -76,9 +70,7 @@ export function projectAgentModelTools(
                     ? tool._meta.devshell.code
                     : undefined;
             return {
-                ...(codeMeta === undefined
-                    ? {}
-                    : { _meta: { devshell: { code: codeMeta } } }),
+                ...(codeMeta === undefined ? {} : { _meta: { devshell: { code: codeMeta } } }),
                 description,
                 inputSchema: projectAgentModelInputSchema(
                     tool.name,
@@ -93,9 +85,7 @@ export function projectAgentModelTools(
         });
 }
 
-export function readInputHints(
-    meta: JsonValue | undefined,
-): Readonly<Record<string, string>> {
+export function readInputHints(meta: JsonValue | undefined): Readonly<Record<string, string>> {
     if (
         !Input.isRecord(meta) ||
         !Input.isRecord(meta.devshell) ||
@@ -120,15 +110,11 @@ function projectAgentModelInputSchema(
     remoteManagement: boolean,
     taskHandles: boolean,
 ): JsonValue {
-    const allowInstance =
-        remoteManagement && toolSupportsRemoteInstance(toolName);
+    const allowInstance = remoteManagement && toolSupportsRemoteInstance(toolName);
     const consumerHidden = allowInstance
         ? REMOTE_CONSUMER_ONLY_INPUT_PROPERTIES
         : CONSUMER_ONLY_INPUT_PROPERTIES;
-    const hidden = [
-        ...consumerHidden,
-        ...(spec.internalInputProperties ?? []),
-    ];
+    const hidden = [...consumerHidden, ...(spec.internalInputProperties ?? [])];
     const compact = spec.compact;
     const metaHints = readInputHints(meta);
     const inputHints: Record<string, string> = {
@@ -147,9 +133,7 @@ function projectAgentModelInputSchema(
         stripDefaults: true,
         stripUnlistedDescriptions: false,
     });
-    const withRemote = allowInstance
-        ? injectRemoteInstancePropertySchema(compacted)
-        : compacted;
+    const withRemote = allowInstance ? injectRemoteInstancePropertySchema(compacted) : compacted;
     if (!taskHandles || !spec.supportsTaskHandles) {
         return withRemote;
     }

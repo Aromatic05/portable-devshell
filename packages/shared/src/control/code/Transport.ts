@@ -20,14 +20,8 @@ export interface CodeEvalStreamOptions {
 }
 
 export interface CodeTransport {
-    describe(
-        request?: CodeDescribeRequest,
-        signal?: AbortSignal,
-    ): Promise<CodeDescribeResult>;
-    eval(
-        request: CodeEvalRequest,
-        options?: CodeEvalStreamOptions,
-    ): Promise<CodeEvalResult>;
+    describe(request?: CodeDescribeRequest, signal?: AbortSignal): Promise<CodeDescribeResult>;
+    eval(request: CodeEvalRequest, options?: CodeEvalStreamOptions): Promise<CodeEvalResult>;
 }
 
 export function createCodeTransport(endpoint: Endpoint): CodeTransport {
@@ -41,9 +35,7 @@ export function createCodeTransport(endpoint: Endpoint): CodeTransport {
             const aborted = () => {
                 const reason = options.signal?.reason;
                 const message =
-                    reason instanceof Error
-                        ? reason.message
-                        : "Code execution was aborted.";
+                    reason instanceof Error ? reason.message : "Code execution was aborted.";
                 void stream.cancel({ message });
             };
             options.signal?.addEventListener("abort", aborted, { once: true });
@@ -70,8 +62,7 @@ function readEvalResult(value: JsonValue | undefined): CodeEvalResult {
     const body = Input.record(value, "Code eval result");
     if (typeof body.hasValue !== "boolean")
         throw new TypeError("Code eval result hasValue must be a boolean.");
-    if (!Array.isArray(body.logs))
-        throw new TypeError("Code eval result logs must be an array.");
+    if (!Array.isArray(body.logs)) throw new TypeError("Code eval result logs must be an array.");
     const logs = body.logs.map((entry) => readLogEntry(entry));
     const meta = readEvalMeta(body.meta);
     return {
@@ -105,10 +96,8 @@ function readEvalMeta(value: JsonValue | undefined): CodeEvalMeta {
 
 function readLogEntry(value: JsonValue | undefined): CodeLogEntry {
     const body = Input.record(value, "Code log entry");
-    if (!isLogLevel(body.level))
-        throw new TypeError("Code log entry level is invalid.");
-    if (typeof body.text !== "string")
-        throw new TypeError("Code log entry text must be a string.");
+    if (!isLogLevel(body.level)) throw new TypeError("Code log entry level is invalid.");
+    if (typeof body.text !== "string") throw new TypeError("Code log entry text must be a string.");
     if (typeof body.timestampMs !== "number" || !Number.isFinite(body.timestampMs))
         throw new TypeError("Code log entry timestampMs must be a finite number.");
     return {
@@ -119,10 +108,5 @@ function readLogEntry(value: JsonValue | undefined): CodeLogEntry {
 }
 
 function isLogLevel(value: JsonValue | undefined): value is CodeLogLevel {
-    return (
-        value === "log" ||
-        value === "info" ||
-        value === "warn" ||
-        value === "error"
-    );
+    return value === "log" || value === "info" || value === "warn" || value === "error";
 }

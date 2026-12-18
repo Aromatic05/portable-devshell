@@ -970,9 +970,10 @@ fn copy_and_hash<R: Read, W: Write>(
     writer: &mut W,
     cancellation: &ToolCancellation,
 ) -> Result<(usize, String), ToolError> {
-    let (total, hash) = storage::copy_and_hash(reader, writer, None, "artifact.readFailed", || {
-        cancellation.check()
-    })?;
+    let (total, hash) =
+        storage::copy_and_hash(reader, writer, None, "artifact.readFailed", || {
+            cancellation.check()
+        })?;
     Ok((usize::try_from(total).unwrap_or(usize::MAX), hash))
 }
 

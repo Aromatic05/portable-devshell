@@ -2,16 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createWriteStream } from "node:fs";
-import {
-    chmod,
-    mkdir,
-    mkdtemp,
-    readdir,
-    readFile,
-    rm,
-    stat,
-    writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -25,12 +16,9 @@ import {
     extractTarGzArchive,
 } from "../../src/provider/pi/render/PiWebArchive.ts";
 const { createDeterministicTarGz } = (await import(
-    new URL("../../../../scripts/package-agent.mjs", import.meta.url).href,
+    new URL("../../../../scripts/package-agent.mjs", import.meta.url).href
 )) as {
-    createDeterministicTarGz(
-        sourceDir: string,
-        outputFile: string,
-    ): Promise<void>;
+    createDeterministicTarGz(sourceDir: string, outputFile: string): Promise<void>;
 };
 
 const TAR_BLOCK_SIZE = 512;
@@ -57,12 +45,7 @@ function buildRawTarHeader(options: {
     header.write("ustar\0", 257, 6, "ascii");
     header.write("00", 263, 2, "ascii");
     if (options.prefix) {
-        header.write(
-            options.prefix,
-            345,
-            Math.min(155, Buffer.byteLength(options.prefix)),
-            "utf8",
-        );
+        header.write(options.prefix, 345, Math.min(155, Buffer.byteLength(options.prefix)), "utf8");
     }
 
     let sum = 0;
@@ -147,20 +130,14 @@ test("createDeterministicTarGz and extractTarGzArchive round-trip long >120-char
         "dist",
         "index.js",
     );
-    const wasmFile = join(
-        sourceDir,
-        "node_modules",
-        "quickjs-wasi",
-        "quickjs.wasm",
-    );
+    const wasmFile = join(sourceDir, "node_modules", "quickjs-wasi", "quickjs.wasm");
     const execScript = join(sourceDir, "bin", "run-helper.sh");
     const utf8File = join(sourceDir, "assets", "café-图标.txt");
 
     await mkdir(longDir, { recursive: true });
-    await mkdir(
-        join(sourceDir, "node_modules", "@earendil-works", "pi-coding-agent", "dist"),
-        { recursive: true },
-    );
+    await mkdir(join(sourceDir, "node_modules", "@earendil-works", "pi-coding-agent", "dist"), {
+        recursive: true,
+    });
     await mkdir(join(sourceDir, "node_modules", "quickjs-wasi"), {
         recursive: true,
     });
@@ -188,10 +165,7 @@ test("createDeterministicTarGz and extractTarGzArchive round-trip long >120-char
     const extracted = join(root, "extracted");
     await extractTarGzArchive(archiveA, extracted);
 
-    assert.equal(
-        await readFile(join(extracted, "server.js"), "utf8"),
-        "console.log('ready');\n",
-    );
+    assert.equal(await readFile(join(extracted, "server.js"), "utf8"), "console.log('ready');\n");
     const extractedLongFile = join(
         extracted,
         "node_modules",
@@ -205,10 +179,7 @@ test("createDeterministicTarGz and extractTarGzArchive round-trip long >120-char
         extractedLongFile.length - extracted.length > 120,
         "test fixture relative path should exceed 120 characters",
     );
-    assert.equal(
-        await readFile(extractedLongFile, "utf8"),
-        "export const longPath = true;\n",
-    );
+    assert.equal(await readFile(extractedLongFile, "utf8"), "export const longPath = true;\n");
     assert.equal(
         await readFile(
             join(
@@ -224,9 +195,7 @@ test("createDeterministicTarGz and extractTarGzArchive round-trip long >120-char
         "export const sdk = 1;\n",
     );
     assert.deepEqual(
-        await readFile(
-            join(extracted, "node_modules", "quickjs-wasi", "quickjs.wasm"),
-        ),
+        await readFile(join(extracted, "node_modules", "quickjs-wasi", "quickjs.wasm")),
         wasmBytes,
     );
     assert.equal(
@@ -310,16 +279,12 @@ test("extractTarGzArchive rejects symlinks, hardlinks, device nodes, FIFOs, trav
             pattern: /Unsupported tar entry type/u,
         },
         {
-            archive: buildTarGz([
-                { data: Buffer.from("x"), name: "/etc/passwd", typeflag: "0" },
-            ]),
+            archive: buildTarGz([{ data: Buffer.from("x"), name: "/etc/passwd", typeflag: "0" }]),
             label: "absolute path",
             pattern: /Unsafe tar entry path/u,
         },
         {
-            archive: buildTarGz([
-                { data: Buffer.from("x"), name: "../escape.js", typeflag: "0" },
-            ]),
+            archive: buildTarGz([{ data: Buffer.from("x"), name: "../escape.js", typeflag: "0" }]),
             label: "parent traversal",
             pattern: /Unsafe tar entry path/u,
         },
@@ -331,30 +296,22 @@ test("extractTarGzArchive rejects symlinks, hardlinks, device nodes, FIFOs, trav
             pattern: /Unsafe tar entry path/u,
         },
         {
-            archive: buildTarGz([
-                { data: Buffer.from("x"), name: "./server.js", typeflag: "0" },
-            ]),
+            archive: buildTarGz([{ data: Buffer.from("x"), name: "./server.js", typeflag: "0" }]),
             label: "dot segment",
             pattern: /Unsafe tar entry path/u,
         },
         {
-            archive: buildTarGz([
-                { data: Buffer.from("x"), name: "a//b.js", typeflag: "0" },
-            ]),
+            archive: buildTarGz([{ data: Buffer.from("x"), name: "a//b.js", typeflag: "0" }]),
             label: "empty path segment",
             pattern: /Unsafe tar entry path/u,
         },
         {
-            archive: buildTarGz([
-                { data: Buffer.from("x"), name: "a\\..\\b.js", typeflag: "0" },
-            ]),
+            archive: buildTarGz([{ data: Buffer.from("x"), name: "a\\..\\b.js", typeflag: "0" }]),
             label: "backslash escape",
             pattern: /Unsafe tar entry path/u,
         },
         {
-            archive: buildTarGz([
-                { data: Buffer.from("x"), name: "C:/evil.js", typeflag: "0" },
-            ]),
+            archive: buildTarGz([{ data: Buffer.from("x"), name: "C:/evil.js", typeflag: "0" }]),
             label: "Windows drive prefix",
             pattern: /Unsafe tar entry path/u,
         },
@@ -427,14 +384,8 @@ test("ensureExtractedPiWebStandalone caches by SHA-256, handles concurrent calls
     ]);
     assert.equal(firstDir, concurrentDir);
     assert.equal(firstDir, join(cacheRoot, v1Hash.slice(0, 24)));
-    assert.equal(
-        await readFile(join(firstDir, "server.js"), "utf8"),
-        "console.log('v1');\n",
-    );
-    assert.equal(
-        (await readFile(join(firstDir, ".pi-web-ready"), "utf8")).trim(),
-        v1Hash,
-    );
+    assert.equal(await readFile(join(firstDir, "server.js"), "utf8"), "console.log('v1');\n");
+    assert.equal((await readFile(join(firstDir, ".pi-web-ready"), "utf8")).trim(), v1Hash);
 
     // Place a sentinel file inside the extracted dir and verify subsequent call is a fast cache hit.
     const sentinel = join(firstDir, ".cache-hit-sentinel");
@@ -462,10 +413,7 @@ test("ensureExtractedPiWebStandalone caches by SHA-256, handles concurrent calls
     });
     assert.equal(v2Dir, join(cacheRoot, v2Hash.slice(0, 24)));
     assert.notEqual(v2Dir, firstDir);
-    assert.equal(
-        await readFile(join(v2Dir, "server.js"), "utf8"),
-        "console.log('v2');\n",
-    );
+    assert.equal(await readFile(join(v2Dir, "server.js"), "utf8"), "console.log('v2');\n");
     const remainingEntries = await readdir(cacheRoot);
     assert.deepEqual(remainingEntries, [v2Hash.slice(0, 24)]);
 });
@@ -490,7 +438,8 @@ test("Pi Web cold cache extracts an archive larger than the sandbox external mem
     }
     await pipeline(tarChunks(), createGzip(), createWriteStream(archivePath));
 
-    const worker = new Worker(`
+    const worker = new Worker(
+        `
         const { parentPort, workerData } = require("node:worker_threads");
         const { getHeapStatistics } = require("node:v8");
         const { moduleUrl, ...options } = workerData;
@@ -508,19 +457,29 @@ test("Pi Web cold cache extracts an archive larger than the sandbox external mem
             }
         }
         void run();
-    `, {
-        eval: true,
-        workerData: {
-            archivePath,
-            cacheRoot: join(root, "cold-cache"),
-            moduleUrl: new URL("../../src/provider/pi/render/PiWebArchive.ts", import.meta.url).href,
+    `,
+        {
+            eval: true,
+            workerData: {
+                archivePath,
+                cacheRoot: join(root, "cold-cache"),
+                moduleUrl: new URL("../../src/provider/pi/render/PiWebArchive.ts", import.meta.url)
+                    .href,
+            },
         },
+    );
+    t.after(async () => {
+        await worker.terminate();
     });
-    t.after(async () => { await worker.terminate(); });
-    const [{ directory, peak }] = await once(worker, "message") as [{ directory: string; peak: number }];
+    const [{ directory, peak }] = (await once(worker, "message")) as [
+        { directory: string; peak: number },
+    ];
     assert.equal(await readFile(join(directory, "server.js"), "utf8"), server.toString());
     assert.equal((await stat(join(directory, "asset.bin"))).size, assetSize);
-    assert.ok(peak < limit, `Worker external memory: ${(peak / 1024 ** 2).toFixed(1)} MiB (limit 128 MiB)`);
+    assert.ok(
+        peak < limit,
+        `Worker external memory: ${(peak / 1024 ** 2).toFixed(1)} MiB (limit 128 MiB)`,
+    );
 });
 
 test("a truncated Pi Web gzip stream is not published to the cache", async (t) => {

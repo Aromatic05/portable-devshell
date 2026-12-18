@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ureq::Agent;
 use serde::{Deserialize, Serialize};
+use ureq::Agent;
 
 use devshell_worker_core::log::append_log;
 
@@ -39,11 +39,18 @@ impl ReverseConnector {
             .call()
             .map_err(|error| format!("failed to connect reverse SSE: {error}"))?;
         if !response.status().is_success() {
-            return Err(format!("reverse SSE rejected: HTTP status {}", response.status()));
+            return Err(format!(
+                "reverse SSE rejected: HTTP status {}",
+                response.status()
+            ));
         }
         // HTTP accepted the active event stream; Ready is a separate event.
         let _ = super::state::write_connection(
-            &self.paths, generation, "connecting", Some("sse"), None,
+            &self.paths,
+            generation,
+            "connecting",
+            Some("sse"),
+            None,
         );
 
         let abandoned = self.bridge.prepare()?;
@@ -225,9 +232,11 @@ impl ReverseConnector {
     ) {
         let connector = self.clone();
         thread::spawn(move || {
-            let Ok(endpoint) =
-                reverse_endpoint(&connector.config.controller_url, "/reverse/v1/diagnostics", false)
-            else {
+            let Ok(endpoint) = reverse_endpoint(
+                &connector.config.controller_url,
+                "/reverse/v1/diagnostics",
+                false,
+            ) else {
                 return;
             };
             let _ = client

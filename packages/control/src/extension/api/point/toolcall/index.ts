@@ -1,7 +1,4 @@
-import type {
-    ToolCallHooks,
-    ToolCallHookValue,
-} from "@portable-devshell/shared";
+import type { ToolCallHooks, ToolCallHookValue } from "@portable-devshell/shared";
 import {
     review,
     rewrite,
@@ -18,29 +15,17 @@ import type { JsonValue } from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../host/index.js";
 import { ToolCallSecretRewrite } from "../../interface/secret/index.js";
 
-type ToolCallHookContributor = Parameters<
-    ToolCallHooks["registerContributor"]
->[0];
+type ToolCallHookContributor = Parameters<ToolCallHooks["registerContributor"]>[0];
 type ToolCallHookContribution = Awaited<ReturnType<ToolCallHookContributor>>;
-type ToolCallReviewHook = NonNullable<
-    ToolCallHookContribution["reviews"]
->[number];
-type ToolCallRewriteHook = NonNullable<
-    ToolCallHookContribution["rewrites"]
->[number];
+type ToolCallReviewHook = NonNullable<ToolCallHookContribution["reviews"]>[number];
+type ToolCallRewriteHook = NonNullable<ToolCallHookContribution["rewrites"]>[number];
 
 export class ToolCallExtensionBinding {
     readonly #secret: ToolCallSecretRewrite;
-    readonly #extensions: Pick<
-        ExtensionHost,
-        "acquireRegistration" | "listDeclarations"
-    >;
+    readonly #extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">;
 
     constructor(
-        extensions: Pick<
-            ExtensionHost,
-            "acquireRegistration" | "listDeclarations"
-        >,
+        extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">,
         secret: ToolCallSecretRewrite = new ToolCallSecretRewrite(),
     ) {
         this.#secret = secret;
@@ -51,14 +36,8 @@ export class ToolCallExtensionBinding {
         return hooks.registerContributor(async (_context, runtime) => {
             const releases: Array<() => void> = [];
             try {
-                const reviews = await this.#acquireReviews(
-                    releases,
-                    runtime.signal,
-                );
-                const rewrites = await this.#acquireRewrites(
-                    releases,
-                    runtime.signal,
-                );
+                const reviews = await this.#acquireReviews(releases, runtime.signal);
+                const rewrites = await this.#acquireRewrites(releases, runtime.signal);
                 return {
                     reviews,
                     rewrites,
@@ -78,17 +57,17 @@ export class ToolCallExtensionBinding {
         signal: AbortSignal,
     ): Promise<readonly ToolCallReviewHook[]> {
         const entries: ToolCallReviewHook[] = [];
-        for (const declaration of this.#extensions.listDeclarations(
-            review.id,
-        )) {
+        for (const declaration of this.#extensions.listDeclarations(review.id)) {
             const { id } = declaration;
-            const { extensionId, lease, registration } =
-                await this.#extensions.acquireRegistration(review.id, id, declaration);
+            const { extensionId, lease, registration } = await this.#extensions.acquireRegistration(
+                review.id,
+                id,
+                declaration,
+            );
             releases.push(() => lease.release());
             const binding = registration.binding as ToolCallReviewBinding;
             entries.push({
-                hook: (declaration.declaration as ToolCallExtensionDeclaration)
-                    .hook,
+                hook: (declaration.declaration as ToolCallExtensionDeclaration).hook,
                 id,
                 owner: extensionId,
                 review: async (input) => {
@@ -97,10 +76,7 @@ export class ToolCallExtensionBinding {
                         direction: input.direction,
                         value: extensionValue(input.value),
                     };
-                    return await binding(
-                        invocation,
-                        reviewContext(extensionId, signal),
-                    );
+                    return await binding(invocation, reviewContext(extensionId, signal));
                 },
             });
         }
@@ -114,24 +90,32 @@ export class ToolCallExtensionBinding {
         const bindings: ToolCallRewriteHook[] = [];
         for (const declaration of this.#extensions.listDeclarations(rewrite.id)) {
             const { id } = declaration;
-            const { extensionId, lease, registration } =
-                await this.#extensions.acquireRegistration(rewrite.id, id, declaration);
+            const { extensionId, lease, registration } = await this.#extensions.acquireRegistration(
+                rewrite.id,
+                id,
+                declaration,
+            );
             releases.push(() => lease.release());
             let binding = registration.binding as ToolCallRewriteBinding;
             let currentLease = lease;
             const secret = this.#secret.scope(extensionId);
             bindings.push({
-                hook: (declaration.declaration as ToolCallExtensionDeclaration)
-                    .hook,
+                hook: (declaration.declaration as ToolCallExtensionDeclaration).hook,
                 id,
                 owner: extensionId,
                 rewrite: async (input) => {
                     // A sandbox can retire while a long Worker command runs.
                     // Rebind before invoking the outbound hook, but never
                     // replay a hook that has already started.
-                    if (input.direction === "outbound" &&
-                        currentLease.retirementSignal?.aborted === true) {
-                        const renewed = await this.#extensions.acquireRegistration(rewrite.id, id, declaration);
+                    if (
+                        input.direction === "outbound" &&
+                        currentLease.retirementSignal?.aborted === true
+                    ) {
+                        const renewed = await this.#extensions.acquireRegistration(
+                            rewrite.id,
+                            id,
+                            declaration,
+                        );
                         if (renewed.extensionId !== extensionId) {
                             renewed.lease.release();
                             throw new Error(
@@ -148,10 +132,10 @@ export class ToolCallExtensionBinding {
                         value: extensionValue(input.value),
                     };
                     try {
-                        return hookValue(await binding(
-                            invocation,
-                            secret.context(invocation, signal),
-                        ), input.value.context);
+                        return hookValue(
+                            await binding(invocation, secret.context(invocation, signal)),
+                            input.value.context,
+                        );
                     } catch (error) {
                         // Do not log hook inputs, outputs or exception messages:
                         // they may contain secrets the hook was about to mask.
@@ -159,9 +143,13 @@ export class ToolCallExtensionBinding {
                             extensionId,
                             hookId: id,
                             direction: input.direction,
-                            causeCode: typeof error === "object" && error !== null &&
-                                "code" in error && typeof error.code === "string"
-                                ? error.code : "error.unknown",
+                            causeCode:
+                                typeof error === "object" &&
+                                error !== null &&
+                                "code" in error &&
+                                typeof error.code === "string"
+                                    ? error.code
+                                    : "error.unknown",
                         });
                         throw error;
                     }
@@ -206,30 +194,20 @@ function hookValue(
     } = value.context as ToolCallHookValue["context"] & {
         readonly entryInstance?: string;
     };
-    const originalEntryInstance = (
-        original as { readonly entryInstance?: string }
-    ).entryInstance;
+    const originalEntryInstance = (original as { readonly entryInstance?: string }).entryInstance;
     return {
         context: {
             ...context,
-            ...(original.autoRemote === undefined
-                ? {}
-                : { autoRemote: original.autoRemote }),
+            ...(original.autoRemote === undefined ? {} : { autoRemote: original.autoRemote }),
             ...(originalEntryInstance === undefined
                 ? {}
                 : { entryInstance: originalEntryInstance }),
-            ...(original.principal === undefined
-                ? {}
-                : { principal: original.principal }),
+            ...(original.principal === undefined ? {} : { principal: original.principal }),
             ...(original.externalBindings === undefined
                 ? {}
                 : { externalBindings: original.externalBindings }),
-            ...(original.contextMode === undefined
-                ? {}
-                : { contextMode: original.contextMode }),
-            ...(original.extensionId === undefined
-                ? {}
-                : { extensionId: original.extensionId }),
+            ...(original.contextMode === undefined ? {} : { contextMode: original.contextMode }),
+            ...(original.extensionId === undefined ? {} : { extensionId: original.extensionId }),
         },
         kind: value.kind,
         payload: value.payload as JsonValue,

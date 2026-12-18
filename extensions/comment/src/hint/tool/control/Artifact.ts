@@ -1,38 +1,18 @@
 import type { RemoteErrorBody } from "@portable-devshell/shared";
 import { errorHint, type ToolDiagnosticHint } from "../../Hint.js";
 
-export function artifactControlErrorHints(
-    body: RemoteErrorBody,
-): ToolDiagnosticHint[] {
+export function artifactControlErrorHints(body: RemoteErrorBody): ToolDiagnosticHint[] {
     switch (body.code) {
         case "artifact.imageUnsupported":
-            return [
-                errorHint(
-                    "artifact.imageUnsupported",
-                    "Convert to PNG, JPEG, GIF, or WebP.",
-                ),
-            ];
+            return [errorHint("artifact.imageUnsupported", "Convert to PNG, JPEG, GIF, or WebP.")];
         case "artifact.imageTooLarge":
-            return [
-                errorHint(
-                    "artifact.imageTooLarge",
-                    "Reduce the image below 10 MiB.",
-                ),
-            ];
+            return [errorHint("artifact.imageTooLarge", "Reduce the image below 10 MiB.")];
         case "artifact.payloadInvalid":
             return [
-                errorHint(
-                    "artifact.payloadInvalid",
-                    "Re-obtain and verify the image payload.",
-                ),
+                errorHint("artifact.payloadInvalid", "Re-obtain and verify the image payload."),
             ];
         case "artifact.contentUnavailable":
-            return [
-                errorHint(
-                    "artifact.contentUnavailable",
-                    "Re-create the source artifact.",
-                ),
-            ];
+            return [errorHint("artifact.contentUnavailable", "Re-create the source artifact.")];
         case "artifact.expired":
         case "artifact.notFound":
             return [errorHint(body.code, "Produce a fresh artifact.")];
@@ -42,25 +22,12 @@ export function artifactControlErrorHints(
         case "artifact.shareExpired":
             return [errorHint(body.code, "Create a new share link.")];
         case "artifact.directoryUnsafe":
-            return [
-                errorHint(
-                    "artifact.directoryUnsafe",
-                    "Fix unsafe directory entries.",
-                ),
-            ];
+            return [errorHint("artifact.directoryUnsafe", "Fix unsafe directory entries.")];
         case "artifact.storageFailed":
-            return [
-                errorHint(
-                    "artifact.storageFailed",
-                    "Retry after checking artifact storage.",
-                ),
-            ];
+            return [errorHint("artifact.storageFailed", "Retry after checking artifact storage.")];
         case "artifact.transferNotFound":
             return [
-                errorHint(
-                    "artifact.transferNotFound",
-                    "Use the transferId returned by start.",
-                ),
+                errorHint("artifact.transferNotFound", "Use the transferId returned by start."),
             ];
         case "artifact.transferInterrupted":
             return [
@@ -77,18 +44,10 @@ export function artifactControlErrorHints(
                 ),
             ];
         case "artifact.hostPathDenied":
-            return [
-                errorHint(
-                    "artifact.hostPathDenied",
-                    "Choose an allowed host path.",
-                ),
-            ];
+            return [errorHint("artifact.hostPathDenied", "Choose an allowed host path.")];
         case "core.toolCallCancelled":
             return [
-                errorHint(
-                    "core.toolCallCancelled",
-                    "Re-query transfer state after cancellation.",
-                ),
+                errorHint("core.toolCallCancelled", "Re-query transfer state after cancellation."),
             ];
         default:
             return [];

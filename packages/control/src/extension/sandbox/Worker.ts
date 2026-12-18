@@ -44,20 +44,16 @@ const registrations = new Map<
 const sandboxPoints = createControlExtensionSandboxPointRegistry();
 const transport = new SandboxWorkerTransport();
 const processRuntime = new SandboxProcessRuntimeManager();
-const capabilityClients: SandboxWorkerCapabilityClients =
-    createSandboxWorkerCapabilityClients({
-        declaredCapabilities: data.capabilities,
-        hasConfig: Boolean(data.context.config),
-        processRuntime,
-        requestCapability: transport.requestCapability,
-    });
+const capabilityClients: SandboxWorkerCapabilityClients = createSandboxWorkerCapabilityClients({
+    declaredCapabilities: data.capabilities,
+    hasConfig: Boolean(data.context.config),
+    processRuntime,
+    requestCapability: transport.requestCapability,
+});
 const hostModules = new ExtensionHostModuleResolver(import.meta.url, {
     deniedSpecifiers: ["node:vm", "vm"],
 });
-const hostModulesLease = hostModules.register(
-    data.codeDirectory,
-    data.hostDependencies,
-);
+const hostModulesLease = hostModules.register(data.codeDirectory, data.hostDependencies);
 const scheduleFatal = process.nextTick.bind(process);
 let extensionModule: ExtensionModule | undefined;
 
@@ -68,11 +64,7 @@ async function bootstrap(): Promise<void> {
     const port = await new Promise<MessagePort>((resolve, reject) => {
         parent.once("message", (message: unknown) => {
             if (!isBootstrapMessage(message)) {
-                reject(
-                    new TypeError(
-                        "Extension sandbox bootstrap message is invalid.",
-                    ),
-                );
+                reject(new TypeError("Extension sandbox bootstrap message is invalid."));
                 return;
             }
             resolve(message.port);
@@ -83,19 +75,14 @@ async function bootstrap(): Promise<void> {
     transport.attach(
         port,
         {
-            onConfigChange: (change) =>
-                capabilityClients.handleConfigChange(change),
-            onConfigCoreChange: (change) =>
-                capabilityClients.handleConfigCoreChange(change),
+            onConfigChange: (change) => capabilityClients.handleConfigChange(change),
+            onConfigCoreChange: (change) => capabilityClients.handleConfigCoreChange(change),
             onInvoke: async (id, operation) => await invoke(id, operation),
-            onProcessClosed: (processId, exit) =>
-                processRuntime.handleClosed(processId, exit),
+            onProcessClosed: (processId, exit) => processRuntime.handleClosed(processId, exit),
             onProcessMessage: (processId, message) =>
                 processRuntime.handleMessage(processId, message),
-            onProcessStderr: (processId, chunk) =>
-                processRuntime.handleStderr(processId, chunk),
-            onProcessStdout: (processId, chunk) =>
-                processRuntime.handleStdout(processId, chunk),
+            onProcessStderr: (processId, chunk) => processRuntime.handleStderr(processId, chunk),
+            onProcessStdout: (processId, chunk) => processRuntime.handleStdout(processId, chunk),
             onWorkerSessionClosed: (sessionId) =>
                 capabilityClients.handleWorkerSessionClosed(sessionId),
         },
@@ -106,10 +93,7 @@ async function bootstrap(): Promise<void> {
 
 async function initialize(): Promise<void> {
     try {
-        extensionModule = readExtensionModule(
-            await import(data.entryUrl),
-            data.context.id,
-        );
+        extensionModule = readExtensionModule(await import(data.entryUrl), data.context.id);
         await extensionModule.activate(createContext());
         transport.send({ descriptor: describeRegistrations(), type: "ready" });
     } catch (error) {
@@ -120,15 +104,10 @@ async function initialize(): Promise<void> {
     }
 }
 
-async function invoke(
-    id: string,
-    operation: ExtensionSandboxInvokeOperation,
-): Promise<void> {
+async function invoke(id: string, operation: ExtensionSandboxInvokeOperation): Promise<void> {
     if (extensionModule === undefined) {
         transport.send({
-            error: serializeSandboxError(
-                new Error("Extension sandbox module is unavailable."),
-            ),
+            error: serializeSandboxError(new Error("Extension sandbox module is unavailable.")),
             id,
             type: "invokeError",
         });
@@ -138,10 +117,7 @@ async function invoke(
     await transport.runInvocation(id, async (signal) => {
         switch (operation.kind) {
             case "binding": {
-                const binding = requireRegistration(
-                    operation.pointId,
-                    operation.id,
-                );
+                const binding = requireRegistration(operation.pointId, operation.id);
                 return await sandboxPoints.invokeBinding(
                     operation.pointId,
                     binding,
@@ -177,9 +153,7 @@ function createContext(): ExtensionContext {
     };
     return Object.freeze({
         capabilities: capabilityClients.capabilities,
-        ...(capabilityClients.config === undefined
-            ? {}
-            : { config: capabilityClients.config }),
+        ...(capabilityClients.config === undefined ? {} : { config: capabilityClients.config }),
         generation: data.context.generation,
         id: data.context.id,
         logger: createLogger(),
@@ -218,11 +192,7 @@ function registerBinding(pointId: string, id: string, binding: unknown): void {
             `Extension ${data.context.id} registered ${pointId}/${id} more than once.`,
         );
     }
-    const descriptor = sandboxPoints.describeBinding(
-        pointId,
-        binding,
-        pointContext(id),
-    );
+    const descriptor = sandboxPoints.describeBinding(pointId, binding, pointContext(id));
     registrations.set(key, { binding, descriptor, id, pointId });
 }
 
@@ -255,10 +225,7 @@ function pointInvocationContext(
 ): ExtensionPointSandboxInvocationContext {
     return Object.freeze({
         ...pointContext(id),
-        requestInterface: async (
-            operation: string,
-            input?: ExtensionJsonValue,
-        ) =>
+        requestInterface: async (operation: string, input?: ExtensionJsonValue) =>
             await transport.requestInterface(
                 invocationId,
                 operation as ExtensionSandboxInterfaceOperation,
@@ -284,9 +251,7 @@ function fatal(error: unknown): void {
 
 function requireParentPort(): NonNullable<typeof parentPort> {
     if (parentPort === null) {
-        throw new Error(
-            "Extension sandbox worker requires a parent MessagePort.",
-        );
+        throw new Error("Extension sandbox worker requires a parent MessagePort.");
     }
     return parentPort;
 }
@@ -302,7 +267,6 @@ function isBootstrapMessage(value: unknown): value is {
         typeof candidate.port === "object" &&
         candidate.port !== null &&
         "postMessage" in candidate.port &&
-        typeof (candidate.port as { postMessage?: unknown }).postMessage ===
-            "function"
+        typeof (candidate.port as { postMessage?: unknown }).postMessage === "function"
     );
 }

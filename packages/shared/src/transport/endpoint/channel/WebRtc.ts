@@ -15,12 +15,7 @@ const WEBRTC_CONNECT_TIMEOUT_MS = 5_000;
 const ICE_DISCONNECT_GRACE_MS = 6_000;
 
 export type BrowserTransportMode = "webrtc" | "relay";
-export type BrowserIceCandidateType =
-    | "host"
-    | "srflx"
-    | "prflx"
-    | "relay"
-    | "unknown";
+export type BrowserIceCandidateType = "host" | "srflx" | "prflx" | "relay" | "unknown";
 
 export interface BrowserWebRtcDiagnostics {
     readonly answerCandidates: readonly string[];
@@ -54,18 +49,12 @@ export interface RtcDataChannelLike {
     addEventListener(type: "close", listener: () => void): void;
     addEventListener(type: "error", listener: (event: unknown) => void): void;
     addEventListener(type: "bufferedamountlow", listener: () => void): void;
-    addEventListener(
-        type: "message",
-        listener: (event: { data: unknown }) => void,
-    ): void;
+    addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
     removeEventListener(type: "open", listener: () => void): void;
     removeEventListener(type: "close", listener: () => void): void;
     removeEventListener(type: "error", listener: (event: unknown) => void): void;
     removeEventListener(type: "bufferedamountlow", listener: () => void): void;
-    removeEventListener(
-        type: "message",
-        listener: (event: { data: unknown }) => void,
-    ): void;
+    removeEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
 }
 
 export interface RtcSessionDescriptionLike {
@@ -78,10 +67,7 @@ export interface RtcPeerConnectionLike {
     readonly iceGatheringState: string;
     readonly localDescription: RtcSessionDescriptionLike | null;
     close(): void;
-    createDataChannel(
-        label: string,
-        options?: { ordered?: boolean },
-    ): RtcDataChannelLike;
+    createDataChannel(label: string, options?: { ordered?: boolean }): RtcDataChannelLike;
     createOffer(): Promise<RtcSessionDescriptionLike>;
     getStats?(): Promise<
         | { forEach(callback: (value: Record<string, unknown>) => void): void }
@@ -93,26 +79,14 @@ export interface RtcPeerConnectionLike {
         type: "icecandidate",
         listener: (event: { candidate?: { candidate?: string } | null }) => void,
     ): void;
-    addEventListener(
-        type: "iceconnectionstatechange",
-        listener: () => void,
-    ): void;
-    addEventListener(
-        type: "icegatheringstatechange",
-        listener: () => void,
-    ): void;
+    addEventListener(type: "iceconnectionstatechange", listener: () => void): void;
+    addEventListener(type: "icegatheringstatechange", listener: () => void): void;
     removeEventListener(
         type: "icecandidate",
         listener: (event: { candidate?: { candidate?: string } | null }) => void,
     ): void;
-    removeEventListener(
-        type: "iceconnectionstatechange",
-        listener: () => void,
-    ): void;
-    removeEventListener(
-        type: "icegatheringstatechange",
-        listener: () => void,
-    ): void;
+    removeEventListener(type: "iceconnectionstatechange", listener: () => void): void;
+    removeEventListener(type: "icegatheringstatechange", listener: () => void): void;
 }
 
 export type RtcPeerConnectionFactory = (config: {
@@ -177,10 +151,7 @@ export class WebRtcDataChannel extends ChannelBase {
         dc.addEventListener("message", this.#onMessage);
         dc.addEventListener("error", this.#onError);
         dc.addEventListener("close", this.#onClose);
-        pc.addEventListener(
-            "iceconnectionstatechange",
-            this.#onIceConnectionStateChange,
-        );
+        pc.addEventListener("iceconnectionstatechange", this.#onIceConnectionStateChange);
     }
 
     override onData(listener: (data: Uint8Array) => void): () => void {
@@ -204,11 +175,7 @@ export class WebRtcDataChannel extends ChannelBase {
             if (this.closed || this.#dc.readyState !== "open") {
                 throw this.closeError("WebRTC channel is closed.");
             }
-            for (
-                let offset = 0;
-                offset < copy.byteLength;
-                offset += MAX_SCTP_CHUNK_BYTES
-            ) {
+            for (let offset = 0; offset < copy.byteLength; offset += MAX_SCTP_CHUNK_BYTES) {
                 if (this.closed || this.#dc.readyState !== "open") {
                     throw this.closeError("WebRTC channel is closed.");
                 }
@@ -218,10 +185,7 @@ export class WebRtcDataChannel extends ChannelBase {
                         throw this.closeError("WebRTC channel is closed.");
                     }
                 }
-                const end = Math.min(
-                    offset + MAX_SCTP_CHUNK_BYTES,
-                    copy.byteLength,
-                );
+                const end = Math.min(offset + MAX_SCTP_CHUNK_BYTES, copy.byteLength);
                 const chunk = copy.subarray(offset, end);
                 this.#dc.send(chunk);
             }
@@ -270,9 +234,7 @@ export class WebRtcDataChannel extends ChannelBase {
                 if (this.closed) return;
                 if (!this.#subscribed) {
                     if (this.#pendingIncoming.length >= 256) {
-                        this.close(
-                            new Error("WebRTC pending receive queue overflow."),
-                        );
+                        this.close(new Error("WebRTC pending receive queue overflow."));
                         return;
                     }
                     this.#pendingIncoming.push(bytes);
@@ -306,9 +268,7 @@ export class WebRtcDataChannel extends ChannelBase {
                             this.#pc.iceConnectionState === "failed" ||
                             this.#pc.iceConnectionState === "closed")
                     ) {
-                        this.close(
-                            new Error("WebRTC ICE connection disconnected."),
-                        );
+                        this.close(new Error("WebRTC ICE connection disconnected."));
                     }
                 }, ICE_DISCONNECT_GRACE_MS);
             }
@@ -328,10 +288,7 @@ export class WebRtcDataChannel extends ChannelBase {
         this.#dc.removeEventListener("message", this.#onMessage);
         this.#dc.removeEventListener("error", this.#onError);
         this.#dc.removeEventListener("close", this.#onClose);
-        this.#pc.removeEventListener(
-            "iceconnectionstatechange",
-            this.#onIceConnectionStateChange,
-        );
+        this.#pc.removeEventListener("iceconnectionstatechange", this.#onIceConnectionStateChange);
         try {
             this.#dc.close();
         } catch {
@@ -353,8 +310,7 @@ export async function connectWebRtcChannel(
     readonly link: BrowserTransportLinkInfo;
 }> {
     if (isAborted(signal)) throw Errors.abort(signal, "WebRTC connection was aborted.");
-    const createPeer =
-        options.peerConnectionFactory ?? defaultPeerConnectionFactory();
+    const createPeer = options.peerConnectionFactory ?? defaultPeerConnectionFactory();
     const fetchFn = options.fetch ?? defaultFetch();
     if (createPeer === undefined || fetchFn === undefined) {
         throw new Error("WebRTC is unavailable in this runtime.");
@@ -368,9 +324,7 @@ export async function connectWebRtcChannel(
         signal,
     );
     if (!configResponse.ok) {
-        throw new Error(
-            `WebRTC config endpoint returned HTTP ${configResponse.status}.`,
-        );
+        throw new Error(`WebRTC config endpoint returned HTTP ${configResponse.status}.`);
     }
     const configPayload = (await configResponse.json()) as {
         enabled?: unknown;
@@ -380,11 +334,9 @@ export async function connectWebRtcChannel(
         throw new Error("WebRTC transport is disabled on Control.");
     }
     const stunServers =
-        Array.isArray(configPayload.stunServers) &&
-        configPayload.stunServers.length > 0
+        Array.isArray(configPayload.stunServers) && configPayload.stunServers.length > 0
             ? configPayload.stunServers.filter(
-                  (entry): entry is string =>
-                      typeof entry === "string" && entry.trim().length > 0,
+                  (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
               )
             : [...DEFAULT_STUN_SERVERS];
 
@@ -398,8 +350,7 @@ export async function connectWebRtcChannel(
     });
     dc.binaryType = "arraybuffer";
 
-    const connectTimeoutMs =
-        options.connectTimeoutMs ?? WEBRTC_CONNECT_TIMEOUT_MS;
+    const connectTimeoutMs = options.connectTimeoutMs ?? WEBRTC_CONNECT_TIMEOUT_MS;
     const gatherTimeoutMs = options.gatherTimeoutMs ?? ICE_GATHER_TIMEOUT_MS;
 
     let offerCandidates: string[] = [];
@@ -463,17 +414,12 @@ export async function connectWebRtcChannel(
         );
         signalMs = Date.now() - signalStart;
         if (!offerResponse.ok) {
-            throw new Error(
-                `WebRTC offer endpoint returned HTTP ${offerResponse.status}.`,
-            );
+            throw new Error(`WebRTC offer endpoint returned HTTP ${offerResponse.status}.`);
         }
         const answerPayload = (await offerResponse.json()) as {
             sdp?: unknown;
         };
-        if (
-            typeof answerPayload?.sdp !== "string" ||
-            answerPayload.sdp.length === 0
-        ) {
+        if (typeof answerPayload?.sdp !== "string" || answerPayload.sdp.length === 0) {
             throw new Error("Invalid WebRTC SDP answer from Control.");
         }
         answerCandidates = summarizeSdpCandidates(answerPayload.sdp);
@@ -497,8 +443,7 @@ export async function connectWebRtcChannel(
         // shortly after dc.onopen; perform one non-blocking refinement pass.
         if (
             options.onLinkRefine !== undefined &&
-            (initialLink.candidateType === "unknown" ||
-                initialLink.rttMs === undefined)
+            (initialLink.candidateType === "unknown" || initialLink.rttMs === undefined)
         ) {
             const refineTimer = setTimeout(() => {
                 if (channel.closed) return;
@@ -567,9 +512,8 @@ export async function connectBrowserControlChannel(
             } catch (error) {
                 if (isAborted(signal)) throw error;
                 fallbackReason = asChannelError(error).message;
-                const maybeDiag = (
-                    error as { webrtcDiagnostics?: BrowserWebRtcDiagnostics }
-                )?.webrtcDiagnostics;
+                const maybeDiag = (error as { webrtcDiagnostics?: BrowserWebRtcDiagnostics })
+                    ?.webrtcDiagnostics;
                 diagnostics = maybeDiag;
                 // Best-effort WebRTC upgrade failed or blocked by network/NAT;
                 // transparently fall back to WSS relay.
@@ -594,10 +538,7 @@ export function deriveWebRtcEndpoints(
     wsUrl: string,
     overrides: { configUrl?: string; offerUrl?: string } = {},
 ): { configUrl: string; offerUrl: string } | undefined {
-    if (
-        overrides.configUrl !== undefined &&
-        overrides.offerUrl !== undefined
-    ) {
+    if (overrides.configUrl !== undefined && overrides.offerUrl !== undefined) {
         return {
             configUrl: overrides.configUrl,
             offerUrl: overrides.offerUrl,
@@ -611,11 +552,8 @@ export function deriveWebRtcEndpoints(
             : parsed.pathname.replace(/\/+$/u, "");
         return {
             configUrl:
-                overrides.configUrl ??
-                `${protocol}//${parsed.host}${basePath}/webrtc/config`,
-            offerUrl:
-                overrides.offerUrl ??
-                `${protocol}//${parsed.host}${basePath}/webrtc/offer`,
+                overrides.configUrl ?? `${protocol}//${parsed.host}${basePath}/webrtc/config`,
+            offerUrl: overrides.offerUrl ?? `${protocol}//${parsed.host}${basePath}/webrtc/offer`,
         };
     } catch {
         return undefined;
@@ -698,9 +636,7 @@ function waitForIceGathering(
         const onState = () => {
             if (pc.iceGatheringState === "complete") done();
         };
-        const onCandidate = (event: {
-            candidate?: { candidate?: string } | null;
-        }) => {
+        const onCandidate = (event: { candidate?: { candidate?: string } | null }) => {
             const line = event.candidate?.candidate;
             if (line === undefined || line === "") {
                 done();
@@ -729,9 +665,7 @@ function createDataChannelOpenTracker(
 } {
     let opened = dc.readyState === "open";
     let failure: Error | undefined;
-    let waiter:
-        | { reject(error: Error): void; resolve(): void }
-        | undefined;
+    let waiter: { reject(error: Error): void; resolve(): void } | undefined;
 
     const cleanup = () => {
         dc.removeEventListener("open", onOpen);
@@ -754,20 +688,11 @@ function createDataChannelOpenTracker(
         waiter = undefined;
     };
     const onOpen = () => settleOk();
-    const onClose = () =>
-        settleFail(new Error("WebRTC DataChannel closed during connect."));
-    const onError = () =>
-        settleFail(new Error("WebRTC DataChannel failed during connect."));
+    const onClose = () => settleFail(new Error("WebRTC DataChannel closed during connect."));
+    const onError = () => settleFail(new Error("WebRTC DataChannel failed during connect."));
     const onIceState = () => {
-        if (
-            pc.iceConnectionState === "failed" ||
-            pc.iceConnectionState === "closed"
-        ) {
-            settleFail(
-                new Error(
-                    `WebRTC ICE connection ${pc.iceConnectionState} during connect.`,
-                ),
-            );
+        if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") {
+            settleFail(new Error(`WebRTC ICE connection ${pc.iceConnectionState} during connect.`));
         }
     };
 
@@ -784,7 +709,8 @@ function createDataChannelOpenTracker(
             waiter = undefined;
         },
         wait(timeoutMs: number, signal?: AbortSignal): Promise<void> {
-            if (isAborted(signal)) return Promise.reject(Errors.abort(signal, "WebRTC connection was aborted."));
+            if (isAborted(signal))
+                return Promise.reject(Errors.abort(signal, "WebRTC connection was aborted."));
             if (opened) return Promise.resolve();
             if (failure !== undefined) return Promise.reject(failure);
             return new Promise<void>((resolve, reject) => {
@@ -798,7 +724,8 @@ function createDataChannelOpenTracker(
                     if (error !== undefined) reject(error);
                     else resolve();
                 };
-                const onAbort = () => finish(Errors.abort(signal!, "WebRTC connection was aborted."));
+                const onAbort = () =>
+                    finish(Errors.abort(signal!, "WebRTC connection was aborted."));
                 const timer = setTimeout(
                     () =>
                         finish(
@@ -866,14 +793,10 @@ async function inspectWebRtcLink(
     try {
         const stats = await pc.getStats();
         const entries: Array<Record<string, unknown>> = [];
-        if (
-            typeof (stats as { forEach?: unknown }).forEach === "function"
-        ) {
+        if (typeof (stats as { forEach?: unknown }).forEach === "function") {
             (
                 stats as {
-                    forEach(
-                        callback: (value: Record<string, unknown>) => void,
-                    ): void;
+                    forEach(callback: (value: Record<string, unknown>) => void): void;
                 }
             ).forEach((value) => {
                 if (typeof value === "object" && value !== null) {
@@ -894,8 +817,7 @@ async function inspectWebRtcLink(
         }
         const transport = entries.find(
             (entry) =>
-                entry.type === "transport" &&
-                typeof entry.selectedCandidatePairId === "string",
+                entry.type === "transport" && typeof entry.selectedCandidatePairId === "string",
         );
         const selectedPair =
             (typeof transport?.selectedCandidatePairId === "string"
@@ -905,14 +827,9 @@ async function inspectWebRtcLink(
                 (entry) =>
                     entry.type === "candidate-pair" &&
                     (entry.selected === true ||
-                        (entry.nominated === true &&
-                            entry.state === "succeeded")),
+                        (entry.nominated === true && entry.state === "succeeded")),
             ) ??
-            entries.find(
-                (entry) =>
-                    entry.type === "candidate-pair" &&
-                    entry.state === "succeeded",
-            );
+            entries.find((entry) => entry.type === "candidate-pair" && entry.state === "succeeded");
         if (selectedPair === undefined) {
             return {
                 candidateType: "unknown",
@@ -952,9 +869,7 @@ async function inspectWebRtcLink(
             candidateType,
             ...(diagnostics === undefined ? {} : { diagnostics }),
             mode: "webrtc",
-            ...(rttSec === undefined
-                ? {}
-                : { rttMs: Math.round(rttSec * 1000) }),
+            ...(rttSec === undefined ? {} : { rttMs: Math.round(rttSec * 1000) }),
         };
     } catch {
         return {
@@ -966,12 +881,7 @@ async function inspectWebRtcLink(
 }
 
 function normalizeCandidateType(value: unknown): BrowserIceCandidateType {
-    if (
-        value === "host" ||
-        value === "srflx" ||
-        value === "prflx" ||
-        value === "relay"
-    ) {
+    if (value === "host" || value === "srflx" || value === "prflx" || value === "relay") {
         return value;
     }
     return "unknown";

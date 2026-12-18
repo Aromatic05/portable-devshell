@@ -1,5 +1,13 @@
 import { Instance } from "@portable-devshell/core/instance";
-import { ProcessSubscriptionManager, createToolCallRuntime, type InstanceEventSource, type JsonValue, type ToolCallContext, type ToolCallDispatchRequest, type ToolCallQuery } from "@portable-devshell/shared";
+import {
+    ProcessSubscriptionManager,
+    createToolCallRuntime,
+    type InstanceEventSource,
+    type JsonValue,
+    type ToolCallContext,
+    type ToolCallDispatchRequest,
+    type ToolCallQuery,
+} from "@portable-devshell/shared";
 import type { TerminalProcess } from "../../../core/src/terminal/Api.ts";
 import { TerminalSessionService } from "../../../core/src/terminal/Service.ts";
 
@@ -52,7 +60,11 @@ export function createTestInstanceDescriptor(
         refreshStatus?(): Promise<JsonValue>;
         startInteractive?(session: unknown): Promise<JsonValue>;
         stop?(): Promise<JsonValue>;
-        readLogs?(query: { fromSeq?: number; limit?: number; maxDecodedBytes?: number }): Promise<JsonValue>;
+        readLogs?(query: {
+            fromSeq?: number;
+            limit?: number;
+            maxDecodedBytes?: number;
+        }): Promise<JsonValue>;
         callTool?(toolName: string, input: JsonValue, options: ToolCallContext): Promise<JsonValue>;
         readToolCalls?(query: ToolCallQuery): JsonValue[];
         listApprovals?(): JsonValue[];
@@ -63,8 +75,13 @@ export function createTestInstanceDescriptor(
     const sessions = new TerminalSessionService();
     const target = {
         dispatch: async (request: ToolCallDispatchRequest) => {
-            if (transport.callTool === undefined) throw new Error("Fake Worker has no ToolCall executor.");
-            return await transport.callTool(request.value.toolName, request.value.payload, request.value.context);
+            if (transport.callTool === undefined)
+                throw new Error("Fake Worker has no ToolCall executor.");
+            return await transport.callTool(
+                request.value.toolName,
+                request.value.payload,
+                request.value.context,
+            );
         },
     };
     const toolCalls = createToolCallRuntime({ resolveTarget: () => target });
@@ -85,9 +102,12 @@ export function createTestInstanceDescriptor(
         supervision: {
             snapshot,
             state: { subscribe: (fromSeq?: number) => transport.subscribe(fromSeq) },
-            recovery: { refreshStatus: () => transport.refreshStatus?.() ?? Promise.resolve(snapshot()) },
+            recovery: {
+                refreshStatus: () => transport.refreshStatus?.() ?? Promise.resolve(snapshot()),
+            },
             lifecycle: {
-                startInteractive: (session: unknown) => transport.startInteractive?.(session) ?? Promise.resolve(snapshot()),
+                startInteractive: (session: unknown) =>
+                    transport.startInteractive?.(session) ?? Promise.resolve(snapshot()),
                 stop: () => transport.stop?.() ?? Promise.resolve(snapshot()),
             },
             ownership: { clearOwned() {}, markOwned() {} },
@@ -110,7 +130,8 @@ export function createTestInstanceDescriptor(
                     listApprovals: async () => transport.listApprovals?.() ?? [],
                     listPendingApprovals: async () => [],
                     getApproval: async (id: string) => transport.getApproval?.(id) ?? null,
-                    decideApproval: async (id: string, decision: JsonValue) => transport.decideApproval?.(id, decision) ?? null,
+                    decideApproval: async (id: string, decision: JsonValue) =>
+                        transport.decideApproval?.(id, decision) ?? null,
                 },
             },
             task: {
@@ -121,17 +142,25 @@ export function createTestInstanceDescriptor(
                 },
             },
             terminal: {
-                api: { open: async () => {
-                    if (overrides.terminalProcess === undefined)
-                        throw new Error("No terminal process configured in Control transport fixture.");
-                    return overrides.terminalProcess;
-                } },
+                api: {
+                    open: async () => {
+                        if (overrides.terminalProcess === undefined)
+                            throw new Error(
+                                "No terminal process configured in Control transport fixture.",
+                            );
+                        return overrides.terminalProcess;
+                    },
+                },
                 sessions: { api: sessions },
             },
             tools: {
-                readLogs: async (query: { fromSeq?: number; limit?: number; maxDecodedBytes?: number }) =>
-                    await transport.readLogs?.(query) ?? [],
-                readToolCalls: async (query: ToolCallQuery) => transport.readToolCalls?.(query) ?? [],
+                readLogs: async (query: {
+                    fromSeq?: number;
+                    limit?: number;
+                    maxDecodedBytes?: number;
+                }) => (await transport.readLogs?.(query)) ?? [],
+                readToolCalls: async (query: ToolCallQuery) =>
+                    transport.readToolCalls?.(query) ?? [],
                 readToolCallFailureSummary: async () => ({ count: 0 }),
                 openSession: async (workspace: string) => ({ workspace }),
                 releaseSession: async () => undefined,
@@ -139,9 +168,15 @@ export function createTestInstanceDescriptor(
             toolCalls,
             toolDefinitions: { list: () => [] },
             target: () => target,
-            async close() { toolCalls.close(); sessions.close(); },
+            async close() {
+                toolCalls.close();
+                sessions.close();
+            },
             async prepareRetirement() {},
-            async retire() { toolCalls.close(); sessions.close(); },
+            async retire() {
+                toolCalls.close();
+                sessions.close();
+            },
         },
         subscriptions,
         worker: runtimeWorker,

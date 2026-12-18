@@ -38,11 +38,7 @@ function fakeSession(
             followUps.push(text);
         },
         async prompt(text: string, promptOptions?: PromptOptionsLike) {
-            calls.push(
-                promptOptions === undefined
-                    ? { text }
-                    : { options: promptOptions, text },
-            );
+            calls.push(promptOptions === undefined ? { text } : { options: promptOptions, text });
             if (options.preflightError !== undefined) {
                 promptOptions?.preflightResult?.(false);
                 throw options.preflightError;
@@ -57,11 +53,7 @@ function fakeSession(
 test("Pi prompt is accepted after preflight without waiting for the active turn", async () => {
     const idle = fakeSession(false, { holdTurn: true });
     let delivered = false;
-    const delivery = deliverPiAgentMessage(
-        idle.session,
-        "prompt",
-        "implement",
-    ).then(() => {
+    const delivery = deliverPiAgentMessage(idle.session, "prompt", "implement").then(() => {
         delivered = true;
     });
 

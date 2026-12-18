@@ -35,9 +35,7 @@ export function resolveWorkerDevshellHomeDirectory(
         : posix.resolve(homeDirectory, ".devshell");
 }
 
-function resolveWindowsHomeDirectory(
-    environment: NodeJS.ProcessEnv,
-): string | undefined {
+function resolveWindowsHomeDirectory(environment: NodeJS.ProcessEnv): string | undefined {
     const userProfile = firstNonEmpty(environment.USERPROFILE);
     if (userProfile !== undefined) {
         return userProfile;
@@ -52,10 +50,6 @@ function resolveWindowsHomeDirectory(
     return firstNonEmpty(environment.HOME);
 }
 
-function firstNonEmpty(
-    ...values: readonly (string | undefined)[]
-): string | undefined {
-    return values.find(
-        (value): value is string => value !== undefined && value.length > 0,
-    );
+function firstNonEmpty(...values: readonly (string | undefined)[]): string | undefined {
+    return values.find((value): value is string => value !== undefined && value.length > 0);
 }

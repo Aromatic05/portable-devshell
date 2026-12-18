@@ -5,11 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import type { ControlDiskConfigInspection } from "@portable-devshell/control";
-import {
-    ControlPathHome,
-    ControlPathRuntime,
-    type DoctorCheck,
-} from "@portable-devshell/shared";
+import { ControlPathHome, ControlPathRuntime, type DoctorCheck } from "@portable-devshell/shared";
 
 const MIN_NODE_VERSION = [24, 12, 0] as const;
 const MAX_UNIX_SOCKET_PATH_BYTES = 100;
@@ -34,9 +30,7 @@ export interface HostCheckResult {
     workerBinaryPath?: string;
 }
 
-export async function runHostAndConfigChecks(
-    options: HostCheckOptions,
-): Promise<HostCheckResult> {
+export async function runHostAndConfigChecks(options: HostCheckOptions): Promise<HostCheckResult> {
     const checks: DoctorCheck[] = [];
     let workerBinaryPath: string | undefined;
     let diskConfig: ControlDiskConfigInspection | undefined;
@@ -52,22 +46,13 @@ export async function runHostAndConfigChecks(
         checks.push(worker.check);
         workerBinaryPath = worker.binaryPath;
 
-        checks.push(
-            checkRuntimeDir(options.xdgRuntimeDir, options.homeDirectory),
-        );
+        checks.push(checkRuntimeDir(options.xdgRuntimeDir, options.homeDirectory));
 
-        checks.push(
-            await checkOrphanWorkerTmpDirs(
-                options.tmpDirectory ?? tmpdir(),
-                options.fix,
-            ),
-        );
+        checks.push(await checkOrphanWorkerTmpDirs(options.tmpDirectory ?? tmpdir(), options.fix));
     }
 
     if (options.includeConfig) {
-        const { inspectControlConfigOnDisk } = await import(
-            "@portable-devshell/control"
-        );
+        const { inspectControlConfigOnDisk } = await import("@portable-devshell/control");
         diskConfig = await inspectControlConfigOnDisk({
             ...(options.homeDirectory === undefined
                 ? {}
@@ -85,8 +70,7 @@ export async function runHostAndConfigChecks(
 
 export function checkNodeVersion(rawVersion: string): DoctorCheck {
     const parsed = parseSemverTuple(rawVersion);
-    const meetsMinimum =
-        parsed !== undefined && compareSemverTuple(parsed, MIN_NODE_VERSION) >= 0;
+    const meetsMinimum = parsed !== undefined && compareSemverTuple(parsed, MIN_NODE_VERSION) >= 0;
     if (meetsMinimum) {
         return {
             detail: {
@@ -121,8 +105,7 @@ export async function resolveWorkerBinaryPath(
     if (envBin !== undefined && envBin.trim().length > 0) {
         candidates.push(envBin.trim());
     }
-    const exeName =
-        process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker";
+    const exeName = process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker";
     const configuredDevshellHome =
         homeDirectory === undefined &&
         process.env.PORTABLE_DEVSHELL_HOME !== undefined &&
@@ -182,11 +165,7 @@ async function checkWorkerBinary(
     const output = probe.stdout.trim();
     const versionMatch = /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/u.exec(output);
     const workerVersion = versionMatch?.[1];
-    if (
-        workerVersion !== undefined &&
-        appVersion !== "0.0.0" &&
-        workerVersion !== appVersion
-    ) {
+    if (workerVersion !== undefined && appVersion !== "0.0.0" && workerVersion !== appVersion) {
         return {
             binaryPath,
             check: {
@@ -275,8 +254,7 @@ export async function checkOrphanWorkerTmpDirs(
     const orphans: string[] = [];
     let totalOrphans = 0;
     const now = Date.now();
-    const currentUid =
-        typeof process.getuid === "function" ? process.getuid() : undefined;
+    const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
     try {
         const root = await opendir(tmpRoot, { bufferSize: 128 });
         for await (const { name } of root) {
@@ -363,9 +341,7 @@ async function hasWorkerSocket(path: string): Promise<boolean> {
     return false;
 }
 
-function buildDiskConfigCheck(
-    inspection: ControlDiskConfigInspection,
-): DoctorCheck {
+function buildDiskConfigCheck(inspection: ControlDiskConfigInspection): DoctorCheck {
     if (!inspection.exists) {
         return {
             detail: {
@@ -416,19 +392,14 @@ async function isExecutableFile(filePath: string): Promise<boolean> {
     try {
         const info = await stat(filePath);
         if (!info.isFile()) return false;
-        await access(
-            filePath,
-            process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK,
-        );
+        await access(filePath, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
         return true;
     } catch {
         return false;
     }
 }
 
-function parseSemverTuple(
-    value: string,
-): readonly [number, number, number] | undefined {
+function parseSemverTuple(value: string): readonly [number, number, number] | undefined {
     const match = /^v?(\d+)\.(\d+)\.(\d+)/u.exec(value.trim());
     if (match === null) return undefined;
     return [Number(match[1]), Number(match[2]), Number(match[3])];

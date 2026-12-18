@@ -1,8 +1,4 @@
-import {
-    controlErrorCodes,
-    createRemoteError,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, type JsonValue } from "@portable-devshell/shared";
 
 export const CODE_EVAL_MIN_TIMEOUT_MS = 1;
 export const CODE_EVAL_DEFAULT_TIMEOUT_MS = 120_000;

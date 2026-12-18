@@ -4,21 +4,14 @@ import { chmod, lstat, mkdir, open, readdir, utimes } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
-import {
-    createGunzip,
-    createZstdCompress,
-    createZstdDecompress,
-} from "node:zlib";
+import { createGunzip, createZstdCompress, createZstdDecompress } from "node:zlib";
 
 import type { Extract, Headers, Pack } from "tar-stream";
 
 import { createRemoteError, Fs } from "@portable-devshell/shared";
 
 import { createArtifactHasher, updateManifestHash } from "./host/Hash.js";
-import type {
-    ArtifactDirectoryArchiveLimits,
-    ArtifactDirectoryManifestResult,
-} from "./Api.js";
+import type { ArtifactDirectoryArchiveLimits, ArtifactDirectoryManifestResult } from "./Api.js";
 
 interface SourceEntry {
     absolutePath: string;
@@ -67,9 +60,7 @@ export async function createArtifactDirectoryArchive(
         archive.finalize();
         await output;
     } catch (error) {
-        archive.destroy(
-            error instanceof Error ? error : new Error(String(error)),
-        );
+        archive.destroy(error instanceof Error ? error : new Error(String(error)));
         await output.catch(() => undefined);
         throw error;
     }
@@ -135,17 +126,12 @@ async function extractDirectoryArchive(
                 .then(() => next())
                 .catch((error: unknown) => {
                     entryFailure = error;
-                    parser.destroy(
-                        error instanceof Error ? error : new Error(String(error)),
-                    );
+                    parser.destroy(error instanceof Error ? error : new Error(String(error)));
                 });
             return;
         }
         const nextEntryCount = manifestEntries.length + 1;
-        if (
-            limits.maxEntries !== undefined &&
-            nextEntryCount > limits.maxEntries
-        ) {
+        if (limits.maxEntries !== undefined && nextEntryCount > limits.maxEntries) {
             entryFailure = artifactError(
                 "artifact.payloadInvalid",
                 "Directory archive exceeds the entry limit.",
@@ -198,34 +184,24 @@ async function extractDirectoryArchive(
             })
             .catch((error: unknown) => {
                 entryFailure = error;
-                parser.destroy(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                parser.destroy(error instanceof Error ? error : new Error(String(error)));
             });
     });
 
     try {
         await pipeline(
             createReadStream(archivePath),
-            format.compression === "gzip"
-                ? createGunzip()
-                : createZstdDecompress(),
+            format.compression === "gzip" ? createGunzip() : createZstdDecompress(),
             parser,
         );
     } catch (error) {
         throw (
             entryFailure ??
-            artifactError(
-                "artifact.payloadInvalid",
-                "Invalid directory archive.",
-                error,
-            )
+            artifactError("artifact.payloadInvalid", "Invalid directory archive.", error)
         );
     }
 
-    directories.sort(
-        (left, right) => depth(right.relativePath) - depth(left.relativePath),
-    );
+    directories.sort((left, right) => depth(right.relativePath) - depth(left.relativePath));
     for (const directory of directories) {
         await chmod(directory.path, directory.mode);
         const timestamp = new Date(directory.modifiedAtSeconds * 1000);
@@ -233,10 +209,7 @@ async function extractDirectoryArchive(
     }
 
     manifestEntries.sort((left, right) =>
-        Buffer.compare(
-            Buffer.from(left.relativePath),
-            Buffer.from(right.relativePath),
-        ),
+        Buffer.compare(Buffer.from(left.relativePath), Buffer.from(right.relativePath)),
     );
     const manifestHasher = await createArtifactHasher();
     for (const entry of manifestEntries) {
@@ -257,10 +230,7 @@ async function collectEntries(root: string): Promise<SourceEntry[]> {
     const entries: SourceEntry[] = [];
     await collectDirectory(canonicalRoot, canonicalRoot, entries);
     entries.sort((left, right) =>
-        Buffer.compare(
-            Buffer.from(left.relativePath),
-            Buffer.from(right.relativePath),
-        ),
+        Buffer.compare(Buffer.from(left.relativePath), Buffer.from(right.relativePath)),
     );
     return entries;
 }
@@ -291,10 +261,7 @@ async function collectDirectory(
             name.includes("/") ||
             name.includes("\\")
         ) {
-            throw artifactError(
-                "artifact.directoryUnsafe",
-                `Unsafe directory member: ${name}`,
-            );
+            throw artifactError("artifact.directoryUnsafe", `Unsafe directory member: ${name}`);
         }
         const absolutePath = join(current, name);
         const metadata = await lstat(absolutePath);
@@ -326,22 +293,14 @@ async function collectDirectory(
     }
 }
 
-async function appendDirectory(
-    archive: Pack,
-    entry: SourceEntry,
-): Promise<void> {
+async function appendDirectory(archive: Pack, entry: SourceEntry): Promise<void> {
     await new Promise<void>((resolve, reject) => {
-        archive.entry(header(entry), (error) =>
-            error ? reject(error) : resolve(),
-        );
+        archive.entry(header(entry), (error) => (error ? reject(error) : resolve()));
     });
 }
 
 async function appendFile(archive: Pack, entry: SourceEntry): Promise<string> {
-    const source = await open(
-        entry.absolutePath,
-        constants.O_RDONLY | constants.O_NOFOLLOW,
-    );
+    const source = await open(entry.absolutePath, constants.O_RDONLY | constants.O_NOFOLLOW);
     const current = await source.stat();
     if (!current.isFile() || current.size !== entry.size) {
         await source.close();
@@ -369,12 +328,7 @@ async function appendFile(archive: Pack, entry: SourceEntry): Promise<string> {
         const buffer = Buffer.allocUnsafe(64 * 1024);
         while (position < entry.size) {
             const requested = Math.min(buffer.length, entry.size - position);
-            const { bytesRead } = await source.read(
-                buffer,
-                0,
-                requested,
-                position,
-            );
+            const { bytesRead } = await source.read(buffer, 0, requested, position);
             if (bytesRead <= 0) {
                 throw artifactError(
                     "artifact.directoryChanged",
@@ -433,9 +387,7 @@ async function extractEntry(
         rawName = rawName.slice(2);
     }
     const relativePath =
-        header.type === "directory" && rawName.endsWith("/")
-            ? rawName.slice(0, -1)
-            : rawName;
+        header.type === "directory" && rawName.endsWith("/") ? rawName.slice(0, -1) : rawName;
     validateRelativePath(relativePath);
     if (!seen.add(relativePath)) {
         throw artifactError(
@@ -444,11 +396,7 @@ async function extractEntry(
         );
     }
     const entryType =
-        header.type === "directory"
-            ? "directory"
-            : header.type === "file"
-              ? "file"
-              : undefined;
+        header.type === "directory" ? "directory" : header.type === "file" ? "file" : undefined;
     if (entryType === undefined) {
         throw artifactError(
             "artifact.directoryUnsafe",
@@ -477,10 +425,7 @@ async function extractEntry(
     const hashing = new Transform({
         transform(chunk: Buffer, _encoding, callback) {
             const nextSize = size + chunk.length;
-            if (
-                limits.maxFileBytes !== undefined &&
-                nextSize > limits.maxFileBytes
-            ) {
+            if (limits.maxFileBytes !== undefined && nextSize > limits.maxFileBytes) {
                 callback(
                     artifactError(
                         "artifact.payloadInvalid",
@@ -506,11 +451,7 @@ async function extractEntry(
             callback(null, chunk);
         },
     });
-    await pipeline(
-        stream,
-        hashing,
-        createWriteStream(outputPath, { flags: "wx", mode: 0o600 }),
-    );
+    await pipeline(stream, hashing, createWriteStream(outputPath, { flags: "wx", mode: 0o600 }));
     if (header.size !== undefined && size !== header.size) {
         throw artifactError(
             "artifact.payloadInvalid",
@@ -535,11 +476,7 @@ async function drain(stream: Readable): Promise<void> {
     await once(stream, "end");
 }
 
-function abortArchiveEntry(
-    stream: Readable,
-    parser: Extract,
-    error: Error,
-): void {
+function abortArchiveEntry(stream: Readable, parser: Extract, error: Error): void {
     // tar-stream exposes the current member as a child stream. Destroy it
     // without an error first so aborting the parent parser cannot leave an
     // unhandled member-stream error after the extraction promise rejects.
@@ -553,15 +490,9 @@ function validateRelativePath(path: string): void {
         path.length === 0 ||
         path.startsWith("/") ||
         path.includes("\\") ||
-        segments.some(
-            (segment) =>
-                segment.length === 0 || segment === "." || segment === "..",
-        )
+        segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")
     ) {
-        throw artifactError(
-            "artifact.directoryUnsafe",
-            `Unsafe archive member path: ${path}`,
-        );
+        throw artifactError("artifact.directoryUnsafe", `Unsafe archive member path: ${path}`);
     }
 }
 
@@ -572,8 +503,7 @@ function depth(path: string): number {
 function artifactError(code: string, message: string, cause?: unknown) {
     return createRemoteError({
         code,
-        message:
-            cause instanceof Error ? `${message} ${cause.message}` : message,
+        message: cause instanceof Error ? `${message} ${cause.message}` : message,
         retryable: false,
     });
 }

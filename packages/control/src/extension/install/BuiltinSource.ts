@@ -1,8 +1,7 @@
 import { Input } from "@portable-devshell/shared";
 import { isAbsolute } from "node:path";
 
-export const CONTROL_BUILTIN_EXTENSION_SOURCES_ENV =
-    "PORTABLE_DEVSHELL_BUILTIN_EXTENSION_SOURCES";
+export const CONTROL_BUILTIN_EXTENSION_SOURCES_ENV = "PORTABLE_DEVSHELL_BUILTIN_EXTENSION_SOURCES";
 
 export interface BuiltinExtensionSource {
     id: string;
@@ -18,15 +17,12 @@ export function readBuiltinExtensionSources(
     try {
         parsed = JSON.parse(raw);
     } catch (error) {
-        throw new TypeError(
-            `${CONTROL_BUILTIN_EXTENSION_SOURCES_ENV} must contain a JSON array.`,
-            { cause: error },
-        );
+        throw new TypeError(`${CONTROL_BUILTIN_EXTENSION_SOURCES_ENV} must contain a JSON array.`, {
+            cause: error,
+        });
     }
     if (!Array.isArray(parsed)) {
-        throw new TypeError(
-            `${CONTROL_BUILTIN_EXTENSION_SOURCES_ENV} must contain a JSON array.`,
-        );
+        throw new TypeError(`${CONTROL_BUILTIN_EXTENSION_SOURCES_ENV} must contain a JSON array.`);
     }
     const seen = new Set<string>();
     const sources: BuiltinExtensionSource[] = [];
@@ -46,9 +42,7 @@ export function readBuiltinExtensionSources(
             );
         }
         if (!isAbsolute(value.path)) {
-            throw new TypeError(
-                `${CONTROL_BUILTIN_EXTENSION_SOURCES_ENV} paths must be absolute.`,
-            );
+            throw new TypeError(`${CONTROL_BUILTIN_EXTENSION_SOURCES_ENV} paths must be absolute.`);
         }
         if (seen.has(value.id)) {
             throw new TypeError(

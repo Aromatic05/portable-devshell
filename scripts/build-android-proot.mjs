@@ -23,13 +23,11 @@ import {
 // Pinned Termux PRoot (Android-patched fork) + Samba talloc sources with SHA-256 verification.
 const PROOT_COMMIT = "c0b2d098469a64a88c0a7e240b1a1dc252988cdb";
 const PROOT_TARBALL_URL = `https://github.com/termux/proot/archive/${PROOT_COMMIT}.tar.gz`;
-const PROOT_TARBALL_SHA256 =
-    "192da4ee65a8ee73768069ba232c706f97a2002864e6d29ea35024075529abfd";
+const PROOT_TARBALL_SHA256 = "192da4ee65a8ee73768069ba232c706f97a2002864e6d29ea35024075529abfd";
 
 const TALLOC_VERSION = "2.4.2";
 const TALLOC_TARBALL_URL = `https://www.samba.org/ftp/talloc/talloc-${TALLOC_VERSION}.tar.gz`;
-const TALLOC_TARBALL_SHA256 =
-    "85ecf9e465e20f98f9950a52e9a411e14320bc555fa257d87697b7e7a9b1d8a6";
+const TALLOC_TARBALL_SHA256 = "85ecf9e465e20f98f9950a52e9a411e14320bc555fa257d87697b7e7a9b1d8a6";
 
 const TARGETS = {
     "android-arm64": {
@@ -50,17 +48,14 @@ const TARGETS = {
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
-const explicitTarget =
-    args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
+const explicitTarget = args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
 const optionArgs = explicitTarget === undefined ? args : args.slice(1);
 const outputDirectory = readOption(optionArgs, "--output-dir");
 const verifyElf = optionArgs.includes("--verify-elf");
 assertNoUnknownOptions(optionArgs, ["--output-dir", "--verify-elf"]);
 
 if (explicitTarget === undefined) {
-    throw new Error(
-        "android proot target is required (android-arm64 or android-x64)",
-    );
+    throw new Error("android proot target is required (android-arm64 or android-x64)");
 }
 const target = TARGETS[explicitTarget];
 if (target === undefined) {
@@ -75,18 +70,8 @@ if (ndkRoot === undefined) {
 }
 
 const hostTag = androidNdkHostTag();
-const ndkBinDir = resolve(
-    ndkRoot,
-    "toolchains",
-    "llvm",
-    "prebuilt",
-    hostTag,
-    "bin",
-);
-const cc = resolve(
-    ndkBinDir,
-    `${target.androidTriple}${ANDROID_API_LEVEL}-clang`,
-);
+const ndkBinDir = resolve(ndkRoot, "toolchains", "llvm", "prebuilt", hostTag, "bin");
+const cc = resolve(ndkBinDir, `${target.androidTriple}${ANDROID_API_LEVEL}-clang`);
 const ar = resolve(ndkBinDir, "llvm-ar");
 const objcopy = resolve(ndkBinDir, "llvm-objcopy");
 const objdump = resolve(ndkBinDir, "llvm-objdump");
@@ -181,13 +166,7 @@ run(ar, ["rcs", tallocLib, tallocObj]);
 
 // 2. Copy proot source tree and fix missing <string.h> in ashmem_memfd.c for NDK clang 18+
 cpSync(prootExtractDir, prootBuildTree, { recursive: true });
-const ashmemPath = resolve(
-    prootBuildTree,
-    "src",
-    "extension",
-    "ashmem_memfd",
-    "ashmem_memfd.c",
-);
+const ashmemPath = resolve(prootBuildTree, "src", "extension", "ashmem_memfd", "ashmem_memfd.c");
 const ashmemSource = readFileSync(ashmemPath, "utf8");
 if (!ashmemSource.includes("<string.h>")) {
     writeFileSync(ashmemPath, `#include <string.h>\n${ashmemSource}`, "utf8");
@@ -198,7 +177,10 @@ const traceeEventPath = resolve(prootBuildTree, "src", "tracee", "event.c");
 const traceeEvent = readFileSync(traceeEventPath, "utf8");
 const traceExitOption = "PTRACE_O_TRACEEXIT);";
 const fatalSignal = "\t\tcase SIGQUIT:";
-if (traceeEvent.split(traceExitOption).length !== 2 || traceeEvent.split(fatalSignal).length !== 2) {
+if (
+    traceeEvent.split(traceExitOption).length !== 2 ||
+    traceeEvent.split(fatalSignal).length !== 2
+) {
     throw new Error("Could not locate PRoot's default ptrace options");
 }
 writeFileSync(
@@ -220,14 +202,17 @@ if (syscallSource.split(saveOriginalRegs).length !== 2) {
 }
 writeFileSync(
     syscallPath,
-    `#include <fcntl.h>\n${syscallSource.replace(saveOriginalRegs, `\t\t\tif (get_sysnum(tracee, CURRENT) == PR_rename) {
+    `#include <fcntl.h>\n${syscallSource.replace(
+        saveOriginalRegs,
+        `\t\t\tif (get_sysnum(tracee, CURRENT) == PR_rename) {
 \t\t\t\tset_sysnum(tracee, PR_renameat);
 \t\t\t\tpoke_reg(tracee, SYSARG_4, peek_reg(tracee, CURRENT, SYSARG_2));
 \t\t\t\tpoke_reg(tracee, SYSARG_3, AT_FDCWD);
 \t\t\t\tpoke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_1));
 \t\t\t\tpoke_reg(tracee, SYSARG_1, AT_FDCWD);
 \t\t\t}
-${saveOriginalRegs}`)}`,
+${saveOriginalRegs}`,
+    )}`,
     "utf8",
 );
 
@@ -274,11 +259,7 @@ if (outputDirectory !== undefined) {
     mkdirSync(dirname(outputPath), { recursive: true });
     copyFileSync(stagedBinary, outputPath);
     chmodSync(outputPath, 0o755);
-    writeFileSync(
-        shaPath,
-        `${createHash("sha256").update(bytes).digest("hex")}\n`,
-        "utf8",
-    );
+    writeFileSync(shaPath, `${createHash("sha256").update(bytes).digest("hex")}\n`, "utf8");
 }
 
 function ensureDownloaded(url, destPath, expectedSha256) {
@@ -293,9 +274,7 @@ function ensureDownloaded(url, destPath, expectedSha256) {
     const actual = sha256File(destPath);
     if (actual !== expectedSha256) {
         rmSync(destPath, { force: true });
-        throw new Error(
-            `SHA-256 mismatch for ${url}: expected ${expectedSha256}, got ${actual}`,
-        );
+        throw new Error(`SHA-256 mismatch for ${url}: expected ${expectedSha256}, got ${actual}`);
     }
 }
 
@@ -312,9 +291,7 @@ function androidNdkHostTag() {
         case "win32":
             return "windows-x86_64";
         default:
-            throw new Error(
-                `unsupported Android NDK host platform: ${process.platform}`,
-            );
+            throw new Error(`unsupported Android NDK host platform: ${process.platform}`);
     }
 }
 

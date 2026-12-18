@@ -247,7 +247,10 @@ fn uninstall(instance: &InstanceName, skip_foreign: bool) -> Result<ServiceStatu
         definition_path: definition.map(|path| path.display().to_string()),
         linger: None,
         warning: (!supported).then(|| {
-            format!("user service management is not supported on {}", std::env::consts::OS)
+            format!(
+                "user service management is not supported on {}",
+                std::env::consts::OS
+            )
         }),
         next_step: None,
     })
@@ -354,7 +357,10 @@ impl Ownership {
     }
 }
 
-fn file_ownership(path: &Path, matches_home: impl FnOnce(&str) -> bool) -> Result<Ownership, String> {
+fn file_ownership(
+    path: &Path,
+    matches_home: impl FnOnce(&str) -> bool,
+) -> Result<Ownership, String> {
     match fs::read_to_string(path) {
         Ok(content) if matches_home(&content) => Ok(Ownership::Owned),
         Ok(_) => Ok(Ownership::Foreign),
@@ -431,7 +437,10 @@ fn default_service_name(instance: &str) -> String {
     }
 }
 
-fn expected_definition_path(paths: &InstancePaths, instance: &str) -> Result<Option<PathBuf>, String> {
+fn expected_definition_path(
+    paths: &InstancePaths,
+    instance: &str,
+) -> Result<Option<PathBuf>, String> {
     #[cfg(target_os = "linux")]
     {
         let _ = paths;
@@ -641,7 +650,11 @@ fn atomic_write_file(path: &Path, bytes: &[u8], mode: u32, replace: bool) -> Res
         tmp.persist_noclobber(path)
     };
     persisted.map(|_| ()).map_err(|error| {
-        format!("failed to move {} into place: {}", path.display(), error.error)
+        format!(
+            "failed to move {} into place: {}",
+            path.display(),
+            error.error
+        )
     })
 }
 

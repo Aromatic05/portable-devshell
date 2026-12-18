@@ -26,10 +26,7 @@ test("ControlWebSessionService persists 30-day Lax sessions across restarts and 
 
         // Verify 30-day TTL (> 2^31-1 ms) does not overflow setTimeout and expire immediately.
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 30));
-        assert.equal(
-            first.authorize({ headers: { cookie: cookiePair } } as never),
-            true,
-        );
+        assert.equal(first.authorize({ headers: { cookie: cookiePair } } as never), true);
 
         // Simulate Control restart: stop() keeps persisted sessions on disk.
         first.stop();
@@ -43,10 +40,7 @@ test("ControlWebSessionService persists 30-day Lax sessions across restarts and 
             secureCookie: true,
             storageFile,
         });
-        assert.equal(
-            restarted.authorize({ headers: { cookie: cookiePair } } as never),
-            true,
-        );
+        assert.equal(restarted.authorize({ headers: { cookie: cookiePair } } as never), true);
 
         // Switching auth mode must not reuse sessions issued under a different mode.
         const differentMode = new ControlWebSessionService({
@@ -75,10 +69,7 @@ test("ControlWebSessionService persists 30-day Lax sessions across restarts and 
             secureCookie: true,
             storageFile,
         });
-        assert.equal(
-            afterLogout.authorize({ headers: { cookie: cookiePair } } as never),
-            false,
-        );
+        assert.equal(afterLogout.authorize({ headers: { cookie: cookiePair } } as never), false);
         afterLogout.stop();
     } finally {
         await rm(dir, { force: true, recursive: true });
@@ -95,10 +86,7 @@ test("ControlWebSessionService invalidates persisted sessions when web auth toke
             storageFile,
         });
         const cookiePair = first.createSessionCookie().split(";")[0]!;
-        assert.equal(
-            first.authorize({ headers: { cookie: cookiePair } } as never),
-            true,
-        );
+        assert.equal(first.authorize({ headers: { cookie: cookiePair } } as never), true);
         first.stop();
 
         // Same token after restart restores session.
@@ -107,10 +95,7 @@ test("ControlWebSessionService invalidates persisted sessions when web auth toke
             basePath: "/web",
             storageFile,
         });
-        assert.equal(
-            sameToken.authorize({ headers: { cookie: cookiePair } } as never),
-            true,
-        );
+        assert.equal(sameToken.authorize({ headers: { cookie: cookiePair } } as never), true);
         sameToken.stop();
 
         // Rotated token after restart MUST invalidate old sessions.
@@ -119,10 +104,7 @@ test("ControlWebSessionService invalidates persisted sessions when web auth toke
             basePath: "/web",
             storageFile,
         });
-        assert.equal(
-            rotatedToken.authorize({ headers: { cookie: cookiePair } } as never),
-            false,
-        );
+        assert.equal(rotatedToken.authorize({ headers: { cookie: cookiePair } } as never), false);
         rotatedToken.stop();
     } finally {
         await rm(dir, { force: true, recursive: true });

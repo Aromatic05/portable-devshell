@@ -1904,18 +1904,38 @@ fn file_search_stops_at_a_nested_git_worktree_root() {
     fs::create_dir(workspace.join(".git")).unwrap();
     fs::create_dir(workspace.join("nested")).unwrap();
     fs::write(workspace.join(".gitignore"), "*.txt\n").unwrap();
-    fs::write(workspace.join("nested/.git"), "gitdir: ../.git/worktrees/nested\n").unwrap();
+    fs::write(
+        workspace.join("nested/.git"),
+        "gitdir: ../.git/worktrees/nested\n",
+    )
+    .unwrap();
     fs::write(workspace.join("nested/.gitignore"), "local.txt\n").unwrap();
     fs::write(workspace.join("nested/local.txt"), "needle\n").unwrap();
     fs::write(workspace.join("nested/keep.txt"), "needle\n").unwrap();
     start(&env, instance);
 
-    let glob = call(&env, instance, "1", "ctx-a", "file_glob",
-        json!({ "patterns": ["./nested/*.txt"], "type": "file" }));
-    assert_eq!(glob["message"]["entries"], json!([{ "path": "./nested/keep.txt", "type": "file" }]), "{glob}");
+    let glob = call(
+        &env,
+        instance,
+        "1",
+        "ctx-a",
+        "file_glob",
+        json!({ "patterns": ["./nested/*.txt"], "type": "file" }),
+    );
+    assert_eq!(
+        glob["message"]["entries"],
+        json!([{ "path": "./nested/keep.txt", "type": "file" }]),
+        "{glob}"
+    );
 
-    let grep = call(&env, instance, "2", "ctx-a", "file_grep",
-        json!({ "paths": ["./nested/*.txt"], "pattern": "needle", "syntax": "literal" }));
+    let grep = call(
+        &env,
+        instance,
+        "2",
+        "ctx-a",
+        "file_grep",
+        json!({ "paths": ["./nested/*.txt"], "pattern": "needle", "syntax": "literal" }),
+    );
     let files = grep["message"]["files"].as_array().unwrap();
     assert_eq!(files.len(), 1, "{grep}");
     assert_eq!(files[0]["path"], "./nested/keep.txt");
@@ -4061,7 +4081,9 @@ fn file_grep_summary_cursor_delivers_every_path_within_the_model_budget() {
                 paths.push(file["path"].as_str().unwrap().to_string());
             }
             assert!(paths.len() <= expected.len());
-            let Some(cursor) = page["nextCursor"].as_str() else { break };
+            let Some(cursor) = page["nextCursor"].as_str() else {
+                break;
+            };
             input = json!({ "cursor": cursor });
         }
         paths.sort();
@@ -4097,10 +4119,7 @@ fn file_grep_supports_output_modes_and_max_matches_per_file() {
     );
     assert_eq!(files_only["type"], "reply", "{files_only}");
     assert_eq!(files_only["message"]["outputMode"], "files", "{files_only}");
-    let mut file_entries = files_only["message"]["files"]
-        .as_array()
-        .unwrap()
-        .clone();
+    let mut file_entries = files_only["message"]["files"].as_array().unwrap().clone();
     file_entries.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     assert_eq!(file_entries.len(), 2, "{files_only}");
     assert_eq!(file_entries[0]["path"], "./alpha.txt");

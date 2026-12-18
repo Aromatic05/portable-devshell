@@ -24,11 +24,7 @@ export function stripBracketedPasteMarkers(value: string): {
 }
 
 function trailingPartialMarkerLength(value: string): number {
-    for (
-        let length = PASTE_BEGIN.length - 1;
-        length >= MINIMUM_PARTIAL_LENGTH;
-        length -= 1
-    ) {
+    for (let length = PASTE_BEGIN.length - 1; length >= MINIMUM_PARTIAL_LENGTH; length -= 1) {
         if (value.length < length) {
             continue;
         }
@@ -93,22 +89,17 @@ export class TuiTerminalInputRouter {
     }
 }
 
-export function projectTuiTerminalInputFrame(
-    frame: TuiInputFrame,
-): TuiTerminalInputAction {
+export function projectTuiTerminalInputFrame(frame: TuiInputFrame): TuiTerminalInputAction {
     if (frame.type === "mouse" || frame.type === "paste") return frame;
     if (frame.data === FOCUS_LEAVE) return { type: "focus.leave" };
     if (frame.data === SOURCE_TOGGLE) return { type: "source.toggle" };
-    if (frame.data === "\u001Bo" || frame.data === "\u001BO")
-        return { type: "control.release" };
+    if (frame.data === "\u001Bo" || frame.data === "\u001BO") return { type: "control.release" };
     const scroll = SCROLL_SEQUENCES.get(frame.data);
     if (scroll !== undefined) return { direction: scroll, type: "scroll" };
     return { data: frame.data, type: "data" };
 }
 
-function projectFrames(
-    frames: readonly TuiInputFrame[],
-): TuiTerminalInputAction[] {
+function projectFrames(frames: readonly TuiInputFrame[]): TuiTerminalInputAction[] {
     const actions: TuiTerminalInputAction[] = [];
     for (const frame of frames) {
         appendAction(actions, projectTuiTerminalInputFrame(frame));
@@ -116,10 +107,7 @@ function projectFrames(
     return actions;
 }
 
-function appendAction(
-    actions: TuiTerminalInputAction[],
-    action: TuiTerminalInputAction,
-): void {
+function appendAction(actions: TuiTerminalInputAction[], action: TuiTerminalInputAction): void {
     const previous = actions.at(-1);
     if (previous?.type === "data" && action.type === "data") {
         previous.data += action.data;

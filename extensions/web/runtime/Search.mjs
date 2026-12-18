@@ -35,9 +35,7 @@ export class SearchCircuitBreaker {
 export async function runSearch(workDir, args, options = {}) {
     const query = typeof args?.query === "string" ? args.query.trim() : "";
     if (!query) throw new Error("search requires a non-empty query.");
-    const limit = Number.isSafeInteger(args?.limit)
-        ? Math.max(1, Math.min(20, args.limit))
-        : 8;
+    const limit = Number.isSafeInteger(args?.limit) ? Math.max(1, Math.min(20, args.limit)) : 8;
     const requestedBackend = typeof args?.backend === "string" ? args.backend : "auto";
     const domains = normalizeDomainList(args?.domains);
     const excludeDomains = normalizeDomainList(args?.excludeDomains);
@@ -76,7 +74,13 @@ export async function runSearch(workDir, args, options = {}) {
                 searxngUrl: readNonEmpty(args?.searxngUrl) ?? readNonEmpty(secrets.SEARXNG_URL),
                 signal: options.signal,
             });
-            const normalized = normalizeSearchResults(rawResults, backend, domains, excludeDomains, limit);
+            const normalized = normalizeSearchResults(
+                rawResults,
+                backend,
+                domains,
+                excludeDomains,
+                limit,
+            );
             attempts.push({
                 backend,
                 ok: true,
@@ -90,7 +94,11 @@ export async function runSearch(workDir, args, options = {}) {
             }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            if (error?.status === 429 || /\b429\b/u.test(message) || /\brate limit/iu.test(message)) {
+            if (
+                error?.status === 429 ||
+                /\b429\b/u.test(message) ||
+                /\brate limit/iu.test(message)
+            ) {
                 breaker.trip(backend);
             }
             attempts.push({
@@ -106,7 +114,7 @@ export async function runSearch(workDir, args, options = {}) {
     }
 
     if (finalResults === null) {
-        const summary = attempts.map(a => `${a.backend}: ${a.reason ?? "0 results"}`).join("; ");
+        const summary = attempts.map((a) => `${a.backend}: ${a.reason ?? "0 results"}`).join("; ");
         throw new Error(`All web search backends failed or returned no results (${summary}).`);
     }
 
@@ -172,7 +180,7 @@ async function searchSearxng(ctx) {
     assertOkStatus(response, "searxng");
     const parsed = JSON.parse(new TextDecoder().decode(response.bytes));
     const list = Array.isArray(parsed?.results) ? parsed.results : [];
-    return list.map(item => ({
+    return list.map((item) => ({
         title: String(item?.title ?? ""),
         url: String(item?.url ?? ""),
         snippet: String(item?.content ?? item?.snippet ?? ""),
@@ -201,7 +209,7 @@ async function searchBrave(ctx) {
     assertOkStatus(response, "brave");
     const parsed = JSON.parse(new TextDecoder().decode(response.bytes));
     const list = Array.isArray(parsed?.web?.results) ? parsed.web.results : [];
-    return list.map(item => ({
+    return list.map((item) => ({
         title: String(item?.title ?? ""),
         url: String(item?.url ?? ""),
         snippet: String(item?.description ?? ""),
@@ -250,8 +258,8 @@ export function parseExaMcpPayload(raw) {
     if (trimmed.startsWith("event:") || trimmed.startsWith("data:")) {
         const dataLines = trimmed
             .split(/\r?\n/u)
-            .filter(line => line.startsWith("data:"))
-            .map(line => line.slice(5).trim())
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trim())
             .filter(Boolean);
         for (let i = dataLines.length - 1; i >= 0; i -= 1) {
             try {
@@ -269,19 +277,20 @@ export function parseExaMcpPayload(raw) {
     }
     const contentBlocks = Array.isArray(envelope?.result?.content) ? envelope.result.content : [];
     const text = contentBlocks
-        .filter(block => block?.type === "text" && typeof block.text === "string")
-        .map(block => block.text)
+        .filter((block) => block?.type === "text" && typeof block.text === "string")
+        .map((block) => block.text)
         .join("\n\n");
     if (!text) return [];
     // Exa MCP returns structured text blocks separated by "Title: ... URL: ... Text: ..." or JSON.
     try {
         const asJson = JSON.parse(text);
         if (Array.isArray(asJson?.results)) {
-            return asJson.results.map(item => ({
+            return asJson.results.map((item) => ({
                 title: String(item?.title ?? ""),
                 url: String(item?.url ?? ""),
                 snippet: String(item?.text ?? item?.snippet ?? item?.highlights?.[0] ?? ""),
-                publishedAt: typeof item?.publishedDate === "string" ? item.publishedDate : undefined,
+                publishedAt:
+                    typeof item?.publishedDate === "string" ? item.publishedDate : undefined,
             }));
         }
     } catch {
@@ -299,9 +308,14 @@ function parseExaTextResults(text) {
         if (!urlMatch) continue;
         const publishedMatch = /^Published(?:\s+Date)?:\s*(.+)$/mu.exec(block);
         const textIndex = block.search(/^Text:\s*/mu);
-        const snippet = textIndex >= 0
-            ? block.slice(textIndex).replace(/^Text:\s*/u, "").trim().slice(0, 500)
-            : "";
+        const snippet =
+            textIndex >= 0
+                ? block
+                      .slice(textIndex)
+                      .replace(/^Text:\s*/u, "")
+                      .trim()
+                      .slice(0, 500)
+                : "";
         results.push({
             title: titleMatch ? titleMatch[1].trim() : urlMatch[1].trim(),
             url: urlMatch[1].trim(),
@@ -351,7 +365,10 @@ export function parseDuckDuckGoHtml(html) {
 function unwrapDuckDuckGoRedirect(href) {
     if (!href) return undefined;
     try {
-        const parsed = new URL(href.startsWith("//") ? `https:${href}` : href, "https://duckduckgo.com");
+        const parsed = new URL(
+            href.startsWith("//") ? `https:${href}` : href,
+            "https://duckduckgo.com",
+        );
         const uddg = parsed.searchParams.get("uddg");
         if (uddg && /^https?:\/\//i.test(uddg)) return uddg;
         if (/^https?:\/\//i.test(parsed.toString()) && parsed.hostname !== "duckduckgo.com") {
@@ -398,7 +415,10 @@ export function parseBingRssXml(xml) {
 }
 
 function extractTag(block, tag) {
-    const match = new RegExp(`<${tag}\\b[^>]*>(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([\\s\\S]*?))<\\/${tag}>`, "i").exec(block);
+    const match = new RegExp(
+        `<${tag}\\b[^>]*>(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([\\s\\S]*?))<\\/${tag}>`,
+        "i",
+    ).exec(block);
     return (match?.[1] ?? match?.[2] ?? "").trim();
 }
 
@@ -426,10 +446,10 @@ function normalizeSearchResults(rawResults, source, domains, excludeDomains, lim
         }
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
         const domain = parsed.hostname.toLowerCase().replace(/^www\./, "");
-        if (domains.length > 0 && !domains.some(d => domain === d || domain.endsWith(`.${d}`))) {
+        if (domains.length > 0 && !domains.some((d) => domain === d || domain.endsWith(`.${d}`))) {
             continue;
         }
-        if (excludeDomains.some(d => domain === d || domain.endsWith(`.${d}`))) {
+        if (excludeDomains.some((d) => domain === d || domain.endsWith(`.${d}`))) {
             continue;
         }
         const canonical = `${parsed.origin}${parsed.pathname.replace(/\/+$/, "") || "/"}${parsed.search}`;
@@ -452,8 +472,16 @@ function normalizeSearchResults(rawResults, source, domains, excludeDomains, lim
 function normalizeDomainList(value) {
     if (!Array.isArray(value)) return [];
     return value
-        .filter(item => typeof item === "string")
-        .map(item => item.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0])
+        .filter((item) => typeof item === "string")
+        .map(
+            (item) =>
+                item
+                    .trim()
+                    .toLowerCase()
+                    .replace(/^https?:\/\//, "")
+                    .replace(/^www\./, "")
+                    .split("/")[0],
+        )
         .filter(Boolean);
 }
 

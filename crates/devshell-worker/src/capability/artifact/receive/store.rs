@@ -293,7 +293,9 @@ impl ArtifactReceiveStore {
         if bytes != metadata.descriptor.payload_bytes
             || blake3 != metadata.descriptor.payload_blake3
         {
-            return Err(payload_err("received payload checksum does not match descriptor"));
+            return Err(payload_err(
+                "received payload checksum does not match descriptor",
+            ));
         }
         self.enforce_commit_gate(&mut state, &metadata, cancellation, lease_check)?;
 
@@ -592,7 +594,10 @@ fn check_commit_gate(
 }
 
 fn is_commit_gate_error(error: &ToolError) -> bool {
-    matches!(error.code.as_str(), "tool.cancelled" | "artifact.leaseExpired")
+    matches!(
+        error.code.as_str(),
+        "tool.cancelled" | "artifact.leaseExpired"
+    )
 }
 
 fn extract_directory(
@@ -679,7 +684,9 @@ fn extract_directory(
             written = written.saturating_add(count as u64);
         }
         if written != size {
-            return Err(payload_err(format!("archive entry size mismatch: {relative_path}")));
+            return Err(payload_err(format!(
+                "archive entry size mismatch: {relative_path}"
+            )));
         }
         output.sync_all().map_err(receive_err)?;
         drop(output);
@@ -703,7 +710,10 @@ fn extract_directory(
     directory_metadata.sort_by(|l, r| r.3.matches('/').count().cmp(&l.3.matches('/').count()));
     for (path, mode, modified_at_seconds, _) in directory_metadata {
         staged.set_permissions(&path, mode).map_err(|e| {
-            receive_err(format!("failed to set directory mode for {}: {e}", path.display()))
+            receive_err(format!(
+                "failed to set directory mode for {}: {e}",
+                path.display()
+            ))
         })?;
         staged
             .set_modified_time(&path, modified_at_seconds as i64)
@@ -722,7 +732,9 @@ fn extract_directory(
         || descriptor.logical_bytes != Some(logical_bytes)
         || descriptor.manifest_blake3.as_deref() != Some(manifest_blake3.as_str())
     {
-        return Err(payload_err("restored directory manifest does not match descriptor"));
+        return Err(payload_err(
+            "restored directory manifest does not match descriptor",
+        ));
     }
     sync_tree(staged)
 }

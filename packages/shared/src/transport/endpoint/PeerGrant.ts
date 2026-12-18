@@ -9,13 +9,7 @@ const PEER_AUTH_DOMAIN = "devshell-peer-auth-v1";
 const MIN_SESSION_SECRET_BYTES = 16;
 
 export type PeerRouteState =
-    | "idle"
-    | "signaling"
-    | "connecting"
-    | "verifying"
-    | "active"
-    | "fallback"
-    | "revoked";
+    "idle" | "signaling" | "connecting" | "verifying" | "active" | "fallback" | "revoked";
 
 /** Authenticated physical neighbour; business privileges live in PeerCredential. */
 export interface PeerScope {
@@ -47,17 +41,11 @@ export interface PeerLinkStatus {
     readonly reason?: string;
 }
 
-export function isPeerScopeExpired(
-    scope: PeerScope,
-    now: number = Date.now(),
-): boolean {
+export function isPeerScopeExpired(scope: PeerScope, now: number = Date.now()): boolean {
     return !Number.isFinite(scope.expiresAt) || now >= scope.expiresAt;
 }
 
-export function peerScopeFromGrant(
-    grant: PeerGrant,
-    localHost: Host,
-): PeerScope {
+export function peerScopeFromGrant(grant: PeerGrant, localHost: Host): PeerScope {
     if (grant.initiatorHost === grant.targetHost) {
         throw new Error(
             `Peer grant ${grant.grantId} cannot connect host ${grant.initiatorHost} to itself.`,
@@ -75,9 +63,7 @@ export function peerScopeFromGrant(
               ? grant.initiatorHost
               : undefined;
     if (peerHost === undefined) {
-        throw new Error(
-            `Peer grant ${grant.grantId} does not match local host ${localHost}.`,
-        );
+        throw new Error(`Peer grant ${grant.grantId} does not match local host ${localHost}.`);
     }
     return {
         grantId: grant.grantId,
@@ -88,10 +74,7 @@ export function peerScopeFromGrant(
 
 export function generatePeerNonce(): string {
     const cryptoObj = globalThis.crypto;
-    if (
-        cryptoObj === undefined ||
-        typeof cryptoObj.getRandomValues !== "function"
-    ) {
+    if (cryptoObj === undefined || typeof cryptoObj.getRandomValues !== "function") {
         throw new Error(
             "A cryptographically secure random source is required to generate peer nonces.",
         );
@@ -116,16 +99,23 @@ async function peerAuth(input: PeerAuthInput) {
     if (!subtle) throw new Error("Peer authentication requires WebCrypto.");
     const bytes = Uint8Array.from(fromBase64Url(input.sessionSecret));
     if (bytes.byteLength < MIN_SESSION_SECRET_BYTES) {
-        throw new Error(
-            `Peer sessionSecret must be at least ${MIN_SESSION_SECRET_BYTES} bytes.`,
-        );
+        throw new Error(`Peer sessionSecret must be at least ${MIN_SESSION_SECRET_BYTES} bytes.`);
     }
-    const key = await subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" },
-        false, ["sign", "verify"]);
-    const message = new TextEncoder().encode([
-        PEER_AUTH_DOMAIN, input.grantId, input.role, input.initiatorHost,
-        input.targetHost, input.initiatorNonce, input.targetNonce,
-    ].join("\n"));
+    const key = await subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, [
+        "sign",
+        "verify",
+    ]);
+    const message = new TextEncoder().encode(
+        [
+            PEER_AUTH_DOMAIN,
+            input.grantId,
+            input.role,
+            input.initiatorHost,
+            input.targetHost,
+            input.initiatorNonce,
+            input.targetNonce,
+        ].join("\n"),
+    );
     return { subtle, key, message };
 }
 
@@ -135,14 +125,20 @@ export async function computePeerAuthProof(input: PeerAuthInput): Promise<string
 }
 
 export async function verifyPeerAuthProof(
-    expectedProof: string, input: PeerAuthInput,
+    expectedProof: string,
+    input: PeerAuthInput,
 ): Promise<boolean> {
     const { subtle, key, message } = await peerAuth(input);
     let signature: Uint8Array<ArrayBuffer>;
-    try { signature = Uint8Array.from(fromBase64Url(expectedProof)); }
-    catch { return false; }
-    return toBase64Url(signature) === expectedProof &&
-        await subtle.verify("HMAC", key, signature, message);
+    try {
+        signature = Uint8Array.from(fromBase64Url(expectedProof));
+    } catch {
+        return false;
+    }
+    return (
+        toBase64Url(signature) === expectedProof &&
+        (await subtle.verify("HMAC", key, signature, message))
+    );
 }
 
 export function toBase64Url(bytes: Uint8Array): string {
@@ -150,10 +146,7 @@ export function toBase64Url(bytes: Uint8Array): string {
     for (let i = 0; i < bytes.length; i++) {
         binary += String.fromCharCode(bytes[i]!);
     }
-    return btoa(binary)
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/g, "");
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 export function fromBase64Url(value: string): Uint8Array {

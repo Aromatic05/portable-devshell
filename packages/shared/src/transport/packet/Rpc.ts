@@ -55,10 +55,7 @@ export class Rpc {
     readonly #target: Connection | Port;
     readonly #unsubscribe: () => void;
 
-    constructor(
-        target: Connection | Port,
-        handlers: Readonly<Record<string, RpcHandler>> = {},
-    ) {
+    constructor(target: Connection | Port, handlers: Readonly<Record<string, RpcHandler>> = {}) {
         this.#target = target;
         if (target instanceof Connection) {
             const offPacket = target.onPacket((packet, incoming) =>
@@ -74,13 +71,11 @@ export class Rpc {
                 this.#accept(packet, peer, local, incoming),
             );
         }
-        for (const [method, handler] of Object.entries(handlers))
-            this.handle(method, handler);
+        for (const [method, handler] of Object.entries(handlers)) this.handle(method, handler);
     }
 
     handle(method: string, handler: RpcHandler): () => void {
-        if (this.#handlers.has(method))
-            throw new Error(`RPC method ${method} is already handled.`);
+        if (this.#handlers.has(method)) throw new Error(`RPC method ${method} is already handled.`);
         this.#handlers.set(method, handler);
         return () => this.#handlers.delete(method);
     }
@@ -120,7 +115,8 @@ export class Rpc {
                 rejectCancellation!(signal!.reason);
             }
             if (connection.connected)
-                void connection.send({ protocol: "rpc", type: "cancel", id })
+                void connection
+                    .send({ protocol: "rpc", type: "cancel", id })
                     .catch((error: unknown) => {
                         if (connection.connected) console.warn(error);
                     });
@@ -128,9 +124,7 @@ export class Rpc {
         signal?.addEventListener("abort", abort, { once: true });
         try {
             const outcome =
-                cancellation === undefined
-                    ? response
-                    : Promise.race([response, cancellation]);
+                cancellation === undefined ? response : Promise.race([response, cancellation]);
             const sending = connection.send({
                 protocol: "rpc",
                 type: "request",
@@ -141,8 +135,10 @@ export class Rpc {
             const [, value] = await Promise.all([
                 options?.awaitCancellationReply === true
                     ? sending.catch((error: unknown) => {
-                        throw uncertainResult(error instanceof Error ? error : new Error(String(error)));
-                    })
+                          throw uncertainResult(
+                              error instanceof Error ? error : new Error(String(error)),
+                          );
+                      })
                     : sending,
                 outcome,
             ]);
@@ -188,7 +184,10 @@ export class Rpc {
             return;
         }
         if (packet.type === "cancel") {
-            this.#active.get(incoming)?.get(activeKey(local, peer, packet.id))?.abort();
+            this.#active
+                .get(incoming)
+                ?.get(activeKey(local, peer, packet.id))
+                ?.abort();
             return;
         }
         const pending = this.#pending.get(packet.id);
@@ -214,8 +213,8 @@ export class Rpc {
             this.#target instanceof Connection
                 ? this.#target.retain(incoming)
                 : incoming === undefined
-                    ? this.#target.connect(peer.host, peer.port, local)
-                    : this.#target.connectIncoming(peer.host, peer.port, local, incoming);
+                  ? this.#target.connect(peer.host, peer.port, local)
+                  : this.#target.connectIncoming(peer.host, peer.port, local, incoming);
         const handler = this.#handlers.get(packet.method);
         if (handler === undefined) {
             if (connection.connected)
@@ -225,8 +224,7 @@ export class Rpc {
                     id: packet.id,
                     error: {
                         code: TRANSPORT_METHOD_NOT_FOUND_CODE,
-                        message:
-                            "RPC method " + packet.method + " was not found.",
+                        message: "RPC method " + packet.method + " was not found.",
                     },
                 } satisfies RpcPacket);
             return;
@@ -279,8 +277,7 @@ export class Rpc {
             if (active.get(key) === controller) active.delete(key);
             if (active.size === 0 && this.#active.get(incoming) === active)
                 this.#active.delete(incoming);
-            for (const action of afterReply)
-                queueMicrotask(() => void action());
+            for (const action of afterReply) queueMicrotask(() => void action());
         }
     }
 }
@@ -289,7 +286,8 @@ function uncertainResult(cause?: Error): Error {
     return createRemoteError({
         code: TRANSPORT_RPC_RESULT_UNCERTAIN_CODE,
         ...(cause === undefined ? {} : { cause }),
-        message: "RPC result is uncertain: the connection closed before its reply. " +
+        message:
+            "RPC result is uncertain: the connection closed before its reply. " +
             "The remote operation may have completed; do not retry it automatically.",
         retryable: false,
     });
@@ -311,21 +309,16 @@ function parse(value: unknown): RpcPacket | undefined {
             type: "request",
             id: packet.id,
             method: packet.method,
-            ...(packet.message === undefined
-                ? {}
-                : { message: packet.message }),
+            ...(packet.message === undefined ? {} : { message: packet.message }),
         };
     if (packet.type === "reply")
         return {
             protocol: "rpc",
             type: "reply",
             id: packet.id,
-            ...(packet.message === undefined
-                ? {}
-                : { message: packet.message }),
+            ...(packet.message === undefined ? {} : { message: packet.message }),
         };
-    if (packet.type === "cancel")
-        return { protocol: "rpc", type: "cancel", id: packet.id };
+    if (packet.type === "cancel") return { protocol: "rpc", type: "cancel", id: packet.id };
     if (
         packet.type === "error" &&
         typeof packet.error === "object" &&
@@ -352,9 +345,7 @@ function fromError(error: unknown): RpcError {
         message: error.message,
         ...(value.code === undefined ? {} : { code: value.code }),
         ...(value.details === undefined ? {} : { details: value.details }),
-        ...(value.retryable === undefined
-            ? {}
-            : { retryable: value.retryable }),
+        ...(value.retryable === undefined ? {} : { retryable: value.retryable }),
     };
 }
 
@@ -362,8 +353,6 @@ function toError(error: RpcError): Error {
     return Object.assign(new Error(error.message), {
         ...(error.code === undefined ? {} : { code: error.code }),
         ...(error.details === undefined ? {} : { details: error.details }),
-        ...(error.retryable === undefined
-            ? {}
-            : { retryable: error.retryable }),
+        ...(error.retryable === undefined ? {} : { retryable: error.retryable }),
     });
 }

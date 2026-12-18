@@ -11,10 +11,7 @@ import { toErrorMessage, toQuickJsHandle } from "./ValueCodec.js";
 
 export interface AsyncSchedulerOptions {
     readonly jsonParseHandle: QuickJSHandle;
-    readonly limits: Pick<
-        QuickJsEngineLimits,
-        "maxConcurrentCalls" | "maxQueuedCalls"
-    >;
+    readonly limits: Pick<QuickJsEngineLimits, "maxConcurrentCalls" | "maxQueuedCalls">;
     readonly runSyncSlice: <T>(work: () => T) => T;
     readonly runtime: QuickJSRuntime;
     readonly signal: AbortSignal;
@@ -25,10 +22,7 @@ export class AsyncScheduler {
     readonly #activeDeferreds = new Set<QuickJSDeferredPromise>();
     readonly #activeTimers = new Set<ReturnType<typeof setTimeout>>();
     readonly #jsonParseHandle: QuickJSHandle;
-    readonly #limits: Pick<
-        QuickJsEngineLimits,
-        "maxConcurrentCalls" | "maxQueuedCalls"
-    >;
+    readonly #limits: Pick<QuickJsEngineLimits, "maxConcurrentCalls" | "maxQueuedCalls">;
     readonly #onAbort: () => void;
     readonly #pendingQueue: Array<() => void> = [];
     readonly #runSyncSlice: <T>(work: () => T) => T;
@@ -57,11 +51,7 @@ export class AsyncScheduler {
     }
 
     hasPendingWork(): boolean {
-        return (
-            this.#inFlight > 0 ||
-            this.#pendingQueue.length > 0 ||
-            this.#activeTimers.size > 0
-        );
+        return this.#inFlight > 0 || this.#pendingQueue.length > 0 || this.#activeTimers.size > 0;
     }
 
     registerTimer(timer: ReturnType<typeof setTimeout>): void {
@@ -98,12 +88,9 @@ export class AsyncScheduler {
         operation: () => Promise<JsonValue | undefined>,
         countAsCall: boolean,
     ): QuickJSHandle {
-        const maxPending =
-            this.#limits.maxConcurrentCalls + this.#limits.maxQueuedCalls;
+        const maxPending = this.#limits.maxConcurrentCalls + this.#limits.maxQueuedCalls;
         if (this.#inFlight + this.#pendingQueue.length >= maxPending) {
-            throw new Error(
-                `Maximum pending host calls (${maxPending}) exceeded.`,
-            );
+            throw new Error(`Maximum pending host calls (${maxPending}) exceeded.`);
         }
         const deferred = this.#vm.newPromise();
         this.#activeDeferreds.add(deferred);
@@ -147,9 +134,7 @@ export class AsyncScheduler {
                                 }
                             });
                         } catch (error) {
-                            const errHandle = this.#vm.newError(
-                                toErrorMessage(error),
-                            );
+                            const errHandle = this.#vm.newError(toErrorMessage(error));
                             deferred.reject(errHandle);
                             errHandle.dispose();
                         } finally {
@@ -167,9 +152,7 @@ export class AsyncScheduler {
                             this.#wake();
                             return;
                         }
-                        const errHandle = this.#vm.newError(
-                            toErrorMessage(error),
-                        );
+                        const errHandle = this.#vm.newError(toErrorMessage(error));
                         deferred.reject(errHandle);
                         errHandle.dispose();
                         if (deferred.alive) deferred.dispose();

@@ -16,15 +16,25 @@ test("ContextSecretStore isolates by ctxId, validates limits, wipes on delete/cl
         now: () => now,
     });
 
-    assert.throws(() => store.set({ bytes: Buffer.from("abc"), ctxId: "", key: "A", source: "cli" }), {
-        code: "secret.contextRequired",
-    });
-    assert.throws(() => store.set({ bytes: Buffer.from("abc"), ctxId: "ctx-1", key: "bad key", source: "cli" }), {
-        code: "secret.invalidKey",
-    });
-    assert.throws(() => store.set({ bytes: new Uint8Array(17), ctxId: "ctx-1", key: "BIG", source: "cli" }), {
-        code: "secret.tooLarge",
-    });
+    assert.throws(
+        () => store.set({ bytes: Buffer.from("abc"), ctxId: "", key: "A", source: "cli" }),
+        {
+            code: "secret.contextRequired",
+        },
+    );
+    assert.throws(
+        () =>
+            store.set({ bytes: Buffer.from("abc"), ctxId: "ctx-1", key: "bad key", source: "cli" }),
+        {
+            code: "secret.invalidKey",
+        },
+    );
+    assert.throws(
+        () => store.set({ bytes: new Uint8Array(17), ctxId: "ctx-1", key: "BIG", source: "cli" }),
+        {
+            code: "secret.tooLarge",
+        },
+    );
 
     const summary = store.set({
         bytes: Buffer.from("top-secret-1"),
@@ -48,7 +58,10 @@ test("ContextSecretStore isolates by ctxId, validates limits, wipes on delete/cl
 
     now = 11_000;
     assert.equal(store.resolveForRewrite("ctx-1", "TOKEN", "inst-a"), undefined);
-    assert.deepEqual(store.list("ctx-1").map((e) => e.key), ["SECOND"]);
+    assert.deepEqual(
+        store.list("ctx-1").map((e) => e.key),
+        ["SECOND"],
+    );
 
     store.clearContext("ctx-1");
     assert.deepEqual(store.list("ctx-1"), []);
@@ -92,7 +105,12 @@ test("ToolCallSecretRewrite prefers ctxId over instance env, consumes --once whi
 
     const config = () =>
         ({
-            instances: [{ env: { API_KEY: "static-env-value", STATIC_ONLY: "static-secret" }, name: "inst-a" }],
+            instances: [
+                {
+                    env: { API_KEY: "static-env-value", STATIC_ONLY: "static-secret" },
+                    name: "inst-a",
+                },
+            ],
         }) as unknown as ControlConfig;
 
     const rewrite = new ToolCallSecretRewrite(config, store);

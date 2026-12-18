@@ -1,10 +1,6 @@
 import { spawnSync } from "node:child_process";
 
-import type {
-    ConfigView,
-    DoctorCheck,
-    SandboxProbeReport,
-} from "@portable-devshell/shared";
+import type { ConfigView, DoctorCheck, SandboxProbeReport } from "@portable-devshell/shared";
 
 export interface SandboxCheckOptions {
     config?: ConfigView;
@@ -27,8 +23,7 @@ export function runSandboxChecks(options: SandboxCheckOptions): DoctorCheck[] {
             id: "sandbox.host_capability",
             section: "sandbox",
             severity: "skip",
-            summary:
-                "Skipped host OS sandbox probe (devshell-worker unavailable or outdated)",
+            summary: "Skipped host OS sandbox probe (devshell-worker unavailable or outdated)",
         });
         return checks;
     }
@@ -36,21 +31,13 @@ export function runSandboxChecks(options: SandboxCheckOptions): DoctorCheck[] {
     checks.push(evaluateHostSandboxProbe(probe));
 
     if (options.config !== undefined) {
-        checks.push(
-            ...evaluateConfiguredSandboxes(
-                options.config,
-                probe,
-                options.instanceFilter,
-            ),
-        );
+        checks.push(...evaluateConfiguredSandboxes(options.config, probe, options.instanceFilter));
     }
 
     return checks;
 }
 
-export function probeLocalHostSandbox(
-    workerBinaryPath: string,
-): SandboxProbeReport | undefined {
+export function probeLocalHostSandbox(workerBinaryPath: string): SandboxProbeReport | undefined {
     const result = spawnSync(workerBinaryPath, ["probe-sandbox"], {
         encoding: "utf8",
         timeout: 5000,
@@ -108,7 +95,7 @@ export function evaluateHostSandboxProbe(probe: SandboxProbeReport): DoctorCheck
                 os: probe.os,
             },
             hint: probe.bubblewrap.available
-                ? "Kernel Landlock is unavailable; use `execution.sandbox.name = \"bubblewrap\"` or upgrade to Linux 5.13+."
+                ? 'Kernel Landlock is unavailable; use `execution.sandbox.name = "bubblewrap"` or upgrade to Linux 5.13+.'
                 : "Enable Linux Landlock (kernel 5.13+) or install bubblewrap (`bwrap`) for process-level sandboxing.",
             id: "sandbox.host_capability",
             section: "sandbox",
@@ -172,8 +159,7 @@ function evaluateConfiguredSandboxes(
 
         const name = sandbox.name;
         const compatible =
-            (name === "auto" &&
-                (probe.landlock.supported || probe.seatbelt.supported)) ||
+            (name === "auto" && (probe.landlock.supported || probe.seatbelt.supported)) ||
             (name === "landlock" && probe.landlock.supported) ||
             (name === "seatbelt" && probe.seatbelt.supported) ||
             (name === "bubblewrap" && probe.bubblewrap.available);

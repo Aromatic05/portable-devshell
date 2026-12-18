@@ -1,8 +1,7 @@
 import { Format } from "@portable-devshell/shared";
 import type { TuiTerminalGraphicProtocol } from "../emulation/Model.js";
 
-export type TuiTerminalGraphicsMode =
-    "auto" | "both" | "kitty" | "none" | "sixel";
+export type TuiTerminalGraphicsMode = "auto" | "both" | "kitty" | "none" | "sixel";
 
 export interface TuiTerminalGraphicsSupport {
     kitty: boolean;
@@ -29,9 +28,7 @@ const KITTY_DELETE_ALL = `${ESCAPE}_Ga=d,d=A;${ESCAPE}\\`;
 
 export function detectTerminalGraphicsSupport(
     environment: NodeJS.ProcessEnv = process.env,
-    mode: TuiTerminalGraphicsMode = readGraphicsMode(
-        environment.DEVSHELL_TUI_GRAPHICS,
-    ),
+    mode: TuiTerminalGraphicsMode = readGraphicsMode(environment.DEVSHELL_TUI_GRAPHICS),
 ): TuiTerminalGraphicsSupport {
     if (mode !== "auto") {
         return {
@@ -60,9 +57,7 @@ export function renderTerminalGraphicsFrame(options: {
     region: TuiTerminalGraphicRegion;
     support: TuiTerminalGraphicsSupport;
 }): string {
-    const supported = options.graphics.filter(
-        (graphic) => options.support[graphic.protocol],
-    );
+    const supported = options.graphics.filter((graphic) => options.support[graphic.protocol]);
     if (!options.clear && supported.length === 0) {
         return "";
     }
@@ -73,20 +68,16 @@ export function renderTerminalGraphicsFrame(options: {
     }
     for (const graphic of supported) {
         const x =
-            options.region.x +
-            Format.clamp(graphic.x, 0, Math.max(0, options.region.width - 1));
+            options.region.x + Format.clamp(graphic.x, 0, Math.max(0, options.region.width - 1));
         const y =
-            options.region.y +
-            Format.clamp(graphic.y, 0, Math.max(0, options.region.height - 1));
+            options.region.y + Format.clamp(graphic.y, 0, Math.max(0, options.region.height - 1));
         output += `${ESCAPE}[${y};${x}H${graphic.sequence}`;
     }
     output += `${ESCAPE}8`;
     return output;
 }
 
-export function terminalGraphicsClearSequence(
-    support: TuiTerminalGraphicsSupport,
-): string {
+export function terminalGraphicsClearSequence(support: TuiTerminalGraphicsSupport): string {
     return support.kitty ? `${ESCAPE}7${KITTY_DELETE_ALL}${ESCAPE}8` : "";
 }
 

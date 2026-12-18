@@ -9,17 +9,11 @@ test("application smoke defaults to the current host release asset", () => {
         "/repo/release-assets/portable-devshell-app-linux-x64.tar.gz",
     );
     assert.equal(
-        resolveApplicationSmokeArchive(
-            ["--", "./custom.tar.gz"],
-            "/repo",
-            "linux",
-            "x64",
-        ),
+        resolveApplicationSmokeArchive(["--", "./custom.tar.gz"], "/repo", "linux", "x64"),
         "/repo/custom.tar.gz",
     );
     assert.throws(
-        () =>
-            resolveApplicationSmokeArchive(["a", "b"], "/repo", "linux", "x64"),
+        () => resolveApplicationSmokeArchive(["a", "b"], "/repo", "linux", "x64"),
         /at most one/u,
     );
 });

@@ -55,8 +55,8 @@ test("TUI extensions page shows installed and official catalog items and routes 
 
     const focusManager = new TuiFocusManager(store, {
         boxIdForLine: (lineId) =>
-            selectMainScreenModel(store.getState(), domains.reader).boxes.find(
-                (box) => box.expandedLines.some((line) => line.id === lineId),
+            selectMainScreenModel(store.getState(), domains.reader).boxes.find((box) =>
+                box.expandedLines.some((line) => line.id === lineId),
             )?.id,
         currentPage: () => store.getState().ui.selectedPage,
         expandedKeyFor: (boxId) =>
@@ -133,10 +133,7 @@ test("TUI extensions page shows installed and official catalog items and routes 
     store.setFocusScope("boxDetail");
     store.setMainFocusId("ext-manage:web");
     store.toggleExpanded(webBox.expandedKey);
-    store.setSelectedDetailLine(
-        webBox.expandedKey,
-        "ext-manage:web:button:ext.manage:purge:web",
-    );
+    store.setSelectedDetailLine(webBox.expandedKey, "ext-manage:web:button:ext.manage:purge:web");
     await dispatcher.dispatch({ type: "focus.activate" });
     const overlay = topTuiOverlay(store.getState().interaction.overlays);
     assert.equal(overlay?.kind, "confirmation");
@@ -154,13 +151,18 @@ test("TUI extensions page shows installed and official catalog items and routes 
 test("TUI keeps an installed alias separate from the official Browser catalog entry", () => {
     const domains = new TuiTestDomains();
     domains.setExtension({
-        extensions: [{ enabled: true, id: "playwright", name: "Local package", state: "installed" }],
+        extensions: [
+            { enabled: true, id: "playwright", name: "Local package", state: "installed" },
+        ],
     });
     const store = new TuiAppStore();
     store.setSelectedPage("extensions");
     const { boxes } = selectMainScreenModel(store.getState(), domains.reader);
     const local = boxes.find((box) => box.id === "ext-manage:playwright");
     assert.ok(local);
-    assert.doesNotMatch(local.expandedLines.map((line) => line.text).join("\n"), /browser runtime prepare/u);
+    assert.doesNotMatch(
+        local.expandedLines.map((line) => line.text).join("\n"),
+        /browser runtime prepare/u,
+    );
     assert.ok(boxes.some((box) => box.id === "ext-catalog:browser"));
 });

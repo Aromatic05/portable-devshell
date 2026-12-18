@@ -41,9 +41,7 @@ it("displays installed optional extensions, failure banners, available official 
                 version: "0.1.0",
             },
         ],
-        webApplications: [
-            { extensionId: "computer", id: "computer", title: "Computer" },
-        ],
+        webApplications: [{ extensionId: "computer", id: "computer", title: "Computer" }],
         webPages: [{ extensionId: "access", id: "access", title: "Access" }],
     });
 
@@ -108,14 +106,10 @@ it("displays installed optional extensions, failure banners, available official 
 
     // Failure banner appears for failed extension with quick Reload action.
     expect(screen.getByText(/1 extension needs attention/u)).toBeInTheDocument();
-    expect(
-        screen.getAllByText(/Worker helper crashed/u).length,
-    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Worker helper crashed/u).length).toBeGreaterThanOrEqual(1);
 
     // Installed optional extension shows "Ready (lazy)" and Disable / Remove / Purge.
-    const webCard = document.querySelector<HTMLElement>(
-        '[data-extension-id="web"]',
-    )!;
+    const webCard = document.querySelector<HTMLElement>('[data-extension-id="web"]')!;
     expect(within(webCard).getByText("Ready (lazy)")).toBeInTheDocument();
     fireEvent.click(within(webCard).getByRole("button", { name: "Disable" }));
     await screen.findByText(/Disabled extension "web"/u);
@@ -125,9 +119,7 @@ it("displays installed optional extensions, failure banners, available official 
     fireEvent.click(within(webCard).getByRole("button", { name: "Purge" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/permanently delete/iu)).toBeInTheDocument();
-    fireEvent.click(
-        within(dialog).getByRole("button", { name: "Remove & Purge" }),
-    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove & Purge" }));
     await screen.findByText(/Removed "web" and purged stored data/u);
     expect(remove).toHaveBeenCalledWith("web", true);
 
@@ -138,35 +130,27 @@ it("displays installed optional extensions, failure banners, available official 
     expect(
         within(browserCatalogCard).getByText(/devshell browser runtime prepare/u),
     ).toBeInTheDocument();
-    fireEvent.click(
-        within(browserCatalogCard).getByRole("button", { name: "Install" }),
+    fireEvent.click(within(browserCatalogCard).getByRole("button", { name: "Install" }));
+    await screen.findByText(
+        /Installed official extension "browser"\. Run "devshell browser runtime prepare"/u,
     );
-    await screen.findByText(/Installed official extension "browser"\. Run "devshell browser runtime prepare"/u);
     expect(installFromCatalog).toHaveBeenCalledWith("browser");
 
     // Partial-success install where runtime fails surfaces an alert with reason and retry hint.
     const agentCatalogCard = document.querySelector<HTMLElement>(
         '[data-extension-catalog="agent"]',
     )!;
-    fireEvent.click(
-        within(agentCatalogCard).getByRole("button", { name: "Install" }),
-    );
+    fireEvent.click(within(agentCatalogCard).getByRole("button", { name: "Install" }));
     const partialAlert = await screen.findByText(
         /Installed "agent", but runtime install was skipped \(worker offline\)/u,
     );
     expect(partialAlert).toHaveAttribute("role", "alert");
 
     // Built-in extensions are collapsed by default and expand on toggle.
-    expect(
-        document.querySelector('[data-extension-id="access"]'),
-    ).toBeNull();
+    expect(document.querySelector('[data-extension-id="access"]')).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show built-ins" }));
-    const accessCard = document.querySelector<HTMLElement>(
-        '[data-extension-id="access"]',
-    )!;
-    fireEvent.click(
-        within(accessCard).getByRole("button", { name: "Open Access" }),
-    );
+    const accessCard = document.querySelector<HTMLElement>('[data-extension-id="access"]')!;
+    fireEvent.click(within(accessCard).getByRole("button", { name: "Open Access" }));
     expect(navigated).toEqual([{ id: "access", page: "extension" }]);
 });
 

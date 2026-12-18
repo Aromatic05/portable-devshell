@@ -15,10 +15,7 @@ import type {
     TuiTerminalPtyFactory,
     TuiTerminalPtyOptions,
 } from "../emulation/Model.js";
-import {
-    TuiDirectTerminalClient,
-    type TuiDirectLinkMode,
-} from "./Direct.js";
+import { TuiDirectTerminalClient, type TuiDirectLinkMode } from "./Direct.js";
 import {
     createPeerRoutedTerminalDialer,
     createTuiWebRtcDialer,
@@ -29,10 +26,7 @@ const OPERATION_ACK_TIMEOUT_MS = 30_000;
 const MAX_GAP_RECONNECTS = 5;
 const GAP_WINDOW_MS = 2_000;
 
-export type TuiControlTerminalClient = Pick<
-    TerminalTransport,
-    "attach" | "kill" | "open"
-> &
+export type TuiControlTerminalClient = Pick<TerminalTransport, "attach" | "kill" | "open"> &
     Partial<Pick<TerminalTransport, "list" | "directOffer">>;
 
 export interface TuiControlTerminalDirectOptions {
@@ -40,10 +34,7 @@ export interface TuiControlTerminalDirectOptions {
     readonly enabled?: boolean;
     readonly endpoint?: Endpoint;
     readonly onDirectError?: (instance: string, error: Error) => void;
-    readonly onLinkModeChange?: (
-        instance: string,
-        mode: TuiDirectLinkMode,
-    ) => void;
+    readonly onLinkModeChange?: (instance: string, mode: TuiDirectLinkMode) => void;
     readonly peerManager?: PeerLinkManager;
     readonly resolveTerminalScope?: (
         input: {
@@ -54,9 +45,7 @@ export interface TuiControlTerminalDirectOptions {
         },
         signal?: AbortSignal,
     ) => Promise<PeerRoutedTerminalScope>;
-    readonly stunServers?:
-        | readonly string[]
-        | (() => readonly string[]);
+    readonly stunServers?: readonly string[] | (() => readonly string[]);
     readonly targetHostForInstance?: (instance: string) => string;
     readonly workerExecutable?: string;
 }
@@ -75,15 +64,10 @@ export class TuiControlTerminalPtyFactory {
     readonly #directEnabled: boolean;
     readonly #directEndpoint?: Endpoint;
     readonly #directOnDirectError?: (instance: string, error: Error) => void;
-    readonly #directOnLinkModeChange?: (
-        instance: string,
-        mode: TuiDirectLinkMode,
-    ) => void;
+    readonly #directOnLinkModeChange?: (instance: string, mode: TuiDirectLinkMode) => void;
     readonly #directPeerManager?: PeerLinkManager;
     readonly #directResolveTerminalScope?: TuiControlTerminalDirectOptions["resolveTerminalScope"];
-    readonly #directStunServers?:
-        | readonly string[]
-        | (() => readonly string[]);
+    readonly #directStunServers?: readonly string[] | (() => readonly string[]);
     readonly #directTargetHostForInstance?: (instance: string) => string;
     readonly #directWorkerExecutable?: string;
     readonly #linkModeListeners = new Set<() => void>();
@@ -102,8 +86,7 @@ export class TuiControlTerminalPtyFactory {
     }) {
         this.#client = options.client;
         this.#workspaceForInstance = options.workspaceForInstance;
-        this.#directEnabled =
-            options.direct?.enabled ?? process.env.DEVSHELL_TUI_DIRECT !== "0";
+        this.#directEnabled = options.direct?.enabled ?? process.env.DEVSHELL_TUI_DIRECT !== "0";
         this.#directConnectTimeoutMs = options.direct?.connectTimeoutMs;
         this.#directEndpoint = options.direct?.endpoint;
         this.#directOnDirectError = options.direct?.onDirectError;
@@ -111,18 +94,11 @@ export class TuiControlTerminalPtyFactory {
         this.#directPeerManager = options.direct?.peerManager;
         this.#directResolveTerminalScope = options.direct?.resolveTerminalScope;
         this.#directStunServers = options.direct?.stunServers;
-        this.#directTargetHostForInstance =
-            options.direct?.targetHostForInstance;
+        this.#directTargetHostForInstance = options.direct?.targetHostForInstance;
         this.#directWorkerExecutable = options.direct?.workerExecutable;
-        this.#operationAckTimeoutMs =
-            options.operationAckTimeoutMs ?? OPERATION_ACK_TIMEOUT_MS;
-        if (
-            !Number.isSafeInteger(this.#operationAckTimeoutMs) ||
-            this.#operationAckTimeoutMs < 1
-        ) {
-            throw new TypeError(
-                "Terminal operationAckTimeoutMs must be a positive safe integer.",
-            );
+        this.#operationAckTimeoutMs = options.operationAckTimeoutMs ?? OPERATION_ACK_TIMEOUT_MS;
+        if (!Number.isSafeInteger(this.#operationAckTimeoutMs) || this.#operationAckTimeoutMs < 1) {
+            throw new TypeError("Terminal operationAckTimeoutMs must be a positive safe integer.");
         }
     }
 
@@ -132,9 +108,7 @@ export class TuiControlTerminalPtyFactory {
             const terminalId = args[0];
             const takeover = args[1] !== "observe";
             const key =
-                terminalId === undefined
-                    ? targetInstance
-                    : `${targetInstance}:${terminalId}`;
+                terminalId === undefined ? targetInstance : `${targetInstance}:${terminalId}`;
             const baseClient = this.#client(targetInstance);
             const resolvedStunServers =
                 typeof this.#directStunServers === "function"
@@ -151,8 +125,7 @@ export class TuiControlTerminalPtyFactory {
                           ...(this.#directResolveTerminalScope === undefined
                               ? {}
                               : {
-                                    resolveTerminalScope:
-                                        this.#directResolveTerminalScope,
+                                    resolveTerminalScope: this.#directResolveTerminalScope,
                                 }),
                           ...(resolvedStunServers === undefined
                               ? {}
@@ -160,10 +133,7 @@ export class TuiControlTerminalPtyFactory {
                           ...(this.#directTargetHostForInstance === undefined
                               ? {}
                               : {
-                                    targetHost:
-                                        this.#directTargetHostForInstance(
-                                            targetInstance,
-                                        ),
+                                    targetHost: this.#directTargetHostForInstance(targetInstance),
                                 }),
                       })
                     : undefined;
@@ -190,8 +160,7 @@ export class TuiControlTerminalPtyFactory {
                           ...(this.#directWorkerExecutable === undefined
                               ? {}
                               : {
-                                    workerExecutable:
-                                        this.#directWorkerExecutable,
+                                    workerExecutable: this.#directWorkerExecutable,
                                 }),
                       })
                     : undefined;
@@ -201,34 +170,26 @@ export class TuiControlTerminalPtyFactory {
                           ...(this.#directConnectTimeoutMs === undefined
                               ? {}
                               : {
-                                    connectTimeoutMs:
-                                        this.#directConnectTimeoutMs,
+                                    connectTimeoutMs: this.#directConnectTimeoutMs,
                                 }),
                           dialDirect: async (dialInput) => {
                               if (unifiedDialer !== undefined) {
                                   try {
                                       return await unifiedDialer(dialInput);
                                   } catch (unifiedError) {
-                                      if (
-                                          legacyDialer === undefined ||
-                                          dialInput.signal.aborted
-                                      ) {
+                                      if (legacyDialer === undefined || dialInput.signal.aborted) {
                                           throw unifiedError;
                                       }
                                   }
                               }
                               return await legacyDialer!(dialInput);
                           },
-                          onLinkModeChange: (mode) =>
-                              this.#setLinkMode(targetInstance, mode),
+                          onLinkModeChange: (mode) => this.#setLinkMode(targetInstance, mode),
                           ...(this.#directOnDirectError === undefined
                               ? {}
                               : {
                                     onDirectError: (error) =>
-                                        this.#directOnDirectError?.(
-                                            targetInstance,
-                                            error,
-                                        ),
+                                        this.#directOnDirectError?.(targetInstance, error),
                                 }),
                           relay: baseClient,
                       })
@@ -236,16 +197,14 @@ export class TuiControlTerminalPtyFactory {
             const pty = new TuiControlTerminalPty({
                 client: effectiveClient,
                 onDispose: () => {
-                    if (this.#activePtys.get(key) === pty)
-                        this.#activePtys.delete(key);
+                    if (this.#activePtys.get(key) === pty) this.#activePtys.delete(key);
                     const hasRemaining = [...this.#activePtys.keys()].some(
                         (activeKey) =>
                             activeKey === targetInstance ||
                             activeKey.startsWith(`${targetInstance}:`),
                     );
                     if (!hasRemaining && this.#linkModes.delete(targetInstance)) {
-                        for (const listener of this.#linkModeListeners)
-                            listener();
+                        for (const listener of this.#linkModeListeners) listener();
                     }
                 },
                 operationAckTimeoutMs: this.#operationAckTimeoutMs,
@@ -279,20 +238,13 @@ export class TuiControlTerminalPtyFactory {
         for (const listener of this.#linkModeListeners) listener();
     }
 
-    async setControl(
-        instance: string,
-        terminalId: string,
-        takeover: boolean,
-    ): Promise<void> {
+    async setControl(instance: string, terminalId: string, takeover: boolean): Promise<void> {
         const pty = this.#activePtys.get(`${instance}:${terminalId}`);
-        if (pty === undefined)
-            throw new Error("Selected terminal is not attached.");
+        if (pty === undefined) throw new Error("Selected terminal is not attached.");
         await pty.setControl(takeover);
     }
 
-    async kill(
-        instance: string,
-    ): Promise<TerminalSessionDescriptor | undefined> {
+    async kill(instance: string): Promise<TerminalSessionDescriptor | undefined> {
         const identity = this.#sessions.get(instance);
         if (identity === undefined || identity.state !== "running") {
             return undefined;
@@ -322,9 +274,7 @@ export class TuiControlTerminalPtyFactory {
 class TuiControlTerminalPty implements TuiTerminalPty {
     readonly #client: TuiControlTerminalClient;
     readonly #dataListeners = new Set<(data: string) => void>();
-    readonly #exitListeners = new Set<
-        (event: { exitCode: number; signal?: number }) => void
-    >();
+    readonly #exitListeners = new Set<(event: { exitCode: number; signal?: number }) => void>();
     readonly #onDispose?: () => void;
     readonly #operationAckTimeoutMs: number;
     readonly #options: TuiTerminalPtyOptions;
@@ -408,11 +358,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
         if (this.#takeover === takeover) return;
         const stream = this.#stream;
         const identity = this.#readIdentity();
-        if (
-            stream === undefined ||
-            identity === undefined ||
-            stream.sendControl === undefined
-        ) {
+        if (stream === undefined || identity === undefined || stream.sendControl === undefined) {
             throw new Error("Terminal control toggle is unavailable.");
         }
         const clientSeq = ++this.#clientSeq;
@@ -425,11 +371,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
         const acknowledged = new Promise<void>((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.#pending.delete(clientSeq);
-                reject(
-                    new Error(
-                        "Terminal control change timed out before acknowledgement.",
-                    ),
-                );
+                reject(new Error("Terminal control change timed out before acknowledgement."));
             }, this.#operationAckTimeoutMs);
             timer.unref?.();
             this.#pending.set(clientSeq, { reject, resolve, timer });
@@ -453,12 +395,9 @@ class TuiControlTerminalPty implements TuiTerminalPty {
         let identity = this.#readIdentity();
         if (this.#terminalId !== undefined) {
             identity = (await this.#client.list?.())?.find(
-                (session) =>
-                    session.terminalId === this.#terminalId &&
-                    session.state === "running",
+                (session) => session.terminalId === this.#terminalId && session.state === "running",
             );
-            if (identity === undefined)
-                throw new Error("Selected terminal is not running.");
+            if (identity === undefined) throw new Error("Selected terminal is not running.");
             this.#writeIdentity(identity);
         }
         if (identity === undefined || identity.state !== "running") {
@@ -488,8 +427,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
             return;
         }
         const seed = await stream.next();
-        if (seed.kind !== "seed")
-            throw new Error("Terminal stream seed is missing.");
+        if (seed.kind !== "seed") throw new Error("Terminal stream seed is missing.");
         const acknowledged = seed.session;
         this.#lastPipeWasCr = false;
         this.#writeIdentity({
@@ -497,13 +435,11 @@ class TuiControlTerminalPty implements TuiTerminalPty {
             latestSeq: seed.snapshot?.seq ?? fromSeq,
         });
         if (seed.snapshot !== undefined) {
-            for (const listener of this.#dataListeners)
-                listener(seed.snapshot.data);
+            for (const listener of this.#dataListeners) listener(seed.snapshot.data);
         }
         this.#stream = stream;
         void this.#consume(stream).catch((error: unknown) => {
-            if (!this.#closed)
-                this.#fail(Errors.toError(error), this.#pending.size > 0);
+            if (!this.#closed) this.#fail(Errors.toError(error), this.#pending.size > 0);
         });
     }
 
@@ -514,8 +450,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
         this.#operationTail = this.#operationTail
             .then(async () => {
                 await this.#ready;
-                if (this.#closed)
-                    throw new Error("Terminal attachment is closed.");
+                if (this.#closed) throw new Error("Terminal attachment is closed.");
                 const stream = this.#stream;
                 const identity = this.#readIdentity();
                 if (stream === undefined || identity === undefined) {
@@ -542,20 +477,13 @@ class TuiControlTerminalPty implements TuiTerminalPty {
                 });
                 try {
                     if (operation === "input") {
-                        await stream.sendInput(
-                            (payload as { data: string }).data,
-                            command,
-                        );
+                        await stream.sendInput((payload as { data: string }).data, command);
                     } else {
                         const resize = payload as {
                             cols: number;
                             rows: number;
                         };
-                        await stream.sendResize(
-                            resize.cols,
-                            resize.rows,
-                            command,
-                        );
+                        await stream.sendResize(resize.cols, resize.rows, command);
                     }
                     await acknowledged;
                 } catch (error) {
@@ -577,8 +505,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
         while (!this.#closed && this.#stream === stream) {
             const next = await stream.next();
             if (next.kind === "closed") {
-                if (next.session !== undefined)
-                    this.#writeIdentity(next.session);
+                if (next.session !== undefined) this.#writeIdentity(next.session);
                 this.#stream = undefined;
                 if (
                     next.error !== undefined &&
@@ -603,10 +530,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
                 const identity = this.#requireIdentity();
                 if (frame.seq <= identity.latestSeq) continue;
                 if (frame.seq !== identity.latestSeq + 1) {
-                    if (
-                        this.#pending.size === 0 &&
-                        this.#allowGapReconnect()
-                    ) {
+                    if (this.#pending.size === 0 && this.#allowGapReconnect()) {
                         stream.close();
                         this.#stream = undefined;
                         await this.#attachStream(identity);
@@ -665,10 +589,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
     }
 
     #acceptOperation(
-        event: Extract<
-            TerminalStreamMessage,
-            { kind: "inputAccepted" | "resized" }
-        >,
+        event: Extract<TerminalStreamMessage, { kind: "inputAccepted" | "resized" }>,
     ): void {
         const clientSeq = event.clientSeq;
         const identity = this.#requireIdentity();
@@ -676,9 +597,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
             event.identity.terminalId !== identity.terminalId ||
             event.identity.generation !== identity.generation
         ) {
-            throw new Error(
-                "Terminal acknowledgement identity does not match the active session.",
-            );
+            throw new Error("Terminal acknowledgement identity does not match the active session.");
         }
         this.#writeIdentity({ ...identity, version: event.identity.version });
         const pending = this.#pending.get(clientSeq);
@@ -715,8 +634,7 @@ class TuiControlTerminalPty implements TuiTerminalPty {
 
     #requireIdentity(): StoredTerminalIdentity {
         const identity = this.#readIdentity();
-        if (identity === undefined)
-            throw new Error("Terminal identity is unavailable.");
+        if (identity === undefined) throw new Error("Terminal identity is unavailable.");
         return identity;
     }
 

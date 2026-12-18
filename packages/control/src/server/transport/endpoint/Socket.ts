@@ -1,8 +1,5 @@
 import { ControlSocketListener } from "../channel/Socket.js";
-import {
-    ControlTransportServer,
-    type ControlTransportRouteProvider,
-} from "./Server.js";
+import { ControlTransportServer, type ControlTransportRouteProvider } from "./Server.js";
 
 export type ControlRouteProvider = ControlTransportRouteProvider;
 

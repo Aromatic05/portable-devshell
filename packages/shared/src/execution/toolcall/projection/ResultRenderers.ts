@@ -20,7 +20,7 @@ import {
 } from "./ResultBudget.js";
 import {
     MAX_SEMANTIC_CONTENT_CHARACTERS,
-        normalizeRemoteHandleInstance,
+    normalizeRemoteHandleInstance,
     stripDevshellPrefix,
     summarizeFileEditOperations,
     type AgentModelToolResultProjectionOptions,
@@ -53,19 +53,19 @@ export function projectAgentModelToolResult(
     const { maxCharacters, semanticBudget } = resolveResultBudget(options);
     const projectionName = stripDevshellPrefix(toolName);
     const advice = renderModelToolAdvice(projectionName, value);
-    const rendered = projectionName === "file_read" && Input.isRecord(value) && !Input.isRecord(value.error)
-        ? renderFileReadModelToolResult(value, semanticBudget, maxCharacters - advice.length)
-        : projectionName === "task_manage" && Input.isRecord(value) && !Input.isRecord(value.error)
-          ? renderTaskManageModelToolResult(value, Math.max(0, maxCharacters - advice.length), options)
-          : renderAgentModelToolResult(projectionName, value, semanticBudget, options);
-    return frameModelToolResult(
-        projectionName,
-        value,
-        rendered,
-        advice,
-        maxCharacters,
-        options,
-    );
+    const rendered =
+        projectionName === "file_read" && Input.isRecord(value) && !Input.isRecord(value.error)
+            ? renderFileReadModelToolResult(value, semanticBudget, maxCharacters - advice.length)
+            : projectionName === "task_manage" &&
+                Input.isRecord(value) &&
+                !Input.isRecord(value.error)
+              ? renderTaskManageModelToolResult(
+                    value,
+                    Math.max(0, maxCharacters - advice.length),
+                    options,
+                )
+              : renderAgentModelToolResult(projectionName, value, semanticBudget, options);
+    return frameModelToolResult(projectionName, value, rendered, advice, maxCharacters, options);
 }
 
 function renderAgentModelToolResult(
@@ -81,11 +81,8 @@ function renderAgentModelToolResult(
         return `error=${renderToolResult(projectErrorForTaskHandles(value.error, options))}`;
     }
     return (
-        TOOL_RESULT_RENDERERS.get(toolName)?.(
-            value,
-            semanticBudget,
-            options,
-        ) ?? renderToolResult(value)
+        TOOL_RESULT_RENDERERS.get(toolName)?.(value, semanticBudget, options) ??
+        renderToolResult(value)
     );
 }
 
@@ -98,40 +95,23 @@ function renderFileEditModelToolResult(
     const errorDetailsBudget = Math.min(1_000, Math.max(128, semanticBudget));
     const rendered = operations.map((operation) => {
         if (!Input.isRecord(operation)) return renderToolResult(operation);
-        const action =
-            typeof operation.action === "string" ? operation.action : "edit";
-        const path =
-            typeof operation.path === "string" ? operation.path : "<unknown>";
-        const status =
-            typeof operation.status === "string" ? operation.status : "unknown";
+        const action = typeof operation.action === "string" ? operation.action : "edit";
+        const path = typeof operation.path === "string" ? operation.path : "<unknown>";
+        const status = typeof operation.status === "string" ? operation.status : "unknown";
         const added =
-            typeof operation.addedLines === "number"
-                ? `+${operation.addedLines}`
-                : undefined;
+            typeof operation.addedLines === "number" ? `+${operation.addedLines}` : undefined;
         const removed =
-            typeof operation.removedLines === "number"
-                ? `-${operation.removedLines}`
-                : undefined;
+            typeof operation.removedLines === "number" ? `-${operation.removedLines}` : undefined;
         const movedFrom =
-            typeof operation.movedFrom === "string"
-                ? `from=${operation.movedFrom}`
-                : undefined;
-        const summary = [action, path, status, added, removed, movedFrom]
-            .filter(Boolean)
-            .join(" ");
-        const errorRecord = Input.isRecord(operation.error)
-            ? operation.error
-            : undefined;
+            typeof operation.movedFrom === "string" ? `from=${operation.movedFrom}` : undefined;
+        const summary = [action, path, status, added, removed, movedFrom].filter(Boolean).join(" ");
+        const errorRecord = Input.isRecord(operation.error) ? operation.error : undefined;
         const error =
             errorRecord === undefined
                 ? undefined
                 : [
-                      typeof errorRecord.code === "string"
-                          ? errorRecord.code
-                          : "file.editFailed",
-                      typeof errorRecord.message === "string"
-                          ? errorRecord.message
-                          : undefined,
+                      typeof errorRecord.code === "string" ? errorRecord.code : "file.editFailed",
+                      typeof errorRecord.message === "string" ? errorRecord.message : undefined,
                       errorRecord.retryable === true ? "retryable" : undefined,
                   ]
                       .filter(Boolean)
@@ -159,9 +139,7 @@ function renderFileEditModelToolResult(
     // Put failures before routine details so the final head/tail limit cannot
     // hide the failed item in the middle of a large, stopped batch.
     const failures = operations.flatMap((operation, index) =>
-        Input.isRecord(operation) && operation.status === "failed"
-            ? [rendered[index]!]
-            : [],
+        Input.isRecord(operation) && operation.status === "failed" ? [rendered[index]!] : [],
     );
     const remaining = rendered.filter((_, index) => {
         const operation = operations[index]!;
@@ -193,15 +171,11 @@ function renderBashModelToolResult(
         stderrTruncated: stderrPreview.clipped || value.stderrTruncated === true,
     });
     const stdoutMissingRecovery =
-        projected.stdoutPath === undefined &&
-        projected.stdoutTruncated === true;
+        projected.stdoutPath === undefined && projected.stdoutTruncated === true;
     const stderrMissingRecovery =
-        projected.stderrPath === undefined &&
-        projected.stderrTruncated === true;
-    const rawTaskId =
-        typeof projected.task === "string" ? projected.task : undefined;
-    const rawCursor =
-        typeof projected.cursor === "string" ? projected.cursor : undefined;
+        projected.stderrPath === undefined && projected.stderrTruncated === true;
+    const rawTaskId = typeof projected.task === "string" ? projected.task : undefined;
+    const rawCursor = typeof projected.cursor === "string" ? projected.cursor : undefined;
     const registered =
         rawTaskId !== undefined
             ? registerTaskHandleDisplay(rawTaskId, rawCursor, options)
@@ -224,11 +198,7 @@ function renderBashModelToolResult(
         );
     }
     if (stdoutMissingRecovery) {
-        lines.push(
-            stdoutPreview.clipped
-                ? "stdoutProjectionClipped=true"
-                : "stdoutTruncated=true",
-        );
+        lines.push(stdoutPreview.clipped ? "stdoutProjectionClipped=true" : "stdoutTruncated=true");
     }
     if (stderr.length > 0) {
         lines.push(
@@ -239,11 +209,7 @@ function renderBashModelToolResult(
         );
     }
     if (stderrMissingRecovery) {
-        lines.push(
-            stderrPreview.clipped
-                ? "stderrProjectionClipped=true"
-                : "stderrTruncated=true",
-        );
+        lines.push(stderrPreview.clipped ? "stderrProjectionClipped=true" : "stderrTruncated=true");
     }
     if (registered?.usesHandle) {
         lines.push(
@@ -302,17 +268,10 @@ function renderTaskInspectModelToolResult(
     if (options.taskHandles === undefined || typeof value.task !== "string") {
         return renderProcessModelToolResult(value);
     }
-    const registered = registerTaskHandleDisplay(
-        value.task,
-        undefined,
-        options,
-        false,
-    );
+    const registered = registerTaskHandleDisplay(value.task, undefined, options, false);
     return renderProcessModelToolResult({
         ...value,
-        ...(registered.instance === undefined
-            ? {}
-            : { instance: registered.instance }),
+        ...(registered.instance === undefined ? {} : { instance: registered.instance }),
         task: registered.handleId ?? value.task,
     });
 }
@@ -339,23 +298,13 @@ function renderTaskManageModelToolResult(
         if (Array.isArray(value.tasks)) {
             projected.tasks = value.tasks.map((entry) => {
                 if (!Input.isRecord(entry) || typeof entry.id !== "string") return entry;
-                const registered = registerTaskHandleDisplay(
-                    entry.id,
-                    undefined,
-                    options,
-                    false,
-                );
+                const registered = registerTaskHandleDisplay(entry.id, undefined, options, false);
                 return { ...entry, id: registered.handleId ?? entry.id };
             });
         }
         if (Input.isRecord(value.task) && typeof value.task.id === "string") {
-            const rawCursor =
-                typeof value.cursor === "string" ? value.cursor : undefined;
-            const registered = registerTaskHandleDisplay(
-                value.task.id,
-                rawCursor,
-                options,
-            );
+            const rawCursor = typeof value.cursor === "string" ? value.cursor : undefined;
+            const registered = registerTaskHandleDisplay(value.task.id, rawCursor, options);
             projected.task = {
                 ...value.task,
                 id: registered.handleId ?? value.task.id,
@@ -365,12 +314,7 @@ function renderTaskManageModelToolResult(
             }
         }
         if (typeof value.taskId === "string") {
-            const registered = registerTaskHandleDisplay(
-                value.taskId,
-                undefined,
-                options,
-                false,
-            );
+            const registered = registerTaskHandleDisplay(value.taskId, undefined, options, false);
             projected.taskId = registered.handleId ?? value.taskId;
         }
         if (handleInstance !== undefined) {
@@ -434,14 +378,18 @@ function renderFileReadModelToolResult(
     });
     let budget = Math.min(semanticBudget, maxCharacters);
     for (;;) {
-        const sections = renderFileReadSections(files, allocateWaterFillingBudgets(contentLengths, budget, 0));
+        const sections = renderFileReadSections(
+            files,
+            allocateWaterFillingBudgets(contentLengths, budget, 0),
+        );
         const rendered = sections.join("\n\n");
         if (rendered.length <= maxCharacters) return rendered;
 
         // Recompute the line clips with the actual framing cost. A generic
         // head/tail cut would invalidate the continuation of a partly visible file.
         if (budget === 0) {
-            const notice = "[file_read omitted files; read fewer files or increase the output budget]";
+            const notice =
+                "[file_read omitted files; read fewer files or increase the output budget]";
             let kept = "";
             for (const section of sections) {
                 if (kept.length + section.length + 2 + notice.length > maxCharacters) break;
@@ -449,7 +397,10 @@ function renderFileReadModelToolResult(
             }
             return kept + notice.slice(0, maxCharacters);
         }
-        budget = Math.max(0, Math.min(Math.floor(budget * 0.85), budget - (rendered.length - maxCharacters)));
+        budget = Math.max(
+            0,
+            Math.min(Math.floor(budget * 0.85), budget - (rendered.length - maxCharacters)),
+        );
     }
 }
 
@@ -458,116 +409,96 @@ function renderFileReadSections(
     budgets: readonly number[],
 ): string[] {
     let imageOrdinal = 0;
-    return files
-        .map((file, index) => {
-            const path =
-                typeof file.path === "string" ? file.path : "<unknown>";
-            const error = Input.isRecord(file.error) ? file.error : undefined;
-            if (error !== undefined) {
-                const code =
-                    typeof error.code === "string"
-                        ? error.code
-                        : "file.readFailed";
-                const message =
-                    typeof error.message === "string"
-                        ? error.message
-                        : renderCompactRecord(error);
-                return `file=${path}\nerror=${code}${message.length === 0 ? "" : `: ${message}`}`;
+    return files.map((file, index) => {
+        const path = typeof file.path === "string" ? file.path : "<unknown>";
+        const error = Input.isRecord(file.error) ? file.error : undefined;
+        if (error !== undefined) {
+            const code = typeof error.code === "string" ? error.code : "file.readFailed";
+            const message =
+                typeof error.message === "string" ? error.message : renderCompactRecord(error);
+            return `file=${path}\nerror=${code}${message.length === 0 ? "" : `: ${message}`}`;
+        }
+        const view = typeof file.view === "string" ? file.view : "unknown";
+        const header = compactFields([
+            `file=${path}`,
+            `view=${view}`,
+            field("mediaType", file.mediaType),
+            field("language", file.language),
+            field("parseStatus", file.parseStatus),
+            field("pages", file.pages),
+            field("pageCount", file.pageCount),
+            field("hasTextLayer", file.hasTextLayer),
+        ]);
+        if (view === "metadata" && Input.isRecord(file.metadata)) {
+            return `${header}\nmetadata=${renderCompactRecord(file.metadata)}`;
+        }
+        const imageLines: string[] = [];
+        if (Array.isArray(file.images)) {
+            for (const entry of file.images) {
+                if (!Input.isRecord(entry)) continue;
+                imageOrdinal += 1;
+                const width = typeof entry.width === "number" ? entry.width : undefined;
+                const height = typeof entry.height === "number" ? entry.height : undefined;
+                const origW =
+                    typeof entry.originalWidth === "number" ? entry.originalWidth : undefined;
+                const origH =
+                    typeof entry.originalHeight === "number" ? entry.originalHeight : undefined;
+                const origBytes =
+                    typeof entry.originalBytes === "number" ? entry.originalBytes : undefined;
+                const resizedNote =
+                    entry.resized === true
+                        ? `(resized${
+                              origW !== undefined && origH !== undefined
+                                  ? ` from ${origW}x${origH}`
+                                  : ""
+                          }${origBytes !== undefined ? `, ${origBytes}B` : ""})`
+                        : undefined;
+                imageLines.push(
+                    compactFields([
+                        `image#${imageOrdinal}`,
+                        field("page", entry.page),
+                        field("label", entry.label),
+                        field("mediaType", entry.mediaType),
+                        width !== undefined && height !== undefined
+                            ? `size=${width}x${height}`
+                            : undefined,
+                        field("bytes", entry.bytes),
+                        resizedNote,
+                    ]),
+                );
             }
-            const view = typeof file.view === "string" ? file.view : "unknown";
-            const header = compactFields([
-                `file=${path}`,
-                `view=${view}`,
-                field("mediaType", file.mediaType),
-                field("language", file.language),
-                field("parseStatus", file.parseStatus),
-                field("pages", file.pages),
-                field("pageCount", file.pageCount),
-                field("hasTextLayer", file.hasTextLayer),
-            ]);
-            if (view === "metadata" && Input.isRecord(file.metadata)) {
-                return `${header}\nmetadata=${renderCompactRecord(file.metadata)}`;
-            }
-            const imageLines: string[] = [];
-            if (Array.isArray(file.images)) {
-                for (const entry of file.images) {
-                    if (!Input.isRecord(entry)) continue;
-                    imageOrdinal += 1;
-                    const width =
-                        typeof entry.width === "number" ? entry.width : undefined;
-                    const height =
-                        typeof entry.height === "number"
-                            ? entry.height
-                            : undefined;
-                    const origW =
-                        typeof entry.originalWidth === "number"
-                            ? entry.originalWidth
-                            : undefined;
-                    const origH =
-                        typeof entry.originalHeight === "number"
-                            ? entry.originalHeight
-                            : undefined;
-                    const origBytes =
-                        typeof entry.originalBytes === "number"
-                            ? entry.originalBytes
-                            : undefined;
-                    const resizedNote =
-                        entry.resized === true
-                            ? `(resized${
-                                  origW !== undefined && origH !== undefined
-                                      ? ` from ${origW}x${origH}`
-                                      : ""
-                              }${
-                                  origBytes !== undefined
-                                      ? `, ${origBytes}B`
-                                      : ""
-                              })`
-                            : undefined;
-                    imageLines.push(
-                        compactFields([
-                            `image#${imageOrdinal}`,
-                            field("page", entry.page),
-                            field("label", entry.label),
-                            field("mediaType", entry.mediaType),
-                            width !== undefined && height !== undefined
-                                ? `size=${width}x${height}`
-                                : undefined,
-                            field("bytes", entry.bytes),
-                            resizedNote,
-                        ]),
-                    );
-                }
-            }
-            const content =
-                typeof file.content === "string" ? file.content : "";
-            const budget = budgets[index] ?? 0;
-            const raw = file.view === "raw";
-            const lineBased = raw || (view === "content" && file.mediaType !== "application/pdf");
-            const clip = lineBased && content.length > budget
+        }
+        const content = typeof file.content === "string" ? file.content : "";
+        const budget = budgets[index] ?? 0;
+        const raw = file.view === "raw";
+        const lineBased = raw || (view === "content" && file.mediaType !== "application/pdf");
+        const clip =
+            lineBased && content.length > budget
                 ? clipRawFileRead(content, file.rawWindowSelector, budget, (line) => line.length)
                 : undefined;
-            const preview = clip === undefined && content.length > 0 ? previewText(content, budget) : undefined;
-            const resumeWith = `continue with file_read on ${path}${raw ? " and view=raw" : ""}`;
-            const continuation =
-                clip !== undefined
-                    ? `projectionClipped=true; nextSelector=${clip.nextSelector}; ${resumeWith}`
-                    : lineBased && preview?.clipped === true
-                      ? `projectionClipped=true; use a narrower selector or a larger output budget for ${path}`
-                    : typeof file.nextSelector === "string"
-                      ? `nextSelector=${file.nextSelector}; ${resumeWith}`
-                      : preview?.clipped === true
-                        ? `projectionClipped=true; re-read ${path} with a narrower selector (e.g. selector="1-120")`
-                        : undefined;
-            return [
-                header,
-                clip?.text ?? preview?.text,
-                ...imageLines,
-                file.truncated === true ? "workerTruncated=true" : undefined,
-                continuation,
-            ]
-                .filter((line): line is string => typeof line === "string")
-                .join("\n");
-        });
+        const preview =
+            clip === undefined && content.length > 0 ? previewText(content, budget) : undefined;
+        const resumeWith = `continue with file_read on ${path}${raw ? " and view=raw" : ""}`;
+        const continuation =
+            clip !== undefined
+                ? `projectionClipped=true; nextSelector=${clip.nextSelector}; ${resumeWith}`
+                : lineBased && preview?.clipped === true
+                  ? `projectionClipped=true; use a narrower selector or a larger output budget for ${path}`
+                  : typeof file.nextSelector === "string"
+                    ? `nextSelector=${file.nextSelector}; ${resumeWith}`
+                    : preview?.clipped === true
+                      ? `projectionClipped=true; re-read ${path} with a narrower selector (e.g. selector="1-120")`
+                      : undefined;
+        return [
+            header,
+            clip?.text ?? preview?.text,
+            ...imageLines,
+            file.truncated === true ? "workerTruncated=true" : undefined,
+            continuation,
+        ]
+            .filter((line): line is string => typeof line === "string")
+            .join("\n");
+    });
 }
 
 function renderFileGlobModelToolResult(
@@ -580,8 +511,7 @@ function renderFileGlobModelToolResult(
     if (entries === undefined) return renderToolResult(value);
     const rendered = entries
         .map((entry) => {
-            const path =
-                typeof entry.path === "string" ? entry.path : "<unknown>";
+            const path = typeof entry.path === "string" ? entry.path : "<unknown>";
             return entry.type === "directory" ? `${path}/` : path;
         })
         .join("\n");
@@ -589,12 +519,14 @@ function renderFileGlobModelToolResult(
         const paths = rendered || "No entries in this page.";
         const cursor = `nextCursor=${value.nextCursor}; continue with file_glob cursor only`;
         const patterns = stringArray(value.unreachedPatterns);
-        const previouslyOmitted = typeof value.omittedUnreachedPatterns === "number"
-            ? value.omittedUnreachedPatterns : 0;
+        const previouslyOmitted =
+            typeof value.omittedUnreachedPatterns === "number" ? value.omittedUnreachedPatterns : 0;
         for (let kept = patterns.length; kept >= 0; kept -= 1) {
             const omitted = previouslyOmitted + patterns.length - kept;
             const hints = [
-                kept > 0 ? `unreachedPatterns=${JSON.stringify(patterns.slice(0, kept))} (not scanned yet; continue with cursor or query separately)` : "",
+                kept > 0
+                    ? `unreachedPatterns=${JSON.stringify(patterns.slice(0, kept))} (not scanned yet; continue with cursor or query separately)`
+                    : "",
                 omitted > 0 ? `omittedUnreachedPatterns=${omitted}` : "",
             ].filter(Boolean);
             const page = [paths, ...hints, cursor].join("\n");
@@ -633,11 +565,8 @@ function renderFileGrepModelToolResult(
     if (summaryMode) {
         const rendered = files
             .map((file) => {
-                const path =
-                    typeof file.path === "string" ? file.path : "<unknown>";
-                return typeof file.matchCount === "number"
-                    ? `${path}: ${file.matchCount}`
-                    : path;
+                const path = typeof file.path === "string" ? file.path : "<unknown>";
+                return typeof file.matchCount === "number" ? `${path}: ${file.matchCount}` : path;
             })
             .join("\n");
         // The worker already paged these entries against the full output budget.
@@ -646,19 +575,14 @@ function renderFileGrepModelToolResult(
             : rendered;
     }
     const contentBudgets = allocateWaterFillingBudgets(
-        files.map((file) =>
-            typeof file.content === "string" ? file.content.length : 0,
-        ),
+        files.map((file) => (typeof file.content === "string" ? file.content.length : 0)),
         semanticBudget,
         Math.min(80, semanticBudget),
     );
     const sections = files.map((file, index) => {
         const path = typeof file.path === "string" ? file.path : "<unknown>";
         const content = typeof file.content === "string" ? file.content : "";
-        const preview = previewText(
-            content,
-            contentBudgets[index] ?? semanticBudget,
-        );
+        const preview = previewText(content, contentBudgets[index] ?? semanticBudget);
         const continuation =
             typeof file.nextLine === "number"
                 ? `nextLine=${file.nextLine}; continue file_grep against exact path ${path}`
@@ -671,30 +595,21 @@ function renderFileGrepModelToolResult(
             file.truncated === true ? "workerTruncated=true" : undefined,
             continuation,
         ]
-            .filter(
-                (line): line is string =>
-                    typeof line === "string" && line.length > 0,
-            )
+            .filter((line): line is string => typeof line === "string" && line.length > 0)
             .join("\n");
     });
     if (typeof value.nextCursor === "string") {
-        sections.push(
-            `nextCursor=${value.nextCursor}; continue with file_grep cursor only`,
-        );
+        sections.push(`nextCursor=${value.nextCursor}; continue with file_grep cursor only`);
     }
     return sections.join("\n\n");
 }
 
-function renderEnvironInfoModelToolResult(
-    value: Record<string, JsonValue>,
-): string {
+function renderEnvironInfoModelToolResult(value: Record<string, JsonValue>): string {
     const lines: string[] = [];
     if (typeof value.ctxId === "string" && value.ctxId.length > 0) {
         lines.push(`ctxId=${value.ctxId}`);
     }
-    const extras = Object.entries(value).filter(
-        ([key]) => key !== "ctxId" && key !== "comment",
-    );
+    const extras = Object.entries(value).filter(([key]) => key !== "ctxId" && key !== "comment");
     for (const [key, entry] of extras) {
         const scalar = field(key, entry);
         if (scalar !== undefined) {
@@ -711,19 +626,14 @@ function renderEnvironRemoteModelToolResult(
     semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
 ): string {
     const lines: string[] = [];
-    const header = compactFields([
-        field("command", value.command),
-        field("ctxId", value.ctxId),
-    ]);
+    const header = compactFields([field("command", value.command), field("ctxId", value.ctxId)]);
     if (header.length > 0) lines.push(header);
     if (typeof value.message === "string" && value.message.length > 0) {
         lines.push(value.message);
     }
     if (value.details !== undefined) {
         const detailsText =
-            typeof value.details === "string"
-                ? value.details
-                : JSON.stringify(value.details);
+            typeof value.details === "string" ? value.details : JSON.stringify(value.details);
         lines.push(previewText(detailsText, semanticBudget).text);
     }
     return lines.length === 0 ? renderToolResult(value) : lines.join("\n");
@@ -757,10 +667,8 @@ function renderCodeEvalModelToolResult(
             ? value.logs
                   .filter((entry): entry is Record<string, JsonValue> => Input.isRecord(entry))
                   .map((entry) => {
-                      const level =
-                          typeof entry.level === "string" ? entry.level : "log";
-                      const text =
-                          typeof entry.text === "string" ? entry.text : "";
+                      const level = typeof entry.level === "string" ? entry.level : "log";
+                      const text = typeof entry.text === "string" ? entry.text : "";
                       return `[${level}] ${text}`;
                   })
             : [];
@@ -783,11 +691,8 @@ function renderCodeEvalModelToolResult(
                 Math.max(0, semanticBudget - framing),
                 0,
             );
-        const clippedLogs =
-            logLines.length > 0 ? previewText(logText, logBudget) : undefined;
-        const clippedValue = hasValue
-            ? previewText(rawValue, valueBudget)
-            : undefined;
+        const clippedLogs = logLines.length > 0 ? previewText(logText, logBudget) : undefined;
+        const clippedValue = hasValue ? previewText(rawValue, valueBudget) : undefined;
 
         const sections: string[] = [];
         if (header.length > 0) sections.push(header);

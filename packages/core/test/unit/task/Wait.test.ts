@@ -11,11 +11,7 @@ import {
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import type { WaitApi } from "../../../src/task/Api.ts";
 import type { ToolCallHooks } from "../../../src/toolcall/Api.ts";
-import {
-    WAIT_HANDOFF_MS,
-    WAIT_SYNC_MS,
-    WaitService,
-} from "../../../src/task/wait/index.ts";
+import { WAIT_HANDOFF_MS, WAIT_SYNC_MS, WaitService } from "../../../src/task/wait/index.ts";
 import { installWaitToolCallRewrite } from "../../../src/task/wait/Runtime.ts";
 
 test("Wait rewrite clamps bash_run/task_input and detaches timed-out tasks", async () => {
@@ -37,9 +33,7 @@ test("Wait rewrite clamps bash_run/task_input and detaches timed-out tasks", asy
             return [];
         },
     } satisfies WaitApi;
-    const contributors: Array<
-        Parameters<ToolCallHooks["registerContributor"]>[0]
-    > = [];
+    const contributors: Array<Parameters<ToolCallHooks["registerContributor"]>[0]> = [];
     const hooks: ToolCallHooks = {
         registerContributor(contributor) {
             contributors.push(contributor);
@@ -71,33 +65,39 @@ test("Wait rewrite clamps bash_run/task_input and detaches timed-out tasks", asy
     const rewrite = contribution.rewrites[0]!.rewrite;
     const runtime = { recording: "host" as const, signal };
     try {
-        const run = await rewrite({
-            callId: "call-run",
-            direction: "inbound",
-            value: {
-                context,
-                kind: "call",
-                payload: { waitMs: 250_000 },
-                toolName: "bash_run",
+        const run = await rewrite(
+            {
+                callId: "call-run",
+                direction: "inbound",
+                value: {
+                    context,
+                    kind: "call",
+                    payload: { waitMs: 250_000 },
+                    toolName: "bash_run",
+                },
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal((run.payload as Record<string, JsonValue>).waitMs, WAIT_HANDOFF_MS);
 
-        const handedOff = await rewrite({
-            callId: "call-run",
-            direction: "outbound",
-            value: {
-                context,
-                kind: "result",
-                payload: {
-                    task: { id: "task-1", status: "running" },
-                    termination: "running",
-                    waitReason: "timeout",
-                    waitMs: WAIT_HANDOFF_MS,
+        const handedOff = await rewrite(
+            {
+                callId: "call-run",
+                direction: "outbound",
+                value: {
+                    context,
+                    kind: "result",
+                    payload: {
+                        task: { id: "task-1", status: "running" },
+                        termination: "running",
+                        waitReason: "timeout",
+                        waitMs: WAIT_HANDOFF_MS,
+                    },
+                    toolName: "bash_run",
                 },
-                toolName: "bash_run",
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal((handedOff.payload as Record<string, JsonValue>).detached, true);
         assert.equal((handedOff.payload as Record<string, JsonValue>).timedOut, undefined);
         assert.deepEqual(detached, [
@@ -112,53 +112,72 @@ test("Wait rewrite clamps bash_run/task_input and detaches timed-out tasks", asy
             },
         ]);
 
-        await rewrite({
-            callId: "call-cancel",
-            direction: "outbound",
-            value: {
-                context,
-                kind: "error",
-                payload: {
-                    error: {
-                        code: "tool.cancelled",
-                        details: { task: "task-2" },
-                        message: "cancelled",
-                        retryable: false,
+        await rewrite(
+            {
+                callId: "call-cancel",
+                direction: "outbound",
+                value: {
+                    context,
+                    kind: "error",
+                    payload: {
+                        error: {
+                            code: "tool.cancelled",
+                            details: { task: "task-2" },
+                            message: "cancelled",
+                            retryable: false,
+                        },
                     },
+                    toolName: "bash_run",
                 },
-                toolName: "bash_run",
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal(detached.length, 1);
 
-        const shortDeadline = await rewrite({
-            callId: "call-short",
-            direction: "outbound",
-            value: {
-                context,
-                kind: "result",
-                payload: { task: { id: "task-short", status: "running" }, waitMs: 300, waitReason: "timeout", termination: "running" },
-                toolName: "bash_run",
+        const shortDeadline = await rewrite(
+            {
+                callId: "call-short",
+                direction: "outbound",
+                value: {
+                    context,
+                    kind: "result",
+                    payload: {
+                        task: { id: "task-short", status: "running" },
+                        waitMs: 300,
+                        waitReason: "timeout",
+                        termination: "running",
+                    },
+                    toolName: "bash_run",
+                },
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal((shortDeadline.payload as Record<string, JsonValue>).termination, "running");
         assert.equal((shortDeadline.payload as Record<string, JsonValue>).detached, undefined);
 
-        const stateless = await rewrite({
-            callId: "call-stateless",
-            direction: "outbound",
-            value: {
-                context: {
-                    instance: instanceName,
-                    contextMode: "stateless",
-                    ctxId: "57a7e1e5-5000-8000-8000-000000000000",
-                    source: "mcp",
+        const stateless = await rewrite(
+            {
+                callId: "call-stateless",
+                direction: "outbound",
+                value: {
+                    context: {
+                        instance: instanceName,
+                        contextMode: "stateless",
+                        ctxId: "57a7e1e5-5000-8000-8000-000000000000",
+                        source: "mcp",
+                    },
+                    kind: "result",
+                    payload: {
+                        task: { id: "stateless-task", status: "running" },
+                        waitMs: 300,
+                        waitReason: "timeout",
+                        termination: "running",
+                    },
+                    toolName: "bash_run",
                 },
-                kind: "result",
-                payload: { task: { id: "stateless-task", status: "running" }, waitMs: 300, waitReason: "timeout", termination: "running" },
-                toolName: "bash_run",
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal((stateless.payload as Record<string, JsonValue>).termination, "running");
         assert.equal((stateless.payload as Record<string, JsonValue>).detached, undefined);
         assert.equal(detached.length, 1);
@@ -169,95 +188,116 @@ test("Wait rewrite clamps bash_run/task_input and detaches timed-out tasks", asy
             ctxId: "57a7e1e5-5000-8000-8000-000000000000",
             source: "mcp" as const,
         };
-        const statelessRunInbound = await rewrite({
-            callId: "call-stateless-run-inbound",
-            direction: "inbound",
-            value: {
-                context: statelessContext,
-                kind: "call",
-                payload: { waitMs: 250_000 },
-                toolName: "bash_run",
+        const statelessRunInbound = await rewrite(
+            {
+                callId: "call-stateless-run-inbound",
+                direction: "inbound",
+                value: {
+                    context: statelessContext,
+                    kind: "call",
+                    payload: { waitMs: 250_000 },
+                    toolName: "bash_run",
+                },
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal((statelessRunInbound.payload as Record<string, JsonValue>).waitMs, 250_000);
-        const statelessInputInbound = await rewrite({
-            callId: "call-stateless-input-inbound",
-            direction: "inbound",
-            value: {
-                context: statelessContext,
-                kind: "call",
-                payload: { task: "stateless-task", untilExit: true, waitMs: 300_000 },
-                toolName: "task_input",
+        const statelessInputInbound = await rewrite(
+            {
+                callId: "call-stateless-input-inbound",
+                direction: "inbound",
+                value: {
+                    context: statelessContext,
+                    kind: "call",
+                    payload: { task: "stateless-task", untilExit: true, waitMs: 300_000 },
+                    toolName: "task_input",
+                },
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal((statelessInputInbound.payload as Record<string, JsonValue>).waitMs, 300_000);
 
-        const read = await rewrite({
-            callId: "call-read",
-            direction: "inbound",
-            value: {
-                context,
-                kind: "call",
-                payload: { task: "task-3", waitMs: 300_000 },
-                toolName: "task_input",
+        const read = await rewrite(
+            {
+                callId: "call-read",
+                direction: "inbound",
+                value: {
+                    context,
+                    kind: "call",
+                    payload: { task: "task-3", waitMs: 300_000 },
+                    toolName: "task_input",
+                },
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal((read.payload as Record<string, JsonValue>).waitMs, WAIT_SYNC_MS);
 
-        const shortTaskInput = await rewrite({
-            callId: "call-input-short",
-            direction: "outbound",
-            value: {
-                context,
-                kind: "result",
-                payload: {
-                    task: { id: "task-3", status: "running", pty: false },
-                    termination: "running",
-                    waitReason: "timeout",
-                    waitMs: 5_000,
-                    untilExit: true,
+        const shortTaskInput = await rewrite(
+            {
+                callId: "call-input-short",
+                direction: "outbound",
+                value: {
+                    context,
+                    kind: "result",
+                    payload: {
+                        task: { id: "task-3", status: "running", pty: false },
+                        termination: "running",
+                        waitReason: "timeout",
+                        waitMs: 5_000,
+                        untilExit: true,
+                    },
+                    toolName: "task_input",
                 },
-                toolName: "task_input",
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal((shortTaskInput.payload as Record<string, JsonValue>).detached, undefined);
         assert.equal(detached.length, 1);
 
-        const interactiveTaskInput = await rewrite({
-            callId: "call-input-interactive",
-            direction: "outbound",
-            value: {
-                context,
-                kind: "result",
-                payload: {
-                    task: { id: "task-3", status: "running", pty: true },
-                    termination: "running",
-                    waitReason: "timeout",
-                    waitMs: WAIT_SYNC_MS,
-                    untilExit: false,
+        const interactiveTaskInput = await rewrite(
+            {
+                callId: "call-input-interactive",
+                direction: "outbound",
+                value: {
+                    context,
+                    kind: "result",
+                    payload: {
+                        task: { id: "task-3", status: "running", pty: true },
+                        termination: "running",
+                        waitReason: "timeout",
+                        waitMs: WAIT_SYNC_MS,
+                        untilExit: false,
+                    },
+                    toolName: "task_input",
                 },
-                toolName: "task_input",
             },
-        }, runtime);
-        assert.equal((interactiveTaskInput.payload as Record<string, JsonValue>).detached, undefined);
+            runtime,
+        );
+        assert.equal(
+            (interactiveTaskInput.payload as Record<string, JsonValue>).detached,
+            undefined,
+        );
         assert.equal(detached.length, 1);
 
-        const longTaskInput = await rewrite({
-            callId: "call-input-long",
-            direction: "outbound",
-            value: {
-                context,
-                kind: "result",
-                payload: {
-                    task: { id: "task-3", status: "running", pty: false },
-                    termination: "running",
-                    waitReason: "timeout",
-                    waitMs: WAIT_SYNC_MS,
-                    untilExit: true,
+        const longTaskInput = await rewrite(
+            {
+                callId: "call-input-long",
+                direction: "outbound",
+                value: {
+                    context,
+                    kind: "result",
+                    payload: {
+                        task: { id: "task-3", status: "running", pty: false },
+                        termination: "running",
+                        waitReason: "timeout",
+                        waitMs: WAIT_SYNC_MS,
+                        untilExit: true,
+                    },
+                    toolName: "task_input",
                 },
-                toolName: "task_input",
             },
-        }, runtime);
+            runtime,
+        );
         assert.equal((longTaskInput.payload as Record<string, JsonValue>).detached, true);
         assert.equal(detached.length, 2);
         assert.deepEqual(detached[1], {
@@ -297,10 +337,7 @@ test("WaitService persists detached task and resolves it through native task_inp
         },
         now: (() => {
             let index = 0;
-            const values = [
-                "2026-10-04T00:00:00.000Z",
-                "2026-10-04T00:01:00.000Z",
-            ];
+            const values = ["2026-10-04T00:00:00.000Z", "2026-10-04T00:01:00.000Z"];
             return () => values[index++] ?? values.at(-1)!;
         })(),
         waitId: () => "wait-1",
@@ -333,7 +370,11 @@ test("WaitService persists detached task and resolves it through native task_inp
     const restored = new WaitService({
         appendEvent: async () => undefined,
         filePath,
-        invoke: { async invoke() { throw new Error("unused"); } },
+        invoke: {
+            async invoke() {
+                throw new Error("unused");
+            },
+        },
     });
     assert.equal((await restored.list("ctx-1"))[0]?.status, "resolved");
     await service.close();
@@ -374,7 +415,9 @@ test("WaitService.#monitor advances cursor across timeout polls and performs one
         fullTerminalResult,
     ];
     let resolved!: () => void;
-    const done = new Promise<void>((resolve) => { resolved = resolve; });
+    const done = new Promise<void>((resolve) => {
+        resolved = resolve;
+    });
     const service = new WaitService({
         appendEvent: async (type) => {
             if (type === "wait.resolved") resolved();
@@ -454,7 +497,9 @@ test("WaitService.#monitor falls back to incremental terminal result if final fu
     };
     let callCount = 0;
     let resolved!: () => void;
-    const done = new Promise<void>((resolve) => { resolved = resolve; });
+    const done = new Promise<void>((resolve) => {
+        resolved = resolve;
+    });
     const service = new WaitService({
         appendEvent: async (type) => {
             if (type === "wait.resolved") resolved();
@@ -513,7 +558,9 @@ for (const terminalCode of [
         const filePath = join(root, "waits.json");
         let calls = 0;
         let failed!: () => void;
-        const done = new Promise<void>((resolve) => { failed = resolve; });
+        const done = new Promise<void>((resolve) => {
+            failed = resolve;
+        });
         const service = new WaitService({
             appendEvent: async (type) => {
                 if (type === "wait.failed") failed();
@@ -550,77 +597,102 @@ for (const terminalCode of [
     });
 }
 
-test("Wait recovery keeps same-target Contexts isolated and resumes each monitor once", { timeout: 5_000 }, async (t) => {
-    const root = await createTestTempDirectory("wait-context-recovery");
-    const filePath = join(root, "waits.json");
-    const monitored: string[] = [];
-    const aborted: string[] = [];
-    let ids = 0;
-    const service = new WaitService({
-        filePath,
-        appendEvent: async () => undefined,
-        waitId: () => `wait-${++ids}`,
-        invoke: {
-            async invoke(_tool, _input, context, signal) {
-                const ctxId = context.ctxId!;
-                monitored.push(ctxId);
-                assert.ok(signal);
-                return await new Promise<JsonValue>((_resolve, reject) => {
-                    signal.addEventListener("abort", () => {
-                        aborted.push(ctxId);
-                        reject(new Error("monitor stopped"));
-                    }, { once: true });
-                });
+test(
+    "Wait recovery keeps same-target Contexts isolated and resumes each monitor once",
+    { timeout: 5_000 },
+    async (t) => {
+        const root = await createTestTempDirectory("wait-context-recovery");
+        const filePath = join(root, "waits.json");
+        const monitored: string[] = [];
+        const aborted: string[] = [];
+        let ids = 0;
+        const service = new WaitService({
+            filePath,
+            appendEvent: async () => undefined,
+            waitId: () => `wait-${++ids}`,
+            invoke: {
+                async invoke(_tool, _input, context, signal) {
+                    const ctxId = context.ctxId!;
+                    monitored.push(ctxId);
+                    assert.ok(signal);
+                    return await new Promise<JsonValue>((_resolve, reject) => {
+                        signal.addEventListener(
+                            "abort",
+                            () => {
+                                aborted.push(ctxId);
+                                reject(new Error("monitor stopped"));
+                            },
+                            { once: true },
+                        );
+                    });
+                },
             },
-        },
-    });
-    t.after(() => service.close());
-    const input = {
-        callId: "call-a", ctxId: "ctx-a", instance: asInstanceName("local"),
-        source: "mcp" as const, targetId: "same-task", toolName: "bash_run", workspace: "/shared",
-    };
-    const first = await service.detach(input);
-    const duplicate = await service.detach({ ...input, callId: "call-a-retry" });
-    const second = await service.detach({ ...input, ctxId: "ctx-b", callId: "call-b" });
-    assert.equal(duplicate.waitId, first.waitId);
-    assert.notEqual(second.waitId, first.waitId);
-    assert.deepEqual(monitored, ["ctx-a", "ctx-b"]);
-    assert.deepEqual((await service.list("ctx-a")).map(({ waitId }) => waitId), [first.waitId]);
-    assert.deepEqual(await service.list("ctx-empty"), []);
-    await service.close();
-    assert.deepEqual(aborted.sort(), ["ctx-a", "ctx-b"]);
-    assert.deepEqual((await service.list()).map(({ status }) => status), ["detached", "detached"]);
-    await assert.rejects(service.detach(input), /closed/u);
+        });
+        t.after(() => service.close());
+        const input = {
+            callId: "call-a",
+            ctxId: "ctx-a",
+            instance: asInstanceName("local"),
+            source: "mcp" as const,
+            targetId: "same-task",
+            toolName: "bash_run",
+            workspace: "/shared",
+        };
+        const first = await service.detach(input);
+        const duplicate = await service.detach({ ...input, callId: "call-a-retry" });
+        const second = await service.detach({ ...input, ctxId: "ctx-b", callId: "call-b" });
+        assert.equal(duplicate.waitId, first.waitId);
+        assert.notEqual(second.waitId, first.waitId);
+        assert.deepEqual(monitored, ["ctx-a", "ctx-b"]);
+        assert.deepEqual(
+            (await service.list("ctx-a")).map(({ waitId }) => waitId),
+            [first.waitId],
+        );
+        assert.deepEqual(await service.list("ctx-empty"), []);
+        await service.close();
+        assert.deepEqual(aborted.sort(), ["ctx-a", "ctx-b"]);
+        assert.deepEqual(
+            (await service.list()).map(({ status }) => status),
+            ["detached", "detached"],
+        );
+        await assert.rejects(service.detach(input), /closed/u);
 
-    const resumed: string[] = [];
-    const resolved: string[] = [];
-    let finish!: () => void;
-    const finished = new Promise<void>((resolve) => { finish = resolve; });
-    const restored = new WaitService({
-        filePath,
-        appendEvent: async (type, data) => {
-            assert.equal(type, "wait.resolved");
-            resolved.push((data as { ctxId: string }).ctxId);
-            if (resolved.length === 2) finish();
-        },
-        invoke: {
-            async invoke(tool, payload, context) {
-                assert.equal(tool, "task_input");
-                assert.equal(context.workspace, "/shared");
-                assert.deepEqual(payload, { untilExit: true, task: "same-task", waitMs: WAIT_SYNC_MS });
-                resumed.push(context.ctxId!);
-                return { waitReason: "terminal", task: { id: "same-task", status: "exited" } };
+        const resumed: string[] = [];
+        const resolved: string[] = [];
+        let finish!: () => void;
+        const finished = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+        const restored = new WaitService({
+            filePath,
+            appendEvent: async (type, data) => {
+                assert.equal(type, "wait.resolved");
+                resolved.push((data as { ctxId: string }).ctxId);
+                if (resolved.length === 2) finish();
             },
-        },
-    });
-    t.after(() => restored.close());
-    assert.deepEqual(resumed, [], "recovery waits for an explicit resume");
-    restored.resume();
-    restored.resume();
-    await finished;
-    await restored.close();
-    assert.deepEqual(resumed.sort(), ["ctx-a", "ctx-b"]);
-    assert.deepEqual(resolved.sort(), ["ctx-a", "ctx-b"]);
-    assert.equal((await restored.list("ctx-a"))[0]?.status, "resolved");
-    assert.equal((await restored.list("ctx-b"))[0]?.status, "resolved");
-});
+            invoke: {
+                async invoke(tool, payload, context) {
+                    assert.equal(tool, "task_input");
+                    assert.equal(context.workspace, "/shared");
+                    assert.deepEqual(payload, {
+                        untilExit: true,
+                        task: "same-task",
+                        waitMs: WAIT_SYNC_MS,
+                    });
+                    resumed.push(context.ctxId!);
+                    return { waitReason: "terminal", task: { id: "same-task", status: "exited" } };
+                },
+            },
+        });
+        t.after(() => restored.close());
+        assert.deepEqual(resumed, [], "recovery waits for an explicit resume");
+        restored.resume();
+        restored.resume();
+        await finished;
+        await restored.close();
+        assert.deepEqual(resumed.sort(), ["ctx-a", "ctx-b"]);
+        assert.deepEqual(resolved.sort(), ["ctx-a", "ctx-b"]);
+        assert.equal((await restored.list("ctx-a"))[0]?.status, "resolved");
+        assert.equal((await restored.list("ctx-b"))[0]?.status, "resolved");
+    },
+);

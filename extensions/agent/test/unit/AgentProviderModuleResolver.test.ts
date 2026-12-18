@@ -48,10 +48,7 @@ test("AgentProviderModuleResolver resolves import-only ESM packages from provide
             version: "1.0.0",
         }),
     );
-    await writeFile(
-        join(esmPkgDir, "index.js"),
-        'export const marker = "esm-only-ok";\n',
-    );
+    await writeFile(join(esmPkgDir, "index.js"), 'export const marker = "esm-only-ok";\n');
 
     await writeFile(
         join(hostRoot, "package.json"),

@@ -3,8 +3,10 @@ import { safeFetch } from "./Ssrf.mjs";
 import { parseHtmlToMarkdown, parsePdfToMarkdown, parseTextOrJson } from "./Parse.mjs";
 import { stageFetchArtifact } from "./Staging.mjs";
 
-const ARXIV_ABS_PATTERN = /^https?:\/\/(?:www\.)?arxiv\.org\/abs\/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?\/\d{7}(?:v\d+)?)\/?$/i;
-const ARXIV_PDF_PATTERN = /^https?:\/\/(?:www\.)?arxiv\.org\/pdf\/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?\/\d{7}(?:v\d+)?)(?:\.pdf)?\/?$/i;
+const ARXIV_ABS_PATTERN =
+    /^https?:\/\/(?:www\.)?arxiv\.org\/abs\/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?\/\d{7}(?:v\d+)?)\/?$/i;
+const ARXIV_PDF_PATTERN =
+    /^https?:\/\/(?:www\.)?arxiv\.org\/pdf\/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?\/\d{7}(?:v\d+)?)(?:\.pdf)?\/?$/i;
 
 export function normalizeFetchTargets(rawUrl, format = "auto") {
     const absMatch = ARXIV_ABS_PATTERN.exec(rawUrl);
@@ -22,22 +24,21 @@ export function normalizeFetchTargets(rawUrl, format = "auto") {
     const pdfMatch = ARXIV_PDF_PATTERN.exec(rawUrl);
     if (pdfMatch && format !== "pdf") {
         const paperId = pdfMatch[1];
-        return [
-            `https://arxiv.org/html/${paperId}`,
-            `https://arxiv.org/pdf/${paperId}.pdf`,
-        ];
+        return [`https://arxiv.org/html/${paperId}`, `https://arxiv.org/pdf/${paperId}.pdf`];
     }
     return [rawUrl];
 }
 
 function isPdfPayload(contentType, bytes, url) {
     if (contentType.toLowerCase().includes("application/pdf")) return true;
-    if (bytes.byteLength >= 5 &&
+    if (
+        bytes.byteLength >= 5 &&
         bytes[0] === 0x25 &&
         bytes[1] === 0x50 &&
         bytes[2] === 0x44 &&
         bytes[3] === 0x46 &&
-        bytes[4] === 0x2d) {
+        bytes[4] === 0x2d
+    ) {
         return true;
     }
     try {
@@ -52,7 +53,8 @@ function sourceFilenameFor(contentType, isPdf, url) {
     const lower = contentType.toLowerCase();
     if (lower.includes("html") || lower.includes("xhtml")) return "original.html";
     if (lower.includes("json")) return "original.json";
-    if (lower.includes("xml") || lower.includes("rss") || lower.includes("atom")) return "original.xml";
+    if (lower.includes("xml") || lower.includes("rss") || lower.includes("atom"))
+        return "original.xml";
     if (lower.includes("markdown")) return "original.md";
     try {
         const ext = extname(new URL(url).pathname).toLowerCase();
@@ -158,30 +160,38 @@ export async function runFetch(workDir, cache, args, options = {}) {
         sourceFilename,
     };
 
-    if (!noCache && cache && response.status >= 200 && response.status < 300 && !parsed.needsBrowser) {
-        await cache.set(rawUrl, cacheVariant, {
-            meta: {
-                url: record.url,
-                finalUrl: record.finalUrl,
-                status: record.status,
-                contentType: record.contentType,
-                title: record.title,
-                byline: record.byline,
-                siteName: record.siteName,
-                excerpt: record.excerpt,
-                parser: record.parser,
-                pageCount: record.pageCount,
-                fetchedAt: record.fetchedAt,
-                redirects: record.redirects,
-                needsBrowser: record.needsBrowser,
-                needsBrowserReason: record.needsBrowserReason,
-                renderedByBrowser: false,
-                outline: record.outline,
-            },
-            markdown: record.markdown,
-            sourceBytes: record.sourceBytes,
-            sourceFilename: record.sourceFilename,
-        }).catch(() => {});
+    if (
+        !noCache &&
+        cache &&
+        response.status >= 200 &&
+        response.status < 300 &&
+        !parsed.needsBrowser
+    ) {
+        await cache
+            .set(rawUrl, cacheVariant, {
+                meta: {
+                    url: record.url,
+                    finalUrl: record.finalUrl,
+                    status: record.status,
+                    contentType: record.contentType,
+                    title: record.title,
+                    byline: record.byline,
+                    siteName: record.siteName,
+                    excerpt: record.excerpt,
+                    parser: record.parser,
+                    pageCount: record.pageCount,
+                    fetchedAt: record.fetchedAt,
+                    redirects: record.redirects,
+                    needsBrowser: record.needsBrowser,
+                    needsBrowserReason: record.needsBrowserReason,
+                    renderedByBrowser: false,
+                    outline: record.outline,
+                },
+                markdown: record.markdown,
+                sourceBytes: record.sourceBytes,
+                sourceFilename: record.sourceFilename,
+            })
+            .catch(() => {});
     }
 
     return await stageFetchArtifact(workDir, record);
@@ -189,7 +199,8 @@ export async function runFetch(workDir, cache, args, options = {}) {
 
 export async function runStageRenderedHtml(workDir, cache, args) {
     const rawUrl = typeof args?.url === "string" ? args.url.trim() : "";
-    const finalUrl = typeof args?.finalUrl === "string" && args.finalUrl.trim() ? args.finalUrl.trim() : rawUrl;
+    const finalUrl =
+        typeof args?.finalUrl === "string" && args.finalUrl.trim() ? args.finalUrl.trim() : rawUrl;
     const html = typeof args?.html === "string" ? args.html : "";
     const status = Number.isSafeInteger(args?.status) ? args.status : 200;
     if (!rawUrl || !html) throw new Error("stage-rendered-html requires url and html.");
@@ -222,27 +233,29 @@ export async function runStageRenderedHtml(workDir, cache, args) {
     };
 
     if (cache && args?.noCache !== true && status >= 200 && status < 300) {
-        await cache.set(rawUrl, "fetch:browser", {
-            meta: {
-                url: record.url,
-                finalUrl: record.finalUrl,
-                status: record.status,
-                contentType: record.contentType,
-                title: record.title,
-                byline: record.byline,
-                siteName: record.siteName,
-                excerpt: record.excerpt,
-                parser: record.parser,
-                fetchedAt: record.fetchedAt,
-                redirects: record.redirects,
-                needsBrowser: false,
-                renderedByBrowser: true,
-                outline: record.outline,
-            },
-            markdown: record.markdown,
-            sourceBytes,
-            sourceFilename: "original.html",
-        }).catch(() => {});
+        await cache
+            .set(rawUrl, "fetch:browser", {
+                meta: {
+                    url: record.url,
+                    finalUrl: record.finalUrl,
+                    status: record.status,
+                    contentType: record.contentType,
+                    title: record.title,
+                    byline: record.byline,
+                    siteName: record.siteName,
+                    excerpt: record.excerpt,
+                    parser: record.parser,
+                    fetchedAt: record.fetchedAt,
+                    redirects: record.redirects,
+                    needsBrowser: false,
+                    renderedByBrowser: true,
+                    outline: record.outline,
+                },
+                markdown: record.markdown,
+                sourceBytes,
+                sourceFilename: "original.html",
+            })
+            .catch(() => {});
     }
 
     return await stageFetchArtifact(workDir, record);

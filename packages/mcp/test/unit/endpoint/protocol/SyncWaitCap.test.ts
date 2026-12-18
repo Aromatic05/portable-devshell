@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { runtimeErrorCodes, type JsonValue, type ToolCallApi, type ToolDefinition } from "@portable-devshell/shared";
+import {
+    runtimeErrorCodes,
+    type JsonValue,
+    type ToolCallApi,
+    type ToolDefinition,
+} from "@portable-devshell/shared";
 import { barrier, round4Target } from "../../../../../core/test/unit/tool/Round4Harness.ts";
 import { McpEndpoint } from "../../../../src/protocol/Endpoint.ts";
 import {
@@ -107,9 +112,7 @@ function createEndpoint(
         toolSource: {
             get: (_instance, toolName) => {
                 const definition = baseTools.find((tool) => tool.name === toolName);
-                return definition === undefined
-                    ? undefined
-                    : { definition, scope: "alpha" };
+                return definition === undefined ? undefined : { definition, scope: "alpha" };
             },
             list: () => baseTools.map((definition) => ({ definition, scope: "alpha" })),
             revision: () => "1",
@@ -120,9 +123,18 @@ function createEndpoint(
 }
 
 test("resolveMcpMaxSyncWaitMs applies 45s default to lightweight modes and honors overrides", () => {
-    assert.equal(resolveMcpMaxSyncWaitMs("stateless", undefined, {}), DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS);
-    assert.equal(resolveMcpMaxSyncWaitMs("explicit", undefined, {}), DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS);
-    assert.equal(resolveMcpMaxSyncWaitMs("agy-session", undefined, {}), DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS);
+    assert.equal(
+        resolveMcpMaxSyncWaitMs("stateless", undefined, {}),
+        DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS,
+    );
+    assert.equal(
+        resolveMcpMaxSyncWaitMs("explicit", undefined, {}),
+        DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS,
+    );
+    assert.equal(
+        resolveMcpMaxSyncWaitMs("agy-session", undefined, {}),
+        DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS,
+    );
     assert.equal(resolveMcpMaxSyncWaitMs("openai-session", undefined, {}), undefined);
 
     assert.equal(
@@ -149,9 +161,7 @@ test("stateless MCP endpoint caps bash_run, task_input, and code_eval waits and 
     assert.equal((received[0]!.input as Record<string, JsonValue>).waitMs, 45_000);
     assert.ok(
         Array.isArray(bashResult.comment) &&
-            bashResult.comment.some(
-                (line) => typeof line === "string" && line.includes("45000ms"),
-            ),
+            bashResult.comment.some((line) => typeof line === "string" && line.includes("45000ms")),
     );
 
     await endpoint.callTool(
@@ -206,14 +216,21 @@ test("explicit MCP endpoint caps sub-handoff waits while preserving durable Wait
     assert.equal((received[3]!.input as Record<string, JsonValue>).waitMs, 120_000);
 });
 
-
 test("MCP spends one deadline across the scheduler queue and execution", async (t) => {
     const h = await round4Target({ maxRunning: 1 }, "alpha");
     const release = barrier();
-    t.after(async () => { release.resolve(); await h.close(); });
-    const blocker = h.scheduler.reserve({
-        callId: "blocker", instanceName: h.instanceName, source: "mcp", toolName: "bash_run",
-    }).run(() => release.promise);
+    t.after(async () => {
+        release.resolve();
+        await h.close();
+    });
+    const blocker = h.scheduler
+        .reserve({
+            callId: "blocker",
+            instanceName: h.instanceName,
+            source: "mcp",
+            toolName: "bash_run",
+        })
+        .run(() => release.promise);
     const waits: JsonValue[] = [];
     h.runtime.hooks.registerExecute("bash_run", async (_id, input) => {
         const waitMs = (input as Record<string, JsonValue>).waitMs!;
@@ -235,9 +252,12 @@ test("MCP spends one deadline across the scheduler queue and execution", async (
         };
     });
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
-    const call = (cap: number) => createEndpoint("stateless", cap, h.runtime.api).endpoint.callTool(
-        "bash_run", { command: "build", cwd: "/repo", waitMs: 900 }, { principal: "tester" },
-    );
+    const call = (cap: number) =>
+        createEndpoint("stateless", cap, h.runtime.api).endpoint.callTool(
+            "bash_run",
+            { command: "build", cwd: "/repo", waitMs: 900 },
+            { principal: "tester" },
+        );
     const expired = assert.rejects(call(100), { code: runtimeErrorCodes.toolQueueTimeout });
     await queued[0]!.promise;
     const waiting = call(450);

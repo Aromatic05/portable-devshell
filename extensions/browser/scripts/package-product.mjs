@@ -8,10 +8,17 @@ import { playwrightCliVersion, stageRuntime } from "./Runtime.mjs";
 
 const run = promisify(execFile);
 const output = process.argv[2];
-if (!output) throw new Error("Usage: pnpm package-product <new product directory> [prepared runtime directory]");
+if (!output)
+    throw new Error(
+        "Usage: pnpm package-product <new product directory> [prepared runtime directory]",
+    );
 const destination = resolve(output);
-try { await stat(destination); throw new Error("Product directory already exists."); }
-catch (error) { if (error.code !== "ENOENT") throw error; }
+try {
+    await stat(destination);
+    throw new Error("Product directory already exists.");
+} catch (error) {
+    if (error.code !== "ENOENT") throw error;
+}
 const staging = join(dirname(destination), ".browser-product-" + randomUUID());
 await mkdir(staging, { recursive: true });
 try {
@@ -22,19 +29,33 @@ try {
     if (prepared) {
         const source = resolve(prepared);
         const manifest = JSON.parse(await readFile(join(source, "runtime.json"), "utf8"));
-        const cli = JSON.parse(await readFile(join(source, "node_modules/@playwright/cli/package.json"), "utf8"));
-        if (manifest.playwrightCli !== playwrightCliVersion || cli.version !== manifest.playwrightCli ||
-            !["bin/node", "bin/node.exe"].includes(manifest.executable))
+        const cli = JSON.parse(
+            await readFile(join(source, "node_modules/@playwright/cli/package.json"), "utf8"),
+        );
+        if (
+            manifest.playwrightCli !== playwrightCliVersion ||
+            cli.version !== manifest.playwrightCli ||
+            !["bin/node", "bin/node.exe"].includes(manifest.executable)
+        )
             throw new Error("Prepared runtime does not match the pinned Playwright CLI.");
         await mkdir(runtime);
         for (const directory of ["bin", "browsers", "node_modules"])
             await cp(join(source, directory), join(runtime, directory), { recursive: true });
         await stageRuntime(runtime);
-        await writeFile(join(runtime, "package.json"), JSON.stringify({ private: true, type: "module" }));
+        await writeFile(
+            join(runtime, "package.json"),
+            JSON.stringify({ private: true, type: "module" }),
+        );
         await writeFile(join(runtime, "runtime.json"), JSON.stringify(manifest, null, 4));
     } else {
-        await run(process.execPath, [fileURLToPath(new URL("./prepare-runtime.mjs", import.meta.url)), runtime], { timeout: 600000 });
+        await run(
+            process.execPath,
+            [fileURLToPath(new URL("./prepare-runtime.mjs", import.meta.url)), runtime],
+            { timeout: 600000 },
+        );
     }
     await rename(staging, destination);
     console.log(destination);
-} finally { await rm(staging, { recursive: true, force: true }); }
+} finally {
+    await rm(staging, { recursive: true, force: true });
+}

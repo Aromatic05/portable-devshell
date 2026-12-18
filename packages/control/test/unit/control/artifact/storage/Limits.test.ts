@@ -40,36 +40,19 @@ test("host payload TTL and active-count bounds release capacity on close", async
             workspace,
             accessContext(),
         ),
-        (error: unknown) =>
-            (error as { code?: string }).code === "artifact.invalidLease",
+        (error: unknown) => (error as { code?: string }).code === "artifact.invalidLease",
     );
 
     const competing = await Promise.allSettled([
-        store.openPath(
-            "./payload.txt",
-            Date.now() + 60_000,
-            workspace,
-            accessContext(),
-        ),
-        store.openPath(
-            "./payload.txt",
-            Date.now() + 60_000,
-            workspace,
-            accessContext(),
-        ),
+        store.openPath("./payload.txt", Date.now() + 60_000, workspace, accessContext()),
+        store.openPath("./payload.txt", Date.now() + 60_000, workspace, accessContext()),
     ]);
-    const admitted = competing.filter(
-        (result) => result.status === "fulfilled",
-    );
+    const admitted = competing.filter((result) => result.status === "fulfilled");
     const rejected = competing.filter((result) => result.status === "rejected");
     assert.equal(admitted.length, 1);
     assert.equal(rejected.length, 1);
-    assert.equal(
-        (rejected[0] as PromiseRejectedResult).reason.code,
-        "artifact.quotaExceeded",
-    );
-    const first = (admitted[0] as PromiseFulfilledResult<{ payloadId: string }>)
-        .value;
+    assert.equal((rejected[0] as PromiseRejectedResult).reason.code, "artifact.quotaExceeded");
+    const first = (admitted[0] as PromiseFulfilledResult<{ payloadId: string }>).value;
     await store.close(first.payloadId);
     const reopened = await store.openPath(
         "./payload.txt",
@@ -111,8 +94,7 @@ test("host receive active-count bound releases capacity on abort", async (t) => 
             targetPath: "./second.bin",
             workspace: root,
         }),
-        (error: unknown) =>
-            (error as { code?: string }).code === "artifact.quotaExceeded",
+        (error: unknown) => (error as { code?: string }).code === "artifact.quotaExceeded",
     );
     await store.abort(first.receiveId);
     const reopened = await store.begin({
@@ -126,9 +108,7 @@ test("host receive active-count bound releases capacity on abort", async (t) => 
 });
 
 test("host file receive never clobbers a competing no-overwrite commit", async (t) => {
-    const root = await createTestTempDirectory(
-        "artifact-host-receive-no-clobber-",
-    );
+    const root = await createTestTempDirectory("artifact-host-receive-no-clobber-");
     const downloadDirectory = join(root, "Download");
     const store = new ArtifactHostReceiveStore({
         downloadDirectory,
@@ -138,8 +118,7 @@ test("host file receive never clobbers a competing no-overwrite commit", async (
     const descriptor = {
         mediaType: "application/octet-stream",
         name: "shared.bin",
-        payloadBlake3:
-            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        payloadBlake3: "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
         payloadBytes: 0,
         type: "file" as const,
     };
@@ -160,14 +139,8 @@ test("host file receive never clobbers a competing no-overwrite commit", async (
         store.finish(first.receiveId),
         store.finish(second.receiveId),
     ]);
-    assert.equal(
-        commits.filter((result) => result.status === "fulfilled").length,
-        1,
-    );
-    assert.equal(
-        commits.filter((result) => result.status === "rejected").length,
-        1,
-    );
+    assert.equal(commits.filter((result) => result.status === "fulfilled").length, 1);
+    assert.equal(commits.filter((result) => result.status === "rejected").length, 1);
     t.after(() => rm(root, { force: true, recursive: true }));
 });
 
@@ -192,9 +165,7 @@ test("host receive abort is idempotent only when metadata is absent", async (t) 
 });
 
 test("host receive recovery preserves metadata and backup when restoration fails", async (t) => {
-    const root = await createTestTempDirectory(
-        "artifact-host-receive-recovery-io-",
-    );
+    const root = await createTestTempDirectory("artifact-host-receive-recovery-io-");
     const downloadDirectory = join(root, "Download");
     const receiveRoot = join(root, "receives");
     const temporaryDirectory = join(downloadDirectory, ".devshell-receive");
@@ -232,8 +203,6 @@ test("host receive recovery preserves metadata and backup when restoration fails
     });
     await assert.rejects(store.initialize());
     assert.deepEqual(await readdir(receiveRoot), [`${receiveId}.json`]);
-    assert.deepEqual(await readdir(temporaryDirectory), [
-        `${receiveId}.backup`,
-    ]);
+    assert.deepEqual(await readdir(temporaryDirectory), [`${receiveId}.backup`]);
     t.after(() => rm(root, { force: true, recursive: true }));
 });

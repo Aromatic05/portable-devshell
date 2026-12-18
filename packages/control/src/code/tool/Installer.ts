@@ -9,10 +9,7 @@ import {
 import type { ContextApi } from "../../context/Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
 import type { ObjectCoreRuntime } from "../../object/Api.js";
-import type {
-    ToolCallDefinitionRegistration,
-    ToolCallRegistry,
-} from "../../toolcall/Api.js";
+import type { ToolCallDefinitionRegistration, ToolCallRegistry } from "../../toolcall/Api.js";
 import type { CodeExecutionPrincipal, CodePort } from "../Api.js";
 import { isAbsoluteWorkerPath } from "../Routing.js";
 import { parseCodeEvalTimeoutMs } from "../Timeout.js";
@@ -49,9 +46,7 @@ export function installCodeTools(
         if (grammarChanged) {
             currentGrammar = nextGrammar;
             currentDefinition = codeEvalDefinition(
-                nextGrammar === undefined
-                    ? {}
-                    : { openaiLarkGrammar: nextGrammar },
+                nextGrammar === undefined ? {} : { openaiLarkGrammar: nextGrammar },
             );
             initialized = true;
         }
@@ -63,10 +58,7 @@ export function installCodeTools(
                 }
                 continue;
             }
-            registrations.set(
-                instance,
-                hooks.register(instance, [currentDefinition]),
-            );
+            registrations.set(instance, hooks.register(instance, [currentDefinition]));
         }
     };
 
@@ -112,16 +104,13 @@ export function installCodeTools(
                 }
             }
             const autoRemote = isStateless
-                ? descriptor !== undefined &&
-                  hasRemoteInstanceAccess(descriptor.config.remoteAcl)
-                : (contextAutoRemote ?? (value.context.autoRemote === true));
-            const effectiveWorkspace =
-                parsed.workspace ?? value.context.workspace;
+                ? descriptor !== undefined && hasRemoteInstanceAccess(descriptor.config.remoteAcl)
+                : (contextAutoRemote ?? value.context.autoRemote === true);
+            const effectiveWorkspace = parsed.workspace ?? value.context.workspace;
             if (
                 isStateless &&
                 parsed.source !== undefined &&
-                (effectiveWorkspace === undefined ||
-                    !isAbsoluteWorkerPath(effectiveWorkspace))
+                (effectiveWorkspace === undefined || !isAbsoluteWorkerPath(effectiveWorkspace))
             ) {
                 throw invalid(
                     'code_eval in stateless mode requires an absolute "workspace" path when evaluating source.',
@@ -131,28 +120,20 @@ export function installCodeTools(
             const principal: CodeExecutionPrincipal = Object.freeze({
                 audience: "model",
                 ...(autoRemote ? { autoRemote: true } : {}),
-                ...(controlCtxId === undefined
-                    ? {}
-                    : { ctxId: controlCtxId }),
+                ...(controlCtxId === undefined ? {} : { ctxId: controlCtxId }),
                 instance: instanceName,
                 localOwner: false,
                 requestId: callId,
                 ...(toolCtxId === undefined ? {} : { toolCtxId }),
-                ...(effectiveWorkspace === undefined
-                    ? {}
-                    : { workspace: effectiveWorkspace }),
+                ...(effectiveWorkspace === undefined ? {} : { workspace: effectiveWorkspace }),
             });
 
             if (parsed.describe !== undefined) {
                 const described = code.describe(
                     {
-                        ...(parsed.filter === undefined
-                            ? {}
-                            : { filter: parsed.filter }),
+                        ...(parsed.filter === undefined ? {} : { filter: parsed.filter }),
                         instance: instanceName,
-                        ...(parsed.describe.length === 0
-                            ? {}
-                            : { target: parsed.describe }),
+                        ...(parsed.describe.length === 0 ? {} : { target: parsed.describe }),
                     },
                     principal,
                 );
@@ -166,9 +147,7 @@ export function installCodeTools(
             const result = await code.eval(
                 {
                     source: parsed.source!,
-                    ...(parsed.timeoutMs === undefined
-                        ? {}
-                        : { timeoutMs: parsed.timeoutMs }),
+                    ...(parsed.timeoutMs === undefined ? {} : { timeoutMs: parsed.timeoutMs }),
                 },
                 {
                     principal,
@@ -221,18 +200,18 @@ function readCodeEvalToolInput(
         }
     }
     const rawWorkspace =
-        options.allowWorkspace &&
-        input.workspace !== undefined &&
-        input.workspace !== null
+        options.allowWorkspace && input.workspace !== undefined && input.workspace !== null
             ? expectString(input.workspace, "workspace").trim()
             : undefined;
-    if (options.allowWorkspace && input.workspace !== undefined && input.workspace !== null && rawWorkspace === "") {
+    if (
+        options.allowWorkspace &&
+        input.workspace !== undefined &&
+        input.workspace !== null &&
+        rawWorkspace === ""
+    ) {
         throw invalid("code_eval workspace must be a non-empty string.");
     }
-    if (
-        rawWorkspace !== undefined &&
-        !isAbsoluteWorkerPath(rawWorkspace)
-    ) {
+    if (rawWorkspace !== undefined && !isAbsoluteWorkerPath(rawWorkspace)) {
         throw invalid("code_eval workspace must be an absolute path.");
     }
     const rawDescribe =
@@ -243,8 +222,7 @@ function readCodeEvalToolInput(
         input.filter === undefined || input.filter === null
             ? undefined
             : expectString(input.filter, "filter");
-    const filter =
-        rawFilter === undefined || rawFilter.length === 0 ? undefined : rawFilter;
+    const filter = rawFilter === undefined || rawFilter.length === 0 ? undefined : rawFilter;
     const rawSource =
         input.source === undefined || input.source === null
             ? undefined

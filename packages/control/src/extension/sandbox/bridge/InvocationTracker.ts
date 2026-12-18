@@ -41,10 +41,7 @@ export interface SandboxInvocationTrackerOptions {
 }
 
 export class SandboxInvocationTracker {
-    readonly #interfaces = new Map<
-        string,
-        ExtensionPointSandboxInterfacePort
-    >();
+    readonly #interfaces = new Map<string, ExtensionPointSandboxInterfacePort>();
     readonly #invocationAbortGraceMs: number;
     readonly #onActivity: () => void;
     readonly #onFault: (error: Error) => void;
@@ -89,7 +86,10 @@ export class SandboxInvocationTracker {
                 if (storedToken !== undefined) {
                     storedToken.aborted = true;
                 }
-                pending.abortError = Errors.abort(signal, "Extension sandbox invocation was aborted.");
+                pending.abortError = Errors.abort(
+                    signal,
+                    "Extension sandbox invocation was aborted.",
+                );
                 this.#send({
                     error: serializeSandboxError(pending.abortError),
                     id,
@@ -106,8 +106,7 @@ export class SandboxInvocationTracker {
             };
             if (signal !== undefined) {
                 pending.abort = abort;
-                pending.cleanup = () =>
-                    signal.removeEventListener("abort", abort);
+                pending.cleanup = () => signal.removeEventListener("abort", abort);
                 signal.addEventListener("abort", abort, { once: true });
             }
             this.#pending.set(id, pending);
@@ -120,9 +119,7 @@ export class SandboxInvocationTracker {
                 this.#send({ id, invocationToken, operation, type: "invoke" });
             } catch (error) {
                 this.#takePending(id);
-                reject(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                reject(error instanceof Error ? error : new Error(String(error)));
             }
         });
     }
@@ -147,15 +144,11 @@ export class SandboxInvocationTracker {
         }
     }
 
-    interfacePort(
-        invocationId: string,
-    ): ExtensionPointSandboxInterfacePort | undefined {
+    interfacePort(invocationId: string): ExtensionPointSandboxInterfacePort | undefined {
         return this.#interfaces.get(invocationId);
     }
 
-    resolveToken(
-        token: string,
-    ): ResolvedSandboxInvocationToken | undefined {
+    resolveToken(token: string): ResolvedSandboxInvocationToken | undefined {
         const stored = this.#tokens.get(token);
         if (stored === undefined) return undefined;
         return {
@@ -201,9 +194,7 @@ function freezeScope(
             ? {}
             : { allowedExtensions: Object.freeze([...scope.allowedExtensions]) }),
         ...(scope.ctxId === undefined ? {} : { ctxId: scope.ctxId }),
-        ...(scope.entryInstance === undefined
-            ? {}
-            : { entryInstance: scope.entryInstance }),
+        ...(scope.entryInstance === undefined ? {} : { entryInstance: scope.entryInstance }),
         ...(scope.instance === undefined ? {} : { instance: scope.instance }),
         localOwner: scope.localOwner === true,
         ...(scope.requestId === undefined ? {} : { requestId: scope.requestId }),

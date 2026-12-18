@@ -1,23 +1,9 @@
 import { constants } from "node:fs";
-import {
-    chmod,
-    link,
-    lstat,
-    mkdir,
-    open,
-    readFile,
-    readdir,
-    rename,
-    rm,
-} from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-import {
-    type ArtifactPayloadDescriptor,
-    Errors,
-    Fs,
-} from "@portable-devshell/shared";
+import { type ArtifactPayloadDescriptor, Errors, Fs } from "@portable-devshell/shared";
 
 import { extractArtifactDirectoryArchive } from "../Archive.js";
 import { artifactHashFile } from "./Hash.js";
@@ -45,19 +31,11 @@ export class ArtifactHostReceiveStore {
     readonly #root: string;
     readonly #temporaryDirectory: string;
 
-    constructor(options: {
-        downloadDirectory: string;
-        maxActiveReceives?: number;
-        root: string;
-    }) {
+    constructor(options: { downloadDirectory: string; maxActiveReceives?: number; root: string }) {
         this.#downloadDirectory = options.downloadDirectory;
-        this.#maxActiveReceives =
-            options.maxActiveReceives ?? DEFAULT_MAX_ACTIVE_RECEIVES;
+        this.#maxActiveReceives = options.maxActiveReceives ?? DEFAULT_MAX_ACTIVE_RECEIVES;
         this.#root = options.root;
-        this.#temporaryDirectory = join(
-            options.downloadDirectory,
-            ".devshell-receive",
-        );
+        this.#temporaryDirectory = join(options.downloadDirectory, ".devshell-receive");
     }
 
     async initialize(): Promise<void> {
@@ -82,26 +60,19 @@ export class ArtifactHostReceiveStore {
         }
     }
 
-    async begin(
-        input: {
-            descriptor: ArtifactPayloadDescriptor;
-            overwrite: boolean;
-            targetPath: string;
-            workspace: string;
-        },
-    ) {
+    async begin(input: {
+        descriptor: ArtifactPayloadDescriptor;
+        overwrite: boolean;
+        targetPath: string;
+        workspace: string;
+    }) {
         validateDescriptor(input.descriptor);
-        const targetName = resolveTargetName(
-            input.targetPath,
-            input.descriptor,
-        );
+        const targetName = resolveTargetName(input.targetPath, input.descriptor);
         const targetPath = join(this.#downloadDirectory, targetName);
-        const targetMetadata = await lstat(targetPath).catch(
-            (error: unknown) => {
-                if (Errors.isEnoent(error)) return undefined;
-                throw error;
-            },
-        );
+        const targetMetadata = await lstat(targetPath).catch((error: unknown) => {
+            if (Errors.isEnoent(error)) return undefined;
+            throw error;
+        });
         if (targetMetadata?.isSymbolicLink()) {
             throw Errors.remote(
                 "artifact.directoryUnsafe",
@@ -109,24 +80,15 @@ export class ArtifactHostReceiveStore {
             );
         }
         if (targetMetadata !== undefined && !input.overwrite) {
-            throw Errors.remote(
-                "artifact.targetExists",
-                "Host Download target already exists.",
-            );
+            throw Errors.remote("artifact.targetExists", "Host Download target already exists.");
         }
 
         if (this.#activeReceives.size >= this.#maxActiveReceives) {
-            throw Errors.remote(
-                "artifact.quotaExceeded",
-                "Host receive count limit exceeded.",
-            );
+            throw Errors.remote("artifact.quotaExceeded", "Host receive count limit exceeded.");
         }
         const receiveId = randomUUID();
         this.#activeReceives.add(receiveId);
-        const temporaryPath = join(
-            this.#temporaryDirectory,
-            `${receiveId}.payload`,
-        );
+        const temporaryPath = join(this.#temporaryDirectory, `${receiveId}.payload`);
         try {
             const temporary = await open(
                 temporaryPath,
@@ -153,13 +115,7 @@ export class ArtifactHostReceiveStore {
         }
     }
 
-    async write(
-        input: {
-            bytes: Uint8Array;
-            offsetBytes: number;
-            receiveId: string;
-        },
-    ) {
+    async write(input: { bytes: Uint8Array; offsetBytes: number; receiveId: string }) {
         validateId(input.receiveId);
         const stored = await this.#load(input.receiveId);
         if (stored.phase !== "receiving") {
@@ -175,10 +131,7 @@ export class ArtifactHostReceiveStore {
             );
         }
         const bytes = input.bytes;
-        if (
-            stored.receivedBytes + bytes.length >
-            stored.descriptor.payloadBytes
-        ) {
+        if (stored.receivedBytes + bytes.length > stored.descriptor.payloadBytes) {
             throw Errors.remote(
                 "artifact.payloadInvalid",
                 "Host receive exceeds the declared payload size.",
@@ -215,9 +168,7 @@ export class ArtifactHostReceiveStore {
         };
     }
 
-    async finish(
-        receiveId: string,
-    ) {
+    async finish(receiveId: string) {
         validateId(receiveId);
         const stored = await this.#load(receiveId);
         if (stored.phase !== "receiving") {
@@ -247,10 +198,7 @@ export class ArtifactHostReceiveStore {
 
         let sourcePath = stored.temporaryPath;
         if (stored.descriptor.type === "directoryArchive") {
-            const stagedPath = join(
-                this.#temporaryDirectory,
-                `${receiveId}.directory`,
-            );
+            const stagedPath = join(this.#temporaryDirectory, `${receiveId}.directory`);
             await rm(stagedPath, { force: true, recursive: true });
             await mkdir(stagedPath, { mode: 0o700 });
             stored.stagedPath = stagedPath;
@@ -302,12 +250,10 @@ export class ArtifactHostReceiveStore {
     }
 
     async #commit(stored: StoredReceive, sourcePath: string): Promise<void> {
-        const targetMetadata = await lstat(stored.targetPath).catch(
-            (error: unknown) => {
-                if (Errors.isEnoent(error)) return undefined;
-                throw error;
-            },
-        );
+        const targetMetadata = await lstat(stored.targetPath).catch((error: unknown) => {
+            if (Errors.isEnoent(error)) return undefined;
+            throw error;
+        });
         if (targetMetadata?.isSymbolicLink()) {
             throw Errors.remote(
                 "artifact.directoryUnsafe",
@@ -315,16 +261,10 @@ export class ArtifactHostReceiveStore {
             );
         }
         if (targetMetadata !== undefined && !stored.overwrite) {
-            throw Errors.remote(
-                "artifact.targetExists",
-                "Host Download target already exists.",
-            );
+            throw Errors.remote("artifact.targetExists", "Host Download target already exists.");
         }
         if (targetMetadata !== undefined) {
-            const backupPath = join(
-                this.#temporaryDirectory,
-                `${stored.receiveId}.backup`,
-            );
+            const backupPath = join(this.#temporaryDirectory, `${stored.receiveId}.backup`);
             await rm(backupPath, { force: true, recursive: true });
             stored.backupPath = backupPath;
             await this.#persist(stored);
@@ -336,9 +276,7 @@ export class ArtifactHostReceiveStore {
             try {
                 await rename(sourcePath, stored.targetPath);
             } catch (error) {
-                await rename(backupPath, stored.targetPath).catch(
-                    () => undefined,
-                );
+                await rename(backupPath, stored.targetPath).catch(() => undefined);
                 throw error;
             }
             await rm(backupPath, { force: true, recursive: true });
@@ -350,17 +288,15 @@ export class ArtifactHostReceiveStore {
             return;
         }
         if (!stored.overwrite && stored.descriptor.type === "file") {
-            await link(sourcePath, stored.targetPath).catch(
-                (error: unknown) => {
-                    if (isAlreadyExists(error)) {
-                        throw Errors.remote(
-                            "artifact.targetExists",
-                            "Host Download target already exists.",
-                        );
-                    }
-                    throw error;
-                },
-            );
+            await link(sourcePath, stored.targetPath).catch((error: unknown) => {
+                if (isAlreadyExists(error)) {
+                    throw Errors.remote(
+                        "artifact.targetExists",
+                        "Host Download target already exists.",
+                    );
+                }
+                throw error;
+            });
         } else {
             await rename(sourcePath, stored.targetPath);
         }
@@ -390,15 +326,10 @@ export class ArtifactHostReceiveStore {
     async #load(receiveId: string): Promise<StoredReceive> {
         const stored = await this.#loadIfPresent(receiveId);
         if (stored !== undefined) return stored;
-        throw Errors.remote(
-            "artifact.receiveNotFound",
-            "Host receive is unavailable.",
-        );
+        throw Errors.remote("artifact.receiveNotFound", "Host receive is unavailable.");
     }
 
-    async #loadIfPresent(
-        receiveId: string,
-    ): Promise<StoredReceive | undefined> {
+    async #loadIfPresent(receiveId: string): Promise<StoredReceive | undefined> {
         let value: unknown;
         try {
             const body = await readFile(this.#metadataPath(receiveId), "utf8");
@@ -412,10 +343,7 @@ export class ArtifactHostReceiveStore {
             throw error;
         }
         if (!isStoredReceive(value, receiveId)) {
-            throw Errors.remote(
-                "artifact.receiveNotFound",
-                "Host receive metadata is invalid.",
-            );
+            throw Errors.remote("artifact.receiveNotFound", "Host receive metadata is invalid.");
         }
         return value;
     }
@@ -429,25 +357,18 @@ export class ArtifactHostReceiveStore {
     }
 }
 
-function resolveTargetName(
-    targetPath: string,
-    descriptor: ArtifactPayloadDescriptor,
-): string {
+function resolveTargetName(targetPath: string, descriptor: ArtifactPayloadDescriptor): string {
     const normalized = targetPath.replace(/[\\/]+$/u, "");
     const requested = basename(normalized);
     if (isSafeBasename(requested)) {
         return requested;
     }
     const fallback =
-        descriptor.type === "directoryArchive" &&
-        descriptor.name.endsWith(".tar.zst")
+        descriptor.type === "directoryArchive" && descriptor.name.endsWith(".tar.zst")
             ? descriptor.name.slice(0, -8)
             : descriptor.name;
     if (!isSafeBasename(fallback)) {
-        throw Errors.remote(
-            "artifact.invalidTarget",
-            "Host target has no safe file name.",
-        );
+        throw Errors.remote("artifact.invalidTarget", "Host target has no safe file name.");
     }
     return fallback;
 }
@@ -471,10 +392,7 @@ function validateDescriptor(descriptor: ArtifactPayloadDescriptor): void {
         descriptor.payloadBytes < 0 ||
         !/^[0-9a-f]{64}$/u.test(descriptor.payloadBlake3)
     ) {
-        throw Errors.remote(
-            "artifact.payloadInvalid",
-            "Artifact payload descriptor is invalid.",
-        );
+        throw Errors.remote("artifact.payloadInvalid", "Artifact payload descriptor is invalid.");
     }
     if (
         descriptor.type === "directoryArchive" &&
@@ -493,22 +411,12 @@ function validateDescriptor(descriptor: ArtifactPayloadDescriptor): void {
 }
 
 function validateId(value: string): void {
-    if (
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
-            value,
-        )
-    ) {
-        throw Errors.remote(
-            "artifact.invalidReceiveId",
-            "receiveId is invalid.",
-        );
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value)) {
+        throw Errors.remote("artifact.invalidReceiveId", "receiveId is invalid.");
     }
 }
 
-function isStoredReceive(
-    value: unknown,
-    receiveId: string,
-): value is StoredReceive {
+function isStoredReceive(value: unknown, receiveId: string): value is StoredReceive {
     if (typeof value !== "object" || value === null) {
         return false;
     }

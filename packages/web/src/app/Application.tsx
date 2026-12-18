@@ -1,11 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BrowserTransportLinkInfo } from "@portable-devshell/shared";
 
-import {
-    WebDomainProvider,
-    useDomainSnapshot,
-    useWebDomains,
-} from "./domain/Context.js";
+import { WebDomainProvider, useDomainSnapshot, useWebDomains } from "./domain/Context.js";
 import { PageSwitcher } from "../view/component/Navigation.js";
 import { PartialFailures } from "../view/component/Feedback.js";
 import { BrandMarkIcon } from "../view/component/Icons.js";
@@ -24,10 +20,7 @@ import { ExtensionPage } from "../view/page/Extension.js";
 import { ExtensionsManagerPage } from "../view/page/Extensions.js";
 import { TerminalPage } from "../view/page/terminal/Page.js";
 import { DevicePage } from "../view/page/Device.js";
-import {
-    getAndroidHost,
-    useAndroidBridgeController,
-} from "./android/Bridge.js";
+import { getAndroidHost, useAndroidBridgeController } from "./android/Bridge.js";
 
 export function Application({
     authMode,
@@ -144,26 +137,19 @@ function ApplicationBody({
         instances:
             overview === undefined
                 ? 0
-                : overview.counts.instancesAttention +
-                  overview.counts.instancesCritical,
+                : overview.counts.instancesAttention + overview.counts.instancesCritical,
     };
     const failures: Record<string, string> = {};
     if (config.failure !== undefined) failures.config = config.failure.message;
-    if (overviewState.failure !== undefined)
-        failures.overview = overviewState.failure.message;
+    if (overviewState.failure !== undefined) failures.overview = overviewState.failure.message;
     if (mcp.failure !== undefined) failures.mcp = mcp.failure.message;
-    if (artifact.failure !== undefined)
-        failures.artifact = artifact.failure.message;
-    if (context.failure !== undefined)
-        failures.context = context.failure.message;
+    if (artifact.failure !== undefined) failures.artifact = artifact.failure.message;
+    if (context.failure !== undefined) failures.context = context.failure.message;
 
     const androidHost = getAndroidHost() !== undefined;
 
     return (
-        <div
-            className="app"
-            data-android-host={androidHost ? "true" : undefined}
-        >
+        <div className="app" data-android-host={androidHost ? "true" : undefined}>
             <header className="app-header">
                 <span className="app-brand">
                     <BrandMarkIcon size={22} />
@@ -255,24 +241,43 @@ function ApplicationBody({
                                                     <dd>{transportLink.rttMs} ms</dd>
                                                 </div>
                                             ) : null}
-                                            {(transportLink?.fallbackReason ?? transportLink?.diagnostics?.reason) !== undefined ? (
+                                            {(transportLink?.fallbackReason ??
+                                                transportLink?.diagnostics?.reason) !==
+                                            undefined ? (
                                                 <div>
                                                     <dt>Fallback</dt>
-                                                    <dd>{transportLink?.fallbackReason ?? transportLink?.diagnostics?.reason}</dd>
+                                                    <dd>
+                                                        {transportLink?.fallbackReason ??
+                                                            transportLink?.diagnostics?.reason}
+                                                    </dd>
                                                 </div>
                                             ) : null}
-                                            {transportLink?.diagnostics?.iceConnectionState !== undefined ? (
+                                            {transportLink?.diagnostics?.iceConnectionState !==
+                                            undefined ? (
                                                 <div>
                                                     <dt>ICE state</dt>
-                                                    <dd>{transportLink.diagnostics.iceConnectionState}</dd>
+                                                    <dd>
+                                                        {
+                                                            transportLink.diagnostics
+                                                                .iceConnectionState
+                                                        }
+                                                    </dd>
                                                 </div>
                                             ) : null}
                                             {transportLink?.diagnostics !== undefined ? (
                                                 <div>
                                                     <dt>Candidates</dt>
                                                     <dd>
-                                                        Offer: {transportLink.diagnostics.offerCandidates.length} · Answer:{" "}
-                                                        {transportLink.diagnostics.answerCandidates.length}
+                                                        Offer:{" "}
+                                                        {
+                                                            transportLink.diagnostics
+                                                                .offerCandidates.length
+                                                        }{" "}
+                                                        · Answer:{" "}
+                                                        {
+                                                            transportLink.diagnostics
+                                                                .answerCandidates.length
+                                                        }
                                                     </dd>
                                                 </div>
                                             ) : null}
@@ -284,17 +289,23 @@ function ApplicationBody({
                                                     <dt>Timings</dt>
                                                     <dd>
                                                         {[
-                                                            transportLink.diagnostics.signalMs !== undefined
+                                                            transportLink.diagnostics.signalMs !==
+                                                            undefined
                                                                 ? `signal ${transportLink.diagnostics.signalMs}ms`
                                                                 : undefined,
-                                                            transportLink.diagnostics.gatherMs !== undefined
+                                                            transportLink.diagnostics.gatherMs !==
+                                                            undefined
                                                                 ? `gather ${transportLink.diagnostics.gatherMs}ms`
                                                                 : undefined,
-                                                            transportLink.diagnostics.iceMs !== undefined
+                                                            transportLink.diagnostics.iceMs !==
+                                                            undefined
                                                                 ? `ice ${transportLink.diagnostics.iceMs}ms`
                                                                 : undefined,
                                                         ]
-                                                            .filter((item): item is string => item !== undefined)
+                                                            .filter(
+                                                                (item): item is string =>
+                                                                    item !== undefined,
+                                                            )
                                                             .join(" · ")}
                                                     </dd>
                                                 </div>
@@ -330,19 +341,14 @@ function ApplicationBody({
                                 disabled={busy !== undefined}
                                 onClick={() => void onReconnect()}
                             >
-                                {busy === "reconnect"
-                                    ? "Reconnecting…"
-                                    : "Reconnect"}
+                                {busy === "reconnect" ? "Reconnecting…" : "Reconnect"}
                             </button>
                         )}
                     </div>
                     <ThemeMenu />
                     {authMode === undefined || authMode === "none" || androidHost ? null : (
                         <>
-                            <span
-                                aria-hidden="true"
-                                className="header-divider"
-                            />
+                            <span aria-hidden="true" className="header-divider" />
                             <button
                                 className="header-logout"
                                 disabled={busy !== undefined}
@@ -389,16 +395,11 @@ function ApplicationBody({
                 </div>
                 {route.page === "overview" ? <Overview /> : null}
                 {route.page === "extensions" ? (
-                    <ExtensionsManagerPage
-                        disabled={interactionDisabled}
-                        navigate={navigate}
-                    />
+                    <ExtensionsManagerPage disabled={interactionDisabled} navigate={navigate} />
                 ) : null}
                 {route.page === "extension" ? (
                     <ExtensionPage
-                        descriptor={extension.webPages.find(
-                            (page) => page.id === route.id,
-                        )}
+                        descriptor={extension.webPages.find((page) => page.id === route.id)}
                         disabled={interactionDisabled}
                     />
                 ) : null}
@@ -426,15 +427,9 @@ function ApplicationBody({
                     />
                 ) : null}
                 {route.page === "messages" ? (
-                    <Messages
-                        navigate={navigate}
-                        route={route}
-                        store={store}
-                    />
+                    <Messages navigate={navigate} route={route} store={store} />
                 ) : null}
-                {route.page === "goals" ? (
-                    <Goals />
-                ) : null}
+                {route.page === "goals" ? <Goals /> : null}
                 {route.page === "device" ? (
                     <DevicePage
                         authMode={authMode}
@@ -450,9 +445,7 @@ function ApplicationBody({
     );
 }
 
-function connectionLabel(
-    connection: "connecting" | "offline" | "online",
-): string {
+function connectionLabel(connection: "connecting" | "offline" | "online"): string {
     if (connection === "online") return "Online";
     if (connection === "connecting") return "Connecting…";
     return "Offline";
@@ -500,23 +493,15 @@ function routeSubtitle(
     webPages: readonly { id: string; title: string }[],
     route: WebRoute,
 ): string | undefined {
-    if (route.page === "messages" && route.view === "thread")
-        return route.instance;
-    if (route.page === "extension")
-        return webPages.find((page) => page.id === route.id)?.title;
-    if (route.page === "instances" || route.page === "terminal")
-        return route.instance;
+    if (route.page === "messages" && route.view === "thread") return route.instance;
+    if (route.page === "extension") return webPages.find((page) => page.id === route.id)?.title;
+    if (route.page === "instances" || route.page === "terminal") return route.instance;
     return undefined;
 }
 
 function pageTitle(route: WebRoute, context?: string): string {
     const heading =
-        route.page === "extension" && context !== undefined
-            ? context
-            : pageLabels[route.page];
-    const suffix =
-        context === undefined || route.page === "extension"
-            ? ""
-            : ` · ${context}`;
+        route.page === "extension" && context !== undefined ? context : pageLabels[route.page];
+    const suffix = context === undefined || route.page === "extension" ? "" : ` · ${context}`;
     return `${heading}${suffix} — portable-devshell`;
 }

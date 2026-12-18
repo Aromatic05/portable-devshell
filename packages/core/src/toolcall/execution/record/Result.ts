@@ -26,10 +26,7 @@ export function asCommandResult(error: unknown): CommandResult | undefined {
         return {
             details: readCommandDiagnostic(candidate.details),
             exitCode: candidate.exitCode as number | null,
-            signal:
-                typeof candidate.signal === "string"
-                    ? candidate.signal
-                    : undefined,
+            signal: typeof candidate.signal === "string" ? candidate.signal : undefined,
             stderr: candidate.stderr,
             stdout: candidate.stdout,
             timedOut: candidate.timedOut === true,
@@ -69,26 +66,17 @@ export function stripCommandStreams(value: JsonValue): JsonValue {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
         return value;
     }
-    const {
-        stderr: _stderr,
-        stdout: _stdout,
-        ...rest
-    } = value as Record<string, JsonValue>;
+    const { stderr: _stderr, stdout: _stdout, ...rest } = value as Record<string, JsonValue>;
     return rest;
 }
 
-export function asBashToolResult(
-    value: JsonValue,
-): WorkerInstanceBashToolResult | undefined {
+export function asBashToolResult(value: JsonValue): WorkerInstanceBashToolResult | undefined {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
         return undefined;
     }
 
     const result = value as Record<string, JsonValue>;
-    if (
-        typeof result.stdout !== "string" ||
-        typeof result.stderr !== "string"
-    ) {
+    if (typeof result.stdout !== "string" || typeof result.stderr !== "string") {
         return undefined;
     }
 
@@ -107,9 +95,7 @@ export function asBashToolResult(
             typeof result.stdoutBytes === "number"
                 ? result.stdoutBytes
                 : readByteLength(result.stdout),
-        ...(typeof result.termSignal === "number"
-            ? { termSignal: result.termSignal }
-            : {}),
+        ...(typeof result.termSignal === "number" ? { termSignal: result.termSignal } : {}),
         ...(termination === "exited" ||
         termination === "signaled" ||
         termination === "timeout" ||
@@ -123,9 +109,7 @@ export function readByteLength(value: string): number {
     return Buffer.byteLength(value, "utf8");
 }
 
-export function readCommandDiagnostic(
-    value: unknown,
-): CommandDiagnostic | undefined {
+export function readCommandDiagnostic(value: unknown): CommandDiagnostic | undefined {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
         return undefined;
     }
@@ -133,9 +117,7 @@ export function readCommandDiagnostic(
     const candidate = value as Record<string, unknown>;
 
     return {
-        ...(typeof candidate.causeCode === "string"
-            ? { causeCode: candidate.causeCode }
-            : {}),
+        ...(typeof candidate.causeCode === "string" ? { causeCode: candidate.causeCode } : {}),
         ...(typeof candidate.causeMessage === "string"
             ? { causeMessage: candidate.causeMessage }
             : {}),
@@ -150,27 +132,14 @@ export function readCommandDiagnostic(
             ? { commandDisplay: candidate.commandDisplay }
             : {}),
         ...(typeof candidate.cwd === "string" ? { cwd: candidate.cwd } : {}),
-        ...(typeof candidate.exitCode === "number" ||
-        candidate.exitCode === null
+        ...(typeof candidate.exitCode === "number" || candidate.exitCode === null
             ? { exitCode: candidate.exitCode as number | null }
             : {}),
-        ...(typeof candidate.instance === "string"
-            ? { instance: candidate.instance }
-            : {}),
-        ...(typeof candidate.operation === "string"
-            ? { operation: candidate.operation }
-            : {}),
-        ...(typeof candidate.provider === "string"
-            ? { provider: candidate.provider }
-            : {}),
-        ...(typeof candidate.signal === "string"
-            ? { signal: candidate.signal }
-            : {}),
-        ...(typeof candidate.stderrTail === "string"
-            ? { stderrTail: candidate.stderrTail }
-            : {}),
-        ...(typeof candidate.stdoutTail === "string"
-            ? { stdoutTail: candidate.stdoutTail }
-            : {}),
+        ...(typeof candidate.instance === "string" ? { instance: candidate.instance } : {}),
+        ...(typeof candidate.operation === "string" ? { operation: candidate.operation } : {}),
+        ...(typeof candidate.provider === "string" ? { provider: candidate.provider } : {}),
+        ...(typeof candidate.signal === "string" ? { signal: candidate.signal } : {}),
+        ...(typeof candidate.stderrTail === "string" ? { stderrTail: candidate.stderrTail } : {}),
+        ...(typeof candidate.stdoutTail === "string" ? { stdoutTail: candidate.stdoutTail } : {}),
     };
 }

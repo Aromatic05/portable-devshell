@@ -61,10 +61,7 @@ test("the same Invite operation survives a lost allocation result, replay, and a
             hostname: "device",
             twoPhase: true,
         };
-        await assert.rejects(
-            () => service().enrollWithInvite(input),
-            /allocation result lost/u,
-        );
+        await assert.rejects(() => service().enrollWithInvite(input), /allocation result lost/u);
         assert.equal(allocations, 1);
         assert.equal((await store.listInvites())[0]?.usedCount, 0);
         const restarted = service();
@@ -81,9 +78,7 @@ test("the same Invite operation survives a lost allocation result, replay, and a
         objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
         store = new ReverseInviteStore(objectRegistry);
         const afterRestart = service();
-        const confirmed = await afterRestart.abortInviteEnrollment(
-            first.commitToken,
-        );
+        const confirmed = await afterRestart.abortInviteEnrollment(first.commitToken);
         assert.equal(confirmed.committed, true);
         assert.equal(confirmed.aborted, false);
         assert.deepEqual(await afterRestart.enrollWithInvite(input), first);
@@ -152,22 +147,13 @@ test("cancelled reservations free capacity, retry cleanup, and cannot delete a r
         };
         const first = await service().enrollWithInvite(input);
         assert.ok(first.commitToken);
-        assert.equal(
-            (await service().abortInviteEnrollment(first.commitToken)).aborted,
-            true,
-        );
-        assert.equal(
-            await credentials.authenticate(first.instance, first.deviceToken),
-            false,
-        );
+        assert.equal((await service().abortInviteEnrollment(first.commitToken)).aborted, true);
+        assert.equal(await credentials.authenticate(first.instance, first.deviceToken), false);
         assert.equal(instances.size, 1);
         failCleanup = false;
         assert.equal((await service().listInvites()).invites[0]?.usedCount, 0);
         assert.equal(instances.size, 0);
-        await assert.rejects(
-            () => service().enrollWithInvite(input),
-            /cancelled or expired/u,
-        );
+        await assert.rejects(() => service().enrollWithInvite(input), /cancelled or expired/u);
         const second = await service().enrollWithInvite({
             ...input,
             attemptId: randomBytes(32).toString("hex"),
@@ -175,14 +161,8 @@ test("cancelled reservations free capacity, retry cleanup, and cannot delete a r
         assert.ok(second.commitToken);
         assert.equal(second.instance, first.instance);
         assert.notEqual(second.deviceToken, first.deviceToken);
-        assert.equal(
-            (await service().abortInviteEnrollment(first.commitToken)).aborted,
-            true,
-        );
-        assert.equal(
-            await credentials.authenticate(second.instance, second.deviceToken),
-            true,
-        );
+        assert.equal((await service().abortInviteEnrollment(first.commitToken)).aborted, true);
+        assert.equal(await credentials.authenticate(second.instance, second.deviceToken), true);
         assert.equal(instances.size, 1);
         await service().commitInviteEnrollment(second.commitToken);
         assert.equal((await service().listInvites()).invites[0]?.usedCount, 1);
@@ -198,10 +178,7 @@ test("an allocation name alone is not a prepared enrollment", async () => {
     try {
         const store = new ReverseInviteStore(objectRegistry);
         const { inviteCode } = await store.createInvite({ maxUses: 1 });
-        const reservation = await store.reserveInvite(
-            inviteCode,
-            randomBytes(32).toString("hex"),
-        );
+        const reservation = await store.reserveInvite(inviteCode, randomBytes(32).toString("hex"));
         await store.bindReservationInstance(
             reservation.inviteId,
             reservation.reservationId,
@@ -218,8 +195,7 @@ test("an allocation name alone is not a prepared enrollment", async () => {
             true,
         );
         await assert.rejects(
-            () =>
-                store.commitByToken(reservation.commitToken, async () => false),
+            () => store.commitByToken(reservation.commitToken, async () => false),
             /no longer owns/u,
         );
         assert.equal((await store.listInvites())[0]?.usedCount, 0);
@@ -239,10 +215,7 @@ test("an expired Invite cannot commit a prepared enrollment or consume another u
             maxUses: 1,
             ttlSeconds: 60,
         });
-        const reservation = await store.reserveInvite(
-            inviteCode,
-            randomBytes(32).toString("hex"),
-        );
+        const reservation = await store.reserveInvite(inviteCode, randomBytes(32).toString("hex"));
         await store.bindReservationInstance(
             reservation.inviteId,
             reservation.reservationId,
@@ -251,28 +224,18 @@ test("an expired Invite cannot commit a prepared enrollment or consume another u
         );
         t.mock.timers.tick(61_000);
         await assert.rejects(
-            () =>
-                store.commitByToken(reservation.commitToken, async () => true),
+            () => store.commitByToken(reservation.commitToken, async () => true),
             /expired/u,
         );
         const expired = await store.reapExpiredReservations();
         assert.equal(
-            expired.some(
-                (entry) => entry.reservationId === reservation.reservationId,
-            ),
+            expired.some((entry) => entry.reservationId === reservation.reservationId),
             true,
         );
         assert.equal((await store.listInvites())[0]?.usedCount, 0);
-        assert.equal(
-            (await store.abortByToken(reservation.commitToken)).aborted,
-            true,
-        );
+        assert.equal((await store.abortByToken(reservation.commitToken)).aborted, true);
         await assert.rejects(
-            () =>
-                store.reserveInvite(
-                    inviteCode,
-                    randomBytes(32).toString("hex"),
-                ),
+            () => store.reserveInvite(inviteCode, randomBytes(32).toString("hex")),
             /expired/u,
         );
     } finally {

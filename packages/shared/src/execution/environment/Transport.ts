@@ -14,7 +14,10 @@ export interface EnvironmentTransport {
     prepareExtensionResource(
         input: WorkerExtensionResourcePrepareInput,
     ): Promise<WorkerExtensionResourcePrepareResult>;
-    prepareWorkspace(workspace: string, temporaryDirectory?: string): Promise<WorkerWorkspacePrepareResult>;
+    prepareWorkspace(
+        workspace: string,
+        temporaryDirectory?: string,
+    ): Promise<WorkerWorkspacePrepareResult>;
     readAlerts(workspace: string): Promise<WorkerAlertsReadResult>;
     releaseAlerts(workspace: string): Promise<void>;
     touchAlerts(workspace: string): Promise<WorkerAlertsReadResult>;
@@ -28,10 +31,7 @@ export function createEnvironmentTransport(
     const port = createPortClient(endpoint, asInstanceName(instance), ENVIRONMENT_PORT);
     return {
         prepareExtensionResource: (input) =>
-            port.request<WorkerExtensionResourcePrepareResult>(
-                "prepareExtensionResource",
-                input,
-            ),
+            port.request<WorkerExtensionResourcePrepareResult>("prepareExtensionResource", input),
         prepareWorkspace: (workspace, temporaryDirectory) =>
             port.request<WorkerWorkspacePrepareResult>("prepareWorkspace", {
                 workspace,

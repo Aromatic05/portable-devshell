@@ -3,39 +3,75 @@ import type { EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import type { JsonValue } from "../../types/Json.js";
 import type {
-    ArtifactEvent, ArtifactEventType, ArtifactImageContent, ArtifactShareInput,
-    ArtifactShareResult, ArtifactShareRevokeResult, ArtifactSnapshot, ArtifactTransferRecord,
-    ArtifactTransferResult, ArtifactTransferStartInput, ArtifactViewImageInput, ArtifactViewImageResult,
+    ArtifactEvent,
+    ArtifactEventType,
+    ArtifactImageContent,
+    ArtifactShareInput,
+    ArtifactShareResult,
+    ArtifactShareRevokeResult,
+    ArtifactSnapshot,
+    ArtifactTransferRecord,
+    ArtifactTransferResult,
+    ArtifactTransferStartInput,
+    ArtifactViewImageInput,
+    ArtifactViewImageResult,
 } from "./Model.js";
 
 export interface ArtifactTransport {
     cancelTransfer(transferId: string, signal?: AbortSignal): Promise<ArtifactTransferResult>;
-    createShare(defaultInstance: string, input: ArtifactShareInput, signal?: AbortSignal): Promise<ArtifactShareResult>;
+    createShare(
+        defaultInstance: string,
+        input: ArtifactShareInput,
+        signal?: AbortSignal,
+    ): Promise<ArtifactShareResult>;
     getTransfer(transferId: string): Promise<ArtifactTransferRecord>;
     readImage(imageRef: string): Promise<ArtifactImageContent>;
     revokeShare(shareId: string, signal?: AbortSignal): Promise<ArtifactShareRevokeResult>;
     snapshot(): Promise<ArtifactSnapshot>;
-    startTransfer(defaultInstance: string, input: ArtifactTransferStartInput, signal?: AbortSignal): Promise<ArtifactTransferResult>;
+    startTransfer(
+        defaultInstance: string,
+        input: ArtifactTransferStartInput,
+        signal?: AbortSignal,
+    ): Promise<ArtifactTransferResult>;
     subscribe(fromSeq: number): Promise<EventStreamPort<ArtifactEvent>>;
-    viewImage(defaultInstance: string, input: ArtifactViewImageInput): Promise<ArtifactViewImageResult>;
+    viewImage(
+        defaultInstance: string,
+        input: ArtifactViewImageInput,
+    ): Promise<ArtifactViewImageResult>;
 }
 
 export const createArtifactTransport = (endpoint: Endpoint): ArtifactTransport =>
     createObjectTransport<ArtifactTransport>(
         endpoint,
         "/artifacts",
-        { cancelTransfer: "transferId", getTransfer: "transferId", readImage: "imageRef", revokeShare: "shareId", snapshot: "none" },
+        {
+            cancelTransfer: "transferId",
+            getTransfer: "transferId",
+            readImage: "imageRef",
+            revokeShare: "shareId",
+            snapshot: "none",
+        },
         (obj) => ({
-            createShare: (defaultInstance, input, signal) => obj.invoke("createShare", { ...input, defaultInstance }, { signal }),
-            startTransfer: (defaultInstance, input, signal) => obj.invoke("startTransfer", { ...input, defaultInstance }, { signal }),
+            createShare: (defaultInstance, input, signal) =>
+                obj.invoke("createShare", { ...input, defaultInstance }, { signal }),
+            startTransfer: (defaultInstance, input, signal) =>
+                obj.invoke("startTransfer", { ...input, defaultInstance }, { signal }),
             subscribe: (fromSeq) => openObjectEventStream(obj, { fromSeq }, readArtifactEvent),
-            viewImage: (defaultInstance, input) => obj.invoke("viewImage", { ...input, defaultInstance }),
+            viewImage: (defaultInstance, input) =>
+                obj.invoke("viewImage", { ...input, defaultInstance }),
         }),
     );
 
 function readArtifactEvent(value: JsonValue | undefined): ArtifactEvent {
-    const event = typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
-    if (event === undefined || typeof event.at !== "string" || typeof event.instance !== "string" || typeof event.seq !== "number" || typeof event.type !== "string") {
+    const event =
+        typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
+    if (
+        event === undefined ||
+        typeof event.at !== "string" ||
+        typeof event.instance !== "string" ||
+        typeof event.seq !== "number" ||
+        typeof event.type !== "string"
+    ) {
         throw new Error("Invalid artifact event.");
     }
     return {

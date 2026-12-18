@@ -32,8 +32,7 @@ export function reportRateLimitError(): Error {
     return new ExtensionError({
         code: "progress.rateLimited",
         details: { reason: "rate_limited" },
-        message:
-            "Too many progress reports. Continue useful work before reporting again.",
+        message: "Too many progress reports. Continue useful work before reporting again.",
         retryable: false,
     });
 }

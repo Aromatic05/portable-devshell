@@ -75,9 +75,7 @@ export async function verifyReleaseAssets(assetDirectory) {
         }
     }
 
-    for (const checksumName of names.filter((name) =>
-        name.endsWith(".sha256"),
-    )) {
+    for (const checksumName of names.filter((name) => name.endsWith(".sha256"))) {
         const assetName = checksumName.slice(0, -".sha256".length);
         const expected = readChecksum(
             await readFile(resolve(directory, checksumName), "utf8"),
@@ -94,23 +92,13 @@ export async function verifyReleaseAssets(assetDirectory) {
     return names.map((name) => resolve(directory, name));
 }
 
-export async function assertReleaseAbsent({
-    repository,
-    tag,
-    token,
-    fetchImpl = fetch,
-}) {
-    if (
-        typeof repository !== "string" ||
-        !/^[^/\s]+\/[^/\s]+$/u.test(repository)
-    ) {
+export async function assertReleaseAbsent({ repository, tag, token, fetchImpl = fetch }) {
+    if (typeof repository !== "string" || !/^[^/\s]+\/[^/\s]+$/u.test(repository)) {
         throw new Error(`invalid release repository: ${String(repository)}`);
     }
     assertReleaseTag(tag);
     if (typeof token !== "string" || token.length === 0) {
-        throw new Error(
-            "GitHub token is required to check release immutability",
-        );
+        throw new Error("GitHub token is required to check release immutability");
     }
     const response = await fetchImpl(
         `https://api.github.com/repos/${repository}/releases/tags/${encodeURIComponent(tag)}`,
@@ -129,17 +117,10 @@ export async function assertReleaseAbsent({
             `GitHub Release ${tag} already exists; rebuilding published assets is forbidden`,
         );
     }
-    throw new Error(
-        `GitHub Release lookup failed for ${tag} with HTTP ${response.status}`,
-    );
+    throw new Error(`GitHub Release lookup failed for ${tag} with HTTP ${response.status}`);
 }
 
-export async function publishRelease({
-    assetDirectory,
-    notes,
-    tag,
-    runCommand = runCommandSync,
-}) {
+export async function publishRelease({ assetDirectory, notes, tag, runCommand = runCommandSync }) {
     assertReleaseTag(tag);
     const assets = await verifyReleaseAssets(assetDirectory);
     const args = [
@@ -151,9 +132,7 @@ export async function publishRelease({
         "--generate-notes",
         "--title",
         tag,
-        ...(typeof notes === "string" && notes.trim().length > 0
-            ? ["--notes", notes.trim()]
-            : []),
+        ...(typeof notes === "string" && notes.trim().length > 0 ? ["--notes", notes.trim()] : []),
         ...assets,
     ];
     const result = runCommand("gh", args);
@@ -173,10 +152,7 @@ function readChecksum(content, name) {
 }
 
 function assertReleaseTag(tag) {
-    if (
-        typeof tag !== "string" ||
-        !/^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u.test(tag)
-    ) {
+    if (typeof tag !== "string" || !/^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u.test(tag)) {
         throw new Error(`invalid release tag: ${String(tag)}`);
     }
 }
@@ -188,22 +164,18 @@ function runCommandSync(command, args) {
     });
 }
 
-const invokedPath =
-    process.argv[1] === undefined ? undefined : resolve(process.argv[1]);
+const invokedPath = process.argv[1] === undefined ? undefined : resolve(process.argv[1]);
 if (invokedPath === fileURLToPath(import.meta.url)) {
     const args = process.argv.slice(2);
     const tag = readOption(args, "--tag") ?? process.env.GITHUB_REF_NAME;
     if (args.includes("--check-absent")) {
         await assertReleaseAbsent({
-            repository:
-                readOption(args, "--repository") ??
-                process.env.GITHUB_REPOSITORY,
+            repository: readOption(args, "--repository") ?? process.env.GITHUB_REPOSITORY,
             tag,
             token: process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN,
         });
     } else {
-        const assetDirectory =
-            readOption(args, "--asset-dir") ?? "./release-assets";
+        const assetDirectory = readOption(args, "--asset-dir") ?? "./release-assets";
         const notes = await readReleaseNotes(tag);
         await publishRelease({ assetDirectory, notes, tag });
     }

@@ -9,8 +9,7 @@ export const MODERN_PROTOCOL_VERSION = "2026-07-28";
 
 const PROTOCOL_VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion";
 const CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo";
-const CLIENT_CAPABILITIES_META_KEY =
-    "io.modelcontextprotocol/clientCapabilities";
+const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities";
 
 export interface ModernEnvelope {
     [PROTOCOL_VERSION_META_KEY]: string;
@@ -76,10 +75,7 @@ export function modernRpcHeaders(
     return headers;
 }
 
-export function modernRequestInit(
-    method: string,
-    body: Record<string, unknown>,
-): RequestInit {
+export function modernRequestInit(method: string, body: Record<string, unknown>): RequestInit {
     const params =
         typeof body.params === "object" && body.params !== null
             ? (body.params as Record<string, unknown>)

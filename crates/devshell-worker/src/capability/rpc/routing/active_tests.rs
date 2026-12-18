@@ -157,8 +157,7 @@ fn task_wait_observations_have_separate_worker_capacity() {
 #[test]
 fn request_cancellation_is_bound_to_logical_source() {
     let registry = Arc::new(ActiveToolCallRegistry::new());
-    let mut request =
-        RpcRequest::request("same", "artifact.payload.open", serde_json::json!({}));
+    let mut request = RpcRequest::request("same", "artifact.payload.open", serde_json::json!({}));
     let management = registry.acquire_control(&request).unwrap();
     let owner = (
         "peer-a".to_string(),

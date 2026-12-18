@@ -50,20 +50,14 @@ function buildCommandDiagnostic(
     cause?: unknown,
 ): CommandDiagnostic {
     return {
-        ...(readCauseCode(cause) === undefined
-            ? {}
-            : { causeCode: readCauseCode(cause) }),
-        ...(readCauseMessage(cause) === undefined
-            ? {}
-            : { causeMessage: readCauseMessage(cause) }),
+        ...(readCauseCode(cause) === undefined ? {} : { causeCode: readCauseCode(cause) }),
+        ...(readCauseMessage(cause) === undefined ? {} : { causeMessage: readCauseMessage(cause) }),
         command: [...(result.details?.command ?? context.command)],
         commandDisplay: result.details?.commandDisplay ?? context.commandDisplay,
         ...((result.details?.cwd ?? context.cwd) === undefined
             ? {}
             : { cwd: result.details?.cwd ?? context.cwd }),
-        ...(context.instance === undefined
-            ? {}
-            : { instance: context.instance }),
+        ...(context.instance === undefined ? {} : { instance: context.instance }),
         operation: context.operation,
         provider: context.provider,
         ...(typeof result.signal === "string" ? { signal: result.signal } : {}),
@@ -88,9 +82,7 @@ function formatCommandDisplaySegment(segment: string): string {
         return segment;
     }
 
-    return /^'(?:[^']|'\\'')*'$/u.test(segment)
-        ? segment
-        : `'${segment.replaceAll("'", `'\\''`)}'`;
+    return /^'(?:[^']|'\\'')*'$/u.test(segment) ? segment : `'${segment.replaceAll("'", `'\\''`)}'`;
 }
 
 function readCauseCode(error: unknown): string | undefined {

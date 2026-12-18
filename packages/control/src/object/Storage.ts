@@ -3,11 +3,38 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { DevObjectStatus, JsonValue } from "@portable-devshell/shared";
 
-export interface StreamRetention { readonly maxAgeMs: number; readonly maxBytes: number; readonly maxEntries: number; }
-export interface StreamEvent { readonly at: string; readonly data: JsonValue; readonly level: string; readonly seq: number; readonly type: string; }
-export interface StreamReadOptions { readonly fromSeq?: number; readonly level?: string; readonly limit?: number; readonly type?: string; }
-export interface StreamReadResult { readonly events: readonly StreamEvent[]; readonly gap: boolean; readonly headSeq: number; readonly oldestSeq: number; readonly uuid: string; }
-export interface StoredStateRecord { readonly path: string; readonly revision: number; readonly status: DevObjectStatus; readonly uuid: string; readonly value: JsonValue; }
+export interface StreamRetention {
+    readonly maxAgeMs: number;
+    readonly maxBytes: number;
+    readonly maxEntries: number;
+}
+export interface StreamEvent {
+    readonly at: string;
+    readonly data: JsonValue;
+    readonly level: string;
+    readonly seq: number;
+    readonly type: string;
+}
+export interface StreamReadOptions {
+    readonly fromSeq?: number;
+    readonly level?: string;
+    readonly limit?: number;
+    readonly type?: string;
+}
+export interface StreamReadResult {
+    readonly events: readonly StreamEvent[];
+    readonly gap: boolean;
+    readonly headSeq: number;
+    readonly oldestSeq: number;
+    readonly uuid: string;
+}
+export interface StoredStateRecord {
+    readonly path: string;
+    readonly revision: number;
+    readonly status: DevObjectStatus;
+    readonly uuid: string;
+    readonly value: JsonValue;
+}
 
 /**
  * Private SQLite storage backend owned exclusively by ObjectRegistry.
@@ -25,7 +52,8 @@ export class ObjectStorage {
         try {
             if (file !== ":memory:") chmodSync(file, 0o600);
             const version = db.prepare("PRAGMA user_version").get()!.user_version;
-            if (version !== 0 && version !== 1) throw new Error(`Unsupported control database version: ${version}`);
+            if (version !== 0 && version !== 1)
+                throw new Error(`Unsupported control database version: ${version}`);
             db.exec(`
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS state_nodes (
@@ -76,7 +104,9 @@ export class ObjectStorage {
 
     get(path: string): StoredStateRecord | undefined {
         const row = this.#database
-            .prepare("SELECT uuid, path, revision, status, value_json FROM state_nodes WHERE path = ?")
+            .prepare(
+                "SELECT uuid, path, revision, status, value_json FROM state_nodes WHERE path = ?",
+            )
             .get(path);
         return row === undefined ? undefined : decodeStateRow(row);
     }
@@ -105,7 +135,14 @@ export class ObjectStorage {
                     value_json = excluded.value_json
                  WHERE state_nodes.revision = excluded.revision - 1`,
             )
-            .run(state.uuid, state.path, state.status, state.revision, new Date().toISOString(), JSON.stringify(state.value));
+            .run(
+                state.uuid,
+                state.path,
+                state.status,
+                state.revision,
+                new Date().toISOString(),
+                JSON.stringify(state.value),
+            );
         if (!result.changes) throw new Error(`Stale revision for ${state.path}`);
     }
 
@@ -119,17 +156,27 @@ export class ObjectStorage {
 
     registerStream(path: string, uuid: string, quota: StreamRetention): number {
         this.#cleaner ??= setInterval(() => {
-            try { this.sweep(); } catch (error) { console.warn("Object stream retention sweep failed:", error); }
+            try {
+                this.sweep();
+            } catch (error) {
+                console.warn("Object stream retention sweep failed:", error);
+            }
         }, 60_000).unref();
         const head = this.transaction(() => {
-            const current = this.#database.prepare("SELECT path, revision FROM state_nodes WHERE uuid = ?").get(uuid);
+            const current = this.#database
+                .prepare("SELECT path, revision FROM state_nodes WHERE uuid = ?")
+                .get(uuid);
             if (current?.path !== path) {
                 // Another UUID may still need to reclaim its history after a rename/swap.
                 this.#database
-                    .prepare("UPDATE state_nodes SET path = '@retired/' || uuid WHERE path = ? AND value_json = 'null'")
+                    .prepare(
+                        "UPDATE state_nodes SET path = '@retired/' || uuid WHERE path = ? AND value_json = 'null'",
+                    )
                     .run(path);
                 if (current !== undefined) {
-                    this.#database.prepare("UPDATE state_nodes SET path = ? WHERE uuid = ?").run(path, uuid);
+                    this.#database
+                        .prepare("UPDATE state_nodes SET path = ? WHERE uuid = ?")
+                        .run(path, uuid);
                 } else {
                     this.save({ path, revision: 0, status: "active", uuid, value: null });
                 }
@@ -143,16 +190,33 @@ export class ObjectStorage {
     appendEvent(uuid: string, entry: StreamEvent): void {
         this.transaction(() => {
             const result = this.#database
-                .prepare("UPDATE state_nodes SET revision = ?, updated_at = ? WHERE uuid = ? AND revision = ?")
+                .prepare(
+                    "UPDATE state_nodes SET revision = ?, updated_at = ? WHERE uuid = ? AND revision = ?",
+                )
                 .run(entry.seq, entry.at, uuid, entry.seq - 1);
             if (!result.changes) throw new Error("Stale stream cursor");
             this.#database
-                .prepare("INSERT INTO stream_events (stream_uuid, seq, at, level, type, data_json) VALUES (?, ?, ?, ?, ?, ?)")
-                .run(uuid, entry.seq, entry.at, entry.level, entry.type, JSON.stringify(entry.data));
+                .prepare(
+                    "INSERT INTO stream_events (stream_uuid, seq, at, level, type, data_json) VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .run(
+                    uuid,
+                    entry.seq,
+                    entry.at,
+                    entry.level,
+                    entry.type,
+                    JSON.stringify(entry.data),
+                );
         });
     }
 
-    readEvents(uuid: string, from: number, limit: number, level?: string, type?: string): StreamEvent[] {
+    readEvents(
+        uuid: string,
+        from: number,
+        limit: number,
+        level?: string,
+        type?: string,
+    ): StreamEvent[] {
         return this.#database
             .prepare(
                 `SELECT seq, at, level, type, data_json
@@ -173,7 +237,9 @@ export class ObjectStorage {
     }
 
     oldestEventSeq(uuid: string, head: number): number {
-        const row = this.#database.prepare("SELECT MIN(seq) AS first FROM stream_events WHERE stream_uuid = ?").get(uuid);
+        const row = this.#database
+            .prepare("SELECT MIN(seq) AS first FROM stream_events WHERE stream_uuid = ?")
+            .get(uuid);
         return row?.first == null ? head + 1 : Number(row.first);
     }
 
@@ -192,11 +258,23 @@ export class ObjectStorage {
              )`,
         );
         for (const [uuid, quota] of this.#quotas) {
-            prune.run(uuid, uuid, quota.maxEntries, quota.maxBytes, new Date(now - quota.maxAgeMs).toISOString());
+            prune.run(
+                uuid,
+                uuid,
+                quota.maxEntries,
+                quota.maxBytes,
+                new Date(now - quota.maxAgeMs).toISOString(),
+            );
         }
         const retiredCutoff = new Date(now - 30 * 86_400_000).toISOString();
-        this.#database.prepare("DELETE FROM stream_events WHERE stream_uuid IN (SELECT uuid FROM state_nodes WHERE path LIKE '@retired/%' AND updated_at < ?)").run(retiredCutoff);
-        this.#database.prepare("DELETE FROM state_nodes WHERE path LIKE '@retired/%' AND updated_at < ?").run(retiredCutoff);
+        this.#database
+            .prepare(
+                "DELETE FROM stream_events WHERE stream_uuid IN (SELECT uuid FROM state_nodes WHERE path LIKE '@retired/%' AND updated_at < ?)",
+            )
+            .run(retiredCutoff);
+        this.#database
+            .prepare("DELETE FROM state_nodes WHERE path LIKE '@retired/%' AND updated_at < ?")
+            .run(retiredCutoff);
     }
 }
 
@@ -213,7 +291,9 @@ export class StreamNode {
         this.#head = storage.registerStream(path, uuid, quota);
     }
 
-    get headSeq(): number { return this.#head; }
+    get headSeq(): number {
+        return this.#head;
+    }
 
     close(): void {
         this.#closed = true;
@@ -222,32 +302,49 @@ export class StreamNode {
 
     append(type: string, level: string, data: JsonValue): number {
         if (this.#closed) throw new Error("Removed stream");
-        const event: StreamEvent = { at: new Date().toISOString(), data: structuredClone(data), level, seq: this.#head + 1, type };
+        const event: StreamEvent = {
+            at: new Date().toISOString(),
+            data: structuredClone(data),
+            level,
+            seq: this.#head + 1,
+            type,
+        };
         this.#storage.appendEvent(this.uuid, event);
         this.#head = event.seq;
         for (const listener of [...this.#listeners]) {
-            try { listener(event); } catch { /* isolate listener failures */ }
+            try {
+                listener(event);
+            } catch {
+                /* isolate listener failures */
+            }
         }
         return event.seq;
     }
 
-    tail(limit = 100): StreamReadResult { return this.read({ limit }); }
+    tail(limit = 100): StreamReadResult {
+        return this.read({ limit });
+    }
 
     read(options: StreamReadOptions = {}): StreamReadResult {
         if (this.#closed) throw new Error("Removed stream");
         const limit = options.limit ?? 100;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new RangeError("Invalid stream page size");
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+            throw new RangeError("Invalid stream page size");
         const oldestSeq = this.#storage.oldestEventSeq(this.uuid, this.#head);
         const from = options.fromSeq ?? Math.max(oldestSeq, this.#head - limit + 1);
         if (!Number.isSafeInteger(from) || from < 1) throw new RangeError("Invalid stream cursor");
         const gap = from < oldestSeq || from > this.#head + 1;
-        const events = gap ? [] : this.#storage.readEvents(this.uuid, from, limit, options.level, options.type);
+        const events = gap
+            ? []
+            : this.#storage.readEvents(this.uuid, from, limit, options.level, options.type);
         return { events, gap, headSeq: this.#head, oldestSeq, uuid: this.uuid };
     }
 
     subscribe(listener: (event: StreamEvent) => void): () => void {
         this.#listeners.add(listener);
-        return () => { this.#listeners.delete(listener); };
+        return () => {
+            this.#listeners.delete(listener);
+        };
     }
 }
 

@@ -1,20 +1,28 @@
 import { KeyedMutex } from "@portable-devshell/shared";
-import type { ContextEnvironmentCleanup, ContextRecord, EnvironmentTransport, InstanceRuntimeTransport, } from "@portable-devshell/shared";
+import type {
+    ContextEnvironmentCleanup,
+    ContextRecord,
+    EnvironmentTransport,
+    InstanceRuntimeTransport,
+} from "@portable-devshell/shared";
 
 import type {
-    ContextEnvironmentRetiredCallback, ContextCleanupLedgerPort, ContextInstanceCleanupPort, ContextLifecycleCleanupPort, ContextRecordPort, } from "../Api.js";
+    ContextEnvironmentRetiredCallback,
+    ContextCleanupLedgerPort,
+    ContextInstanceCleanupPort,
+    ContextLifecycleCleanupPort,
+    ContextRecordPort,
+} from "../Api.js";
 
 export class ContextCleanupService implements ContextLifecycleCleanupPort {
-    readonly #registry: ContextCleanupLedgerPort &
-        Pick<ContextRecordPort, "list">;
+    readonly #registry: ContextCleanupLedgerPort & Pick<ContextRecordPort, "list">;
     readonly #environment: (instance: string) => EnvironmentTransport;
     readonly #runtime: (instance: string) => InstanceRuntimeTransport;
     readonly #environmentRetired?: ContextEnvironmentRetiredCallback;
     readonly #locks = new KeyedMutex();
 
     constructor(options: {
-        contextRegistry: ContextCleanupLedgerPort &
-            Pick<ContextRecordPort, "list">;
+        contextRegistry: ContextCleanupLedgerPort & Pick<ContextRecordPort, "list">;
         environmentRetired?: ContextEnvironmentRetiredCallback;
         environment(instance: string): EnvironmentTransport;
         runtime(instance: string): InstanceRuntimeTransport;
@@ -41,10 +49,11 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
             } catch (error) {
                 console.warn("Deferred Context cleanup ledger inspection:", error);
             }
-            await this.#reconcile(undefined, undefined, false, undefined, "startup")
-                .catch((error) => {
+            await this.#reconcile(undefined, undefined, false, undefined, "startup").catch(
+                (error) => {
                     console.warn("Deferred Context cleanup ledger reconciliation:", error);
-                });
+                },
+            );
             return;
         }
         for (const terminal of await this.#registry.listCleanupPending())
@@ -52,10 +61,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
         await this.#reconcile(ctxId, undefined, false, undefined, "active");
     }
 
-    async reconcileInstance(
-        instance: string,
-        target?: ContextInstanceCleanupPort,
-    ): Promise<void> {
+    async reconcileInstance(instance: string, target?: ContextInstanceCleanupPort): Promise<void> {
         await this.#reconcile(undefined, instance, false, target);
     }
 
@@ -65,9 +71,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
 
     async #terminate(terminal: ContextRecord): Promise<void> {
         if (terminal.status === "active")
-            throw new Error(
-                `Active Context ${terminal.ctxId} cannot be terminally cleaned.`,
-            );
+            throw new Error(`Active Context ${terminal.ctxId} cannot be terminally cleaned.`);
 
         // Repeated disable requests must not replay a settled terminal epoch.
         const pending = await this.#registry.listCleanupPending();
@@ -75,9 +79,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
         if (current === undefined) return;
         terminal = current;
         const failures: unknown[] = [];
-        const cleanup = async (
-            operation: () => Promise<unknown> | unknown,
-        ): Promise<void> => {
+        const cleanup = async (operation: () => Promise<unknown> | unknown): Promise<void> => {
             try {
                 await operation();
             } catch (error) {
@@ -88,26 +90,31 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
             const retired = await this.#registry.listRetiredEnvironmentInstances(terminal.ctxId);
             // Explicit disable retires business state; TTL collection only
             // releases resources and must leave ongoing work intact.
-            await Promise.all(terminal.environments.filter(({ instance }) => !retired.includes(instance)).map(
-                async ({ instance }) => cleanup(async () => {
-                    const event = { ctxId: terminal.ctxId, instance, reason: "disabled" } as const;
-                    await this.#environmentRetired?.(event);
-                    await this.#registry.settleEnvironmentRetirement(event);
-                }),
-            ));
+            await Promise.all(
+                terminal.environments
+                    .filter(({ instance }) => !retired.includes(instance))
+                    .map(async ({ instance }) =>
+                        cleanup(async () => {
+                            const event = {
+                                ctxId: terminal.ctxId,
+                                instance,
+                                reason: "disabled",
+                            } as const;
+                            await this.#environmentRetired?.(event);
+                            await this.#registry.settleEnvironmentRetirement(event);
+                        }),
+                    ),
+            );
         }
 
         for (const environment of terminal.environments) {
             if (environment.workspace !== undefined) {
                 await cleanup(async () => {
-                    await this.#registry.recordEnvironmentCleanup(
-                        terminal.ctxId,
-                        {
-                            instance: environment.instance,
-                            kind: "alerts",
-                            workspace: environment.workspace!,
-                        },
-                    );
+                    await this.#registry.recordEnvironmentCleanup(terminal.ctxId, {
+                        instance: environment.instance,
+                        kind: "alerts",
+                        workspace: environment.workspace!,
+                    });
                 });
             }
             await cleanup(async () => {
@@ -123,11 +130,8 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
         });
         if (failures.length === 0) {
             await cleanup(async () => {
-                const pending = await this.#registry.listEnvironmentCleanup(
-                    terminal.ctxId,
-                );
-                if (pending.length === 0)
-                    await this.#registry.settleCleanup(terminal.ctxId);
+                const pending = await this.#registry.listEnvironmentCleanup(terminal.ctxId);
+                if (pending.length === 0) await this.#registry.settleCleanup(terminal.ctxId);
             });
         }
         if (failures.length > 0) {
@@ -149,20 +153,13 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
         const scoped =
             instance === undefined
                 ? pending
-                : pending.filter(
-                      ({ cleanup }) => cleanup.instance === instance,
-                  );
+                : pending.filter(({ cleanup }) => cleanup.instance === instance);
         const failures: unknown[] = [];
         const deferred: unknown[] = [];
-        for (const id of [
-            ...new Set(scoped.map(({ ctxId: value }) => value)),
-        ]) {
+        for (const id of [...new Set(scoped.map(({ ctxId: value }) => value))]) {
             const operation = async () => {
-                for (const {
-                    cleanup,
-                } of await this.#registry.listEnvironmentCleanup(id)) {
-                    if (instance !== undefined && cleanup.instance !== instance)
-                        continue;
+                for (const { cleanup } of await this.#registry.listEnvironmentCleanup(id)) {
+                    if (instance !== undefined && cleanup.instance !== instance) continue;
                     // Ledger reads/writes are not remote cleanup failures.
                     const contexts = await this.#registry.list({ status: "active" });
                     let cleaned: boolean;
@@ -171,13 +168,14 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
                     } catch (error) {
                         // Pruned peers can stay offline without blocking an active Context.
                         // Terminal and instance retirement still require cleanup to finish.
-                        const errors = mode === "startup" || (mode === "active" && cleanup.deferWhileActive)
-                            ? deferred : failures;
+                        const errors =
+                            mode === "startup" || (mode === "active" && cleanup.deferWhileActive)
+                                ? deferred
+                                : failures;
                         errors.push(error);
                         continue;
                     }
-                    if (cleaned)
-                        await this.#registry.settleEnvironmentCleanup(id, cleanup);
+                    if (cleaned) await this.#registry.settleEnvironmentCleanup(id, cleanup);
                 }
             };
             if (serialized) await operation();
@@ -214,8 +212,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
                     context.ctxId === ctxId &&
                     active(context) &&
                     context.environments.some(
-                        (environment) =>
-                            environment.instance === cleanup.instance,
+                        (environment) => environment.instance === cleanup.instance,
                     ),
             );
             if (stillOwned) return true;
@@ -246,8 +243,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
                 ),
         );
         if (sharedScope) return false;
-        if (cleanup.workspace === undefined)
-            throw new Error("Alert cleanup requires a workspace.");
+        if (cleanup.workspace === undefined) throw new Error("Alert cleanup requires a workspace.");
 
         if (target !== undefined) await target.releaseAlerts(cleanup.workspace);
         else await this.#environment(cleanup.instance).releaseAlerts(cleanup.workspace);

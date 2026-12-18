@@ -31,10 +31,7 @@ test("MessageStore migrates v1 conversation table names once", async () => {
         })),
         [{ ctxId: "ctx-legacy", id: "legacy-comment", text: "Legacy message" }],
     );
-    assert.equal(
-        readUserVersion(databaseFile),
-        MESSAGE_DATABASE_SCHEMA_VERSION,
-    );
+    assert.equal(readUserVersion(databaseFile), MESSAGE_DATABASE_SCHEMA_VERSION);
     await store.close();
 });
 
@@ -221,9 +218,7 @@ test("MessageStore retention removes old terminal history but never old pending 
 });
 
 test("MessageStore preserves a delivered Comment while control state still needs it as the reply target", async () => {
-    const root = await createTestTempDirectory(
-        "message-reply-target-retention",
-    );
+    const root = await createTestTempDirectory("message-reply-target-retention");
     const store = new MessageStore({
         filePath: join(root, "message.sqlite3"),
         openDatabase: () => databaseConnection(join(root, "message.sqlite3")),
@@ -241,11 +236,7 @@ test("MessageStore preserves a delivered Comment while control state still needs
         text: "question ".repeat(1_000),
     });
 
-    await store.deliverComments(
-        "ctx-a",
-        "delivery-call",
-        "2026-07-01T00:01:00.000Z",
-    );
+    await store.deliverComments("ctx-a", "delivery-call", "2026-07-01T00:01:00.000Z");
 
     assert.equal(
         (await store.listComments({ ctxId: "ctx-a" })).find(
@@ -253,10 +244,7 @@ test("MessageStore preserves a delivered Comment while control state still needs
         )?.status,
         "delivered",
     );
-    assert.equal(
-        (await store.readControlState("ctx-a")).pendingReplyCommentId,
-        "reply-target",
-    );
+    assert.equal((await store.readControlState("ctx-a")).pendingReplyCommentId, "reply-target");
     const stats = await store.stats();
     assert.equal(stats.payloadBytes > 1_024, true);
     await store.close();
@@ -350,8 +338,7 @@ test("MessageService fences new work after retirement", async () => {
 
 function createFutureDatabase(filePath: string, version: number): void {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(filePath);
     try {
         database.exec(`
@@ -366,8 +353,7 @@ function createFutureDatabase(filePath: string, version: number): void {
 
 function createLegacyMessageDatabaseV1(filePath: string): void {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(filePath);
     try {
         database.exec(`
@@ -409,15 +395,12 @@ function readFutureDatabase(filePath: string): {
     userVersion: number;
 } {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(filePath);
     try {
         const tables = (
             database
-                .prepare(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-                )
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
                 .all() as Array<{ name: string }>
         ).map((row) => row.name);
         const sentinel = (
@@ -437,8 +420,7 @@ function readFutureDatabase(filePath: string): {
 
 function readUserVersion(filePath: string): number {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const database = new DatabaseSync(filePath);
     try {
         return readUserVersionFromDatabase(database);
@@ -447,15 +429,9 @@ function readUserVersion(filePath: string): number {
     }
 }
 
-function readUserVersionFromDatabase(
-    database: import("node:sqlite").DatabaseSync,
-): number {
+function readUserVersionFromDatabase(database: import("node:sqlite").DatabaseSync): number {
     return Number(
-        Object.values(
-            database.prepare("PRAGMA user_version").get() as Record<
-                string,
-                number
-            >,
-        )[0] ?? 0,
+        Object.values(database.prepare("PRAGMA user_version").get() as Record<string, number>)[0] ??
+            0,
     );
 }

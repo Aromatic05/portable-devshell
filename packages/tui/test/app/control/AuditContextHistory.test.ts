@@ -9,12 +9,18 @@ import { TuiKeyDispatcher } from "../../../src/interaction/Input.ts";
 test("TUI Audit route loads Context-scoped history without replacing the instance preview", async () => {
     const loaded: string[] = [];
     const domains = {
-        context: { refresh: async () => { loaded.push("registry"); } },
+        context: {
+            refresh: async () => {
+                loaded.push("registry");
+            },
+        },
         instanceSignal: () => new AbortController().signal,
         runtime: () => ({ load: async () => {}, readLogs: async () => {} }),
         approval: () => ({ load: async () => {} }),
         toolCalls: {
-            load: async (instance: string) => { loaded.push(`preview:${instance}`); },
+            load: async (instance: string) => {
+                loaded.push(`preview:${instance}`);
+            },
             loadContext: async (instance: string, ctxId: string) => {
                 loaded.push(`context:${instance}:${ctxId}`);
             },
@@ -25,13 +31,17 @@ test("TUI Audit route loads Context-scoped history without replacing the instanc
     const signal = new AbortController().signal;
 
     await loader.enter({
-        instance: "alpha", route: { page: "audit", view: "context", scope: "context", ctxId: "ctx-one" }, signal,
+        instance: "alpha",
+        route: { page: "audit", view: "context", scope: "context", ctxId: "ctx-one" },
+        signal,
     });
     assert.deepEqual(loaded, ["registry", "preview:alpha", "context:alpha:ctx-one"]);
 
     loaded.length = 0;
     await loader.enter({
-        instance: "alpha", route: { page: "audit", view: "context", scope: "context", ctxId: "ctx-two" }, signal,
+        instance: "alpha",
+        route: { page: "audit", view: "context", scope: "context", ctxId: "ctx-two" },
+        signal,
     });
     assert.deepEqual(loaded, ["registry", "preview:alpha", "context:alpha:ctx-two"]);
 
@@ -42,5 +52,7 @@ test("TUI Audit route loads Context-scoped history without replacing the instanc
 
 test("TUI Audit has a keyboard command to page the selected Context", () => {
     const keys = new TuiKeyDispatcher();
-    assert.deepEqual(keys.dispatch("mainBoxes", { input: "l", key: {} }), [{ type: "history.loadOlder" }]);
+    assert.deepEqual(keys.dispatch("mainBoxes", { input: "l", key: {} }), [
+        { type: "history.loadOlder" },
+    ]);
 });

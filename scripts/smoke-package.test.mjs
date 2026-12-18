@@ -43,12 +43,15 @@ async function runPackagedFixture(failStart) {
         const app = join(fixtureRoot, "fake-app");
         const bin = join(app, "bin");
         await mkdir(bin, { recursive: true });
-        await writeFile(join(app, "package.json"), JSON.stringify({
-            bin: { devshell: "./bin/devshell.mjs" },
-            name: "fake-portable-devshell-smoke",
-            type: "module",
-            version: "1.0.0",
-        }));
+        await writeFile(
+            join(app, "package.json"),
+            JSON.stringify({
+                bin: { devshell: "./bin/devshell.mjs" },
+                name: "fake-portable-devshell-smoke",
+                type: "module",
+                version: "1.0.0",
+            }),
+        );
         const cli = join(bin, "devshell.mjs");
         await writeFile(cli, fixtureCli);
         await chmod(cli, 0o755);

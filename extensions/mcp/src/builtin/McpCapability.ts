@@ -1,10 +1,21 @@
 import { randomUUID } from "node:crypto";
 
 import { ExtensionError, type ExtensionJsonValue } from "@portable-devshell/extension";
-import { Type, defineCapabilityObject, type TSchema } from "@portable-devshell/extension/capability";
-import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
+import {
+    Type,
+    defineCapabilityObject,
+    type TSchema,
+} from "@portable-devshell/extension/capability";
+import type {
+    CodeObjectBinding,
+    CodeObjectInvocationContext,
+} from "@portable-devshell/extension/code";
 
-import { McpHttpClientFactory, type McpClientFactory, type McpClientPort } from "./McpClientRuntime.js";
+import {
+    McpHttpClientFactory,
+    type McpClientFactory,
+    type McpClientPort,
+} from "./McpClientRuntime.js";
 import { McpProfileStore, validateMcpProfile, type McpProfile } from "./McpProfileStore.js";
 
 const MAX_SCHEMA_DEPTH = 4;
@@ -38,7 +49,8 @@ const nameSchema = obj({ name: nonEmpty });
 
 export const mcpCapability = defineCapabilityObject({
     callable: true,
-    callableExample: 'const remote = devshell.mcp("ops"); await remote.help(); const res = await remote.some_tool({ arg: 1 });',
+    callableExample:
+        'const remote = devshell.mcp("ops"); await remote.help(); const res = await remote.some_tool({ arg: 1 });',
     callableInterface: CALLABLE_INTERFACE,
     callableSignature: "(target: string | { name: string }): McpProfileHandle",
     cli: { summary: "Manage MCP client profiles and requests", title: "MCP Client" },
@@ -47,59 +59,94 @@ export const mcpCapability = defineCapabilityObject({
         {
             cli: { aliases: ["ls"], optionalInstance: true },
             example: "await devshell.mcp.list()",
-            maintenanceWhenDisabled: true, name: "list",
+            maintenanceWhenDisabled: true,
+            name: "list",
             summary: "List configured MCP server profiles.",
         },
         {
             cli: { optionalInstance: true, positionals: ["name"] },
             example: "await devshell.mcp.get({ name: 'github' })",
-            input: nameSchema, maintenanceWhenDisabled: true, name: "get",
+            input: nameSchema,
+            maintenanceWhenDisabled: true,
+            name: "get",
             summary: "Get one configured MCP server profile by name.",
         },
         {
-            audiences: ["native"], cli: { optionalInstance: true, positionals: ["name", "url"] },
+            audiences: ["native"],
+            cli: { optionalInstance: true, positionals: ["name", "url"] },
             example: "await devshell.mcp.add({ name: 'github', url: 'https://example.com/mcp' })",
-            input: obj({ name: nonEmpty, url: nonEmpty }), mutating: true, name: "add",
+            input: obj({ name: nonEmpty, url: nonEmpty }),
+            mutating: true,
+            name: "add",
             summary: "Add a Streamable HTTP MCP server profile (native local owner only).",
             visibility: "owner",
         },
         {
-            audiences: ["native"], cli: { aliases: ["rm"], optionalInstance: true, positionals: ["name"] },
+            audiences: ["native"],
+            cli: { aliases: ["rm"], optionalInstance: true, positionals: ["name"] },
             example: "await devshell.mcp.remove({ name: 'github' })",
-            input: nameSchema, maintenanceWhenDisabled: true, mutating: true, name: "remove",
+            input: nameSchema,
+            maintenanceWhenDisabled: true,
+            mutating: true,
+            name: "remove",
             summary: "Remove a configured MCP server profile (native local owner only).",
             visibility: "owner",
         },
         {
             cli: { optionalInstance: true, positionals: ["name"] },
             example: "await devshell.mcp.tools({ name: 'github' })",
-            input: nameSchema, name: "tools",
+            input: nameSchema,
+            name: "tools",
             summary: "Connect to a configured MCP profile and list its available tools.",
         },
         {
             cli: { optionalInstance: true, positionals: ["name", "tool", "arguments"] },
-            example: "await devshell.mcp.call({ name: 'github', tool: 'echo', arguments: { text: 'hello' } })",
-            input: obj({ arguments: Type.Optional(freeObj), input: Type.Optional(freeObj), name: nonEmpty, tool: nonEmpty }),
-            mutating: true, name: "call",
+            example:
+                "await devshell.mcp.call({ name: 'github', tool: 'echo', arguments: { text: 'hello' } })",
+            input: obj({
+                arguments: Type.Optional(freeObj),
+                input: Type.Optional(freeObj),
+                name: nonEmpty,
+                tool: nonEmpty,
+            }),
+            mutating: true,
+            name: "call",
             summary: "Connect to a configured MCP profile and call one remote tool.",
         },
     ],
     requiresWorkspace: false,
     scopeLevel: "instance",
-    summary: "Manage MCP server profiles and invoke remote MCP tools; call devshell.mcp(name) to open a reusable scoped connection handle.",
+    summary:
+        "Manage MCP server profiles and invoke remote MCP tools; call devshell.mcp(name) to open a reusable scoped connection handle.",
 });
 
 export const mcpCapabilityDescriptor = mcpCapability.descriptor;
 
-export interface McpCapabilityRuntime { clients: McpClientFactory; profiles: McpProfileStore; }
-export interface McpCapabilityController { readonly binding: CodeObjectBinding; closeAll(): Promise<void>; }
-
-export function createMcpRuntime(stateDirectory: string, version: string): McpCapabilityRuntime {
-    return { clients: new McpHttpClientFactory(version), profiles: new McpProfileStore(stateDirectory) };
+export interface McpCapabilityRuntime {
+    clients: McpClientFactory;
+    profiles: McpProfileStore;
+}
+export interface McpCapabilityController {
+    readonly binding: CodeObjectBinding;
+    closeAll(): Promise<void>;
 }
 
-interface OpenMcpHandle { readonly client: McpClientPort; readonly profileName: string; }
-interface RemoteToolDefinition { readonly description?: string; readonly inputSchema?: ExtensionJsonValue; readonly name: string; }
+export function createMcpRuntime(stateDirectory: string, version: string): McpCapabilityRuntime {
+    return {
+        clients: new McpHttpClientFactory(version),
+        profiles: new McpProfileStore(stateDirectory),
+    };
+}
+
+interface OpenMcpHandle {
+    readonly client: McpClientPort;
+    readonly profileName: string;
+}
+interface RemoteToolDefinition {
+    readonly description?: string;
+    readonly inputSchema?: ExtensionJsonValue;
+    readonly name: string;
+}
 
 export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCapabilityController {
     const handles = new Map<string, OpenMcpHandle>();
@@ -109,15 +156,25 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
             add: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
                 requireNativeLocalOwner(ctx);
-                return toJson(await runtime.profiles.add(validateMcpProfile(requireString(args, "name"), requireString(args, "url"))));
+                return toJson(
+                    await runtime.profiles.add(
+                        validateMcpProfile(requireString(args, "name"), requireString(args, "url")),
+                    ),
+                );
             },
             call: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
-                if (args.arguments !== undefined && args.input !== undefined) throw new TypeError("mcp.call cannot combine arguments and input.");
+                if (args.arguments !== undefined && args.input !== undefined)
+                    throw new TypeError("mcp.call cannot combine arguments and input.");
                 const profile = await requireProfile(runtime.profiles, requireString(args, "name"));
                 const tool = requireString(args, "tool");
-                const toolArgs = (args.arguments ?? args.input ?? {}) as Record<string, ExtensionJsonValue>;
-                return await withClient(runtime.clients, profile, ctx.signal, (client) => client.callTool(tool, toolArgs, ctx.signal));
+                const toolArgs = (args.arguments ?? args.input ?? {}) as Record<
+                    string,
+                    ExtensionJsonValue
+                >;
+                return await withClient(runtime.clients, profile, ctx.signal, (client) =>
+                    client.callTool(tool, toolArgs, ctx.signal),
+                );
             },
             get: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
@@ -135,7 +192,9 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
             tools: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
                 const profile = await requireProfile(runtime.profiles, requireString(args, "name"));
-                return await withClient(runtime.clients, profile, ctx.signal, (client) => client.listTools(ctx.signal));
+                return await withClient(runtime.clients, profile, ctx.signal, (client) =>
+                    client.listTools(ctx.signal),
+                );
             },
         },
         {
@@ -149,12 +208,18 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
                 ctx.signal.throwIfAborted();
                 const handle = handles.get(handleId);
                 if (handle === undefined) throw new Error(`MCP handle ${handleId} is not open.`);
-                if (method === "tools" || method === "listTools") return await handle.client.listTools(ctx.signal);
+                if (method === "tools" || method === "listTools")
+                    return await handle.client.listTools(ctx.signal);
                 if (method === "help" || method === "describe") {
                     const listed = await handle.client.listTools(ctx.signal);
-                    return formatRemoteToolsDts(handle.profileName, extractTools(listed), extractFilter(input));
+                    return formatRemoteToolsDts(
+                        handle.profileName,
+                        extractTools(listed),
+                        extractFilter(input),
+                    );
                 }
-                if (!isRecord(input)) throw new TypeError(`Arguments for MCP tool ${method} must be a JSON object.`);
+                if (!isRecord(input))
+                    throw new TypeError(`Arguments for MCP tool ${method} must be a JSON object.`);
                 const result = await handle.client.callTool(method, input, ctx.signal);
                 if (method === "call" && isUnknownToolErrorResult(result)) {
                     throw new TypeError(
@@ -186,9 +251,18 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
     };
 }
 
-async function withClient<T>(factory: McpClientFactory, profile: McpProfile, signal: AbortSignal, op: (client: McpClientPort) => Promise<T>): Promise<T> {
+async function withClient<T>(
+    factory: McpClientFactory,
+    profile: McpProfile,
+    signal: AbortSignal,
+    op: (client: McpClientPort) => Promise<T>,
+): Promise<T> {
     const client = await factory.connect(profile, signal);
-    try { return await op(client); } finally { await client.close(); }
+    try {
+        return await op(client);
+    } finally {
+        await client.close();
+    }
 }
 
 async function requireProfile(store: McpProfileStore, name: string): Promise<McpProfile> {
@@ -210,32 +284,55 @@ function requireNativeLocalOwner(ctx: CodeObjectInvocationContext): void {
 function parseHandleTarget(target: ExtensionJsonValue): string {
     if (typeof target === "string" && target.trim().length > 0) return target;
     if (isRecord(target)) return requireString(target, "name");
-    throw new TypeError("MCP handle target must be a profile name string or an object { name: string }.");
+    throw new TypeError(
+        "MCP handle target must be a profile name string or an object { name: string }.",
+    );
 }
 
 function extractFilter(input: ExtensionJsonValue): string | undefined {
-    const raw = typeof input === "string" ? input : isRecord(input) && typeof input.filter === "string" ? input.filter : "";
+    const raw =
+        typeof input === "string"
+            ? input
+            : isRecord(input) && typeof input.filter === "string"
+              ? input.filter
+              : "";
     return raw.trim() || undefined;
 }
 
 function extractTools(listed: ExtensionJsonValue): readonly RemoteToolDefinition[] {
-    const rawList = Array.isArray(listed) ? listed : isRecord(listed) && Array.isArray(listed.tools) ? listed.tools : [];
+    const rawList = Array.isArray(listed)
+        ? listed
+        : isRecord(listed) && Array.isArray(listed.tools)
+          ? listed.tools
+          : [];
     return rawList.flatMap((c): RemoteToolDefinition[] =>
         isRecord(c) && typeof c.name === "string"
-            ? [{
-                  ...(typeof c.description === "string" && c.description.trim().length > 0 ? { description: c.description.trim() } : {}),
-                  ...(c.inputSchema !== undefined ? { inputSchema: c.inputSchema } : {}),
-                  name: c.name,
-              }]
+            ? [
+                  {
+                      ...(typeof c.description === "string" && c.description.trim().length > 0
+                          ? { description: c.description.trim() }
+                          : {}),
+                      ...(c.inputSchema !== undefined ? { inputSchema: c.inputSchema } : {}),
+                      name: c.name,
+                  },
+              ]
             : [],
     );
 }
 
-function formatRemoteToolsDts(profileName: string, tools: readonly RemoteToolDefinition[], filter?: string): string {
+function formatRemoteToolsDts(
+    profileName: string,
+    tools: readonly RemoteToolDefinition[],
+    filter?: string,
+): string {
     const query = filter?.trim().toLowerCase();
     const matched = !query
         ? tools
-        : tools.filter((t) => t.name.toLowerCase().includes(query) || (t.description?.toLowerCase().includes(query) ?? false));
+        : tools.filter(
+              (t) =>
+                  t.name.toLowerCase().includes(query) ||
+                  (t.description?.toLowerCase().includes(query) ?? false),
+          );
     const lines = [
         `// MCP profile "${profileName}" remote tools (${matched.length} matching)`,
         "// Methods reuse this connection. For reserved names use devshell.mcp.call as shown below.",
@@ -251,11 +348,18 @@ function formatRemoteToolsDts(profileName: string, tools: readonly RemoteToolDef
     } else {
         for (const tool of matched) {
             if (RESERVED_HANDLE_NAMES.has(tool.name)) {
-                lines.push(`  // Reserved name: await devshell.mcp.call({ name: ${JSON.stringify(profileName)}, tool: ${JSON.stringify(tool.name)}, arguments: {} })`);
+                lines.push(
+                    `  // Reserved name: await devshell.mcp.call({ name: ${JSON.stringify(profileName)}, tool: ${JSON.stringify(tool.name)}, arguments: {} })`,
+                );
                 continue;
             }
-            if (tool.description !== undefined) lines.push(`  /** ${tool.description.replace(/\r?\n+/gu, " ").replace(/\*\//gu, "*\\/")} */`);
-            lines.push(`  ${isValidIdentifier(tool.name) ? tool.name : JSON.stringify(tool.name)}(${formatToolInputParam(tool.inputSchema)}): Promise<McpToolResult>;`);
+            if (tool.description !== undefined)
+                lines.push(
+                    `  /** ${tool.description.replace(/\r?\n+/gu, " ").replace(/\*\//gu, "*\\/")} */`,
+                );
+            lines.push(
+                `  ${isValidIdentifier(tool.name) ? tool.name : JSON.stringify(tool.name)}(${formatToolInputParam(tool.inputSchema)}): Promise<McpToolResult>;`,
+            );
         }
     }
     lines.push("}");
@@ -276,12 +380,24 @@ function schemaToTsType(schema: ExtensionJsonValue | undefined, depth = 0): stri
     if (typeof schema === "boolean") return schema ? "unknown" : "never";
     if (!isRecord(schema)) return "unknown";
     if (depth >= MAX_SCHEMA_DEPTH) return "Record<string, unknown>";
-    if (Array.isArray(schema.enum) && schema.enum.length > 0) return schema.enum.map((v) => JSON.stringify(v)).join(" | ");
+    if (Array.isArray(schema.enum) && schema.enum.length > 0)
+        return schema.enum.map((v) => JSON.stringify(v)).join(" | ");
     if ("const" in schema && schema.const !== undefined) return JSON.stringify(schema.const);
-    const union = Array.isArray(schema.anyOf) && schema.anyOf.length > 0 ? schema.anyOf : Array.isArray(schema.oneOf) && schema.oneOf.length > 0 ? schema.oneOf : undefined;
-    if (union !== undefined) return union.map((branch) => schemaToTsType(branch, depth + 1)).join(" | ");
+    const union =
+        Array.isArray(schema.anyOf) && schema.anyOf.length > 0
+            ? schema.anyOf
+            : Array.isArray(schema.oneOf) && schema.oneOf.length > 0
+              ? schema.oneOf
+              : undefined;
+    if (union !== undefined)
+        return union.map((branch) => schemaToTsType(branch, depth + 1)).join(" | ");
     const type = schema.type;
-    if (Array.isArray(type)) return type.map((e) => (typeof e === "string" ? schemaToTsType({ ...schema, type: e }, depth) : "unknown")).join(" | ");
+    if (Array.isArray(type))
+        return type
+            .map((e) =>
+                typeof e === "string" ? schemaToTsType({ ...schema, type: e }, depth) : "unknown",
+            )
+            .join(" | ");
     if (type === "string" || type === "boolean" || type === "null") return type;
     if (type === "number" || type === "integer") return "number";
     if (type === "array") {
@@ -295,15 +411,21 @@ function schemaToTsType(schema: ExtensionJsonValue | undefined, depth = 0): stri
                 ? `Record<string, ${schemaToTsType(schema.additionalProperties, depth + 1)}>`
                 : "Record<string, unknown>";
         }
-        const req = new Set(Array.isArray(schema.required) ? schema.required.filter((e): e is string => typeof e === "string") : []);
+        const req = new Set(
+            Array.isArray(schema.required)
+                ? schema.required.filter((e): e is string => typeof e === "string")
+                : [],
+        );
         return `{ ${entries.map(([k, s]) => `${isValidIdentifier(k) ? k : JSON.stringify(k)}${req.has(k) ? "" : "?"}: ${schemaToTsType(s, depth + 1)}`).join("; ")} }`;
     }
     return "unknown";
 }
 
 const isValidIdentifier = (v: string): boolean => /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(v);
-const isRecord = (v: ExtensionJsonValue | undefined): v is Record<string, ExtensionJsonValue> => typeof v === "object" && v !== null && !Array.isArray(v);
-const toJson = (v: unknown): ExtensionJsonValue => JSON.parse(JSON.stringify(v)) as ExtensionJsonValue;
+const isRecord = (v: ExtensionJsonValue | undefined): v is Record<string, ExtensionJsonValue> =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+const toJson = (v: unknown): ExtensionJsonValue =>
+    JSON.parse(JSON.stringify(v)) as ExtensionJsonValue;
 
 function requireString(record: Record<string, ExtensionJsonValue>, key: string): string {
     const value = record[key];
@@ -312,6 +434,12 @@ function requireString(record: Record<string, ExtensionJsonValue>, key: string):
 }
 
 function isUnknownToolErrorResult(result: ExtensionJsonValue): boolean {
-    if (!isRecord(result) || result.isError !== true || !Array.isArray(result.content)) return false;
-    return result.content.some((e) => isRecord(e) && typeof e.text === "string" && /unknown tool|not found|does not exist/iu.test(e.text));
+    if (!isRecord(result) || result.isError !== true || !Array.isArray(result.content))
+        return false;
+    return result.content.some(
+        (e) =>
+            isRecord(e) &&
+            typeof e.text === "string" &&
+            /unknown tool|not found|does not exist/iu.test(e.text),
+    );
 }

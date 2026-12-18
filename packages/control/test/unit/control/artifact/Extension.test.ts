@@ -24,9 +24,7 @@ class MemoryArtifactReceiver {
         this.events.push(type);
     }
 
-    async beginArtifactReceive(input: {
-        descriptor: ArtifactPayloadDescriptor;
-    }) {
+    async beginArtifactReceive(input: { descriptor: ArtifactPayloadDescriptor }) {
         this.#descriptor = input.descriptor;
         this.chunks.length = 0;
         return { nextOffsetBytes: 0, receiveId: "receive-1" };
@@ -71,9 +69,7 @@ class MemoryArtifactReceiver {
 }
 
 async function harness(t: test.TestContext) {
-    const root = await createTestTempDirectory(
-        "control-runtime-artifact-extension",
-    );
+    const root = await createTestTempDirectory("control-runtime-artifact-extension");
     const home = join(root, "home");
     const source = join(root, "asset");
     await mkdir(home, { recursive: true });
@@ -89,9 +85,7 @@ async function harness(t: test.TestContext) {
         homeDirectory: home,
         instances: {
             get(name: string) {
-                return name === "remote-one"
-                    ? { artifact: target }
-                    : undefined;
+                return name === "remote-one" ? { artifact: target } : undefined;
             },
         } as never,
     });
@@ -107,19 +101,13 @@ async function harness(t: test.TestContext) {
 test("Artifact runtime transfers a Control-owned directory through the host endpoint", async (t) => {
     const h = await harness(t);
 
-    const result = await h.runtime.transferHostPath(
-        h.source,
-        {
-            instance: "remote-one",
-            path: "./review",
-            workspace: "/remote/skills",
-        },
-    );
+    const result = await h.runtime.transferHostPath(h.source, {
+        instance: "remote-one",
+        path: "./review",
+        workspace: "/remote/skills",
+    });
 
-    assert.equal(
-        result.transferredBytes,
-        Buffer.concat(h.target.chunks).length,
-    );
+    assert.equal(result.transferredBytes, Buffer.concat(h.target.chunks).length);
     assert.ok(result.transferredBytes > 0);
     assert.equal(result.status, "completed");
     assert.equal(h.target.events.includes("artifact.transferCompleted"), false);
@@ -146,9 +134,7 @@ test("Artifact callers cannot forge the private host transfer authority", async 
 });
 
 test("Artifact startup can be retried after initialization is repaired", async (t) => {
-    const root = await createTestTempDirectory(
-        "control-runtime-artifact-retry",
-    );
+    const root = await createTestTempDirectory("control-runtime-artifact-retry");
     const home = join(root, "home");
     const artifacts = join(home, ".devshell", "control", "artifacts");
     await mkdir(join(artifacts, "shares"), { recursive: true });

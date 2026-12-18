@@ -8,14 +8,8 @@ import {
     type RemoteErrorBody,
 } from "../../transport/Error.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
-import {
-    createPortClient,
-    type PortClient,
-} from "../../transport/endpoint/PortClient.js";
-import type {
-    MessageStream,
-    StreamError,
-} from "../../transport/packet/Stream.js";
+import { createPortClient, type PortClient } from "../../transport/endpoint/PortClient.js";
+import type { MessageStream, StreamError } from "../../transport/packet/Stream.js";
 import type {
     ToolCallDispatchRequest,
     ToolCallReviewInput,
@@ -42,12 +36,7 @@ interface DispatchOpenPayload {
     value: ToolCallHookValue;
 }
 
-type CallbackKind =
-    | "execute"
-    | "invocationInput"
-    | "review"
-    | "rewrite"
-    | "transformResult";
+type CallbackKind = "execute" | "invocationInput" | "review" | "rewrite" | "transformResult";
 
 interface CallbackMessage {
     id: number;
@@ -105,7 +94,8 @@ export async function serveToolCallTargetDispatch(
     }
 
     const callbacks = new ToolCallCallbackServer(stream);
-    const executionSignal = signal === undefined ? callbacks.signal : AbortSignal.any([signal, callbacks.signal]);
+    const executionSignal =
+        signal === undefined ? callbacks.signal : AbortSignal.any([signal, callbacks.signal]);
     let progressTail = Promise.resolve();
     const emitProgress = (progress: JsonValue) => {
         progressTail = progressTail.then(() =>
@@ -118,19 +108,9 @@ export async function serveToolCallTargetDispatch(
             ...(opened.rejection === undefined ? {} : { rejection: opened.rejection }),
             hooks: {
                 review: async (input) =>
-                    readReviewResult(
-                        await callbacks.call(
-                            "review",
-                            input as unknown as JsonValue,
-                        ),
-                    ),
+                    readReviewResult(await callbacks.call("review", input as unknown as JsonValue)),
                 rewrite: async (input) =>
-                    readHookValue(
-                        await callbacks.call(
-                            "rewrite",
-                            input as unknown as JsonValue,
-                        ),
-                    ),
+                    readHookValue(await callbacks.call("rewrite", input as unknown as JsonValue)),
             },
             onProgress: emitProgress,
             recording: opened.recording,
@@ -138,13 +118,7 @@ export async function serveToolCallTargetDispatch(
             value: opened.value,
             ...(opened.callbacks.execute
                 ? {
-                      execute: async (
-                          callId,
-                          input,
-                          value,
-                          _signal,
-                          onProgress,
-                      ) =>
+                      execute: async (callId, input, value, _signal, onProgress) =>
                           await callbacks.call(
                               "execute",
                               {
@@ -159,33 +133,21 @@ export async function serveToolCallTargetDispatch(
             ...(opened.callbacks.invocationInput
                 ? {
                       invocationInput: async (input, callId, finalValue) =>
-                          await callbacks.call(
-                              "invocationInput",
-                              {
-                                  callId,
-                                  finalValue,
-                                  input,
-                              } as unknown as JsonValue,
-                          ),
+                          await callbacks.call("invocationInput", {
+                              callId,
+                              finalValue,
+                              input,
+                          } as unknown as JsonValue),
                   }
                 : {}),
             ...(opened.callbacks.transformResult
                 ? {
-                      transformResult: async (
-                          result,
-                          callId,
-                          presentation,
-                      ) =>
-                          await callbacks.call(
-                              "transformResult",
-                              {
-                                  callId,
-                                  ...(presentation === undefined
-                                      ? {}
-                                      : { presentation }),
-                                  result,
-                              } as unknown as JsonValue,
-                          ),
+                      transformResult: async (result, callId, presentation) =>
+                          await callbacks.call("transformResult", {
+                              callId,
+                              ...(presentation === undefined ? {} : { presentation }),
+                              result,
+                          } as unknown as JsonValue),
                   }
                 : {}),
         };
@@ -204,26 +166,25 @@ async function dispatchOverTransport(
     port: PortClient,
     request: ToolCallDispatchRequest,
 ): Promise<JsonValue> {
-    const stream = await port.open(
-        "dispatch",
-        {
-            callId: request.callId,
-            callbacks: {
-                execute: request.execute !== undefined,
-                invocationInput: request.invocationInput !== undefined,
-                transformResult: request.transformResult !== undefined,
-            },
-            recording: request.recording,
-            ...(request.rejection === undefined ? {} : { rejection: request.rejection }),
-            value: request.value,
-        } satisfies DispatchOpenPayload,
-    );
+    const stream = await port.open("dispatch", {
+        callId: request.callId,
+        callbacks: {
+            execute: request.execute !== undefined,
+            invocationInput: request.invocationInput !== undefined,
+            transformResult: request.transformResult !== undefined,
+        },
+        recording: request.recording,
+        ...(request.rejection === undefined ? {} : { rejection: request.rejection }),
+        value: request.value,
+    } satisfies DispatchOpenPayload);
     return await receiveToolCallResult(stream, request);
 }
 
-type ToolCallTransportCallbacks = Pick<ToolCallDispatchRequest,
+type ToolCallTransportCallbacks = Pick<
+    ToolCallDispatchRequest,
     "invocationInput" | "transformResult" | "onProgress" | "signal"
-> & Partial<Pick<ToolCallDispatchRequest, "execute" | "hooks">>;
+> &
+    Partial<Pick<ToolCallDispatchRequest, "execute" | "hooks">>;
 
 /** The ToolCall callback wire is shared by ingress adapters and target dispatch. */
 export async function receiveToolCallResult(
@@ -250,11 +211,7 @@ export async function receiveToolCallResult(
                 );
             };
             try {
-                const result = await invokeCallback(
-                    request,
-                    callback,
-                    emitProgress,
-                );
+                const result = await invokeCallback(request, callback, emitProgress);
                 await progressTail;
                 await stream.send({
                     name: "callback.result",
@@ -267,8 +224,11 @@ export async function receiveToolCallResult(
                     payload: {
                         id: callback.id,
                         ...wireFailure(error),
-                        ...(request.signal?.aborted && (error === request.signal.reason ||
-                            (error instanceof Error && error.name === "AbortError")) ? { aborted: true } : {}),
+                        ...(request.signal?.aborted &&
+                        (error === request.signal.reason ||
+                            (error instanceof Error && error.name === "AbortError"))
+                            ? { aborted: true }
+                            : {}),
                     },
                 });
             }
@@ -278,9 +238,17 @@ export async function receiveToolCallResult(
     // Cancellation is a ToolCall message: keep the stream alive until the
     // owning Instance has drained execution and released its hook leases.
     const aborted = () => {
-        void stream.send({ name: "abort", payload: {
-            message: request.signal?.reason instanceof Error ? request.signal.reason.message : "ToolCall cancelled.",
-        } }).catch(() => undefined);
+        void stream
+            .send({
+                name: "abort",
+                payload: {
+                    message:
+                        request.signal?.reason instanceof Error
+                            ? request.signal.reason.message
+                            : "ToolCall cancelled.",
+                },
+            })
+            .catch(() => undefined);
     };
     request.signal?.addEventListener("abort", aborted, { once: true });
     if (request.signal?.aborted) aborted();
@@ -304,12 +272,14 @@ async function invokeCallback(
         throw new TypeError(`Invalid ToolCall ${callback.kind} callback payload.`);
     switch (callback.kind) {
         case "review":
-            if (request.hooks === undefined) throw new Error("ToolCall review callback is unavailable.");
+            if (request.hooks === undefined)
+                throw new Error("ToolCall review callback is unavailable.");
             return (await request.hooks.review(
                 callback.payload as unknown as ToolCallReviewInput,
             )) as unknown as JsonValue;
         case "rewrite":
-            if (request.hooks === undefined) throw new Error("ToolCall rewrite callback is unavailable.");
+            if (request.hooks === undefined)
+                throw new Error("ToolCall rewrite callback is unavailable.");
             return (await request.hooks.rewrite(
                 callback.payload as unknown as ToolCallRewriteInput,
             )) as unknown as JsonValue;
@@ -362,7 +332,9 @@ async function invokeCallback(
 export class ToolCallCallbackServer {
     readonly #controller = new AbortController();
 
-    get signal(): AbortSignal { return this.#controller.signal; }
+    get signal(): AbortSignal {
+        return this.#controller.signal;
+    }
     readonly #pending = new Map<number, PendingCallback>();
     readonly #offData: () => void;
     readonly #offClose: () => void;
@@ -415,7 +387,11 @@ export class ToolCallCallbackServer {
         const entry = Input.asRecord(message);
         if (entry?.name === "abort") {
             const payload = Input.asRecord(entry.payload);
-            this.#controller.abort(new Error(typeof payload?.message === "string" ? payload.message : "ToolCall cancelled."));
+            this.#controller.abort(
+                new Error(
+                    typeof payload?.message === "string" ? payload.message : "ToolCall cancelled.",
+                ),
+            );
             return;
         }
         if (
@@ -437,8 +413,11 @@ export class ToolCallCallbackServer {
         if (entry.name === "callback.error") {
             // Preserve the identity of throwIfAborted() across callback wire.
             // ExecutionTarget uses it to distinguish interruption from tool failure.
-            pending.reject(payload.aborted === true && this.signal.aborted
-                ? this.signal.reason : readWireFailure(payload));
+            pending.reject(
+                payload.aborted === true && this.signal.aborted
+                    ? this.signal.reason
+                    : readWireFailure(payload),
+            );
             return;
         }
         pending.resolve((payload.result ?? null) as JsonValue);
@@ -521,10 +500,7 @@ function readHookValue(value: unknown): ToolCallHookValue {
 
 function readReviewResult(value: unknown): ToolCallReviewResult {
     const input = Input.asRecord(value);
-    if (
-        input === undefined ||
-        (input.decision !== "continue" && input.decision !== "reject")
-    )
+    if (input === undefined || (input.decision !== "continue" && input.decision !== "reject"))
         throw new TypeError("Invalid ToolCall review result.");
     return input as unknown as ToolCallReviewResult;
 }
@@ -568,10 +544,7 @@ function readWireFailure(value: unknown): Error {
         return new Error("Remote ToolCall callback failed.");
     let error = errorFromBody(input.error);
     if (input.toolCallPayload !== undefined)
-        error = attachToolCallErrorPayload(
-            error,
-            input.toolCallPayload as JsonValue,
-        );
+        error = attachToolCallErrorPayload(error, input.toolCallPayload as JsonValue);
     return error;
 }
 
@@ -589,9 +562,7 @@ function streamFailure(error: StreamError | undefined): Error {
     if (error === undefined) return new Error("ToolCall dispatch stream cancelled.");
     return createRemoteError({
         code: error.code ?? "transport.cancelled",
-        ...(error.details === undefined
-            ? {}
-            : { details: error.details as JsonValue }),
+        ...(error.details === undefined ? {} : { details: error.details as JsonValue }),
         message: error.message,
         retryable: error.retryable === true,
     });

@@ -34,20 +34,19 @@ export class ControlDaemon {
     #started = false;
 
     constructor(options: ControlDaemonOptions = {}) {
-        this.#logger =
-            options.logger ?? new ControlLogger(options.homeDirectory);
-        this.#pidFile =
-            options.pidFile ?? new ControlPidFile(options.homeDirectory);
+        this.#logger = options.logger ?? new ControlLogger(options.homeDirectory);
+        this.#pidFile = options.pidFile ?? new ControlPidFile(options.homeDirectory);
         this.#control =
             options.control ??
             new Control({
-                ...(options.noSandbox === true ? { factory: new ControlFactory({ extensionSandbox: false }) } : {}),
+                ...(options.noSandbox === true
+                    ? { factory: new ControlFactory({ extensionSandbox: false }) }
+                    : {}),
                 homeDirectory: options.homeDirectory,
                 startupDiagnostic: writeStartupDiagnostic,
                 xdgRuntimeDir: options.xdgRuntimeDir,
             });
-        this.#socketFile =
-            options.socketFile ?? new ControlSocketFile(options.xdgRuntimeDir);
+        this.#socketFile = options.socketFile ?? new ControlSocketFile(options.xdgRuntimeDir);
     }
 
     async start(): Promise<void> {
@@ -91,9 +90,7 @@ export class ControlDaemon {
             reason !== undefined && reason.length > 0
                 ? `control server stopping (${reason})`
                 : "control server stopping";
-        await this.#logger
-            .info(stoppingMessage)
-            .catch((error) => failures.push(error));
+        await this.#logger.info(stoppingMessage).catch((error) => failures.push(error));
         try {
             await this.#control.stop();
             this.#started = false;
@@ -106,10 +103,7 @@ export class ControlDaemon {
                 .catch((error) => failures.push(error));
         }
         if (failures.length > 0) {
-            throw new AggregateError(
-                failures,
-                "Control server failed to stop cleanly.",
-            );
+            throw new AggregateError(failures, "Control server failed to stop cleanly.");
         }
     }
 
@@ -127,9 +121,7 @@ export function controlDaemonModulePath(): string {
     return fileURLToPath(import.meta.url);
 }
 
-export function resolveControlDaemonWorkingDirectory(
-    homeDirectory?: string,
-): string {
+export function resolveControlDaemonWorkingDirectory(homeDirectory?: string): string {
     const controlHomeDir = new ControlPathHome(homeDirectory).controlHomeDir;
     try {
         mkdirSync(controlHomeDir, { recursive: true });
@@ -137,11 +129,7 @@ export function resolveControlDaemonWorkingDirectory(
     } catch {
         // Fall back to an existing persistent directory below.
     }
-    for (const candidate of [
-        homeDirectory,
-        safeHomeDirectory(),
-        rootWorkingDirectory(),
-    ]) {
+    for (const candidate of [homeDirectory, safeHomeDirectory(), rootWorkingDirectory()]) {
         if (candidate !== undefined && Fs.isDirectory(candidate)) {
             return candidate;
         }
@@ -149,9 +137,7 @@ export function resolveControlDaemonWorkingDirectory(
     return rootWorkingDirectory();
 }
 
-export function ensureControlDaemonWorkingDirectory(
-    homeDirectory?: string,
-): string {
+export function ensureControlDaemonWorkingDirectory(homeDirectory?: string): string {
     const candidates = [
         resolveControlDaemonWorkingDirectory(homeDirectory),
         homeDirectory,
@@ -176,7 +162,10 @@ async function main(): Promise<void> {
         throw new Error("Unknown Control daemon arguments.");
     const noSandbox = args[0] === "--no-sandbox";
     ensureControlDaemonWorkingDirectory();
-    if (noSandbox) console.warn("Extension Sandbox disabled: extensions execute with Control process privileges.");
+    if (noSandbox)
+        console.warn(
+            "Extension Sandbox disabled: extensions execute with Control process privileges.",
+        );
     const daemon = new ControlDaemon({ noSandbox });
     // ControlFactory has already captured builtin extension sources; scrub the
     // env var so spawned Workers and child shells never inherit this daemon's
@@ -209,11 +198,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 }
 
 function renderStartupFailure(error: unknown): string {
-    if (
-        error instanceof Error &&
-        typeof error.stack === "string" &&
-        error.stack.length > 0
-    ) {
+    if (error instanceof Error && typeof error.stack === "string" && error.stack.length > 0) {
         return `control server failed to start\n${error.stack}`;
     }
     return `control server failed to start\n${String(error)}`;

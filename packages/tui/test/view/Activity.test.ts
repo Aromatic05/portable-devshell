@@ -82,18 +82,14 @@ import React from "react";
         const cancelled: string[] = [];
         const focusManager = new TuiFocusManager(store, {
             boxIdForLine: (lineId) =>
-                selectMainScreenModel(
-                    store.getState(),
-                    domains.reader,
-                ).boxes.find((box) =>
+                selectMainScreenModel(store.getState(), domains.reader).boxes.find((box) =>
                     box.expandedLines.some((line) => line.id === lineId),
                 )?.id,
             currentPage: () => store.getState().ui.selectedPage,
             expandedKeyFor: (boxId) =>
-                selectMainScreenModel(
-                    store.getState(),
-                    domains.reader,
-                ).boxes.find((box) => box.id === boxId)?.expandedKey,
+                selectMainScreenModel(store.getState(), domains.reader).boxes.find(
+                    (box) => box.id === boxId,
+                )?.expandedKey,
             graphFor: (page, mode) =>
                 buildFocusGraphForState(
                     {
@@ -128,14 +124,10 @@ import React from "react";
             store,
         });
 
-        const box = selectMainScreenModel(
-            store.getState(),
-            domains.reader,
-        ).boxes.find((candidate) => candidate.id === "instance:instance-a")!;
-        assert.match(
-            box.collapsedLines[1]?.text ?? "",
-            /artifacts shares=1 transfers=1 active=2/u,
-        );
+        const box = selectMainScreenModel(store.getState(), domains.reader).boxes.find(
+            (candidate) => candidate.id === "instance:instance-a",
+        )!;
+        assert.match(box.collapsedLines[1]?.text ?? "", /artifacts shares=1 transfers=1 active=2/u);
         assert.equal(
             box.expandedLines.some((line) => line.text.includes("/projects/a")),
             true,
@@ -153,8 +145,13 @@ import React from "react";
         assert.ok(revokeLine?.id);
         assert.ok(cancelLine?.id);
 
-        assert.equal(box.expandedLines.some((line) => line.text.includes(share.url)), false);
-        const revealLine = box.expandedLines.find((line) => line.id?.includes("button:artifact-share-url:"));
+        assert.equal(
+            box.expandedLines.some((line) => line.text.includes(share.url)),
+            false,
+        );
+        const revealLine = box.expandedLines.find((line) =>
+            line.id?.includes("button:artifact-share-url:"),
+        );
         assert.ok(revealLine?.id);
         store.setFocusScope("boxDetail");
         store.setSelectedDetailLine(box.expandedKey, revealLine.id);
@@ -169,9 +166,7 @@ import React from "react";
         let overlay = topTuiOverlay(store.getState().interaction.overlays);
         assert.equal(overlay?.kind, "confirmation");
         assert.equal(
-            overlay?.kind === "confirmation"
-                ? overlay.selectedAction
-                : undefined,
+            overlay?.kind === "confirmation" ? overlay.selectedAction : undefined,
             "cancel",
         );
         assert.deepEqual(revoked, []);
@@ -184,9 +179,7 @@ import React from "react";
         await dispatcher.dispatch({ type: "focus.activate" });
         overlay = topTuiOverlay(store.getState().interaction.overlays);
         assert.equal(
-            overlay?.kind === "confirmation"
-                ? overlay.selectedAction
-                : undefined,
+            overlay?.kind === "confirmation" ? overlay.selectedAction : undefined,
             "cancel",
         );
         await dispatcher.dispatch({ button: "confirm", type: "confirm.focus" });
@@ -230,26 +223,29 @@ import React from "react";
         store.setMainFocusId("instance:instance-a");
         store.toggleExpanded("instances:instance-a:instance");
 
-        const box = selectMainScreenModel(
-            store.getState(),
-            domains.reader,
-        ).boxes.find((candidate) => candidate.id === "instance:instance-a")!;
-        assert.match(
-            box.collapsedLines[1]?.text ?? "",
-            /artifacts shares=4 transfers=6 active=7/u,
-        );
+        const box = selectMainScreenModel(store.getState(), domains.reader).boxes.find(
+            (candidate) => candidate.id === "instance:instance-a",
+        )!;
+        assert.match(box.collapsedLines[1]?.text ?? "", /artifacts shares=4 transfers=6 active=7/u);
         assert.equal(
             box.expandedLines.some((line) =>
-                line.text.includes(
-                    "https://example.test/artifacts/share/live-token",
-                ),
+                line.text.includes("https://example.test/artifacts/share/live-token"),
             ),
             false,
         );
         assert.equal(box.expandedLines.filter((line) => line.text.startsWith("share ")).length, 4);
-        assert.equal(box.expandedLines.filter((line) => line.text.startsWith("transfer ")).length, 6);
-        assert.ok(box.expandedLines.some((line) => line.id?.includes("button:artifact-share-url:share-act-4")));
-        assert.ok(box.expandedLines.some((line) => line.text.includes("downloads=2/5  remaining=3")));
+        assert.equal(
+            box.expandedLines.filter((line) => line.text.startsWith("transfer ")).length,
+            6,
+        );
+        assert.ok(
+            box.expandedLines.some((line) =>
+                line.id?.includes("button:artifact-share-url:share-act-4"),
+            ),
+        );
+        assert.ok(
+            box.expandedLines.some((line) => line.text.includes("downloads=2/5  remaining=3")),
+        );
     });
 
     function seededStore(domains: TuiTestDomains): TuiAppStore {
@@ -278,15 +274,17 @@ import React from "react";
 {
     test("Audit shows the selected Context's scoped pages instead of the instance preview", () => {
         const domains = new TuiTestDomains();
-        domains.setContexts(["ctx-history", "ctx-quiet"].map((ctxId) => ({
-            createdAt: "2026-10-26T00:00:00Z",
-            ctxId,
-            environments: [{ instance: "alpha", workspace: `/workspace/${ctxId}` }],
-            expiresAt: "2026-11-26T00:00:00Z",
-            lastAccessedAt: "2026-10-26T00:00:00Z",
-            principal: "client",
-            status: "active",
-        })));
+        domains.setContexts(
+            ["ctx-history", "ctx-quiet"].map((ctxId) => ({
+                createdAt: "2026-10-26T00:00:00Z",
+                ctxId,
+                environments: [{ instance: "alpha", workspace: `/workspace/${ctxId}` }],
+                expiresAt: "2026-11-26T00:00:00Z",
+                lastAccessedAt: "2026-10-26T00:00:00Z",
+                principal: "client",
+                status: "active",
+            })),
+        );
         const calls = Array.from({ length: 230 }, (_, index) => ({
             callId: `call-${index}`,
             ctxId: "ctx-history",
@@ -298,22 +296,40 @@ import React from "react";
             toolName: "bash_run",
         }));
         domains.setToolCalls("alpha", calls.slice(-2));
-        domains.toolCalls.patch({ context: {
-            calls, ctxId: "ctx-history", instance: "alpha", loading: false,
-            historyBefore: calls[0]!.callId, historyExhausted: false,
-        } });
+        domains.toolCalls.patch({
+            context: {
+                calls,
+                ctxId: "ctx-history",
+                instance: "alpha",
+                loading: false,
+                historyBefore: calls[0]!.callId,
+                historyExhausted: false,
+            },
+        });
         const contexts = projectAuditContexts(domains.reader, "alpha");
-        assert.equal(contexts.find((item) => item.key.kind === "context" && item.key.ctxId === "ctx-history")?.calls.length, 230);
-        assert.equal(contexts.find((item) => item.key.kind === "context" && item.key.ctxId === "ctx-quiet")?.calls.length, 0);
+        assert.equal(
+            contexts.find((item) => item.key.kind === "context" && item.key.ctxId === "ctx-history")
+                ?.calls.length,
+            230,
+        );
+        assert.equal(
+            contexts.find((item) => item.key.kind === "context" && item.key.ctxId === "ctx-quiet")
+                ?.calls.length,
+            0,
+        );
 
         const store = new TuiAppStore();
         store.setSelectedInstance("alpha");
         store.setSelectedPage("audit");
         const boxes = buildAuditContextBoxes(store.getState(), domains.reader, "alpha", {
-            kind: "context", ctxId: "ctx-history",
+            kind: "context",
+            ctxId: "ctx-history",
         });
         assert.equal(boxes.filter((box) => box.id.startsWith("audit-call:")).length, 230);
-        assert.equal(boxes.some((box) => box.id === "audit-context-older"), true);
+        assert.equal(
+            boxes.some((box) => box.id === "audit-context-older"),
+            true,
+        );
     });
 
     test("Audit includes pending caller-recorded approvals", () => {
@@ -401,8 +417,7 @@ import React from "react";
         );
         const stateless = contexts.find(
             (context) =>
-                context.key.kind === "context" &&
-                context.key.ctxId === statelessMcpContextId,
+                context.key.kind === "context" && context.key.ctxId === statelessMcpContextId,
         );
         assert.ok(stateless);
         assert.equal(stateless.label, "stateless");
@@ -439,9 +454,7 @@ import React from "react";
             {
                 createdAt: "2026-09-10T10:00:00.000Z",
                 ctxId: "ctx-alpha",
-                environments: [
-                    { instance: "alpha", workspace: "/workspace/project" },
-                ],
+                environments: [{ instance: "alpha", workspace: "/workspace/project" }],
                 expiresAt: "2099-09-10T10:00:00.000Z",
                 lastAccessedAt: "2026-09-10T10:02:00.000Z",
                 principal: "client",
@@ -450,9 +463,7 @@ import React from "react";
             {
                 createdAt: "2026-09-10T09:00:00.000Z",
                 ctxId: "ctx-empty",
-                environments: [
-                    { instance: "alpha", workspace: "/workspace/empty" },
-                ],
+                environments: [{ instance: "alpha", workspace: "/workspace/empty" }],
                 expiresAt: "2099-09-10T10:00:00.000Z",
                 lastAccessedAt: "2026-09-10T10:04:00.000Z",
                 principal: "client",
@@ -492,15 +503,14 @@ import React from "react";
         const now = Date.parse("2026-09-10T10:05:00.000Z");
 
         assert.deepEqual(
-            selectTuiMessageSessions(domains.reader, now).map(
-                (session) => session.ctxId,
-            ),
+            selectTuiMessageSessions(domains.reader, now).map((session) => session.ctxId),
             ["ctx-empty", "ctx-alpha"],
         );
         assert.deepEqual(
-            selectTuiMessageEntries(domains.reader, "alpha", "ctx-alpha").map(
-                (entry) => [entry.kind, entry.text],
-            ),
+            selectTuiMessageEntries(domains.reader, "alpha", "ctx-alpha").map((entry) => [
+                entry.kind,
+                entry.text,
+            ]),
             [
                 ["comment", "user comment"],
                 ["report", "agent report"],
@@ -535,9 +545,7 @@ import React from "react";
             {
                 createdAt: now,
                 ctxId: "ctx-visible",
-                environments: [
-                    { instance: "alpha", workspace: "/workspace/project" },
-                ],
+                environments: [{ instance: "alpha", workspace: "/workspace/project" }],
                 expiresAt: "2099-01-01T00:00:00.000Z",
                 lastAccessedAt: now,
                 principal: "client",
@@ -546,9 +554,7 @@ import React from "react";
             {
                 createdAt: now,
                 ctxId: "ctx-hidden",
-                environments: [
-                    { instance: "beta", workspace: "/workspace/hidden" },
-                ],
+                environments: [{ instance: "beta", workspace: "/workspace/hidden" }],
                 expiresAt: "2099-01-01T00:00:00.000Z",
                 lastAccessedAt: now,
                 principal: "client",
@@ -570,35 +576,23 @@ import React from "react";
             [["ctx-visible", "Pinned message"]],
         );
         assert.deepEqual(
-            selectTuiMessageHiddenSessions(domains.reader).map(
-                (session) => session.ctxId,
-            ),
+            selectTuiMessageHiddenSessions(domains.reader).map((session) => session.ctxId),
             ["ctx-hidden"],
         );
         assert.equal(
-            selectTuiMessagesSidebarEntries(
-                store.getState(),
-                domains.reader,
-                true,
-                {
-                    id: "messages:back",
-                    kind: "context",
-                },
-            ).some((entry) => entry.label === "  Pinned message"),
+            selectTuiMessagesSidebarEntries(store.getState(), domains.reader, true, {
+                id: "messages:back",
+                kind: "context",
+            }).some((entry) => entry.label === "  Pinned message"),
             true,
         );
 
         store.setMessageScope("hidden");
         assert.equal(
-            selectTuiMessagesSidebarEntries(
-                store.getState(),
-                domains.reader,
-                true,
-                {
-                    id: "messages:scope:hidden",
-                    kind: "context",
-                },
-            ).some((entry) => entry.label === "  hidden"),
+            selectTuiMessagesSidebarEntries(store.getState(), domains.reader, true, {
+                id: "messages:scope:hidden",
+                kind: "context",
+            }).some((entry) => entry.label === "  hidden"),
             true,
         );
     });
@@ -610,9 +604,7 @@ import React from "react";
             {
                 createdAt: "2026-09-10T10:00:00.000Z",
                 ctxId: "ctx-recent",
-                environments: [
-                    { instance: "alpha", workspace: "/workspace/recent" },
-                ],
+                environments: [{ instance: "alpha", workspace: "/workspace/recent" }],
                 expiresAt: "2099-09-10T10:00:00.000Z",
                 lastAccessedAt: "2026-09-10T10:02:00.000Z",
                 principal: "client",
@@ -621,9 +613,7 @@ import React from "react";
             {
                 createdAt: "2026-09-10T09:00:00.000Z",
                 ctxId: "ctx-stale",
-                environments: [
-                    { instance: "alpha", workspace: "/workspace/stale" },
-                ],
+                environments: [{ instance: "alpha", workspace: "/workspace/stale" }],
                 expiresAt: "2099-09-10T10:00:00.000Z",
                 lastAccessedAt: "2026-09-10T09:20:00.000Z",
                 principal: "client",
@@ -635,15 +625,11 @@ import React from "react";
         const now = Date.parse("2026-09-10T10:05:00.000Z");
 
         assert.deepEqual(
-            selectTuiMessageSessions(domains.reader, now).map(
-                (session) => session.ctxId,
-            ),
+            selectTuiMessageSessions(domains.reader, now).map((session) => session.ctxId),
             ["ctx-recent"],
         );
         assert.deepEqual(
-            selectTuiMessageHistorySessions(domains.reader, now).map(
-                (session) => session.ctxId,
-            ),
+            selectTuiMessageHistorySessions(domains.reader, now).map((session) => session.ctxId),
             ["ctx-stale"],
         );
         assert.deepEqual(
@@ -654,14 +640,7 @@ import React from "react";
                 { id: "messages:back", kind: "context" },
                 now,
             ).map((entry) => entry.label),
-            [
-                "← messages",
-                "Current",
-                "History",
-                "Hidden",
-                "▾ recent",
-                "  recent",
-            ],
+            ["← messages", "Current", "History", "Hidden", "▾ recent", "  recent"],
         );
 
         store.setMessageScope("history");
@@ -673,23 +652,14 @@ import React from "react";
                 { id: "messages:scope:history", kind: "context" },
                 now,
             ).map((entry) => entry.label),
-            [
-                "← messages",
-                "Current",
-                "History",
-                "Hidden",
-                "▾ stale",
-                "  stale",
-            ],
+            ["← messages", "Current", "History", "Hidden", "▾ stale", "  stale"],
         );
     });
 
     test("Messages empty state explains the selected Message scope", () => {
         const domains = new TuiTestDomains();
         const store = new TuiAppStore();
-        domains.setInstances([
-            { enabled: true, mcpEnabled: true, name: "alpha" },
-        ]);
+        domains.setInstances([{ enabled: true, mcpEnabled: true, name: "alpha" }]);
         store.setSelectedInstance("alpha");
         store.setSelectedPage("messages");
 
@@ -699,10 +669,7 @@ import React from "react";
             viewportRows: 30,
             width: 80,
         });
-        assert.match(
-            String(view.props.children[1].props.children),
-            /No current messages/u,
-        );
+        assert.match(String(view.props.children[1].props.children), /No current messages/u);
         assert.match(String(view.props.children[1].props.children), /Hidden/u);
 
         store.setMessageScope("history");
@@ -712,10 +679,7 @@ import React from "react";
             viewportRows: 30,
             width: 80,
         });
-        assert.match(
-            String(view.props.children[1].props.children),
-            /No message history/u,
-        );
+        assert.match(String(view.props.children[1].props.children), /No message history/u);
 
         store.setMessageScope("hidden");
         view = TuiMessagesView({
@@ -724,10 +688,7 @@ import React from "react";
             viewportRows: 30,
             width: 80,
         });
-        assert.match(
-            String(view.props.children[1].props.children),
-            /No hidden messages/u,
-        );
+        assert.match(String(view.props.children[1].props.children), /No hidden messages/u);
     });
 
     test("Messages keeps a fixed history viewport so the frame and composer do not move", () => {
@@ -759,17 +720,10 @@ import React from "react";
             width: 80,
         });
         const history = view.props.children[0];
-        assert.equal(
-            view.props.flexGrow,
-            1,
-            "Messages content must fill the main panel",
-        );
+        assert.equal(view.props.flexGrow, 1, "Messages content must fill the main panel");
         assert.equal(history.props.height, tuiMessagesHistoryRows(30));
         assert.equal(history.props.justifyContent, undefined);
-        assert.equal(
-            tuiMessagesRenderedHistoryRows(200, 30),
-            tuiMessagesHistoryRows(30),
-        );
+        assert.equal(tuiMessagesRenderedHistoryRows(200, 30), tuiMessagesHistoryRows(30));
 
         const layout = TuiRootLayout({
             columns: 120,
@@ -833,13 +787,10 @@ import React from "react";
 
         const lines = stripVTControlCharacters(captured).split("\n");
         const lastBodyRow = lines.reduce(
-            (latest, line, index) =>
-                line.includes("frame comment") ? index : latest,
+            (latest, line, index) => (line.includes("frame comment") ? index : latest),
             -1,
         );
-        const composerRow = lines.findIndex((line) =>
-            line.includes("> Write a comment"),
-        );
+        const composerRow = lines.findIndex((line) => line.includes("> Write a comment"));
         assert.notEqual(lastBodyRow, -1);
         assert.notEqual(composerRow, -1);
         assert.equal(composerRow, tuiMessagesHistoryRows(30) + 1);
@@ -876,24 +827,10 @@ import React from "react";
                 text: "history ".repeat(200),
             },
         ]);
-        const first = renderTuiMessageHistoryLines(
-            domains.reader,
-            "alpha",
-            "ctx-alpha",
-            80,
-        );
+        const first = renderTuiMessageHistoryLines(domains.reader, "alpha", "ctx-alpha", 80);
         store.setFormDraft("messages:alpha:ctx-alpha", "editing", true);
-        const second = renderTuiMessageHistoryLines(
-            domains.reader,
-            "alpha",
-            "ctx-alpha",
-            80,
-        );
-        assert.equal(
-            second,
-            first,
-            "editing must not re-wrap unchanged message history",
-        );
+        const second = renderTuiMessageHistoryLines(domains.reader, "alpha", "ctx-alpha", 80);
+        assert.equal(second, first, "editing must not re-wrap unchanged message history");
     });
 
     test("TuiComponentTextDetail renders multi-image index badge and navigation hint", async () => {
@@ -928,7 +865,10 @@ import React from "react";
         await new Promise((resolve) => setTimeout(resolve, 20));
         app.unmount();
         const output = stripVTControlCharacters(chunks.join(""));
-        assert.match(output, /\[2\/3\] \.\/slides\.pdf · page 2 · image\/png · 120 bytes · native preview/u);
+        assert.match(
+            output,
+            /\[2\/3\] \.\/slides\.pdf · page 2 · image\/png · 120 bytes · native preview/u,
+        );
         assert.match(output, /←\/→ or p\/n image \[2\/3\] · Esc\/Enter back/u);
     });
 }

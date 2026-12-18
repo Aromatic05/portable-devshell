@@ -5,10 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import test from "node:test";
 
 import { HttpHost } from "@portable-devshell/mcp/testing";
-import {
-    McpOAuthProtectedResource,
-    type McpOAuthApprovalService,
-} from "@portable-devshell/mcp";
+import { McpOAuthProtectedResource, type McpOAuthApprovalService } from "@portable-devshell/mcp";
 import { TestMcpHost } from "../../../../../mcp/test/ContextRuntime.ts";
 import { createMcpOAuthOidcAdapterFactory } from "../../../../../mcp/src/oauth/provider/Adapter.ts";
 import {
@@ -28,10 +25,7 @@ import { ControlWebSocketListener } from "../../../../src/server/web/Socket.ts";
 import { NodeWebSocketChannel } from "../../../support/WebSocket.ts";
 import { cleanupInOrder } from "../../../../../../test/TestCleanup.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
-import {
-    requireTcpPort,
-    startLoopbackHttpProxy,
-} from "../../../../../../test/TestHttpSupport.ts";
+import { requireTcpPort, startLoopbackHttpProxy } from "../../../../../../test/TestHttpSupport.ts";
 
 const WEB_RESOURCE_NAME = "demo-web";
 const WEB_SCOPES = ["web"];
@@ -42,9 +36,13 @@ test("Web OAuth registration is idempotent and released when its Flow retires", 
     const protectedResource = {
         registerResource() {
             registrations += 1;
-            return () => { releases += 1; };
+            return () => {
+                releases += 1;
+            };
         },
-        async registerFirstPartyWebClient() { return "test-first-party"; },
+        async registerFirstPartyWebClient() {
+            return "test-first-party";
+        },
     } as unknown as McpOAuthProtectedResource;
     const config = { requiredScopes: WEB_SCOPES, resourceName: WEB_RESOURCE_NAME };
     const flow = new ControlWebOAuthFlow({
@@ -53,7 +51,10 @@ test("Web OAuth registration is idempotent and released when its Flow retires", 
         ownsProvider: false,
         protectedResource,
         publicBaseUrl: "http://127.0.0.1",
-        sessions: new ControlWebSessionService({ auth: { mode: "oauth2", oauth2: config }, basePath: "/web" }),
+        sessions: new ControlWebSessionService({
+            auth: { mode: "oauth2", oauth2: config },
+            basePath: "/web",
+        }),
     });
 
     await flow.warmup();
@@ -117,9 +118,7 @@ test("web oauth2 completes browser PKCE and authenticates the real control WebSo
         );
     });
 
-    const metadata = await fetch(
-        `${publicBaseUrl}/.well-known/oauth-protected-resource/web`,
-    );
+    const metadata = await fetch(`${publicBaseUrl}/.well-known/oauth-protected-resource/web`);
     assert.equal(metadata.status, 200);
     const metadataBody = (await metadata.json()) as {
         authorization_servers: string[];
@@ -130,21 +129,12 @@ test("web oauth2 completes browser PKCE and authenticates the real control WebSo
     assert.equal(metadataBody.resource_name, WEB_RESOURCE_NAME);
     assert.deepEqual(metadataBody.authorization_servers, [publicBaseUrl]);
 
-    assert.equal(
-        (await fetch(`${publicBaseUrl}/web/session`, { method: "POST" }))
-            .status,
-        401,
-    );
+    assert.equal((await fetch(`${publicBaseUrl}/web/session`, { method: "POST" })).status, 401);
 
-    const sessionCookie = await walkBrowserFlow(
-        publicBaseUrl,
-        protectedResource.approvals,
-    );
+    const sessionCookie = await walkBrowserFlow(publicBaseUrl, protectedResource.approvals);
     assert.notEqual(sessionCookie, undefined);
     assert.deepEqual(
-        (await protectedResource.approvals.list())
-            .map((approval) => approval.kind)
-            .sort(),
+        (await protectedResource.approvals.list()).map((approval) => approval.kind).sort(),
         ["authorization", "registration"],
     );
     assert.match(sessionCookie!, /devshell_web_session=/u);
@@ -211,12 +201,9 @@ test("web oauth2 rejects a callback whose state cookie does not match", async (t
         );
     });
 
-    const forged = await fetch(
-        `${publicBaseUrl}/web/oauth/callback?code=abc&state=forged`,
-        {
-            redirect: "manual",
-        },
-    );
+    const forged = await fetch(`${publicBaseUrl}/web/oauth/callback?code=abc&state=forged`, {
+        redirect: "manual",
+    });
     assert.equal(forged.status, 400);
     assert.match(forged.headers.get("content-type")!, /^text\/html/u);
     const html = await forged.text();
@@ -226,37 +213,76 @@ test("web oauth2 rejects a callback whose state cookie does not match", async (t
 });
 
 test("browser OAuth failures return safe retry HTML while API metadata stays JSON", async (t) => {
-    for (const scenario of ["discovery", "state-invalid", "token-rejected", "token-missing", "token-invalid", "token-malformed"] as const) {
+    for (const scenario of [
+        "discovery",
+        "state-invalid",
+        "token-rejected",
+        "token-missing",
+        "token-invalid",
+        "token-malformed",
+    ] as const) {
         await t.test(scenario, async (t) => {
             const origin = "https://web.test";
-            const routes = new Map<string, (request: IncomingMessage, response: ServerResponse) => void | Promise<void>>();
+            const routes = new Map<
+                string,
+                (request: IncomingMessage, response: ServerResponse) => void | Promise<void>
+            >();
             const http = {
-                registerRawRoute(_method: string, path: string, handler: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>) {
+                registerRawRoute(
+                    _method: string,
+                    path: string,
+                    handler: (
+                        request: IncomingMessage,
+                        response: ServerResponse,
+                    ) => void | Promise<void>,
+                ) {
                     routes.set(path, handler);
-                    return () => { routes.delete(path); };
+                    return () => {
+                        routes.delete(path);
+                    };
                 },
                 registerMiddleware: () => () => undefined,
             };
-            const navigate = (path: string, cookie?: string): Promise<Response> => new Promise((resolve) => {
-                const headers = new Headers();
-                const response = {
-                    statusCode: 200, headersSent: false,
-                    setHeader: (name: string, value: string) => { headers.set(name, value); },
-                    end(body?: string) { resolve(new Response(body ?? null, { status: this.statusCode, headers })); },
-                };
-                routes.get(new URL(path, origin).pathname)!({ url: path, headers: { cookie } } as IncomingMessage, response as unknown as ServerResponse);
-            });
+            const navigate = (path: string, cookie?: string): Promise<Response> =>
+                new Promise((resolve) => {
+                    const headers = new Headers();
+                    const response = {
+                        statusCode: 200,
+                        headersSent: false,
+                        setHeader: (name: string, value: string) => {
+                            headers.set(name, value);
+                        },
+                        end(body?: string) {
+                            resolve(
+                                new Response(body ?? null, { status: this.statusCode, headers }),
+                            );
+                        },
+                    };
+                    routes.get(new URL(path, origin).pathname)!(
+                        { url: path, headers: { cookie } } as IncomingMessage,
+                        response as unknown as ServerResponse,
+                    );
+                });
             const config = { requiredScopes: WEB_SCOPES, resourceName: WEB_RESOURCE_NAME };
             const resource = {
                 issuerUrl: new URL("https://issuer.test"),
                 registerResource: () => () => undefined,
                 registerFirstPartyWebClient: async () => "web-client",
                 protectedResourceMetadata: () => ({ resource: `${origin}/prefix/web` }),
-                verifyAccessToken: async () => { throw new Error("secret provider diagnostic"); },
+                verifyAccessToken: async () => {
+                    throw new Error("secret provider diagnostic");
+                },
             } as unknown as McpOAuthProtectedResource;
-            const flow = new ControlWebOAuthFlow({ basePath: "/prefix/web", config,
-                ownsProvider: false, publicBaseUrl: origin, protectedResource: resource,
-                sessions: new ControlWebSessionService({ auth: { mode: "oauth2", oauth2: config }, basePath: "/prefix/web" }),
+            const flow = new ControlWebOAuthFlow({
+                basePath: "/prefix/web",
+                config,
+                ownsProvider: false,
+                publicBaseUrl: origin,
+                protectedResource: resource,
+                sessions: new ControlWebSessionService({
+                    auth: { mode: "oauth2", oauth2: config },
+                    basePath: "/prefix/web",
+                }),
             });
             const uninstall = flow.install(http);
             await flow.warmup();
@@ -265,27 +291,46 @@ test("browser OAuth failures return safe retry HTML while API metadata stays JSO
                 const url = new URL(String(input));
                 assert.equal(url.hostname, "issuer.test");
                 if (url.pathname === "/.well-known/openid-configuration")
-                    return scenario === "discovery" ? new Response("unavailable", { status: 503 })
-                        : Response.json({ authorization_endpoint: "https://issuer.test/authorize", token_endpoint: "https://issuer.test/token" });
+                    return scenario === "discovery"
+                        ? new Response("unavailable", { status: 503 })
+                        : Response.json({
+                              authorization_endpoint: "https://issuer.test/authorize",
+                              token_endpoint: "https://issuer.test/token",
+                          });
                 if (scenario === "token-rejected") return new Response("secret", { status: 401 });
                 if (scenario === "token-malformed") return new Response("not-json");
-                return Response.json(scenario === "token-missing" ? {} : { access_token: "private-token" });
+                return Response.json(
+                    scenario === "token-missing" ? {} : { access_token: "private-token" },
+                );
             };
             t.after(async () => {
                 globalThis.fetch = originalFetch;
-                uninstall(); flow.close();
+                uninstall();
+                flow.close();
             });
             const metadata = await navigate("/.well-known/oauth-protected-resource/prefix/web");
             assert.match(metadata.headers.get("content-type")!, /^application\/json/u);
             assert.deepEqual(await metadata.json(), { resource: `${origin}/prefix/web` });
-            const start = await navigate("/prefix/web/oauth/start?returnTo=https://evil.test/%3Cscript%3E");
+            const start = await navigate(
+                "/prefix/web/oauth/start?returnTo=https://evil.test/%3Cscript%3E",
+            );
             let failure = start;
             if (scenario !== "discovery") {
                 assert.equal(start.status, 302);
                 const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
-                failure = await navigate(`/prefix/web/oauth/callback?code=secret&state=${state}`, `devshell_web_oauth_state=${scenario === "state-invalid" ? "forged" : state}`);
+                failure = await navigate(
+                    `/prefix/web/oauth/callback?code=secret&state=${state}`,
+                    `devshell_web_oauth_state=${scenario === "state-invalid" ? "forged" : state}`,
+                );
             }
-            assert.equal(failure.status, scenario === "state-invalid" ? 400 : scenario === "discovery" || scenario === "token-malformed" ? 500 : 401);
+            assert.equal(
+                failure.status,
+                scenario === "state-invalid"
+                    ? 400
+                    : scenario === "discovery" || scenario === "token-malformed"
+                      ? 500
+                      : 401,
+            );
             assert.match(failure.headers.get("content-type")!, /^text\/html; charset=utf-8$/u);
             assert.equal(failure.headers.get("cache-control"), "no-store");
             const html = await failure.text();
@@ -302,10 +347,18 @@ test("web oauth2 persists its first-party PKCE client without public registratio
     const storage = await createTestTempDirectory("web-oauth-client-state");
     const adapterDir = join(storage, "adapter");
     await mkdir(adapterDir, { recursive: true });
-    const installedClient = { client_id: "installed-beta-client", client_secret: "installed-beta-secret",
-        grant_types: ["authorization_code", "refresh_token"], redirect_uris: ["https://installed.example.test/callback"],
-        response_types: ["code"], scope: "openid offline_access", token_endpoint_auth_method: "client_secret_post" };
-    const priorGeneration = JSON.stringify({ [installedClient.client_id]: { payload: installedClient } });
+    const installedClient = {
+        client_id: "installed-beta-client",
+        client_secret: "installed-beta-secret",
+        grant_types: ["authorization_code", "refresh_token"],
+        redirect_uris: ["https://installed.example.test/callback"],
+        response_types: ["code"],
+        scope: "openid offline_access",
+        token_endpoint_auth_method: "client_secret_post",
+    };
+    const priorGeneration = JSON.stringify({
+        [installedClient.client_id]: { payload: installedClient },
+    });
     await writeFile(join(adapterDir, "Client.json"), priorGeneration, { mode: 0o600 });
     const runtimes: HttpHost[] = [];
     t.after(async () => {
@@ -359,10 +412,14 @@ test("web oauth2 persists its first-party PKCE client without public registratio
         redirect: "manual",
     });
     assert.equal(firstStart.status, 302);
-    const firstClientId = new URL(firstStart.headers.get("location")!).searchParams.get("client_id");
+    const firstClientId = new URL(firstStart.headers.get("location")!).searchParams.get(
+        "client_id",
+    );
     assert.match(firstClientId ?? "", /^devshell-web-[a-f0-9]{64}$/u);
     const clients = createMcpOAuthOidcAdapterFactory(adapterDir)("Client");
-    assert.deepEqual((await clients.find(firstClientId!))?.redirect_uris, [`${publicBaseUrl}/web/oauth/callback`]);
+    assert.deepEqual((await clients.find(firstClientId!))?.redirect_uris, [
+        `${publicBaseUrl}/web/oauth/callback`,
+    ]);
     assert.deepEqual(await clients.find(installedClient.client_id), installedClient);
     assert.equal(await readFile(join(adapterDir, "Client.json"), "utf8"), priorGeneration);
     assert.deepEqual(await first.protectedResource.approvals.list(), []);
@@ -384,7 +441,9 @@ test("web oauth2 persists its first-party PKCE client without public registratio
         redirect: "manual",
     });
     assert.equal(secondStart.status, 302);
-    const secondClientId = new URL(secondStart.headers.get("location")!).searchParams.get("client_id");
+    const secondClientId = new URL(secondStart.headers.get("location")!).searchParams.get(
+        "client_id",
+    );
     assert.equal(secondClientId, firstClientId);
     assert.deepEqual(secondRuntimePosts, []);
     assert.deepEqual(await second.protectedResource.approvals.list(), []);
@@ -453,16 +512,11 @@ test("web oauth2 shares one provider with MCP on a shared listener without route
     ).json()) as { resource: string };
     assert.equal(webMetadata.resource, `${publicBaseUrl}/web`);
     const mcpMetadata = (await (
-        await fetch(
-            `${publicBaseUrl}/.well-known/oauth-protected-resource/demo/mcp`,
-        )
+        await fetch(`${publicBaseUrl}/.well-known/oauth-protected-resource/demo/mcp`)
     ).json()) as { resource: string };
     assert.equal(mcpMetadata.resource, `${publicBaseUrl}/demo/mcp`);
 
-    const sessionCookie = await walkBrowserFlow(
-        publicBaseUrl,
-        protectedResource!.approvals,
-    );
+    const sessionCookie = await walkBrowserFlow(publicBaseUrl, protectedResource!.approvals);
     assert.notEqual(sessionCookie, undefined);
     assert.equal(
         (
@@ -473,10 +527,7 @@ test("web oauth2 shares one provider with MCP on a shared listener without route
         200,
     );
 
-    assert.equal(
-        (await fetch(`${publicBaseUrl}/demo/mcp`, { method: "POST" })).status,
-        401,
-    );
+    assert.equal((await fetch(`${publicBaseUrl}/demo/mcp`, { method: "POST" })).status, 401);
 });
 
 test("web oauth2 preserves a public URL path prefix across discovery, PKCE, and redirect", async (t) => {
@@ -522,9 +573,7 @@ test("web oauth2 preserves a public URL path prefix across discovery, PKCE, and 
         );
     });
 
-    const metadata = await fetch(
-        `${origin}/.well-known/oauth-protected-resource${basePath}`,
-    );
+    const metadata = await fetch(`${origin}/.well-known/oauth-protected-resource${basePath}`);
     assert.equal(metadata.status, 200);
     const metadataBody = (await metadata.json()) as {
         authorization_servers: string[];
@@ -670,10 +719,7 @@ async function walkBrowserFlow(
     const start = await fetch(startUrl, { redirect: "manual" });
     assert.equal(start.status, 302);
     cookieHeader = mergeCookieHeader(cookieHeader, start);
-    assert.match(
-        start.headers.get("set-cookie") ?? "",
-        /devshell_web_oauth_state=/u,
-    );
+    assert.match(start.headers.get("set-cookie") ?? "", /devshell_web_oauth_state=/u);
 
     let currentUrl = new URL(start.headers.get("location")!, origin).href;
     let method: "GET" | "POST" = "GET";
@@ -681,10 +727,7 @@ async function walkBrowserFlow(
 
     for (let step = 0; step < 12; step += 1) {
         const response = await fetch(currentUrl, {
-            body:
-                method === "POST"
-                    ? new URLSearchParams({ submit: "1" }).toString()
-                    : undefined,
+            body: method === "POST" ? new URLSearchParams({ submit: "1" }).toString() : undefined,
             headers: {
                 ...(cookieHeader.length === 0 ? {} : { cookie: cookieHeader }),
                 ...(method === "POST"
@@ -722,10 +765,7 @@ async function walkBrowserFlow(
             cookieHeader = mergeCookieHeader(cookieHeader, callback);
             const callbackBody = await callback.text();
             assert.equal(callback.status, 302, callbackBody);
-            const callbackLocation = new URL(
-                callback.headers.get("location")!,
-                origin,
-            );
+            const callbackLocation = new URL(callback.headers.get("location")!, origin);
             assert.equal(
                 `${callbackLocation.pathname}${callbackLocation.search}`,
                 returnTo ?? `${basePath}/`,
@@ -744,14 +784,9 @@ async function approvePending(
     kind: "authorization" | "registration",
 ): Promise<void> {
     const approval = (await approvals.list()).find(
-        (candidate) =>
-            candidate.kind === kind && candidate.status === "pending",
+        (candidate) => candidate.kind === kind && candidate.status === "pending",
     );
-    assert.notEqual(
-        approval,
-        undefined,
-        `pending ${kind} approval was not created`,
-    );
+    assert.notEqual(approval, undefined, `pending ${kind} approval was not created`);
     await approvals.decide(approval!.approvalId, "approve", "tui");
 }
 
@@ -771,9 +806,7 @@ function mergeCookieHeader(existing: string, response: Response): string {
         return existing;
     }
     const cookies = new Map<string, string>();
-    for (const entry of existing
-        .split(/;\s*/u)
-        .filter((part) => part.length > 0)) {
+    for (const entry of existing.split(/;\s*/u).filter((part) => part.length > 0)) {
         const [name, value] = entry.split("=", 2);
         if (name !== undefined && value !== undefined) cookies.set(name, value);
     }
@@ -782,9 +815,7 @@ function mergeCookieHeader(existing: string, response: Response): string {
         const [name, value] = pair.split("=", 2);
         if (name !== undefined && value !== undefined) cookies.set(name, value);
     }
-    return [...cookies.entries()]
-        .map(([name, value]) => `${name}=${value}`)
-        .join("; ");
+    return [...cookies.entries()].map(([name, value]) => `${name}=${value}`).join("; ");
 }
 
 function readSetCookieEntries(response: Response): string[] {

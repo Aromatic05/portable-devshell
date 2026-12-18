@@ -49,9 +49,7 @@ export class CommentReportState {
         const gate = new Promise<void>((resolve) => {
             release = resolve;
         });
-        const current = previous
-            .catch(() => undefined)
-            .then(async () => await gate);
+        const current = previous.catch(() => undefined).then(async () => await gate);
         operations.set(key, current);
         await previous.catch(() => undefined);
         try {

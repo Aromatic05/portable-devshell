@@ -10,16 +10,6 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 
-
-
-
-
-
-
-
-
-
-
 export class InstanceEventBuffer implements InstanceEventPort, InstanceEventSource {
     readonly #instanceName: InstanceName;
     readonly #capacity: number;
@@ -27,10 +17,7 @@ export class InstanceEventBuffer implements InstanceEventPort, InstanceEventSour
     #events: InstanceEventRecord[] = [];
     #lastSeq = 0;
 
-    constructor(
-        instanceName: InstanceName,
-        capacity: number,
-    ) {
+    constructor(instanceName: InstanceName, capacity: number) {
         this.#instanceName = instanceName;
         this.#capacity = capacity;
     }
@@ -64,9 +51,7 @@ export class InstanceEventBuffer implements InstanceEventPort, InstanceEventSour
         return await operation;
     }
 
-    subscribe(
-        fromSeq = 1,
-    ): InstanceEventStreamGap | InstanceEventStreamSlice {
+    subscribe(fromSeq = 1): InstanceEventStreamGap | InstanceEventStreamSlice {
         return this.readFrom(fromSeq);
     }
 
@@ -87,7 +72,6 @@ export class InstanceEventBuffer implements InstanceEventPort, InstanceEventSour
             lastSeq: this.#lastSeq,
         };
     }
-
 }
 
 export function toEventData(

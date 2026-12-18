@@ -7,11 +7,8 @@ import {
     Input,
 } from "@portable-devshell/shared";
 
-export function readArtifactViewImageInput(
-    params?: JsonValue,
-): ArtifactViewImageInput {
-    if (!Input.isRecord(params))
-        throw invalid("artifact.viewImage requires parameters.");
+export function readArtifactViewImageInput(params?: JsonValue): ArtifactViewImageInput {
+    if (!Input.isRecord(params)) throw invalid("artifact.viewImage requires parameters.");
     const instance = readOptionalString(params.instance, "instance");
     const handle = readOptionalString(params.handle, "handle");
     const path = readOptionalString(params.path, "path");
@@ -27,22 +24,14 @@ export function readArtifactViewImageInput(
 }
 
 export function readArtifactImageRef(params?: JsonValue): string {
-    if (!Input.isRecord(params))
-        throw invalid("artifact.readImage requires parameters.");
+    if (!Input.isRecord(params)) throw invalid("artifact.readImage requires parameters.");
     return readRequiredString(params.imageRef, "imageRef");
 }
 
 export function readArtifactShareInput(params?: JsonValue): ArtifactShareInput {
-    if (!Input.isRecord(params))
-        throw invalid("artifact.createShare requires parameters.");
-    const expiresInSeconds = readPositiveInteger(
-        params.expiresInSeconds,
-        "expiresInSeconds",
-    );
-    const maxDownloads = readPositiveInteger(
-        params.maxDownloads,
-        "maxDownloads",
-    );
+    if (!Input.isRecord(params)) throw invalid("artifact.createShare requires parameters.");
+    const expiresInSeconds = readPositiveInteger(params.expiresInSeconds, "expiresInSeconds");
+    const maxDownloads = readPositiveInteger(params.maxDownloads, "maxDownloads");
     const instance = readOptionalString(params.instance, "instance");
     const handle = readOptionalString(params.handle, "handle");
     const path = readOptionalString(params.path, "path");
@@ -64,27 +53,15 @@ export function readArtifactShareInput(params?: JsonValue): ArtifactShareInput {
           };
 }
 
-export function readArtifactTransferStartInput(
-    params?: JsonValue,
-): ArtifactTransferStartInput {
-    if (!Input.isRecord(params))
-        throw invalid("artifact.startTransfer requires parameters.");
+export function readArtifactTransferStartInput(params?: JsonValue): ArtifactTransferStartInput {
+    if (!Input.isRecord(params)) throw invalid("artifact.startTransfer requires parameters.");
     const instance = readOptionalString(params.instance, "instance");
     const handle = readOptionalString(params.handle, "handle");
     const sourcePath = readOptionalString(params.sourcePath, "sourcePath");
-    const sourceWorkspace = readOptionalString(
-        params.sourceWorkspace,
-        "sourceWorkspace",
-    );
-    const targetInstance = readRequiredString(
-        params.targetInstance,
-        "targetInstance",
-    );
+    const sourceWorkspace = readOptionalString(params.sourceWorkspace, "sourceWorkspace");
+    const targetInstance = readRequiredString(params.targetInstance, "targetInstance");
     const targetPath = readRequiredString(params.targetPath, "targetPath");
-    const targetWorkspace = readRequiredString(
-        params.targetWorkspace,
-        "targetWorkspace",
-    );
+    const targetWorkspace = readRequiredString(params.targetWorkspace, "targetWorkspace");
     if ((handle === undefined) === (sourcePath === undefined))
         throw invalid("Exactly one of handle or sourcePath is required.");
     if (params.overwrite !== undefined && typeof params.overwrite !== "boolean")
@@ -92,9 +69,7 @@ export function readArtifactTransferStartInput(
     const common = {
         operation: "start" as const,
         ...(instance === undefined ? {} : { instance }),
-        ...(params.overwrite === undefined
-            ? {}
-            : { overwrite: params.overwrite }),
+        ...(params.overwrite === undefined ? {} : { overwrite: params.overwrite }),
         targetInstance,
         targetPath,
         targetWorkspace,
@@ -104,19 +79,14 @@ export function readArtifactTransferStartInput(
               ...common,
               sourcePath: sourcePath!,
               sourceWorkspace:
-                  sourceWorkspace ??
-                  readRequiredString(params.sourceWorkspace, "sourceWorkspace"),
+                  sourceWorkspace ?? readRequiredString(params.sourceWorkspace, "sourceWorkspace"),
           }
         : { ...common, handle };
 }
 
 export function readDefaultInstance(params?: JsonValue): string {
-    if (!Input.isRecord(params))
-        throw invalid("Artifact request requires a source instance.");
-    const explicit = readOptionalString(
-        params.defaultInstance,
-        "defaultInstance",
-    );
+    if (!Input.isRecord(params)) throw invalid("Artifact request requires a source instance.");
+    const explicit = readOptionalString(params.defaultInstance, "defaultInstance");
     const source = readOptionalString(params.instance, "instance");
     if (explicit !== undefined) return explicit;
     if (source !== undefined) return source;
@@ -124,14 +94,12 @@ export function readDefaultInstance(params?: JsonValue): string {
 }
 
 export function readShareId(params?: JsonValue): string {
-    if (!Input.isRecord(params))
-        throw invalid("Artifact share request requires shareId.");
+    if (!Input.isRecord(params)) throw invalid("Artifact share request requires shareId.");
     return readRequiredString(params.shareId, "shareId");
 }
 
 export function readTransferId(params?: JsonValue): string {
-    if (!Input.isRecord(params))
-        throw invalid("Artifact transfer request requires transferId.");
+    if (!Input.isRecord(params)) throw invalid("Artifact transfer request requires transferId.");
     return readRequiredString(params.transferId, "transferId");
 }
 
@@ -142,30 +110,24 @@ export function readArtifactSubscriptionFromSeq(params?: JsonValue): number {
         !Number.isSafeInteger(params.fromSeq) ||
         params.fromSeq < 0
     ) {
-        throw invalid(
-            "artifact.subscribe requires a non-negative integer fromSeq.",
-        );
+        throw invalid("artifact.subscribe requires a non-negative integer fromSeq.");
     }
     return params.fromSeq;
 }
 
-function readPositiveInteger(
-    value: JsonValue | undefined,
-    field: string,
-): number | undefined {
+function readPositiveInteger(value: JsonValue | undefined, field: string): number | undefined {
     if (value === undefined) return undefined;
     if (typeof value !== "number" || !Number.isInteger(value) || value < 1)
         throw invalid(`${field} must be a positive integer.`);
     return value;
 }
 
-function readRequiredString(
-    value: JsonValue | undefined,
-    field: string,
-): string {
+function readRequiredString(value: JsonValue | undefined, field: string): string {
     const result = readOptionalString(value, field);
     if (result === undefined) throw invalid(`${field} is required.`);
     return result;
 }
 
-const { fail: invalid, optionalString: readOptionalString } = Input.parser(controlErrorCodes.invalidTarget);
+const { fail: invalid, optionalString: readOptionalString } = Input.parser(
+    controlErrorCodes.invalidTarget,
+);

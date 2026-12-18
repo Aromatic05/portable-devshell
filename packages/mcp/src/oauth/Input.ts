@@ -1,7 +1,4 @@
-export function readOAuthClientName(
-    clientId: unknown,
-    clientName: unknown,
-): string {
+export function readOAuthClientName(clientId: unknown, clientName: unknown): string {
     if (typeof clientName === "string" && clientName.length > 0) {
         return clientName;
     }

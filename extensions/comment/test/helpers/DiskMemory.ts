@@ -15,7 +15,11 @@ export const ROOT = "var/agent-work";
 export const STATE = `${ROOT}/.mailing/state.json`;
 export const INBOX = `${ROOT}/receiver/mailbox.md`;
 export const OUTBOX = `${ROOT}/sender/chat.md`;
-export function mail(subject = "Durable subject", body = "Original body α\n\nKeep every line", to = "receiver"): string {
+export function mail(
+    subject = "Durable subject",
+    body = "Original body α\n\nKeep every line",
+    to = "receiver",
+): string {
     return `<!-- MAIL BEGIN -->\nTo: ${to}\nSubject: ${subject}\n\n${body}\n<!-- MAIL END -->\n`;
 }
 
@@ -36,36 +40,62 @@ export async function diskMemory(t: TestContext) {
         async list(query?: { instance?: string; workspace?: string }) {
             if (query?.instance !== undefined && query.instance !== instance) return [];
             if (query?.workspace !== undefined && query.workspace !== workspace) return [];
-            return [...active].map((ctxId) => ({ ctxId, status: "active" as const,
-                createdAt: new Date().toISOString(), lastAccessedAt: new Date().toISOString(),
+            return [...active].map((ctxId) => ({
+                ctxId,
+                status: "active" as const,
+                createdAt: new Date().toISOString(),
+                lastAccessedAt: new Date().toISOString(),
                 expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-                environments: [{ instance, workspace }] }));
+                environments: [{ instance, workspace }],
+            }));
         },
     } as ExtensionContextObserveCapability;
     let beforeTool: ((name: string, input: JsonValue) => Promise<void>) | undefined;
-    let afterTool: ((name: string, input: JsonValue, result: JsonValue) => Promise<void>) | undefined;
+    let afterTool:
+        ((name: string, input: JsonValue, result: JsonValue) => Promise<void>) | undefined;
     let beforeNotice: (() => Promise<void>) | undefined;
     const worker = diskWorker(workspace, instance, {
-        async before(name, input) { await beforeTool?.(name, input); },
-        async after(name, input, result) { await afterTool?.(name, input, result); },
+        async before(name, input) {
+            await beforeTool?.(name, input);
+        },
+        async after(name, input, result) {
+            await afterTool?.(name, input, result);
+        },
     });
     const events: string[] = [];
     function newComment(suffix = "message") {
         const filePath = join(root, `${suffix}.sqlite3`);
-        const store = new MessageStore({ filePath, instanceName: instance,
-            openDatabase: () => databaseConnection(filePath) });
+        const store = new MessageStore({
+            filePath,
+            instanceName: instance,
+            openDatabase: () => databaseConnection(filePath),
+        });
         stores.push(store);
-        return new CommentService({ instanceName: instance, store,
-            appendEvent: async (type) => { events.push(type); } });
+        return new CommentService({
+            instanceName: instance,
+            store,
+            appendEvent: async (type) => {
+                events.push(type);
+            },
+        });
     }
     let comment = newComment();
     const errors: unknown[] = [];
     function newMailing() {
-        const service = new MailingService({ worker, contexts, pollMs: 3_600_000,
-            comment: { async queue(_instance, ctxId, text, identity) {
-                await beforeNotice?.();
-                await comment.queue({ ctxId, text }, identity);
-            } }, onError: (error) => { errors.push(error); } });
+        const service = new MailingService({
+            worker,
+            contexts,
+            pollMs: 3_600_000,
+            comment: {
+                async queue(_instance, ctxId, text, identity) {
+                    await beforeNotice?.();
+                    await comment.queue({ ctxId, text }, identity);
+                },
+            },
+            onError: (error) => {
+                errors.push(error);
+            },
+        });
         services.push(service);
         return service;
     }
@@ -76,12 +106,36 @@ export async function diskMemory(t: TestContext) {
         await mkdir(join(absolute, ".."), { recursive: true });
         await writeFile(absolute, text);
     }
-    async function read(path: string) { return await readFile(join(workspace, path), "utf8"); }
-    return { root, workspace, instance, target, owner, active, contexts, worker, events, errors,
-        get comment() { return comment; }, newMailing, newComment, put, read,
-        setBeforeTool(value: typeof beforeTool) { beforeTool = value; },
-        setAfterTool(value: typeof afterTool) { afterTool = value; },
-        setBeforeNotice(value: typeof beforeNotice) { beforeNotice = value; },
+    async function read(path: string) {
+        return await readFile(join(workspace, path), "utf8");
+    }
+    return {
+        root,
+        workspace,
+        instance,
+        target,
+        owner,
+        active,
+        contexts,
+        worker,
+        events,
+        errors,
+        get comment() {
+            return comment;
+        },
+        newMailing,
+        newComment,
+        put,
+        read,
+        setBeforeTool(value: typeof beforeTool) {
+            beforeTool = value;
+        },
+        setAfterTool(value: typeof afterTool) {
+            afterTool = value;
+        },
+        setBeforeNotice(value: typeof beforeNotice) {
+            beforeNotice = value;
+        },
         async restartComment() {
             await comment.retire();
             for (const store of stores) await store.close();
@@ -91,6 +145,11 @@ export async function diskMemory(t: TestContext) {
 }
 
 export function editsPath(input: JsonValue, path: string): boolean {
-    return typeof input === "object" && input !== null && !Array.isArray(input) &&
-        typeof input.changes === "string" && input.changes.includes(`File: ${path}\n`);
+    return (
+        typeof input === "object" &&
+        input !== null &&
+        !Array.isArray(input) &&
+        typeof input.changes === "string" &&
+        input.changes.includes(`File: ${path}\n`)
+    );
 }

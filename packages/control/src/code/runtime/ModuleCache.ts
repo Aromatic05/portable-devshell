@@ -60,7 +60,10 @@ export class QuickJsModuleCache {
                     if (generation.borrowers !== 0 || this.#current !== generation) return;
                     // Retain up to twice the initial linear-memory capacity so
                     // small growth does not turn every evaluation into a cold start.
-                    if (generation.discard || module.getWasmMemory().buffer.byteLength > 2 * initialBytes)
+                    if (
+                        generation.discard ||
+                        module.getWasmMemory().buffer.byteLength > 2 * initialBytes
+                    )
                         this.#current = undefined;
                 },
             };

@@ -19,12 +19,10 @@ export async function inspectAuditMigration(
     const root = dirname(new ControlPathHome(homeDirectory, environment).controlHomeDir);
     const files: string[] = [];
     const deferredFiles: string[] = [];
-    for (const entry of await readdir(root, { withFileTypes: true }).catch(
-        (error: unknown) => {
-            if (Errors.isEnoent(error)) return [];
-            throw error;
-        },
-    )) {
+    for (const entry of await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+        if (Errors.isEnoent(error)) return [];
+        throw error;
+    })) {
         if (!entry.isDirectory() || entry.name === "control") continue;
         const workerDirectory = join(root, entry.name, "control-worker");
         const workerStats = await lstatIfExists(workerDirectory);

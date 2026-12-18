@@ -53,7 +53,9 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
         this.#assertAllowed();
         const source = await this.#statLocalSource(sourcePath, "bundle");
         if (source.isSymbolicLink() || !source.isFile()) {
-            throw new TypeError("Extension asset bundle source must be a regular file, not a symlink.");
+            throw new TypeError(
+                "Extension asset bundle source must be a regular file, not a symlink.",
+            );
         }
         if (source.size > this.#limits.maxCompressedBytes) {
             throw new TypeError("Extension asset bundle exceeds the compressed byte limit.");
@@ -82,10 +84,15 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
                         await rename(staging, destination);
                     } catch (error) {
                         if (!isAlreadyExists(error)) throw error;
-                        await Fs.assertPlainDirectory(destination, `Extension asset bundle ${generation}`);
+                        await Fs.assertPlainDirectory(
+                            destination,
+                            `Extension asset bundle ${generation}`,
+                        );
                     }
                 } else if (existing.isSymbolicLink() || !existing.isDirectory()) {
-                    throw new TypeError(`Extension asset bundle generation is not a plain directory: ${generation}.`);
+                    throw new TypeError(
+                        `Extension asset bundle generation is not a plain directory: ${generation}.`,
+                    );
                 }
                 return Object.freeze({ directory: destination, generation });
             } finally {
@@ -99,7 +106,8 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
     async installDirectory(sourcePath: string): Promise<ExtensionAssetBundle> {
         this.#assertAllowed();
         const source = await this.#statLocalSource(sourcePath, "directory");
-        const isTarball = !source.isSymbolicLink() && source.isFile() && isGzipTarballPath(sourcePath);
+        const isTarball =
+            !source.isSymbolicLink() && source.isFile() && isGzipTarballPath(sourcePath);
         if (isTarball) {
             if (source.size > this.#limits.maxCompressedBytes) {
                 throw new TypeError("Extension asset archive exceeds the compressed byte limit.");
@@ -111,7 +119,9 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
         }
         await mkdir(this.#dataDirectory, { mode: 0o700, recursive: true });
         const transactionId = randomUUID();
-        const staging = isTarball ? join(this.#dataDirectory, `.asset-tarball-${transactionId}`) : undefined;
+        const staging = isTarball
+            ? join(this.#dataDirectory, `.asset-tarball-${transactionId}`)
+            : undefined;
         const archive = join(this.#dataDirectory, `.asset-source-${transactionId}.tar.zst`);
         try {
             if (staging !== undefined) {
@@ -140,16 +150,12 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
     async listBundles(): Promise<readonly ExtensionAssetBundle[]> {
         this.#assertAllowed();
         const root = this.#bundleRoot();
-        const entries = await readdir(root, { withFileTypes: true }).catch(
-            (error: unknown) => {
-                if (Errors.isEnoent(error)) return [];
-                throw error;
-            },
-        );
+        const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+            if (Errors.isEnoent(error)) return [];
+            throw error;
+        });
         const bundles: ExtensionAssetBundle[] = [];
-        for (const entry of entries.sort((left, right) =>
-            left.name.localeCompare(right.name),
-        )) {
+        for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
             if (!isBundleGeneration(entry.name)) continue;
             if (!entry.isDirectory() || entry.isSymbolicLink()) {
                 throw new TypeError(
@@ -166,9 +172,7 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
         return Object.freeze(bundles);
     }
 
-    async resolveBundle(
-        generation: string,
-    ): Promise<ExtensionAssetBundle | undefined> {
+    async resolveBundle(generation: string): Promise<ExtensionAssetBundle | undefined> {
         this.#assertAllowed();
         assertBundleGeneration(generation);
         const directory = join(this.#bundleRoot(), generation);
@@ -199,20 +203,14 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
         input.signal?.throwIfAborted();
         const bundle = await this.resolveBundle(input.generation);
         if (bundle === undefined) {
-            throw new Error(
-                `Extension asset bundle ${input.generation} is not installed.`,
-            );
+            throw new Error(`Extension asset bundle ${input.generation} is not installed.`);
         }
         validateProjectionTarget(input.target);
         if (this.#project === undefined) {
-            throw new Error(
-                `Extension ${this.#extensionId} asset projection is unavailable.`,
-            );
+            throw new Error(`Extension ${this.#extensionId} asset projection is unavailable.`);
         }
         return await this.#project({
-            ...(input.overwrite === undefined
-                ? {}
-                : { overwrite: input.overwrite }),
+            ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
             ...(input.signal === undefined ? {} : { signal: input.signal }),
             sourcePath: bundle.directory,
             target: { ...input.target },
@@ -232,13 +230,9 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
     }
 }
 
-function validateProjectionTarget(
-    target: ExtensionAssetProjectionInput["target"],
-): void {
+function validateProjectionTarget(target: ExtensionAssetProjectionInput["target"]): void {
     if (target.instance.length === 0)
-        throw new TypeError(
-            "Extension asset projection target instance must not be empty.",
-        );
+        throw new TypeError("Extension asset projection target instance must not be empty.");
     if (!/^[a-z][a-z0-9-]*$/u.test(target.collection)) {
         throw new TypeError(
             "Extension asset projection resource collection must match [a-z][a-z0-9-]*.",
@@ -272,28 +266,16 @@ async function snapshotPlainFile(
         try {
             const current = await source.stat();
             if (!current.isFile() || current.size !== expectedSize) {
-                throw new Error(
-                    "Extension asset bundle changed while being read.",
-                );
+                throw new Error("Extension asset bundle changed while being read.");
             }
             const hash = createHash("sha256");
             const buffer = Buffer.allocUnsafe(64 * 1024);
             let position = 0;
             while (position < current.size) {
-                const requested = Math.min(
-                    buffer.length,
-                    current.size - position,
-                );
-                const { bytesRead } = await source.read(
-                    buffer,
-                    0,
-                    requested,
-                    position,
-                );
+                const requested = Math.min(buffer.length, current.size - position);
+                const { bytesRead } = await source.read(buffer, 0, requested, position);
                 if (bytesRead <= 0)
-                    throw new Error(
-                        "Extension asset bundle changed while being read.",
-                    );
+                    throw new Error("Extension asset bundle changed while being read.");
                 hash.update(buffer.subarray(0, bytesRead));
                 let written = 0;
                 while (written < bytesRead) {
@@ -304,9 +286,7 @@ async function snapshotPlainFile(
                         position + written,
                     );
                     if (result.bytesWritten <= 0)
-                        throw new Error(
-                            "Extension asset snapshot write made no progress.",
-                        );
+                        throw new Error("Extension asset snapshot write made no progress.");
                     written += result.bytesWritten;
                 }
                 position += bytesRead;
@@ -323,9 +303,7 @@ async function snapshotPlainFile(
 
 function assertBundleGeneration(value: string): void {
     if (!isBundleGeneration(value)) {
-        throw new TypeError(
-            `Invalid Extension asset bundle generation: ${value}.`,
-        );
+        throw new TypeError(`Invalid Extension asset bundle generation: ${value}.`);
     }
 }
 
@@ -339,8 +317,7 @@ function isGzipTarballPath(sourcePath: string): boolean {
 }
 
 function isAlreadyExists(error: unknown): boolean {
-    if (typeof error !== "object" || error === null || !("code" in error))
-        return false;
+    if (typeof error !== "object" || error === null || !("code" in error)) return false;
     const code = (error as NodeJS.ErrnoException).code;
     return code === "EEXIST" || code === "ENOTEMPTY";
 }

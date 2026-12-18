@@ -12,11 +12,7 @@ import {
     runtimeErrorCodes,
 } from "@portable-devshell/shared";
 
-import type {
-    TerminalAttachment,
-    TerminalBackend,
-    TerminalSessionApi,
-} from "./Api.js";
+import type { TerminalAttachment, TerminalBackend, TerminalSessionApi } from "./Api.js";
 
 interface TerminalRouteModuleOptions {
     backend: TerminalBackend;
@@ -42,9 +38,7 @@ export function createTerminalRouteModule(
         await recovery;
     };
     if (!Number.isSafeInteger(maxUnackedBytes) || maxUnackedBytes < 1) {
-        throw new TypeError(
-            "Terminal maxUnackedBytes must be a positive safe integer.",
-        );
+        throw new TypeError("Terminal maxUnackedBytes must be a positive safe integer.");
     }
     return routeModule(
         "terminal",
@@ -55,15 +49,11 @@ export function createTerminalRouteModule(
                 return (await options.sessions.open({
                     backend: options.backend,
                     cols: input.cols,
-                    ...(input.command === undefined
-                        ? {}
-                        : { command: input.command }),
+                    ...(input.command === undefined ? {} : { command: input.command }),
                     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
                     instance: options.instance,
                     ...(input.name === undefined ? {} : { name: input.name }),
-                    ...(input.persistent === undefined
-                        ? {}
-                        : { persistent: input.persistent }),
+                    ...(input.persistent === undefined ? {} : { persistent: input.persistent }),
                     rows: input.rows,
                     ...(input.shell === undefined ? {} : { shell: input.shell }),
                     workspace: input.workspace,
@@ -71,20 +61,14 @@ export function createTerminalRouteModule(
             },
             list: async () => {
                 await ensureRecovered();
-                return options.sessions.list(
-                    options.instance,
-                ) as unknown as JsonValue;
+                return options.sessions.list(options.instance) as unknown as JsonValue;
             },
             get: async (request) => {
                 await ensureRecovered();
                 const input = readIdentity(request.payload);
                 const session = options.sessions.get(input.terminalId);
                 assertInstance(session.instance, options.instance);
-                assertGeneration(
-                    session.generation,
-                    input.generation,
-                    input.terminalId,
-                );
+                assertGeneration(session.generation, input.generation, input.terminalId);
                 return session as unknown as JsonValue;
             },
             inspect: async (request) => {
@@ -123,29 +107,20 @@ export function createTerminalRouteModule(
                         !Array.isArray(rawStun) ||
                         !rawStun.every((item) => typeof item === "string")
                     ) {
-                        throw invalidInput(
-                            "Terminal stunServers must be an array of strings.",
-                        );
+                        throw invalidInput("Terminal stunServers must be an array of strings.");
                     }
                     stunServers = rawStun;
                 }
                 const current = options.sessions.get(input.terminalId);
                 assertInstance(current.instance, options.instance);
-                assertGeneration(
-                    current.generation,
-                    input.generation,
-                    input.terminalId,
-                );
+                assertGeneration(current.generation, input.generation, input.terminalId);
                 if (current.pty === false && input.takeover === true) {
-                    throw invalidInput(
-                        "Pipe tasks are read-only and do not support takeover.",
-                    );
+                    throw invalidInput("Pipe tasks are read-only and do not support takeover.");
                 }
                 if (options.backend.directOffer === undefined) {
                     throw createRemoteError({
                         code: controlErrorCodes.methodNotFound,
-                        message:
-                            "Direct terminal offload is not supported by this worker.",
+                        message: "Direct terminal offload is not supported by this worker.",
                         retryable: false,
                     });
                 }
@@ -165,15 +140,9 @@ export function createTerminalRouteModule(
                 const input = readAttachInput(request.payload);
                 const current = options.sessions.get(input.terminalId);
                 assertInstance(current.instance, options.instance);
-                assertGeneration(
-                    current.generation,
-                    input.generation,
-                    input.terminalId,
-                );
+                assertGeneration(current.generation, input.generation, input.terminalId);
                 if (current.pty === false && input.takeover === true) {
-                    throw invalidInput(
-                        "Pipe tasks are read-only and do not support takeover.",
-                    );
+                    throw invalidInput("Pipe tasks are read-only and do not support takeover.");
                 }
                 let sendTail = Promise.resolve();
                 let terminal = false;
@@ -191,9 +160,7 @@ export function createTerminalRouteModule(
                         }
                     }
                 };
-                const sendSerialized = (
-                    message: ControlStreamMessage,
-                ): Promise<void> => {
+                const sendSerialized = (message: ControlStreamMessage): Promise<void> => {
                     if (terminal || endedFlag) return Promise.resolve();
                     const queued = sendTail.then(async () => {
                         if (endedFlag) return;
@@ -210,8 +177,7 @@ export function createTerminalRouteModule(
                 let beforeSeedBytes = 0;
                 let seedOverflow = false;
                 const beforeSeed: TerminalOutputFrame[] = [];
-                let beforeSeedExit:
-                    { exitCode: number; signal: number } | undefined;
+                let beforeSeedExit: { exitCode: number; signal: number } | undefined;
 
                 const offData = stream.onData(async (message) => {
                     const event = message as ControlStreamMessage;
@@ -222,9 +188,7 @@ export function createTerminalRouteModule(
                             throw invalidInput(
                                 "Terminal stream identity does not match the attachment.",
                             );
-                        const acknowledged = options.sessions.get(
-                            identity.terminalId,
-                        );
+                        const acknowledged = options.sessions.get(identity.terminalId);
                         assertGeneration(
                             acknowledged.generation,
                             identity.generation,
@@ -234,9 +198,7 @@ export function createTerminalRouteModule(
                             identity.throughSeq < minAckSeq ||
                             identity.throughSeq > acknowledged.latestSeq
                         )
-                            throw invalidInput(
-                                "Terminal acknowledgement sequence is invalid.",
-                            );
+                            throw invalidInput("Terminal acknowledgement sequence is invalid.");
                         minAckSeq = identity.throughSeq;
                         if (minAckSeq <= lastAckedSeq) return;
                         lastAckedSeq = minAckSeq;
@@ -264,10 +226,7 @@ export function createTerminalRouteModule(
                                 ? await attachment.takeControl()
                                 : (await attachment.releaseControl(), undefined);
                             if (snapshot !== undefined) {
-                                lastAckedSeq = Math.max(
-                                    lastAckedSeq,
-                                    snapshot.seq,
-                                );
+                                lastAckedSeq = Math.max(lastAckedSeq, snapshot.seq);
                                 prunePendingThrough(lastAckedSeq);
                             }
                             await sendSerialized({
@@ -275,26 +234,17 @@ export function createTerminalRouteModule(
                                 payload: {
                                     clientSeq: identity.clientSeq,
                                     humanControl: takeover,
-                                    session: options.sessions.get(
-                                        identity.terminalId,
-                                    ),
-                                    ...(snapshot === undefined
-                                        ? {}
-                                        : { snapshot }),
+                                    session: options.sessions.get(identity.terminalId),
+                                    ...(snapshot === undefined ? {} : { snapshot }),
                                 } as unknown as JsonValue,
                             });
                         } catch (error) {
-                            const currentSession = options.sessions.get(
-                                identity.terminalId,
-                            );
+                            const currentSession = options.sessions.get(identity.terminalId);
                             await sendSerialized({
                                 name: "controlChanged",
                                 payload: {
                                     clientSeq: identity.clientSeq,
-                                    error:
-                                        error instanceof Error
-                                            ? error.message
-                                            : String(error),
+                                    error: error instanceof Error ? error.message : String(error),
                                     humanControl: takeover
                                         ? false
                                         : currentSession.humanControl === true,
@@ -310,9 +260,7 @@ export function createTerminalRouteModule(
                         identity.version,
                     );
                     if (event.name === "input") {
-                        await attachment.write(
-                            readStringField(event.payload, "data"),
-                        );
+                        await attachment.write(readStringField(event.payload, "data"));
                         await stream.send({
                             name: "inputAccepted",
                             payload: {
@@ -330,9 +278,7 @@ export function createTerminalRouteModule(
                             readIntegerField(payload, "cols"),
                             readIntegerField(payload, "rows"),
                         );
-                        const resized = options.sessions.get(
-                            identity.terminalId,
-                        );
+                        const resized = options.sessions.get(identity.terminalId);
                         await stream.send({
                             name: "resized",
                             payload: {
@@ -345,9 +291,7 @@ export function createTerminalRouteModule(
                         });
                         return;
                     }
-                    throw invalidInput(
-                        `Unsupported terminal stream event: ${event.name}`,
-                    );
+                    throw invalidInput(`Unsupported terminal stream event: ${event.name}`);
                 });
 
                 let resolveEnded!: () => void;
@@ -364,12 +308,8 @@ export function createTerminalRouteModule(
                 const offCancel = stream.onCancel(end);
                 const enqueueOutput = (frame: TerminalOutputFrame) => {
                     if (!seeded) {
-                        beforeSeedBytes += Buffer.byteLength(
-                            frame.data,
-                            "utf8",
-                        );
-                        if (beforeSeedBytes > maxUnackedBytes)
-                            seedOverflow = true;
+                        beforeSeedBytes += Buffer.byteLength(frame.data, "utf8");
+                        if (beforeSeedBytes > maxUnackedBytes) seedOverflow = true;
                         if (!seedOverflow) beforeSeed.push(frame);
                         return;
                     }
@@ -404,10 +344,7 @@ export function createTerminalRouteModule(
                         }),
                     );
                 };
-                const enqueueExit = (exit: {
-                    exitCode: number;
-                    signal: number;
-                }) => {
+                const enqueueExit = (exit: { exitCode: number; signal: number }) => {
                     if (!seeded) {
                         beforeSeedExit = exit;
                         return;
@@ -443,9 +380,7 @@ export function createTerminalRouteModule(
                     // the wait here lets the Instance drain its stream lease.
                     end();
                     resolveRetiring();
-                    void sendTail
-                        .then(() => stream.close())
-                        .catch(() => undefined);
+                    void sendTail.then(() => stream.close()).catch(() => undefined);
                 });
                 try {
                     const needsObserveSnapshot =
@@ -453,8 +388,7 @@ export function createTerminalRouteModule(
                         !input.takeover &&
                         input.fromSeq === 0 &&
                         current.latestSeq > 0 &&
-                        (attachment.replay.length === 0 ||
-                            attachment.replay[0]!.seq > 1);
+                        (attachment.replay.length === 0 || attachment.replay[0]!.seq > 1);
                     const snapshot = input.takeover
                         ? await attachment.takeControl()
                         : needsObserveSnapshot
@@ -493,10 +427,8 @@ export function createTerminalRouteModule(
                     seeded = true;
                     for (const frame of attachment.replay) enqueueOutput(frame);
                     for (const frame of beforeSeed) enqueueOutput(frame);
-                    if (beforeSeedExit !== undefined)
-                        enqueueExit(beforeSeedExit);
-                    if (attachment.exit !== undefined)
-                        enqueueExit(attachment.exit);
+                    if (beforeSeedExit !== undefined) enqueueExit(beforeSeedExit);
+                    if (attachment.exit !== undefined) enqueueExit(attachment.exit);
                     // A client can indefinitely backpressure a send. Retiring
                     // an Instance must still detach and release the stream
                     // lease rather than waiting on that client's network IO.
@@ -517,10 +449,7 @@ export function createTerminalRouteModule(
 
 function readOpenInput(value: JsonValue | undefined): TerminalOpenInput {
     const payload = readRecord(value);
-    if (
-        payload.persistent !== undefined &&
-        typeof payload.persistent !== "boolean"
-    ) {
+    if (payload.persistent !== undefined && typeof payload.persistent !== "boolean") {
         throw invalidInput("Terminal persistent must be a boolean.");
     }
     return {
@@ -528,19 +457,11 @@ function readOpenInput(value: JsonValue | undefined): TerminalOpenInput {
         ...(payload.command === undefined
             ? {}
             : { command: readString(payload.command, "command") }),
-        ...(payload.cwd === undefined
-            ? {}
-            : { cwd: readString(payload.cwd, "cwd") }),
-        ...(payload.name === undefined
-            ? {}
-            : { name: readString(payload.name, "name") }),
-        ...(payload.persistent === undefined
-            ? {}
-            : { persistent: payload.persistent }),
+        ...(payload.cwd === undefined ? {} : { cwd: readString(payload.cwd, "cwd") }),
+        ...(payload.name === undefined ? {} : { name: readString(payload.name, "name") }),
+        ...(payload.persistent === undefined ? {} : { persistent: payload.persistent }),
         rows: readIntegerField(payload, "rows"),
-        ...(payload.shell === undefined
-            ? {}
-            : { shell: readString(payload.shell, "shell") }),
+        ...(payload.shell === undefined ? {} : { shell: readString(payload.shell, "shell") }),
         workspace: readString(payload.workspace, "workspace"),
     };
 }
@@ -619,15 +540,11 @@ function readStringField(value: JsonValue | undefined, field: string): string {
 }
 
 function readString(value: JsonValue | undefined, field: string): string {
-    if (typeof value !== "string")
-        throw invalidInput(`Terminal ${field} must be a string.`);
+    if (typeof value !== "string") throw invalidInput(`Terminal ${field} must be a string.`);
     return value;
 }
 
-function readIntegerField(
-    value: Record<string, JsonValue>,
-    field: string,
-): number {
+function readIntegerField(value: Record<string, JsonValue>, field: string): number {
     const current = value[field];
     if (typeof current !== "number" || !Number.isSafeInteger(current)) {
         throw invalidInput(`Terminal ${field} must be a safe integer.`);
@@ -646,11 +563,7 @@ function assertInstance(actual: string, expected: string): void {
     }
 }
 
-function assertGeneration(
-    actual: number,
-    expected: number,
-    terminalId: string,
-): void {
+function assertGeneration(actual: number, expected: number, terminalId: string): void {
     if (actual !== expected) {
         throw createRemoteError({
             code: runtimeErrorCodes.instanceConflict,

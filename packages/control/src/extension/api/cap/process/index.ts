@@ -43,28 +43,21 @@ export class ExtensionProcessCapabilityControl implements ExtensionProcessCapabi
         this.#generation = options.generation;
         this.#spawn =
             options.spawn ??
-            ((command, args, spawnOptions) =>
-                nodeSpawn(command, [...args], spawnOptions));
+            ((command, args, spawnOptions) => nodeSpawn(command, [...args], spawnOptions));
     }
 
-    async start(
-        input: ExtensionProcessStartInput,
-    ): Promise<ExtensionManagedProcess> {
+    async start(input: ExtensionProcessStartInput): Promise<ExtensionManagedProcess> {
         if (!this.#allowed) {
             throw new Error(
                 `Extension ${this.#extensionId} did not declare the processes capability.`,
             );
         }
         if (this.#closed) {
-            throw new Error(
-                `Extension ${this.#extensionId} processes capability is closed.`,
-            );
+            throw new Error(`Extension ${this.#extensionId} processes capability is closed.`);
         }
         const normalized = normalizeStartInput(input);
         const child = this.#spawn(normalized.command, normalized.args, {
-            cwd:
-                normalized.cwd ??
-                resolveStableExtensionProcessWorkingDirectory(),
+            cwd: normalized.cwd ?? resolveStableExtensionProcessWorkingDirectory(),
             env: {
                 ...process.env,
                 ...normalized.environment,
@@ -111,9 +104,7 @@ export class ExtensionProcessCapabilityControl implements ExtensionProcessCapabi
 class ManagedExtensionProcess implements ExtensionManagedProcess {
     readonly #child: ChildProcess;
     readonly #messages: boolean;
-    readonly #messageListeners = new Set<
-        (message: ExtensionJsonValue) => void
-    >();
+    readonly #messageListeners = new Set<(message: ExtensionJsonValue) => void>();
     readonly #stderrListeners = new Set<(chunk: string) => void>();
     readonly #stdoutListeners = new Set<(chunk: string) => void>();
     readonly closed: Promise<ExtensionProcessExit>;
@@ -197,14 +188,8 @@ class ManagedExtensionProcess implements ExtensionManagedProcess {
 
     async send(message: ExtensionJsonValue): Promise<void> {
         if (!this.#messages)
-            throw new Error(
-                "Managed process was not started with a message channel.",
-            );
-        if (
-            this.#closed ||
-            !this.#child.connected ||
-            this.#child.send === undefined
-        ) {
+            throw new Error("Managed process was not started with a message channel.");
+        if (this.#closed || !this.#child.connected || this.#child.send === undefined) {
             throw new Error("Managed process message channel is unavailable.");
         }
         const send = this.#child.send as (
@@ -226,11 +211,9 @@ class ManagedExtensionProcess implements ExtensionManagedProcess {
     async #terminate(signal: string): Promise<void> {
         if (this.#closed) return;
         this.#child.kill(signal as NodeJS.Signals);
-        if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS))
-            return;
+        if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS)) return;
         if (!this.#closed) this.#child.kill("SIGKILL");
-        if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS))
-            return;
+        if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS)) return;
         throw new Error("Managed process did not exit after SIGKILL.");
     }
 
@@ -253,22 +236,27 @@ interface NormalizedProcessStartInput {
     messages: boolean;
 }
 
-function normalizeStartInput(
-    input: ExtensionProcessStartInput,
-): NormalizedProcessStartInput {
+function normalizeStartInput(input: ExtensionProcessStartInput): NormalizedProcessStartInput {
     if (!Input.isRecord(input)) {
         throw new TypeError("Extension process start input must be an object.");
     }
     if (typeof input.command !== "string" || input.command.length === 0) {
         throw new TypeError("Extension process command must be a non-empty string.");
     }
-    if (input.args !== undefined && (!Array.isArray(input.args) || input.args.some((a) => typeof a !== "string"))) {
+    if (
+        input.args !== undefined &&
+        (!Array.isArray(input.args) || input.args.some((a) => typeof a !== "string"))
+    ) {
         throw new TypeError("Extension process args must be an array of strings.");
     }
     if (input.cwd !== undefined && (typeof input.cwd !== "string" || input.cwd.length === 0)) {
         throw new TypeError("Extension process cwd must be a non-empty string when provided.");
     }
-    if (input.environment !== undefined && (!Input.isRecord(input.environment) || Object.values(input.environment).some((v) => typeof v !== "string"))) {
+    if (
+        input.environment !== undefined &&
+        (!Input.isRecord(input.environment) ||
+            Object.values(input.environment).some((v) => typeof v !== "string"))
+    ) {
         throw new TypeError("Extension process environment must contain string values only.");
     }
     if (input.messages !== undefined && typeof input.messages !== "boolean") {
@@ -309,10 +297,7 @@ function resolveStableExtensionProcessWorkingDirectory(): string {
     return root;
 }
 
-async function settlesWithin(
-    promise: Promise<unknown>,
-    timeoutMs: number,
-): Promise<boolean> {
+async function settlesWithin(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
     try {
         return await Promise.race([

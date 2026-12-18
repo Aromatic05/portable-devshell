@@ -25,11 +25,7 @@ try {
     ]);
     const current = () => {
         const shares = artifact(["shares"]);
-        assert.equal(
-            shares.length,
-            1,
-            "retrieving a URL must never create another Share",
-        );
+        assert.equal(shares.length, 1, "retrieving a URL must never create another Share");
         assert.equal(shares[0].shareId, share.shareId);
         assert.equal(shares[0].url, "[redacted]");
         return shares[0];
@@ -39,10 +35,7 @@ try {
         do {
             const record = current();
             if (record.downloadCount === count) return record;
-            assert.ok(
-                record.downloadCount < count,
-                "download quota was overcounted",
-            );
+            assert.ok(record.downloadCount < count, "download quota was overcounted");
             await delay(100);
         } while (Date.now() < deadline);
         assert.fail("download count did not reach " + count);
@@ -78,12 +71,7 @@ try {
     cli(["stop"]);
     // Move the public HTTP route in the isolated fixture. Existing shares
     // retain their bearer token and quota while URL lookup follows the route.
-    const configPath = join(
-        fixture.home,
-        ".devshell",
-        "control",
-        "config.toml",
-    );
+    const configPath = join(fixture.home, ".devshell", "control", "config.toml");
     const base = `http://127.0.0.1:${fixture.port}`;
     const originalConfig = await readFile(configPath, "utf8");
     const changedConfig = originalConfig.replace(

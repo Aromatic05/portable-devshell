@@ -102,7 +102,11 @@ fn format_human_response(action: &str, instance: &InstanceName, status: &Service
         "not installed"
     };
     let mut lines = vec![
-        format!("Service {action}: {} ({})", status.service_name, instance.as_str()),
+        format!(
+            "Service {action}: {} ({})",
+            status.service_name,
+            instance.as_str()
+        ),
         format!(
             "  manager: {} | state: {} | enabled: {}",
             status.manager,

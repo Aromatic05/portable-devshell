@@ -10,27 +10,47 @@ import { runWorkflowPersistentChain } from "./chains/WorkflowPersistentChain.mjs
 
 const evidence = mkdtempSync(join(tmpdir(), "workflow-chain-evidence-"));
 const phases = [];
-const requiredPhases = ["control-worker-ready", "persistent-goal-created", "action-error-recovery-and-replay",
-    "wait-detached-durable", "restart-one-directive-claimed", "restart-two-attempt-replay-fenced",
-    "terminal-wait-goal-verified", "sqlite-audit-events-verified"];
+const requiredPhases = [
+    "control-worker-ready",
+    "persistent-goal-created",
+    "action-error-recovery-and-replay",
+    "wait-detached-durable",
+    "restart-one-directive-claimed",
+    "restart-two-attempt-replay-fenced",
+    "terminal-wait-goal-verified",
+    "sqlite-audit-events-verified",
+];
 function record(phase, detail = {}) {
     phases.push(phase);
-    appendFileSync(join(evidence, "phases.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), phase, ...detail })}\n`);
+    appendFileSync(
+        join(evidence, "phases.jsonl"),
+        `${JSON.stringify({ at: new Date().toISOString(), phase, ...detail })}\n`,
+    );
     process.stdout.write(`[L05-workflow] ${phase}\n`);
 }
 let fixture;
-const summary = { status: "running", evidence, phases, hostDelivery: "not-sent", result: null, error: null, cleanupError: null };
+const summary = {
+    status: "running",
+    evidence,
+    phases,
+    hostDelivery: "not-sent",
+    result: null,
+    error: null,
+    cleanupError: null,
+};
 try {
     record("preflight");
     fixture = await createWorkflowFixture(record);
     record("isolated-fixture-created", { root: fixture.root });
     summary.result = await runWorkflowPersistentChain(fixture, record);
-    const missing = requiredPhases.filter(phase => !phases.includes(phase));
-    if (missing.length > 0) throw new Error(`Required workflow phases were not verified: ${missing.join(", ")}`);
+    const missing = requiredPhases.filter((phase) => !phases.includes(phase));
+    if (missing.length > 0)
+        throw new Error(`Required workflow phases were not verified: ${missing.join(", ")}`);
     summary.status = "passed";
 } catch (error) {
     summary.error = error.stack ?? String(error);
-    summary.status = !fixture && ["EPERM", "EACCES"].includes(error.code) ? "environment-blocked" : "failed";
+    summary.status =
+        !fixture && ["EPERM", "EACCES"].includes(error.code) ? "environment-blocked" : "failed";
     process.exitCode = summary.status === "environment-blocked" ? 2 : 1;
     process.stderr.write(`${summary.status}: ${summary.error}\n`);
 } finally {

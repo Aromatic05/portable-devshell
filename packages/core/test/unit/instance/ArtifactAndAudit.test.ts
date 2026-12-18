@@ -3,7 +3,15 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 
-import { Endpoint, Rpc, Stream, StreamChannel, asInstanceName, runtimeErrorCodes, type JsonValue } from "@portable-devshell/shared";
+import {
+    Endpoint,
+    Rpc,
+    Stream,
+    StreamChannel,
+    asInstanceName,
+    runtimeErrorCodes,
+    type JsonValue,
+} from "@portable-devshell/shared";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import { createAuditRuntime } from "../../../src/audit/index.ts";
 import { createWorkerArtifact } from "../../../src/instance/runtime/execution/capability/artifact/Artifact.ts";
@@ -22,36 +30,78 @@ function endpoints(t: TestContext) {
     const client = new Endpoint({ host: "control", connectChannel: async () => clientChannel });
     const server = new Endpoint({ host: "alpha-worker" });
     const accepting = server.accept(serverChannel);
-    t.after(() => { client.close(); server.close(); outgoing.destroy(); incoming.destroy(); });
+    t.after(() => {
+        client.close();
+        server.close();
+        outgoing.destroy();
+        incoming.destroy();
+    });
     return { client, server, accepting };
 }
 
-const descriptor = { mediaType: "application/octet-stream", name: "result.bin", payloadBlake3: "a".repeat(64), payloadBytes: 4, type: "file" as const };
+const descriptor = {
+    mediaType: "application/octet-stream",
+    name: "result.bin",
+    payloadBlake3: "a".repeat(64),
+    payloadBytes: 4,
+    type: "file" as const,
+};
 
-test("worker artifact routes payload and receive lifecycle operations to the artifact port", async t => {
+test("worker artifact routes payload and receive lifecycle operations to the artifact port", async (t) => {
     const { client, server, accepting } = endpoints(t);
     const calls: Array<[string, unknown]> = [];
     const rpc = new Rpc(server.bind("artifact"), {
-        "artifact.payload.open": input => { calls.push(["open", input]); return { descriptor, expiresAtMs: 100, payloadId: "payload-1" }; },
-        "artifact.payload.close": input => { calls.push(["close", input]); return {}; },
-        "artifact.receive.begin": input => { calls.push(["begin", input]); return { nextOffsetBytes: 0, receiveId: "receive-1" }; },
-        "artifact.receive.finish": input => { calls.push(["finish", input]); return { blake3: "a".repeat(64), bytes: 4, receiveId: "receive-1", targetPath: "/tmp/result.bin" }; },
-        "artifact.receive.abort": input => { calls.push(["abort", input]); return {}; },
+        "artifact.payload.open": (input) => {
+            calls.push(["open", input]);
+            return { descriptor, expiresAtMs: 100, payloadId: "payload-1" };
+        },
+        "artifact.payload.close": (input) => {
+            calls.push(["close", input]);
+            return {};
+        },
+        "artifact.receive.begin": (input) => {
+            calls.push(["begin", input]);
+            return { nextOffsetBytes: 0, receiveId: "receive-1" };
+        },
+        "artifact.receive.finish": (input) => {
+            calls.push(["finish", input]);
+            return {
+                blake3: "a".repeat(64),
+                bytes: 4,
+                receiveId: "receive-1",
+                targetPath: "/tmp/result.bin",
+            };
+        },
+        "artifact.receive.abort": (input) => {
+            calls.push(["abort", input]);
+            return {};
+        },
     });
     t.after(() => rpc.close());
     const artifact = createWorkerArtifact(client, "alpha-worker");
     const openInput = { expiresAtMs: 100, path: "./result.bin", workspace: "/workspace" };
-    const beginInput = { descriptor, overwrite: false, targetPath: "/tmp/result.bin", workspace: "/tmp" };
+    const beginInput = {
+        descriptor,
+        overwrite: false,
+        targetPath: "/tmp/result.bin",
+        workspace: "/tmp",
+    };
     assert.equal((await artifact.openArtifactPayload(openInput)).payloadId, "payload-1");
     await accepting;
     await artifact.closeArtifactPayload("payload-1");
     assert.equal((await artifact.beginArtifactReceive(beginInput)).receiveId, "receive-1");
     assert.equal((await artifact.finishArtifactReceive("receive-1")).bytes, 4);
     await artifact.abortArtifactReceive("receive-2");
-    assert.deepEqual(calls, [["open", openInput], ["close", { payloadId: "payload-1" }], ["begin", beginInput], ["finish", { receiveId: "receive-1" }], ["abort", { receiveId: "receive-2" }]]);
+    assert.deepEqual(calls, [
+        ["open", openInput],
+        ["close", { payloadId: "payload-1" }],
+        ["begin", beginInput],
+        ["finish", { receiveId: "receive-1" }],
+        ["abort", { receiveId: "receive-2" }],
+    ]);
 });
 
-test("worker artifact transfers payload bytes and receive offsets through streams", async t => {
+test("worker artifact transfers payload bytes and receive offsets through streams", async (t) => {
     const { client, server } = endpoints(t);
     const calls: Array<[string, unknown]> = [];
     const streams = new Stream(server.bind("artifact"));
@@ -60,52 +110,110 @@ test("worker artifact transfers payload bytes and receive offsets through stream
         calls.push([operation, input]);
         if (operation === "payload.read") {
             await stream.write(new Uint8Array([0x65, 0x73, 0x74]));
-            await stream.close({ eof: true, offsetBytes: 1, payloadId: "payload-1", returnedBytes: 3, totalBytes: 4 });
+            await stream.close({
+                eof: true,
+                offsetBytes: 1,
+                payloadId: "payload-1",
+                returnedBytes: 3,
+                totalBytes: 4,
+            });
             return;
         }
         assert.equal(operation, "receive.write");
         const chunk = await stream.readMessage();
         assert.equal(chunk.type, "data");
-        assert.deepEqual((chunk as { bytes: Uint8Array }).bytes, new Uint8Array([0x74, 0x65, 0x73, 0x74]));
+        assert.deepEqual(
+            (chunk as { bytes: Uint8Array }).bytes,
+            new Uint8Array([0x74, 0x65, 0x73, 0x74]),
+        );
         assert.deepEqual(await stream.readMessage(), { type: "fin" });
         await stream.close({ nextOffsetBytes: 8, receivedBytes: 8, receiveId: "receive-1" });
     });
     const artifact = createWorkerArtifact(client, "alpha-worker");
     const readInput = { maxBytes: 3, offsetBytes: 1, payloadId: "payload-1" };
-    assert.deepEqual((await artifact.readArtifactPayload(readInput)).bytes, new Uint8Array([0x65, 0x73, 0x74]));
-    assert.equal((await artifact.writeArtifactReceive({ bytes: new Uint8Array([0x74, 0x65, 0x73, 0x74]), offsetBytes: 4, receiveId: "receive-1" })).nextOffsetBytes, 8);
-    assert.deepEqual(calls, [["payload.read", readInput], ["receive.write", { offsetBytes: 4, receiveId: "receive-1" }]]);
+    assert.deepEqual(
+        (await artifact.readArtifactPayload(readInput)).bytes,
+        new Uint8Array([0x65, 0x73, 0x74]),
+    );
+    assert.equal(
+        (
+            await artifact.writeArtifactReceive({
+                bytes: new Uint8Array([0x74, 0x65, 0x73, 0x74]),
+                offsetBytes: 4,
+                receiveId: "receive-1",
+            })
+        ).nextOffsetBytes,
+        8,
+    );
+    assert.deepEqual(calls, [
+        ["payload.read", readInput],
+        ["receive.write", { offsetBytes: 4, receiveId: "receive-1" }],
+    ]);
 });
 
-test("worker rejects artifact calls before opening a port when it is not ready", async t => {
+test("worker rejects artifact calls before opening a port when it is not ready", async (t) => {
     const name = asInstanceName("alpha");
     let connections = 0;
-    const endpoint = new Endpoint({ host: "control", connectChannel: async () => { connections += 1; throw new Error("must not connect"); } });
-    const transportConnection = new TransportConnection(async () => { throw new Error("must not connect"); });
+    const endpoint = new Endpoint({
+        host: "control",
+        connectChannel: async () => {
+            connections += 1;
+            throw new Error("must not connect");
+        },
+    });
+    const transportConnection = new TransportConnection(async () => {
+        throw new Error("must not connect");
+    });
     const worker = new WorkerInstance({
         admission: { active: () => true, enabled: () => true },
-        config: resolveWorkerInstanceConfig({ managementMode: "selfManaged", name, transportConnection }),
-        endpoint, events: new InstanceEventBuffer(name, 16), protocolClient: new WorkerProtocolClient(endpoint, "alpha-worker"),
+        config: resolveWorkerInstanceConfig({
+            managementMode: "selfManaged",
+            name,
+            transportConnection,
+        }),
+        endpoint,
+        events: new InstanceEventBuffer(name, 16),
+        protocolClient: new WorkerProtocolClient(endpoint, "alpha-worker"),
         onReadyChanged: async () => {},
-        stateMachine: new InstanceStateMachine(name), transportConnection,
+        stateMachine: new InstanceStateMachine(name),
+        transportConnection,
     });
     t.after(() => worker.supervision.close());
-    await assert.rejects(worker.execution.artifact.openArtifactPayload({ expiresAtMs: 100, path: "./result.bin", workspace: "/workspace" }), { code: runtimeErrorCodes.instanceNotReady });
+    await assert.rejects(
+        worker.execution.artifact.openArtifactPayload({
+            expiresAtMs: 100,
+            path: "./result.bin",
+            workspace: "/workspace",
+        }),
+        { code: runtimeErrorCodes.instanceNotReady },
+    );
     assert.equal(connections, 0);
 });
 
-test("audit persists instance lifecycle events across runtime reopening", async t => {
+test("audit persists instance lifecycle events across runtime reopening", async (t) => {
     const root = await createTestTempDirectory("instance-audit-");
-    const options = { instanceName: asInstanceName("alpha"), filePath: join(root, "audit.sqlite3"), eventBufferSize: 16 };
+    const options = {
+        instanceName: asInstanceName("alpha"),
+        filePath: join(root, "audit.sqlite3"),
+        eventBufferSize: 16,
+    };
     const audit = createAuditRuntime(options);
     t.after(() => audit.close());
     const inputs: Array<{ type: string; data: JsonValue }> = [
         { type: "mcp.sessionOpened", data: { sessionId: "session-1" } },
         { type: "mcp.toolCalled", data: { ctxId: "ctx-1", source: "mcp", toolName: "bash_run" } },
-        { type: "mcp.toolCalled", data: { requestId: "request-1", source: "mcp", toolName: "file_read" } },
+        {
+            type: "mcp.toolCalled",
+            data: { requestId: "request-1", source: "mcp", toolName: "file_read" },
+        },
         { type: "mcp.sessionClosed", data: { sessionId: "session-1" } },
     ];
-    const records = inputs.map((record, index) => ({ ...record, at: new Date().toISOString(), instanceName: options.instanceName, seq: index + 1 }));
+    const records = inputs.map((record, index) => ({
+        ...record,
+        at: new Date().toISOString(),
+        instanceName: options.instanceName,
+        seq: index + 1,
+    }));
     for (const record of records) await audit.api.events.append(record);
     await audit.close();
     const reopened = createAuditRuntime(options);
@@ -114,17 +222,31 @@ test("audit persists instance lifecycle events across runtime reopening", async 
     assert.equal(reopened.api.events.readHighWater(), 4);
 });
 
-test("closing audit drains admitted writes and rejects further writes", async t => {
+test("closing audit drains admitted writes and rejects further writes", async (t) => {
     const root = await createTestTempDirectory("instance-audit-close-");
-    const options = { instanceName: asInstanceName("alpha"), filePath: join(root, "audit.sqlite3"), eventBufferSize: 16 };
+    const options = {
+        instanceName: asInstanceName("alpha"),
+        filePath: join(root, "audit.sqlite3"),
+        eventBufferSize: 16,
+    };
     const audit = createAuditRuntime(options);
     const state = audit.api.state<{ value: number }>("test-state");
     const writing = state.put("key", { value: 7 });
     const closing = audit.close();
     await Promise.all([writing, closing]);
     await assert.rejects(state.put("late", { value: 8 }), /closing/);
-    await assert.rejects(audit.api.events.append({ at: new Date().toISOString(), instanceName: options.instanceName, seq: 1, type: "late" }), /closing/);
+    await assert.rejects(
+        audit.api.events.append({
+            at: new Date().toISOString(),
+            instanceName: options.instanceName,
+            seq: 1,
+            type: "late",
+        }),
+        /closing/,
+    );
     const reopened = createAuditRuntime(options);
     t.after(() => reopened.close());
-    assert.deepEqual(await reopened.api.state<{ value: number }>("test-state").get("key"), { value: 7 });
+    assert.deepEqual(await reopened.api.state<{ value: number }>("test-state").get("key"), {
+        value: 7,
+    });
 });

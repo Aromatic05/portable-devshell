@@ -51,7 +51,11 @@ esac
     let install = service("install", Some(&owner));
     assert!(install.status.success(), "{:?}", install);
     let original = fs::read(&unit).unwrap();
-    assert!(fs::read_to_string(&calls).unwrap().contains("--user start "));
+    assert!(
+        fs::read_to_string(&calls)
+            .unwrap()
+            .contains("--user start ")
+    );
     fs::write(&calls, "").unwrap();
 
     for home in [Some(other.as_path()), None] {
@@ -73,9 +77,11 @@ esac
     let uninstall = service("uninstall", Some(&owner));
     assert!(uninstall.status.success(), "{:?}", uninstall);
     assert!(!unit.exists());
-    assert!(fs::read_to_string(&calls)
-        .unwrap()
-        .contains("--user disable --now devshell-worker-test-owned.service\n"));
+    assert!(
+        fs::read_to_string(&calls)
+            .unwrap()
+            .contains("--user disable --now devshell-worker-test-owned.service\n")
+    );
 
     fs::write(&calls, "").unwrap();
     let absent = service("uninstall", Some(&other));

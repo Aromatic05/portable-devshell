@@ -60,19 +60,16 @@ test("WSS reverse connection authenticates, handshakes, and a higher generation 
         assert.notEqual(address, null);
         const port = (address as { port: number }).port;
         const code = await credentialStore.createDeviceCode("reverse-test");
-        const enrollmentResponse = await fetch(
-            `http://127.0.0.1:${port}/base/reverse/v1/enroll`,
-            {
-                body: JSON.stringify({
-                    arch: "x64",
-                    deviceCode: code.deviceCode,
-                    os: "test",
-                    workerVersion: "test",
-                }),
-                headers: { "content-type": "application/json" },
-                method: "POST",
-            },
-        );
+        const enrollmentResponse = await fetch(`http://127.0.0.1:${port}/base/reverse/v1/enroll`, {
+            body: JSON.stringify({
+                arch: "x64",
+                deviceCode: code.deviceCode,
+                os: "test",
+                workerVersion: "test",
+            }),
+            headers: { "content-type": "application/json" },
+            method: "POST",
+        });
         assert.equal(enrollmentResponse.status, 200);
         const enrollment = (await enrollmentResponse.json()) as {
             deviceToken: string;
@@ -113,26 +110,15 @@ test("WSS reverse connection authenticates, handshakes, and a higher generation 
         assert.ok(second.acks.length > 0, "WSS v2 replies must receive frame ACKs");
 
         const reverseControl = credentials;
-        reverseControl.setDisconnectHandler((instanceName) =>
-            connections.disconnect(instanceName),
-        );
+        reverseControl.setDisconnectHandler((instanceName) => connections.disconnect(instanceName));
         const secondClosed = second.closed;
         const rotated = await reverseControl.rotateDeviceToken("reverse-test");
         assert.notEqual(rotated.deviceToken, enrollment.deviceToken);
         assert.equal(
-            await credentialStore.authenticate(
-                "reverse-test",
-                enrollment.deviceToken,
-            ),
+            await credentialStore.authenticate("reverse-test", enrollment.deviceToken),
             false,
         );
-        assert.equal(
-            await credentialStore.authenticate(
-                "reverse-test",
-                rotated.deviceToken,
-            ),
-            true,
-        );
+        assert.equal(await credentialStore.authenticate("reverse-test", rotated.deviceToken), true);
         await secondClosed;
         await waitUntil(
             () => instance.supervision.snapshot().reverse?.availability === "offline",
@@ -149,11 +135,12 @@ test("WSS reverse connection authenticates, handshakes, and a higher generation 
             () =>
                 instance.supervision.snapshot().reverse?.generation === 1 &&
                 instance.supervision.snapshot().ready === true,
-            () => JSON.stringify({
-                snapshot: instance.supervision.snapshot(),
-                methods: restarted.methods,
-                errors: restarted.errors,
-            }),
+            () =>
+                JSON.stringify({
+                    snapshot: instance.supervision.snapshot(),
+                    methods: restarted.methods,
+                    errors: restarted.errors,
+                }),
         );
         // Instance snapshot readiness becomes visible at the activation step,
         // *before* credential rollover is atomically committed. The explicit
@@ -161,10 +148,17 @@ test("WSS reverse connection authenticates, handshakes, and a higher generation 
         // Do not turn a valid in-flight predecessor token into a flaky failure.
         await waitUntil(
             () => restarted.acks.includes("ready"),
-            () => JSON.stringify({ acks: restarted.acks, methods: restarted.methods,
-                snapshot: instance.supervision.snapshot() }),
+            () =>
+                JSON.stringify({
+                    acks: restarted.acks,
+                    methods: restarted.methods,
+                    snapshot: instance.supervision.snapshot(),
+                }),
         );
-        assert.equal(await credentialStore.authenticate("reverse-test", rotated.deviceToken), false);
+        assert.equal(
+            await credentialStore.authenticate("reverse-test", rotated.deviceToken),
+            false,
+        );
         connections.disconnect("reverse-test");
         await restarted.closed;
     } finally {
@@ -210,19 +204,16 @@ test("SSE plus POST fallback completes RPC handshake and deduplicates repeated u
         assert.notEqual(address, null);
         const port = (address as { port: number }).port;
         const code = await credentialStore.createDeviceCode("reverse-test");
-        const enrollmentResponse = await fetch(
-            `http://127.0.0.1:${port}/base/reverse/v1/enroll`,
-            {
-                body: JSON.stringify({
-                    arch: "x64",
-                    deviceCode: code.deviceCode,
-                    os: "test",
-                    workerVersion: "test",
-                }),
-                headers: { "content-type": "application/json" },
-                method: "POST",
-            },
-        );
+        const enrollmentResponse = await fetch(`http://127.0.0.1:${port}/base/reverse/v1/enroll`, {
+            body: JSON.stringify({
+                arch: "x64",
+                deviceCode: code.deviceCode,
+                os: "test",
+                workerVersion: "test",
+            }),
+            headers: { "content-type": "application/json" },
+            method: "POST",
+        });
         assert.equal(enrollmentResponse.status, 200);
         const enrollment = (await enrollmentResponse.json()) as {
             deviceToken: string;
@@ -232,12 +223,9 @@ test("SSE plus POST fallback completes RPC handshake and deduplicates repeated u
             "X-Devshell-Generation": "1",
             "X-Devshell-Instance": "reverse-test",
         };
-        const sseResponse = await fetch(
-            `http://127.0.0.1:${port}/base/reverse/v1/events`,
-            {
-                headers,
-            },
-        );
+        const sseResponse = await fetch(`http://127.0.0.1:${port}/base/reverse/v1/events`, {
+            headers,
+        });
         assert.equal(sseResponse.status, 200);
         assert.ok(sseResponse.body);
         const reader = sseResponse.body.getReader();
@@ -257,17 +245,14 @@ test("SSE plus POST fallback completes RPC handshake and deduplicates repeated u
                     generation: 1,
                 };
                 const post = async () => {
-                    const upload = await fetch(
-                        `http://127.0.0.1:${port}/base/reverse/v1/frames`,
-                        {
-                            body: JSON.stringify(body),
-                            headers: {
-                                ...headers,
-                                "content-type": "application/json",
-                            },
-                            method: "POST",
+                    const upload = await fetch(`http://127.0.0.1:${port}/base/reverse/v1/frames`, {
+                        body: JSON.stringify(body),
+                        headers: {
+                            ...headers,
+                            "content-type": "application/json",
                         },
-                    );
+                        method: "POST",
+                    });
                     assert.equal(upload.status, 200);
                     assert.deepEqual(await upload.json(), {
                         acceptedThrough: upstreamSeq,
@@ -279,13 +264,9 @@ test("SSE plus POST fallback completes RPC handshake and deduplicates repeated u
             },
             () => undefined,
         );
-        void serveWorkerEndpoint(sseChannel, methods).catch(
-            (error: unknown) => {
-                sseChannel.finish(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
-            },
-        );
+        void serveWorkerEndpoint(sseChannel, methods).catch((error: unknown) => {
+            sseChannel.finish(error instanceof Error ? error : new Error(String(error)));
+        });
 
         while (methods.length < 3) {
             const chunk = await reader.read();
@@ -296,15 +277,11 @@ test("SSE plus POST fallback completes RPC handshake and deduplicates repeated u
                 const event = buffered.slice(0, boundary);
                 buffered = buffered.slice(boundary + 2);
                 boundary = buffered.indexOf("\n\n");
-                const dataLine = event
-                    .split("\n")
-                    .find((line) => line.startsWith("data:"));
+                const dataLine = event.split("\n").find((line) => line.startsWith("data:"));
                 if (dataLine === undefined) {
                     continue;
                 }
-                sseChannel.emit(
-                    Buffer.from(dataLine.slice(5).trim(), "base64"),
-                );
+                sseChannel.emit(Buffer.from(dataLine.slice(5).trim(), "base64"));
             }
         }
 
@@ -312,11 +289,7 @@ test("SSE plus POST fallback completes RPC handshake and deduplicates repeated u
             () => instance.supervision.snapshot().ready === true,
             () => JSON.stringify({ methods, snapshot: instance.supervision.snapshot() }),
         );
-        assert.deepEqual(methods, [
-            "worker.ping",
-            "worker.handshake",
-            "tools.list",
-        ]);
+        assert.deepEqual(methods, ["worker.ping", "worker.handshake", "tools.list"]);
         assert.equal(instance.supervision.snapshot().reverse?.transport, "sse");
         await reader.cancel();
         sseChannel.finish();
@@ -362,15 +335,16 @@ function connectWorker(
     const channel = new TestWorkerChannel(
         async (data) =>
             await new Promise<void>((resolve, reject) => {
-                const frame = protocol === "v2"
-                    ? (() => {
-                        const header = Buffer.alloc(28);
-                        header.write("DSR2", 0, "ascii");
-                        session.copy(header, 4);
-                        header.writeBigUInt64BE(++frameSequence, 20);
-                        return Buffer.concat([header, Buffer.from(data)]);
-                    })()
-                    : data;
+                const frame =
+                    protocol === "v2"
+                        ? (() => {
+                              const header = Buffer.alloc(28);
+                              header.write("DSR2", 0, "ascii");
+                              session.copy(header, 4);
+                              header.writeBigUInt64BE(++frameSequence, 20);
+                              return Buffer.concat([header, Buffer.from(data)]);
+                          })()
+                        : data;
                 socket.send(frame, { binary: true }, (error) =>
                     error == null ? resolve() : reject(error),
                 );
@@ -390,9 +364,7 @@ function connectWorker(
             return;
         }
         assert.equal(isBinary, true);
-        channel.emit(
-            Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer),
-        );
+        channel.emit(Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer));
     });
     socket.on("error", (error) => {
         errors.push(error.message);
@@ -400,17 +372,13 @@ function connectWorker(
     });
     socket.once("close", (code, reason) => {
         channel.finish(
-            code === 1000
-                ? undefined
-                : new Error(`WebSocket closed: ${code} ${reason.toString()}`),
+            code === 1000 ? undefined : new Error(`WebSocket closed: ${code} ${reason.toString()}`),
         );
     });
     return {
         acks,
         closed: new Promise((resolve) =>
-            socket.once("close", (code, reason) =>
-                resolve({ code, reason: reason.toString() }),
-            ),
+            socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })),
         ),
         errors,
         methods,
@@ -430,10 +398,7 @@ class TestWorkerChannel implements Channel {
     #closed = false;
     #writeTail: Promise<void> = Promise.resolve();
 
-    constructor(
-        send: (data: Uint8Array) => Promise<void>,
-        closeTransport: () => void,
-    ) {
+    constructor(send: (data: Uint8Array) => Promise<void>, closeTransport: () => void) {
         this.#send = send;
         this.#closeTransport = closeTransport;
     }
@@ -443,8 +408,7 @@ class TestWorkerChannel implements Channel {
     }
 
     write(data: Uint8Array): Promise<void> {
-        if (this.#closed)
-            return Promise.reject(new Error("worker channel is closed"));
+        if (this.#closed) return Promise.reject(new Error("worker channel is closed"));
         const copy = Uint8Array.from(data);
         const write = this.#writeTail.then(() => this.#send(copy));
         this.#writeTail = write.catch(() => undefined);
@@ -469,8 +433,7 @@ class TestWorkerChannel implements Channel {
 
     emit(data: Uint8Array): void {
         if (this.#closed) return;
-        for (const listener of [...this.#dataListeners])
-            listener(Uint8Array.from(data));
+        for (const listener of [...this.#dataListeners]) listener(Uint8Array.from(data));
     }
 
     finish(error?: Error): void {
@@ -482,10 +445,7 @@ class TestWorkerChannel implements Channel {
     }
 }
 
-async function serveWorkerEndpoint(
-    channel: Channel,
-    methods: string[],
-): Promise<void> {
+async function serveWorkerEndpoint(channel: Channel, methods: string[]): Promise<void> {
     const endpoint = new Endpoint({ host: "reverse-test-worker" });
     const core = new Rpc(endpoint.bind("core"), {
         "worker.ping": () => {
@@ -507,9 +467,7 @@ async function serveWorkerEndpoint(
             return responseFor("tools.list");
         },
     });
-    const closed = new Promise<void>((resolve) =>
-        channel.onClose(() => resolve()),
-    );
+    const closed = new Promise<void>((resolve) => channel.onClose(() => resolve()));
     const detach = await endpoint.accept(channel);
     try {
         await closed;

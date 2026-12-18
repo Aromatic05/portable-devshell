@@ -20,27 +20,40 @@ it("keeps Audit current while visible without repeatedly pulling every Web domai
         Object.assign(domains.toolCalls, { refresh });
         const store = new WebStore(domains.domains);
         const fullRefresh = vi.spyOn(store, "refreshAudit");
-        const view = render(withWebDomains(domains, <Audit
-            store={store}
-            navigate={() => undefined}
-            route={{ page: "audit", view: "timeline", scope: { kind: "all" } }}
-        />));
+        const view = render(
+            withWebDomains(
+                domains,
+                <Audit
+                    store={store}
+                    navigate={() => undefined}
+                    route={{ page: "audit", view: "timeline", scope: { kind: "all" } }}
+                />,
+            ),
+        );
 
-        await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(30_000);
+        });
         expect(refresh).toHaveBeenCalledExactlyOnceWith("alpha", expect.any(AbortSignal));
         expect(screen.getByText("file_read", { selector: "strong" })).toBeInTheDocument();
         expect(fullRefresh).not.toHaveBeenCalled();
 
         visibility.mockReturnValue("hidden");
-        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(60_000);
+        });
         expect(refresh).toHaveBeenCalledTimes(1);
 
         visibility.mockReturnValue("visible");
-        await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+        await act(async () => {
+            document.dispatchEvent(new Event("visibilitychange"));
+        });
         expect(refresh).toHaveBeenCalledTimes(2);
 
         view.unmount();
-        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(60_000);
+        });
         expect(refresh).toHaveBeenCalledTimes(2);
     } finally {
         visibility.mockRestore();
@@ -54,19 +67,32 @@ it("does not pile up Audit reads while a previous refresh is pending", async () 
         const domains = new WebTestDomains();
         domains.setInstances([{ name: "alpha" }]);
         let finish!: () => void;
-        const first = new Promise<void>((resolve) => { finish = resolve; });
+        const first = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
         const refresh = vi.fn().mockReturnValueOnce(first).mockResolvedValue(undefined);
         Object.assign(domains.toolCalls, { refresh });
-        const view = render(withWebDomains(domains, <Audit
-            store={new WebStore(domains.domains)}
-            navigate={() => undefined}
-            route={{ page: "audit", view: "timeline", scope: { kind: "all" } }}
-        />));
+        const view = render(
+            withWebDomains(
+                domains,
+                <Audit
+                    store={new WebStore(domains.domains)}
+                    navigate={() => undefined}
+                    route={{ page: "audit", view: "timeline", scope: { kind: "all" } }}
+                />,
+            ),
+        );
 
-        await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(90_000);
+        });
         expect(refresh).toHaveBeenCalledTimes(1);
-        await act(async () => { finish(); });
-        await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+        await act(async () => {
+            finish();
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(30_000);
+        });
         expect(refresh).toHaveBeenCalledTimes(2);
         view.unmount();
     } finally {

@@ -68,10 +68,7 @@ export class WorkerOwnership {
         }
 
         if (!this.options.admission.active()) {
-            if (
-                started &&
-                this.options.snapshot().daemonState !== "stopped"
-            ) {
+            if (started && this.options.snapshot().daemonState !== "stopped") {
                 await this.options.lifecycle.stop();
             }
             throw createRemoteError({
@@ -98,23 +95,21 @@ export class WorkerOwnership {
 
     async #releaseReference(reference: string): Promise<void> {
         if (!this.#references.has(reference)) return;
-        if (
-            this.#references.size > 1 ||
-            !this.#autoOwned ||
-            this.#explicitlyOwned
-        ) {
+        if (this.#references.size > 1 || !this.#autoOwned || this.#explicitlyOwned) {
             this.#references.delete(reference);
             return;
         }
-        if (this.options.snapshot().daemonState !== "stopped")
-            await this.options.lifecycle.stop();
+        if (this.options.snapshot().daemonState !== "stopped") await this.options.lifecycle.stop();
         this.#references.delete(reference);
         this.#autoOwned = false;
     }
 
     #exclusive<T>(operation: () => Promise<T>): Promise<T> {
         const result = this.#operation.then(operation);
-        this.#operation = result.then(() => undefined, () => undefined);
+        this.#operation = result.then(
+            () => undefined,
+            () => undefined,
+        );
         return result;
     }
 

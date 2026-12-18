@@ -33,9 +33,7 @@ export function assertExtensionSandboxMessage(
             "Extension sandbox message byte limit must be a positive safe integer.",
         );
     }
-    const stack: SandboxValidationFrame[] = [
-        { depth: 0, entering: true, value },
-    ];
+    const stack: SandboxValidationFrame[] = [{ depth: 0, entering: true, value }];
     let stackLength = 1;
     const ancestors = new SandboxWeakSet<object>();
     let bytes = 0;
@@ -45,21 +43,15 @@ export function assertExtensionSandboxMessage(
         const frame = stack[--stackLength]!;
         const candidate = frame.value;
         if (!frame.entering) {
-            sandboxApply(sandboxWeakSetDelete, ancestors, [
-                candidate as object,
-            ]);
+            sandboxApply(sandboxWeakSetDelete, ancestors, [candidate as object]);
             continue;
         }
         nodes += 1;
         if (nodes > EXTENSION_SANDBOX_MAX_MESSAGE_NODES) {
-            throw new TypeError(
-                `${label} exceeds the sandbox message node limit.`,
-            );
+            throw new TypeError(`${label} exceeds the sandbox message node limit.`);
         }
         if (frame.depth > EXTENSION_SANDBOX_MAX_MESSAGE_DEPTH) {
-            throw new TypeError(
-                `${label} exceeds the sandbox message depth limit.`,
-            );
+            throw new TypeError(`${label} exceeds the sandbox message depth limit.`);
         }
 
         if (candidate === null) {
@@ -76,28 +68,16 @@ export function assertExtensionSandboxMessage(
                 );
                 continue;
             case "boolean":
-                bytes = addSandboxMessageBytes(
-                    bytes,
-                    candidate ? 4 : 5,
-                    maxBytes,
-                    label,
-                );
+                bytes = addSandboxMessageBytes(bytes, candidate ? 4 : 5, maxBytes, label);
                 continue;
             case "number": {
                 if (!sandboxNumberIsFinite(candidate)) {
-                    throw new TypeError(
-                        `${label} contains a non-finite number.`,
-                    );
+                    throw new TypeError(`${label} contains a non-finite number.`);
                 }
                 const encoded = sandboxJsonStringify(candidate);
                 if (encoded === undefined)
                     throw new TypeError(`${label} contains an invalid number.`);
-                bytes = addSandboxMessageBytes(
-                    bytes,
-                    encoded.length,
-                    maxBytes,
-                    label,
-                );
+                bytes = addSandboxMessageBytes(bytes, encoded.length, maxBytes, label);
                 continue;
             }
             case "object":
@@ -118,14 +98,8 @@ export function assertExtensionSandboxMessage(
         };
 
         if (sandboxArrayIsArray(candidate)) {
-            const structuralBytes =
-                candidate.length === 0 ? 2 : candidate.length + 1;
-            bytes = addSandboxMessageBytes(
-                bytes,
-                structuralBytes,
-                maxBytes,
-                label,
-            );
+            const structuralBytes = candidate.length === 0 ? 2 : candidate.length + 1;
+            bytes = addSandboxMessageBytes(bytes, structuralBytes, maxBytes, label);
             assertJsonArrayShape(candidate, label);
             for (let index = candidate.length - 1; index >= 0; index -= 1) {
                 stack[stackLength++] = {
@@ -160,9 +134,7 @@ export function assertExtensionSandboxMessage(
                 descriptor.enumerable !== true ||
                 !("value" in descriptor)
             ) {
-                throw new TypeError(
-                    `${label} contains a non-enumerable or accessor property.`,
-                );
+                throw new TypeError(`${label} contains a non-enumerable or accessor property.`);
             }
             if (descriptor.value === undefined) {
                 throw new TypeError(`${label} contains undefined.`);
@@ -197,19 +169,14 @@ function assertJsonArrayShape(value: unknown[], label: string): void {
             !("value" in descriptor) ||
             descriptor.value === undefined
         ) {
-            throw new TypeError(
-                `${label} contains an array hole, accessor, or undefined value.`,
-            );
+            throw new TypeError(`${label} contains an array hole, accessor, or undefined value.`);
         }
     }
     const keys = sandboxOwnKeys(value);
     for (let index = 0; index < keys.length; index += 1) {
         const key = keys[index]!;
         if (key === "length") continue;
-        if (
-            typeof key !== "string" ||
-            !isCanonicalArrayIndex(key, value.length)
-        ) {
+        if (typeof key !== "string" || !isCanonicalArrayIndex(key, value.length)) {
             throw new TypeError(`${label} contains a non-JSON array property.`);
         }
     }
@@ -219,10 +186,7 @@ function isCanonicalArrayIndex(value: string, length: number): boolean {
     if (value.length === 0) return false;
     const index = sandboxToNumber(value);
     return (
-        sandboxNumberIsSafeInteger(index) &&
-        index >= 0 &&
-        index < length &&
-        `${index}` === value
+        sandboxNumberIsSafeInteger(index) && index >= 0 && index < length && `${index}` === value
     );
 }
 
@@ -231,9 +195,7 @@ function jsonStringBytes(value: string, remainingBytes: number): number {
     if (rawBytes > remainingBytes) return rawBytes;
     const encoded = sandboxJsonStringify(value);
     if (encoded === undefined)
-        throw new TypeError(
-            "Extension sandbox string could not be JSON encoded.",
-        );
+        throw new TypeError("Extension sandbox string could not be JSON encoded.");
     return sandboxByteLength(encoded, "utf8");
 }
 
@@ -245,9 +207,7 @@ function addSandboxMessageBytes(
 ): number {
     const next = current + addition;
     if (next > maxBytes) {
-        throw new TypeError(
-            `${label} exceeds the ${maxBytes}-byte sandbox message limit.`,
-        );
+        throw new TypeError(`${label} exceeds the ${maxBytes}-byte sandbox message limit.`);
     }
     return next;
 }

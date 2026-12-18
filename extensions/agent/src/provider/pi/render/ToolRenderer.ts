@@ -35,17 +35,9 @@ import {
     summarizeRecord,
     textContentLines,
 } from "./Utils.js";
-import {
-    formatShellCall,
-    renderBashResult,
-    renderBashResultComponent,
-} from "./Shell.js";
+import { formatShellCall, renderBashResult, renderBashResultComponent } from "./Shell.js";
 
-
-export {
-    parseEditChangeSet,
-    renderWorkerUnifiedDiff,
-} from "./FileEdit.js";
+export { parseEditChangeSet, renderWorkerUnifiedDiff } from "./FileEdit.js";
 export type {
     PiThemeLike,
     PiToolRenderContextLike,
@@ -82,12 +74,8 @@ export function renderPiToolCall(
     theme: PiThemeLike,
     context: PiToolRenderContextLike,
 ): Component {
-    if (toolName === "file_edit")
-        return renderFileEditCallComponent(args, theme, context);
-    return setText(
-        context.lastComponent,
-        formatPiToolCall(toolName, args, theme),
-    );
+    if (toolName === "file_edit") return renderFileEditCallComponent(args, theme, context);
+    return setText(context.lastComponent, formatPiToolCall(toolName, args, theme));
 }
 
 export function renderPiToolResult(
@@ -99,46 +87,28 @@ export function renderPiToolResult(
 ): Component {
     if (toolName === "file_edit")
         return renderFileEditResultComponent(result, options, theme, context);
-    if (context.isError)
-        return setText(context.lastComponent, renderError(result, theme));
+    if (context.isError) return setText(context.lastComponent, renderError(result, theme));
 
     switch (toolName) {
         case "file_read":
             return renderFileReadComponent(result, options, theme, context);
         case "file_glob":
         case "file_grep":
-            return renderFileSummaryComponent(
-                toolName,
-                result,
-                options,
-                theme,
-                context,
-            );
+            return renderFileSummaryComponent(toolName, result, options, theme, context);
         case "bash_run":
         case "task_input":
             return renderBashResultComponent(result, options, theme, context);
         default:
             return setText(
                 context.lastComponent,
-                formatPiToolResult(
-                    toolName,
-                    result,
-                    options.expanded,
-                    theme,
-                    false,
-                ),
+                formatPiToolResult(toolName, result, options.expanded, theme, false),
             );
     }
 }
 
-export function formatPiToolCall(
-    toolName: string,
-    args: unknown,
-    theme?: PiThemeLike,
-): string {
+export function formatPiToolCall(toolName: string, args: unknown, theme?: PiThemeLike): string {
     const record = asRecord(args);
-    if (record === undefined)
-        return style(theme, "toolTitle", displayToolLabel(toolName), true);
+    if (record === undefined) return style(theme, "toolTitle", displayToolLabel(toolName), true);
 
     switch (toolName) {
         case "agent_interact":
@@ -157,17 +127,10 @@ export function formatPiToolCall(
                     : source !== undefined
                       ? [source.split("\n", 1)[0]!.trim().slice(0, 80)]
                       : summarizeRecord(record);
-            return joinCall(
-                style(theme, "toolTitle", "code", true),
-                detail,
-                theme,
-            );
+            return joinCall(style(theme, "toolTitle", "code", true), detail, theme);
         }
         case "file_edit":
-            return formatFileEditStaticCall(
-                stringField(record, "changes"),
-                theme,
-            );
+            return formatFileEditStaticCall(stringField(record, "changes"), theme);
         case "file_glob":
             return formatGlobCall(record, theme);
         case "file_grep":
@@ -197,21 +160,12 @@ export function formatPiToolResult(
         case "agent_manage":
         case "agent_poll":
         case "agent_spawn":
-            return joinStyled(
-                renderAgentResult(toolName, result.details, expanded, theme),
-                theme,
-            );
+            return joinStyled(renderAgentResult(toolName, result.details, expanded, theme), theme);
         case "bash_run":
         case "task_input":
-            return joinStyled(
-                renderBashResult(result.details, expanded),
-                theme,
-            );
+            return joinStyled(renderBashResult(result.details, expanded), theme);
         case "file_edit":
-            return joinStyled(
-                renderFileEditFallback(result.details, theme),
-                theme,
-            );
+            return joinStyled(renderFileEditFallback(result.details, theme), theme);
         case "file_glob":
             return joinStyled(renderFileGlob(result.details, expanded), theme);
         case "file_grep":

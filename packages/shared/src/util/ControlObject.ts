@@ -85,23 +85,39 @@ export const ControlObject = Object.freeze({
         readonly subscribe?: ControlPortStreamHandler;
         readonly subscribePath?: string;
     }): ControlObjectSpec {
-        const definitionId = spec.definitionId ?? `control.${spec.objectId.replace(/^\/(?:control\/)?/u, "").replaceAll("/", ".")}`;
+        const definitionId =
+            spec.definitionId ??
+            `control.${spec.objectId.replace(/^\/(?:control\/)?/u, "").replaceAll("/", ".")}`;
         const entries = Object.entries(spec.methods);
         const descriptors: ControlObjectMethodDescriptor[] = [
             ...(spec.extraMethods ?? []),
-            ...entries.map(([name, m]) => Object.freeze({
-                ...(m.mutating === true ? { mutating: true } : {}),
-                name,
-                visibility: m.visibility ?? "owner",
-            })),
+            ...entries.map(([name, m]) =>
+                Object.freeze({
+                    ...(m.mutating === true ? { mutating: true } : {}),
+                    name,
+                    visibility: m.visibility ?? "owner",
+                }),
+            ),
         ];
-        const methodMap = new Map<string, ControlObjectMethodHandler>(entries.map(([name, m]) => [name, m.handle]));
+        const methodMap = new Map<string, ControlObjectMethodHandler>(
+            entries.map(([name, m]) => [name, m.handle]),
+        );
         return {
-            definition: Object.freeze({ id: definitionId, kind: "control", methods: Object.freeze(descriptors), scope: "control" }),
-            ...(spec.extraDefinitions === undefined ? {} : { extraDefinitions: spec.extraDefinitions }),
+            definition: Object.freeze({
+                id: definitionId,
+                kind: "control",
+                methods: Object.freeze(descriptors),
+                scope: "control",
+            }),
+            ...(spec.extraDefinitions === undefined
+                ? {}
+                : { extraDefinitions: spec.extraDefinitions }),
             handler: (handle, method, input, context) => {
                 const fn = methodMap.get(method);
-                if (!fn) throw Errors.invalidTarget(`Method "${method}" is not available on "${handle.path}".`);
+                if (!fn)
+                    throw Errors.invalidTarget(
+                        `Method "${method}" is not available on "${handle.path}".`,
+                    );
                 return fn(input, context, handle);
             },
             ...(spec.nodeKind === undefined ? {} : { nodeKind: spec.nodeKind }),

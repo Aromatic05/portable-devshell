@@ -74,10 +74,7 @@ export async function packageComputerRuntime(options = {}) {
     }
 }
 
-if (
-    process.argv[1] !== undefined &&
-    import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const args = process.argv.slice(2);
     const result = await packageComputerRuntime({
         outputDirectory: readOption(args, "--output-dir"),

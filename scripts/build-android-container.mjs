@@ -11,10 +11,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-import {
-    ensureAndroidNdkBuild,
-    verifyElf16KbAlignment,
-} from "./android-ndk.mjs";
+import { ensureAndroidNdkBuild, verifyElf16KbAlignment } from "./android-ndk.mjs";
 
 const CARGO_COMMAND = readCommandSpec("PORTABLE_DEVSHELL_BUILD_CARGO", "cargo");
 
@@ -37,17 +34,14 @@ const TARGETS = {
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
-const explicitTarget =
-    args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
+const explicitTarget = args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
 const optionArgs = explicitTarget === undefined ? args : args.slice(1);
 const outputDirectory = readOption(optionArgs, "--output-dir");
 const verifyElf = optionArgs.includes("--verify-elf");
 assertNoUnknownOptions(optionArgs, ["--output-dir", "--verify-elf"]);
 
 if (explicitTarget === undefined) {
-    throw new Error(
-        "android container target is required (android-arm64 or android-x64)",
-    );
+    throw new Error("android container target is required (android-arm64 or android-x64)");
 }
 const target = TARGETS[explicitTarget];
 if (target === undefined) {
@@ -97,23 +91,15 @@ if (outputDirectory !== undefined) {
     mkdirSync(dirname(outputPath), { recursive: true });
     copyFileSync(sourceBinary, outputPath);
     chmodSync(outputPath, 0o755);
-    writeFileSync(
-        shaPath,
-        `${createHash("sha256").update(bytes).digest("hex")}\n`,
-        "utf8",
-    );
+    writeFileSync(shaPath, `${createHash("sha256").update(bytes).digest("hex")}\n`, "utf8");
 }
 
 function run(command, commandArgs, options = {}) {
-    const result = spawnSync(
-        command.command,
-        [...command.args, ...commandArgs],
-        {
-            cwd: repoRoot,
-            env: options.env,
-            stdio: "inherit",
-        },
-    );
+    const result = spawnSync(command.command, [...command.args, ...commandArgs], {
+        cwd: repoRoot,
+        env: options.env,
+        stdio: "inherit",
+    });
     if (result.status !== 0) {
         process.exit(result.status ?? 1);
     }
@@ -130,9 +116,7 @@ function readCommandSpec(environmentName, fallback) {
         parsed.length === 0 ||
         parsed.some((value) => typeof value !== "string" || value.length === 0)
     ) {
-        throw new Error(
-            `${environmentName} must be a non-empty JSON string array`,
-        );
+        throw new Error(`${environmentName} must be a non-empty JSON string array`);
     }
     return { args: parsed.slice(1), command: parsed[0] };
 }

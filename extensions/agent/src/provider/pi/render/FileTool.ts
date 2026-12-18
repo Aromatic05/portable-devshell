@@ -22,21 +22,14 @@ import {
     textContentLines,
 } from "./Utils.js";
 
-export function formatReadCall(
-    record: Record<string, unknown>,
-    theme?: PiThemeLike,
-): string {
+export function formatReadCall(record: Record<string, unknown>, theme?: PiThemeLike): string {
     const title = style(theme, "toolTitle", "read", true);
     const files = record.files;
     if (Array.isArray(files)) {
         const requests = files
             .map(asRecord)
-            .filter(
-                (entry): entry is Record<string, unknown> =>
-                    entry !== undefined,
-            );
-        if (requests.length === 1)
-            return formatReadRequest(title, requests[0]!, theme);
+            .filter((entry): entry is Record<string, unknown> => entry !== undefined);
+        if (requests.length === 1) return formatReadRequest(title, requests[0]!, theme);
         const paths = requests
             .map((entry) => stringField(entry, "path"))
             .filter((value): value is string => value !== undefined);
@@ -44,19 +37,12 @@ export function formatReadCall(
             paths.length <= 3
                 ? paths.join(", ")
                 : `${paths.slice(0, 3).join(", ")} +${paths.length - 3}`;
-        return joinCall(
-            title,
-            [`${requests.length} files`, preview || undefined],
-            theme,
-        );
+        return joinCall(title, [`${requests.length} files`, preview || undefined], theme);
     }
     return formatReadRequest(title, record, theme);
 }
 
-export function formatGrepCall(
-    record: Record<string, unknown>,
-    theme?: PiThemeLike,
-): string {
+export function formatGrepCall(record: Record<string, unknown>, theme?: PiThemeLike): string {
     const title = style(theme, "toolTitle", "grep", true);
     const pattern = stringField(record, "pattern");
     const paths = stringArrayField(record, "paths");
@@ -73,9 +59,7 @@ export function formatGrepCall(
         [
             patternDisplay,
             paths.length === 0 ? "in ." : `in ${paths.join(", ")}`,
-            outputMode === undefined || outputMode === "content"
-                ? undefined
-                : `mode ${outputMode}`,
+            outputMode === undefined || outputMode === "content" ? undefined : `mode ${outputMode}`,
             numberField(record, "context") === undefined
                 ? undefined
                 : `context ${numberField(record, "context")}`,
@@ -84,13 +68,9 @@ export function formatGrepCall(
     );
 }
 
-export function formatGlobCall(
-    record: Record<string, unknown>,
-    theme?: PiThemeLike,
-): string {
+export function formatGlobCall(record: Record<string, unknown>, theme?: PiThemeLike): string {
     const title = style(theme, "toolTitle", "glob", true);
-    if (typeof record.cursor === "string")
-        return joinCall(title, ["next page"], theme);
+    if (typeof record.cursor === "string") return joinCall(title, ["next page"], theme);
     const paths = stringArrayField(record, "patterns");
     const type = stringField(record, "type");
     return joinCall(
@@ -125,13 +105,7 @@ export function renderFileReadComponent(
     for (const [index, section] of sections.entries()) {
         if (index > 0) rendered.push("");
         if (section.error !== undefined) {
-            rendered.push(
-                style(
-                    theme,
-                    "warning",
-                    renderReadErrorRow(section.path, section.error),
-                ),
-            );
+            rendered.push(style(theme, "warning", renderReadErrorRow(section.path, section.error)));
             continue;
         }
         if (section.metadata !== undefined) {
@@ -149,13 +123,7 @@ export function renderFileReadComponent(
             );
         }
         if (section.content.length > 0) {
-            rendered.push(
-                ...highlightNumberedContent(
-                    section.content,
-                    section.language,
-                    theme,
-                ),
-            );
+            rendered.push(...highlightNumberedContent(section.content, section.language, theme));
             if (section.images.length > 0) {
                 rendered.push(...renderImageRows(section.path, section.images));
             }
@@ -164,16 +132,11 @@ export function renderFileReadComponent(
     }
     return setText(
         context.lastComponent,
-        rendered.length === 0
-            ? textContentLines(result).join("\n")
-            : `\n${rendered.join("\n")}`,
+        rendered.length === 0 ? textContentLines(result).join("\n") : `\n${rendered.join("\n")}`,
     );
 }
 
-export function renderFileRead(
-    value: JsonValue | undefined,
-    expanded: boolean,
-): string[] {
+export function renderFileRead(value: JsonValue | undefined, expanded: boolean): string[] {
     const sections = fileReadSections(value);
     if (
         !expanded &&
@@ -201,8 +164,7 @@ export function renderFileRead(
             if (!expanded) continue;
         }
         if (!expanded) continue;
-        if (sections.length > 1 && section.path !== undefined)
-            lines.push(`read ${section.path}`);
+        if (sections.length > 1 && section.path !== undefined) lines.push(`read ${section.path}`);
         if (section.content.length > 0) {
             lines.push(...section.content.split("\n"));
             if (section.images.length > 0) {
@@ -217,10 +179,7 @@ export function renderFileRead(
     return lines;
 }
 
-export function renderFileGrep(
-    value: JsonValue | undefined,
-    expanded: boolean,
-): string[] {
+export function renderFileGrep(value: JsonValue | undefined, expanded: boolean): string[] {
     const record = asRecord(value);
     if (record === undefined || !Array.isArray(record.files)) return [];
     const lines: string[] = [];
@@ -237,13 +196,10 @@ export function renderFileGrep(
                     : path,
             );
         }
-        if (content !== undefined)
-            lines.push(...content.split("\n").map((line) => `  ${line}`));
+        if (content !== undefined) lines.push(...content.split("\n").map((line) => `  ${line}`));
         if (file.truncated === true) {
             const nextLine = numberField(file, "nextLine");
-            lines.push(
-                `  [More matches${nextLine === undefined ? "" : ` from line ${nextLine}`}]`,
-            );
+            lines.push(`  [More matches${nextLine === undefined ? "" : ` from line ${nextLine}`}]`);
         }
     }
     if (typeof record.nextCursor === "string")
@@ -251,21 +207,15 @@ export function renderFileGrep(
     return clipHead(lines, expanded ? 160 : 15);
 }
 
-export function renderFileGlob(
-    value: JsonValue | undefined,
-    expanded: boolean,
-): string[] {
+export function renderFileGlob(value: JsonValue | undefined, expanded: boolean): string[] {
     const record = asRecord(value);
     if (record === undefined || !Array.isArray(record.entries)) return [];
     const lines = record.entries
         .map(asRecord)
-        .filter(
-            (entry): entry is Record<string, unknown> => entry !== undefined,
-        )
+        .filter((entry): entry is Record<string, unknown> => entry !== undefined)
         .map((entry) => {
             const path = stringField(entry, "path") ?? "?";
-            return stringField(entry, "type") === "directory" &&
-                !path.endsWith("/")
+            return stringField(entry, "type") === "directory" && !path.endsWith("/")
                 ? `${path}/`
                 : path;
         });
@@ -289,11 +239,7 @@ export function renderFileSummaryComponent(
         context.lastComponent,
         lines
             .map((line) =>
-                style(
-                    theme,
-                    line.trimStart().startsWith("[") ? "warning" : "toolOutput",
-                    line,
-                ),
+                style(theme, line.trimStart().startsWith("[") ? "warning" : "toolOutput", line),
             )
             .join("\n"),
     );
@@ -313,9 +259,7 @@ function formatReadRequest(
             path === undefined
                 ? undefined
                 : `${path}${selector === undefined ? "" : style(theme, "warning", `:${selector}`)}`,
-            view === undefined || view === "auto" || view === "content"
-                ? undefined
-                : view,
+            view === undefined || view === "auto" || view === "content" ? undefined : view,
         ],
         theme,
     );
@@ -333,29 +277,20 @@ interface FileReadSection {
     truncated: boolean;
 }
 
-function fileReadSections(
-    value: JsonValue | undefined,
-    args?: unknown,
-): FileReadSection[] {
+function fileReadSections(value: JsonValue | undefined, args?: unknown): FileReadSection[] {
     const record = asRecord(value);
     if (record === undefined) return [];
     if (Array.isArray(record.files)) {
         return record.files
             .map(asRecord)
-            .filter(
-                (entry): entry is Record<string, unknown> =>
-                    entry !== undefined,
-            )
+            .filter((entry): entry is Record<string, unknown> => entry !== undefined)
             .map((entry) => ({
                 content: stringField(entry, "content") ?? "",
                 error: asRecord(entry.error),
                 images: Array.isArray(entry.images)
                     ? entry.images
                           .map(asRecord)
-                          .filter(
-                              (img): img is Record<string, unknown> =>
-                                  img !== undefined,
-                          )
+                          .filter((img): img is Record<string, unknown> => img !== undefined)
                     : [],
                 language: stringField(entry, "language"),
                 metadata: asRecord(entry.metadata),
@@ -373,19 +308,13 @@ function fileReadSections(
             images: Array.isArray(record.images)
                 ? record.images
                       .map(asRecord)
-                      .filter(
-                          (img): img is Record<string, unknown> =>
-                              img !== undefined,
-                      )
+                      .filter((img): img is Record<string, unknown> => img !== undefined)
                 : [],
             language: stringField(record, "language"),
             metadata: asRecord(record.metadata),
             nextSelector: stringField(record, "nextSelector"),
             parseStatus: stringField(record, "parseStatus"),
-            path:
-                argRecord === undefined
-                    ? undefined
-                    : stringField(argRecord, "path"),
+            path: argRecord === undefined ? undefined : stringField(argRecord, "path"),
             truncated: record.truncated === true,
         },
     ];
@@ -407,9 +336,7 @@ function renderImageRows(
             displayPath,
             page !== undefined ? `page ${page}` : label,
             mediaType,
-            width !== undefined && height !== undefined
-                ? `${width}x${height}`
-                : undefined,
+            width !== undefined && height !== undefined ? `${width}x${height}` : undefined,
             bytes === undefined ? undefined : formatBytes(bytes),
             image.resized === true ? "resized" : undefined,
         ]
@@ -418,19 +345,13 @@ function renderImageRows(
     });
 }
 
-function renderReadErrorRow(
-    path: string | undefined,
-    error: Record<string, unknown>,
-): string {
+function renderReadErrorRow(path: string | undefined, error: Record<string, unknown>): string {
     const code = stringField(error, "code") ?? "file.readFailed";
     const message = stringField(error, "message");
     return `${path ?? "?"} · ${code}${message === undefined ? "" : `: ${message}`}`;
 }
 
-function renderMetadataRow(
-    path: string | undefined,
-    metadata: Record<string, unknown>,
-): string {
+function renderMetadataRow(path: string | undefined, metadata: Record<string, unknown>): string {
     const displayPath = path ?? "?";
     if (metadata.exists === false) return `${displayPath} · missing`;
     const type = stringField(metadata, "type") ?? "unknown";
@@ -445,9 +366,7 @@ function renderMetadataRow(
         displayPath,
         type === "symlink" && target !== undefined ? `symlink→${target}` : type,
         mediaType,
-        width !== undefined && height !== undefined
-            ? `${width}x${height}`
-            : undefined,
+        width !== undefined && height !== undefined ? `${width}x${height}` : undefined,
         pageCount === undefined ? undefined : `${pageCount} pages`,
         size === undefined ? undefined : formatBytes(size),
         mode === undefined ? undefined : `0${mode.toString(8).slice(-3)}`,
@@ -468,23 +387,15 @@ function highlightNumberedContent(
             ? { code: line, line: undefined }
             : { code: match[2]!, line: match[1]! };
     });
-    const resolvedLanguage =
-        language === undefined || language === "text" ? undefined : language;
+    const resolvedLanguage = language === undefined || language === "text" ? undefined : language;
     const highlighted =
         resolvedLanguage === undefined
-            ? parsed.map((entry) =>
-                  style(theme, "toolOutput", entry.code.replace(/\t/gu, "   ")),
-              )
+            ? parsed.map((entry) => style(theme, "toolOutput", entry.code.replace(/\t/gu, "   ")))
             : highlightCode(
-                  parsed
-                      .map((entry) => entry.code.replace(/\t/gu, "   "))
-                      .join("\n"),
+                  parsed.map((entry) => entry.code.replace(/\t/gu, "   ")).join("\n"),
                   resolvedLanguage,
               );
-    const width = Math.max(
-        1,
-        ...parsed.map((entry) => entry.line?.length ?? 0),
-    );
+    const width = Math.max(1, ...parsed.map((entry) => entry.line?.length ?? 0));
     return highlighted.map((line, index) => {
         const lineNumber = parsed[index]?.line;
         return lineNumber === undefined
@@ -493,22 +404,11 @@ function highlightNumberedContent(
     });
 }
 
-function renderReadWarnings(
-    section: FileReadSection,
-    theme: PiThemeLike,
-): string[] {
+function renderReadWarnings(section: FileReadSection, theme: PiThemeLike): string[] {
     const lines: string[] = [];
     if (section.nextSelector !== undefined)
-        lines.push(
-            style(
-                theme,
-                "warning",
-                `[More available: selector ${section.nextSelector}]`,
-            ),
-        );
-    else if (section.truncated)
-        lines.push(style(theme, "warning", "[Truncated]"));
-    if (section.parseStatus === "partial")
-        lines.push(style(theme, "warning", "[Partial parse]"));
+        lines.push(style(theme, "warning", `[More available: selector ${section.nextSelector}]`));
+    else if (section.truncated) lines.push(style(theme, "warning", "[Truncated]"));
+    if (section.parseStatus === "partial") lines.push(style(theme, "warning", "[Partial parse]"));
     return lines;
 }

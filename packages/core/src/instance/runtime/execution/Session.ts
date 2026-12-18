@@ -1,38 +1,24 @@
-import type { WorkerCommandSessionOpen, WorkerCommandSessionClose, WorkerCommandSessionOutput, WorkerCommandSessionCompletion } from "../../Api.js";
+import type {
+    WorkerCommandSessionOpen,
+    WorkerCommandSessionClose,
+    WorkerCommandSessionOutput,
+    WorkerCommandSessionCompletion,
+} from "../../Api.js";
 import { Endpoint, Event, type JsonValue, Input } from "@portable-devshell/shared";
 
 import type { WorkerProtocolClient } from "../../transport/packet/Client.js";
 
-
-
-
-
-
-
-
-
-
-
 export class WorkerCommandSessionBridge {
-    readonly #closeListeners = new Set<
-        (request: WorkerCommandSessionClose) => void
-    >();
-    readonly #openListeners = new Set<
-        (request: WorkerCommandSessionOpen) => void
-    >();
+    readonly #closeListeners = new Set<(request: WorkerCommandSessionClose) => void>();
+    readonly #openListeners = new Set<(request: WorkerCommandSessionOpen) => void>();
     readonly #protocol: WorkerProtocolClient;
     readonly #unsubscribe: () => void;
 
-    constructor(
-        endpoint: Endpoint,
-        workerHost: string,
-        protocol: WorkerProtocolClient,
-    ) {
+    constructor(endpoint: Endpoint, workerHost: string, protocol: WorkerProtocolClient) {
         this.#protocol = protocol;
         const events = new Event(endpoint.bind("core"));
         this.#unsubscribe = events.onEvent((name, message, peer) => {
-            if (peer.host === workerHost)
-                this.#onEvent(name, (message ?? null) as JsonValue);
+            if (peer.host === workerHost) this.#onEvent(name, (message ?? null) as JsonValue);
         });
     }
 
@@ -47,9 +33,7 @@ export class WorkerCommandSessionBridge {
         return () => this.#openListeners.delete(listener);
     }
 
-    onClose(
-        listener: (request: WorkerCommandSessionClose) => void,
-    ): () => void {
+    onClose(listener: (request: WorkerCommandSessionClose) => void): () => void {
         this.#closeListeners.add(listener);
         return () => this.#closeListeners.delete(listener);
     }
@@ -81,9 +65,7 @@ export class WorkerCommandSessionBridge {
             try {
                 listener(value);
             } catch (error) {
-                console.warn(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                console.warn(error instanceof Error ? error : new Error(String(error)));
             }
         }
     }
@@ -105,9 +87,7 @@ function readOpen(value: JsonValue): WorkerCommandSessionOpen | undefined {
         !Array.isArray(value.argv) ||
         value.argv.length === 0 ||
         !value.argv.every((candidate) => typeof candidate === "string") ||
-        (value.taskId !== null &&
-            value.taskId !== undefined &&
-            typeof value.taskId !== "string")
+        (value.taskId !== null && value.taskId !== undefined && typeof value.taskId !== "string")
     ) {
         return undefined;
     }

@@ -247,7 +247,11 @@ test("TuiDirectTerminalClient drains in-flight relay operation ACKs before closi
     releaseDirect();
     directStream.push({ frame: { data: "direct-out", seq: 1 }, kind: "output" });
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(relayStream.closed, false, "relay must stay open while clientSeq=7 ACK is pending");
+    assert.equal(
+        relayStream.closed,
+        false,
+        "relay must stay open while clientSeq=7 ACK is pending",
+    );
 
     // Relay delivers the in-flight ACK -> forwarded to TUI and relay closes cleanly.
     relayStream.push({

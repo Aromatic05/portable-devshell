@@ -13,10 +13,7 @@ import {
     type ControlConfig,
 } from "@portable-devshell/shared";
 
-import type {
-    ContextSecretStoreApi,
-    PersistentSecretStoreApi,
-} from "../../../../secret/Api.js";
+import type { ContextSecretStoreApi, PersistentSecretStoreApi } from "../../../../secret/Api.js";
 
 const PASSIVE_MASK_MIN_UTF8_LENGTH = 6;
 const PASSIVE_MASK_MIN_BASE64_LENGTH = 8;
@@ -24,10 +21,7 @@ const SECRET_PREFIX = `$` + `{SECRET:`;
 const SECRET_B64_PREFIX = `$` + `{SECRET_B64:`;
 
 export interface ToolCallSecretRewriteScope {
-    context(
-        input: ToolCallRewriteInvocation,
-        signal: AbortSignal,
-    ): ToolCallRewriteContext;
+    context(input: ToolCallRewriteInvocation, signal: AbortSignal): ToolCallRewriteContext;
 }
 
 export class ToolCallSecretRewrite {
@@ -58,7 +52,10 @@ export class ToolCallSecretRewrite {
                         operation: string,
                         requestInput?: ExtensionJsonValue,
                     ): Promise<ExtensionJsonValue | undefined> => {
-                        if (extensionId !== "secret" || operation !== secretRewriteInterfaceOperation) {
+                        if (
+                            extensionId !== "secret" ||
+                            operation !== secretRewriteInterfaceOperation
+                        ) {
                             throw new TypeError(
                                 `Unsupported ToolCall rewrite interface operation for Extension ${extensionId ?? "unknown"}: ${operation}.`,
                             );
@@ -66,12 +63,23 @@ export class ToolCallSecretRewrite {
                         const v2 = isV2Request(requestInput);
                         const instanceName = input.value.context.instance;
                         const ctxId = input.value.context.ctxId;
-                        const environment = this.#config === undefined ? undefined : this.#environment(instanceName);
+                        const environment =
+                            this.#config === undefined
+                                ? undefined
+                                : this.#environment(instanceName);
                         if (environment === undefined && this.#secrets === undefined) {
                             throw new Error("ToolCall Secret rewrite interface is unavailable.");
                         }
                         if (input.direction === "inbound") {
-                            return this.#handleInbound(input.value.payload, requestInput, ctxId, instanceName, environment, used, v2);
+                            return this.#handleInbound(
+                                input.value.payload,
+                                requestInput,
+                                ctxId,
+                                instanceName,
+                                environment,
+                                used,
+                                v2,
+                            );
                         }
                         if (requestInput !== undefined && !v2) {
                             throw new TypeError("outbound Secret rewrite does not accept input.");
@@ -95,9 +103,14 @@ export class ToolCallSecretRewrite {
         const onceToConsume: string[] = [];
         for (const name of readRequestedNames(requestInput)) {
             if (!payloadContainsUnescapedReference(payload, name)) {
-                throw new TypeError(`Secret ${name} is not present in the current ToolCall payload.`);
+                throw new TypeError(
+                    `Secret ${name} is not present in the current ToolCall payload.`,
+                );
             }
-            const fromContext = ctxId === undefined ? undefined : this.#secrets?.resolveForRewrite(ctxId, name, instanceName);
+            const fromContext =
+                ctxId === undefined
+                    ? undefined
+                    : this.#secrets?.resolveForRewrite(ctxId, name, instanceName);
             if (fromContext !== undefined) {
                 const entry: SecretRewriteValue = Object.freeze({
                     base64: fromContext.base64,
@@ -137,7 +150,10 @@ export class ToolCallSecretRewrite {
             } else {
                 const liveEnv = environment?.[name];
                 if (liveEnv !== undefined) {
-                    merged.set(name, { base64: Buffer.from(liveEnv, "utf8").toString("base64"), utf8: liveEnv });
+                    merged.set(name, {
+                        base64: Buffer.from(liveEnv, "utf8").toString("base64"),
+                        utf8: liveEnv,
+                    });
                 }
             }
         }
@@ -158,7 +174,9 @@ export class ToolCallSecretRewrite {
                 if (entry.metadata.visibility === "model-blind" && !merged.has(entry.key)) {
                     maskName = entry.key;
                 } else {
-                    do { maskName = `REDACTED_${redactedIndex++}`; } while (merged.has(maskName));
+                    do {
+                        maskName = `REDACTED_${redactedIndex++}`;
+                    } while (merged.has(maskName));
                 }
                 merged.set(maskName, filtered);
             }
@@ -184,26 +202,48 @@ export class ToolCallSecretRewrite {
     }
 }
 
-function filterMaskEntry(entry: { readonly base64: string; readonly utf8?: string }): SecretRewriteValue | undefined {
-    const utf8 = entry.utf8 !== undefined && entry.utf8.length >= PASSIVE_MASK_MIN_UTF8_LENGTH ? entry.utf8 : undefined;
+function filterMaskEntry(entry: {
+    readonly base64: string;
+    readonly utf8?: string;
+}): SecretRewriteValue | undefined {
+    const utf8 =
+        entry.utf8 !== undefined && entry.utf8.length >= PASSIVE_MASK_MIN_UTF8_LENGTH
+            ? entry.utf8
+            : undefined;
     const base64 = entry.base64.length >= PASSIVE_MASK_MIN_BASE64_LENGTH ? entry.base64 : "";
     if (utf8 === undefined && base64.length === 0) return undefined;
     return { base64, ...(utf8 === undefined ? {} : { utf8 }) };
 }
 
-function formatSecretMap(entries: Map<string, SecretRewriteValue>, v2: boolean): ExtensionJsonValue {
+function formatSecretMap(
+    entries: Map<string, SecretRewriteValue>,
+    v2: boolean,
+): ExtensionJsonValue {
     const out: Record<string, ExtensionJsonValue> = {};
     for (const [name, entry] of entries) {
         const value: ExtensionJsonValue | undefined = v2
-            ? (entry.utf8 === undefined ? { base64: entry.base64 } : { base64: entry.base64, utf8: entry.utf8 })
+            ? entry.utf8 === undefined
+                ? { base64: entry.base64 }
+                : { base64: entry.base64, utf8: entry.utf8 }
             : (entry.utf8 ?? (entry.base64.length > 0 ? { base64: entry.base64 } : undefined));
-        if (value !== undefined) Object.defineProperty(out, name, { configurable: true, enumerable: true, value, writable: true });
+        if (value !== undefined)
+            Object.defineProperty(out, name, {
+                configurable: true,
+                enumerable: true,
+                value,
+                writable: true,
+            });
     }
     return Object.freeze(out);
 }
 
 function isV2Request(input: ExtensionJsonValue | undefined): boolean {
-    return typeof input === "object" && input !== null && !Array.isArray(input) && input.format === "v2";
+    return (
+        typeof input === "object" &&
+        input !== null &&
+        !Array.isArray(input) &&
+        input.format === "v2"
+    );
 }
 
 function payloadContainsUnescapedReference(value: ExtensionJsonValue, name: string): boolean {
@@ -218,7 +258,12 @@ function payloadContainsUnescapedReference(value: ExtensionJsonValue, name: stri
                     const index = current.indexOf(ref, offset);
                     if (index === -1) break;
                     let slashes = 0;
-                    for (let cursor = index - 1; cursor >= 0 && current[cursor] === "\\"; cursor -= 1) slashes += 1;
+                    for (
+                        let cursor = index - 1;
+                        cursor >= 0 && current[cursor] === "\\";
+                        cursor -= 1
+                    )
+                        slashes += 1;
                     if (slashes % 2 === 0) return true;
                     offset = index + ref.length;
                 }

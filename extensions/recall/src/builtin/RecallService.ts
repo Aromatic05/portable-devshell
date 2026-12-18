@@ -82,11 +82,9 @@ export class RecallService {
 
     constructor(context: ExtensionContext) {
         const contexts = context.capabilities.contextObserve;
-        if (contexts === undefined)
-            throw new Error("Recall Extension requires contextObserve.");
+        if (contexts === undefined) throw new Error("Recall Extension requires contextObserve.");
         const history = context.capabilities.toolCallHistory;
-        if (history === undefined)
-            throw new Error("Recall Extension requires toolCallHistory.");
+        if (history === undefined) throw new Error("Recall Extension requires toolCallHistory.");
         this.#contexts = contexts;
         this.#history = history;
     }
@@ -96,10 +94,7 @@ export class RecallService {
             ...(query.instance === undefined ? {} : { instance: query.instance }),
             workspace: query.workspace,
         });
-        const history = await this.#readContextHistory(
-            query.workspace,
-            query.instance,
-        );
+        const history = await this.#readContextHistory(query.workspace, query.instance);
         const merged = new Map<string, MutableContextEntry>();
 
         for (const record of current) {
@@ -107,14 +102,10 @@ export class RecallService {
         }
         for (const call of history.calls) {
             if (call.ctxId === undefined) continue;
-            const existing =
-                merged.get(call.ctxId) ?? historyContext(call.ctxId);
+            const existing = merged.get(call.ctxId) ?? historyContext(call.ctxId);
             existing.toolCalls += 1;
             existing.instances.add(call.instance);
-            if (
-                existing.lastToolCallAt === undefined ||
-                call.startedAt > existing.lastToolCallAt
-            ) {
+            if (existing.lastToolCallAt === undefined || call.startedAt > existing.lastToolCallAt) {
                 existing.lastToolCallAt = call.startedAt;
             }
             merged.set(call.ctxId, existing);
@@ -122,13 +113,9 @@ export class RecallService {
 
         return {
             contexts: [...merged.values()]
-                .sort((left, right) =>
-                    activityAt(right).localeCompare(activityAt(left)),
-                )
+                .sort((left, right) => activityAt(right).localeCompare(activityAt(left)))
                 .map((record) => ({
-                    ...(record.createdAt === undefined
-                        ? {}
-                        : { createdAt: record.createdAt }),
+                    ...(record.createdAt === undefined ? {} : { createdAt: record.createdAt }),
                     ctxId: record.ctxId,
                     instances: [...record.instances].sort(),
                     ...(record.lastAccessedAt === undefined
@@ -158,20 +145,14 @@ export class RecallService {
                     includeOutput: query.full === true,
                     limit,
                     maxBytes: CALL_READ_MAX_BYTES,
-                    ...(query.status === undefined
-                        ? {}
-                        : { status: query.status }),
-                    ...(query.toolName === undefined
-                        ? {}
-                        : { toolName: query.toolName }),
+                    ...(query.status === undefined ? {} : { status: query.status }),
+                    ...(query.toolName === undefined ? {} : { toolName: query.toolName }),
                     workspace: query.workspace,
                 }),
         );
         return {
             calls: history.calls
-                .sort((left, right) =>
-                    right.startedAt.localeCompare(left.startedAt),
-                )
+                .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
                 .slice(0, limit),
             issues: history.issues,
             workspace: query.workspace,
@@ -182,39 +163,38 @@ export class RecallService {
         workspace: string,
         instance: string | undefined,
     ): Promise<ReadCallsResult> {
-        return await this.#readAcrossInstances(instance, async (name) => {
-            const records: ToolCallHistoryRecord[] = [];
-            let before: string | undefined;
-            while (records.length <= CONTEXT_SCAN_MAX_CALLS_PER_INSTANCE) {
-                const remaining =
-                    CONTEXT_SCAN_MAX_CALLS_PER_INSTANCE + 1 - records.length;
-                const page = await this.#history.read(name, {
-                    ...(before === undefined ? {} : { before }),
-                    includeInput: false,
-                    includeOutput: false,
-                    limit: Math.min(CONTEXT_SCAN_PAGE_LIMIT, remaining),
-                    maxBytes: CONTEXT_SCAN_MAX_BYTES,
-                    workspace,
-                });
-                if (page.length === 0) break;
-                records.unshift(...page);
-                before = page[0]!.callId;
-            }
-            return records;
-        }, true);
+        return await this.#readAcrossInstances(
+            instance,
+            async (name) => {
+                const records: ToolCallHistoryRecord[] = [];
+                let before: string | undefined;
+                while (records.length <= CONTEXT_SCAN_MAX_CALLS_PER_INSTANCE) {
+                    const remaining = CONTEXT_SCAN_MAX_CALLS_PER_INSTANCE + 1 - records.length;
+                    const page = await this.#history.read(name, {
+                        ...(before === undefined ? {} : { before }),
+                        includeInput: false,
+                        includeOutput: false,
+                        limit: Math.min(CONTEXT_SCAN_PAGE_LIMIT, remaining),
+                        maxBytes: CONTEXT_SCAN_MAX_BYTES,
+                        workspace,
+                    });
+                    if (page.length === 0) break;
+                    records.unshift(...page);
+                    before = page[0]!.callId;
+                }
+                return records;
+            },
+            true,
+        );
     }
 
     async #readAcrossInstances(
         instance: string | undefined,
-        read: (
-            instance: string,
-        ) => Promise<readonly ToolCallHistoryRecord[]>,
+        read: (instance: string) => Promise<readonly ToolCallHistoryRecord[]>,
         markTruncation = false,
     ): Promise<ReadCallsResult> {
         const instances =
-            instance === undefined
-                ? [...(await this.#history.listInstances())]
-                : [instance];
+            instance === undefined ? [...(await this.#history.listInstances())] : [instance];
         const settled = await Promise.allSettled(
             instances.map(async (name) => ({
                 name,
@@ -235,11 +215,8 @@ export class RecallService {
                 continue;
             }
             const instanceRecords =
-                markTruncation &&
-                result.value.records.length > CONTEXT_SCAN_MAX_CALLS_PER_INSTANCE
-                    ? result.value.records.slice(
-                          -CONTEXT_SCAN_MAX_CALLS_PER_INSTANCE,
-                      )
+                markTruncation && result.value.records.length > CONTEXT_SCAN_MAX_CALLS_PER_INSTANCE
+                    ? result.value.records.slice(-CONTEXT_SCAN_MAX_CALLS_PER_INSTANCE)
                     : result.value.records;
             calls.push(...instanceRecords);
             if (
@@ -253,15 +230,11 @@ export class RecallService {
     }
 }
 
-function retainedContext(
-    record: ExtensionContextRecord,
-): MutableContextEntry {
+function retainedContext(record: ExtensionContextRecord): MutableContextEntry {
     return {
         createdAt: record.createdAt,
         ctxId: record.ctxId,
-        instances: new Set(
-            record.environments.map((environment) => environment.instance),
-        ),
+        instances: new Set(record.environments.map((environment) => environment.instance)),
         lastAccessedAt: record.lastAccessedAt,
         origin: "context-registry",
         status: record.status,
@@ -279,10 +252,7 @@ function historyContext(ctxId: string): MutableContextEntry {
     };
 }
 
-function activityAt(record: {
-    lastAccessedAt?: string;
-    lastToolCallAt?: string;
-}): string {
+function activityAt(record: { lastAccessedAt?: string; lastToolCallAt?: string }): string {
     return record.lastToolCallAt !== undefined &&
         record.lastToolCallAt > (record.lastAccessedAt ?? "")
         ? record.lastToolCallAt

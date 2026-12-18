@@ -1,8 +1,5 @@
 import type { Instance } from "@portable-devshell/core";
-import type {
-    OAuthApprovalRequest,
-    OperationalOverview,
-} from "@portable-devshell/shared";
+import type { OAuthApprovalRequest, OperationalOverview } from "@portable-devshell/shared";
 
 import type { OperationalOverviewInstanceCollection } from "./collector/Instance.js";
 import type { OperationalOverviewSystemCollection } from "./collector/System.js";
@@ -20,18 +17,14 @@ export interface OperationalOverviewApprovalPort {
 }
 
 export interface OperationalOverviewInstanceCollectorPort {
-    collect(
-        descriptor: Instance,
-        now: Date,
-    ): Promise<OperationalOverviewInstanceCollection>;
+    collect(descriptor: Instance, now: Date): Promise<OperationalOverviewInstanceCollection>;
 }
 
 export interface OperationalOverviewSystemCollectorPort {
     collect(): Promise<OperationalOverviewSystemCollection>;
 }
 
-export interface OperationalOverviewRuntime
-    extends OperationalOverviewApi {}
+export interface OperationalOverviewRuntime extends OperationalOverviewApi {}
 
 export interface OperationalOverviewRuntimeOptions {
     instanceCollector: OperationalOverviewInstanceCollectorPort;

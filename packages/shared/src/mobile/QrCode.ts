@@ -19,40 +19,220 @@ interface VersionSpec {
 
 // ISO/IEC 18004 Table 9 — EC Level L (index 0 = version 1 .. index 14 = version 15)
 const VERSION_SPECS_L: readonly VersionSpec[] = [
-    { ecCodewordsPerBlock: 7, group1Blocks: 1, group1DataCodewords: 19, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 10, group1Blocks: 1, group1DataCodewords: 34, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 15, group1Blocks: 1, group1DataCodewords: 55, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 20, group1Blocks: 1, group1DataCodewords: 80, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 26, group1Blocks: 1, group1DataCodewords: 108, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 18, group1Blocks: 2, group1DataCodewords: 68, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 20, group1Blocks: 2, group1DataCodewords: 78, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 24, group1Blocks: 2, group1DataCodewords: 97, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 30, group1Blocks: 2, group1DataCodewords: 116, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 18, group1Blocks: 2, group1DataCodewords: 68, group2Blocks: 2, group2DataCodewords: 69 },
-    { ecCodewordsPerBlock: 20, group1Blocks: 4, group1DataCodewords: 81, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 24, group1Blocks: 2, group1DataCodewords: 92, group2Blocks: 2, group2DataCodewords: 93 },
-    { ecCodewordsPerBlock: 26, group1Blocks: 4, group1DataCodewords: 107, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 30, group1Blocks: 3, group1DataCodewords: 115, group2Blocks: 1, group2DataCodewords: 116 },
-    { ecCodewordsPerBlock: 22, group1Blocks: 5, group1DataCodewords: 87, group2Blocks: 1, group2DataCodewords: 88 },
+    {
+        ecCodewordsPerBlock: 7,
+        group1Blocks: 1,
+        group1DataCodewords: 19,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 10,
+        group1Blocks: 1,
+        group1DataCodewords: 34,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 15,
+        group1Blocks: 1,
+        group1DataCodewords: 55,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 20,
+        group1Blocks: 1,
+        group1DataCodewords: 80,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 26,
+        group1Blocks: 1,
+        group1DataCodewords: 108,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 18,
+        group1Blocks: 2,
+        group1DataCodewords: 68,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 20,
+        group1Blocks: 2,
+        group1DataCodewords: 78,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 24,
+        group1Blocks: 2,
+        group1DataCodewords: 97,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 30,
+        group1Blocks: 2,
+        group1DataCodewords: 116,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 18,
+        group1Blocks: 2,
+        group1DataCodewords: 68,
+        group2Blocks: 2,
+        group2DataCodewords: 69,
+    },
+    {
+        ecCodewordsPerBlock: 20,
+        group1Blocks: 4,
+        group1DataCodewords: 81,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 24,
+        group1Blocks: 2,
+        group1DataCodewords: 92,
+        group2Blocks: 2,
+        group2DataCodewords: 93,
+    },
+    {
+        ecCodewordsPerBlock: 26,
+        group1Blocks: 4,
+        group1DataCodewords: 107,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 30,
+        group1Blocks: 3,
+        group1DataCodewords: 115,
+        group2Blocks: 1,
+        group2DataCodewords: 116,
+    },
+    {
+        ecCodewordsPerBlock: 22,
+        group1Blocks: 5,
+        group1DataCodewords: 87,
+        group2Blocks: 1,
+        group2DataCodewords: 88,
+    },
 ];
 
 // ISO/IEC 18004 Table 9 — EC Level M (index 0 = version 1 .. index 14 = version 15)
 const VERSION_SPECS_M: readonly VersionSpec[] = [
-    { ecCodewordsPerBlock: 10, group1Blocks: 1, group1DataCodewords: 16, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 16, group1Blocks: 1, group1DataCodewords: 28, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 26, group1Blocks: 1, group1DataCodewords: 44, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 18, group1Blocks: 2, group1DataCodewords: 32, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 24, group1Blocks: 2, group1DataCodewords: 43, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 16, group1Blocks: 4, group1DataCodewords: 27, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 18, group1Blocks: 4, group1DataCodewords: 31, group2Blocks: 0, group2DataCodewords: 0 },
-    { ecCodewordsPerBlock: 22, group1Blocks: 2, group1DataCodewords: 38, group2Blocks: 2, group2DataCodewords: 39 },
-    { ecCodewordsPerBlock: 22, group1Blocks: 3, group1DataCodewords: 36, group2Blocks: 2, group2DataCodewords: 37 },
-    { ecCodewordsPerBlock: 26, group1Blocks: 4, group1DataCodewords: 43, group2Blocks: 1, group2DataCodewords: 44 },
-    { ecCodewordsPerBlock: 30, group1Blocks: 1, group1DataCodewords: 50, group2Blocks: 4, group2DataCodewords: 51 },
-    { ecCodewordsPerBlock: 22, group1Blocks: 6, group1DataCodewords: 36, group2Blocks: 2, group2DataCodewords: 37 },
-    { ecCodewordsPerBlock: 22, group1Blocks: 8, group1DataCodewords: 37, group2Blocks: 1, group2DataCodewords: 38 },
-    { ecCodewordsPerBlock: 24, group1Blocks: 4, group1DataCodewords: 40, group2Blocks: 5, group2DataCodewords: 41 },
-    { ecCodewordsPerBlock: 24, group1Blocks: 5, group1DataCodewords: 41, group2Blocks: 5, group2DataCodewords: 42 },
+    {
+        ecCodewordsPerBlock: 10,
+        group1Blocks: 1,
+        group1DataCodewords: 16,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 16,
+        group1Blocks: 1,
+        group1DataCodewords: 28,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 26,
+        group1Blocks: 1,
+        group1DataCodewords: 44,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 18,
+        group1Blocks: 2,
+        group1DataCodewords: 32,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 24,
+        group1Blocks: 2,
+        group1DataCodewords: 43,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 16,
+        group1Blocks: 4,
+        group1DataCodewords: 27,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 18,
+        group1Blocks: 4,
+        group1DataCodewords: 31,
+        group2Blocks: 0,
+        group2DataCodewords: 0,
+    },
+    {
+        ecCodewordsPerBlock: 22,
+        group1Blocks: 2,
+        group1DataCodewords: 38,
+        group2Blocks: 2,
+        group2DataCodewords: 39,
+    },
+    {
+        ecCodewordsPerBlock: 22,
+        group1Blocks: 3,
+        group1DataCodewords: 36,
+        group2Blocks: 2,
+        group2DataCodewords: 37,
+    },
+    {
+        ecCodewordsPerBlock: 26,
+        group1Blocks: 4,
+        group1DataCodewords: 43,
+        group2Blocks: 1,
+        group2DataCodewords: 44,
+    },
+    {
+        ecCodewordsPerBlock: 30,
+        group1Blocks: 1,
+        group1DataCodewords: 50,
+        group2Blocks: 4,
+        group2DataCodewords: 51,
+    },
+    {
+        ecCodewordsPerBlock: 22,
+        group1Blocks: 6,
+        group1DataCodewords: 36,
+        group2Blocks: 2,
+        group2DataCodewords: 37,
+    },
+    {
+        ecCodewordsPerBlock: 22,
+        group1Blocks: 8,
+        group1DataCodewords: 37,
+        group2Blocks: 1,
+        group2DataCodewords: 38,
+    },
+    {
+        ecCodewordsPerBlock: 24,
+        group1Blocks: 4,
+        group1DataCodewords: 40,
+        group2Blocks: 5,
+        group2DataCodewords: 41,
+    },
+    {
+        ecCodewordsPerBlock: 24,
+        group1Blocks: 5,
+        group1DataCodewords: 41,
+        group2Blocks: 5,
+        group2DataCodewords: 42,
+    },
 ];
 
 // ISO/IEC 18004 Annex E — Alignment pattern center coordinates (versions 1..15)
@@ -129,12 +309,14 @@ function rsComputeEc(data: Uint8Array, ecCount: number): Uint8Array {
 
 function totalDataCodewords(spec: VersionSpec): number {
     return (
-        spec.group1Blocks * spec.group1DataCodewords +
-        spec.group2Blocks * spec.group2DataCodewords
+        spec.group1Blocks * spec.group1DataCodewords + spec.group2Blocks * spec.group2DataCodewords
     );
 }
 
-function chooseVersion(byteLength: number, ecLevel: QrErrorCorrectionLevel): {
+function chooseVersion(
+    byteLength: number,
+    ecLevel: QrErrorCorrectionLevel,
+): {
     spec: VersionSpec;
     version: number;
 } {
@@ -152,11 +334,7 @@ function chooseVersion(byteLength: number, ecLevel: QrErrorCorrectionLevel): {
     throw new Error(`QR payload (${byteLength} bytes) exceeds maximum supported length.`);
 }
 
-function buildDataCodewords(
-    payload: Uint8Array,
-    version: number,
-    spec: VersionSpec,
-): Uint8Array {
+function buildDataCodewords(payload: Uint8Array, version: number, spec: VersionSpec): Uint8Array {
     const capacity = totalDataCodewords(spec);
     const bits: number[] = [];
     const pushBits = (value: number, length: number): void => {
@@ -319,11 +497,7 @@ function drawFunctionPatterns(
     }
 }
 
-function drawCodewords(
-    codewords: Uint8Array,
-    modules: boolean[][],
-    isFunction: boolean[][],
-): void {
+function drawCodewords(codewords: Uint8Array, modules: boolean[][], isFunction: boolean[][]): void {
     const size = modules.length;
     let bitIndex = 0;
     const totalBits = codewords.length * 8;
@@ -347,11 +521,7 @@ function drawCodewords(
     }
 }
 
-function drawFormatBits(
-    ecLevel: QrErrorCorrectionLevel,
-    mask: number,
-    modules: boolean[][],
-): void {
+function drawFormatBits(ecLevel: QrErrorCorrectionLevel, mask: number, modules: boolean[][]): void {
     // EC indicator bits: L = 01 (1), M = 00 (0)
     const ecBits = ecLevel === "L" ? 1 : 0;
     const data = (ecBits << 3) | mask;
@@ -375,22 +545,26 @@ function drawFormatBits(
 
 function maskMatches(mask: number, row: number, col: number): boolean {
     switch (mask) {
-        case 0: return (row + col) % 2 === 0;
-        case 1: return row % 2 === 0;
-        case 2: return col % 3 === 0;
-        case 3: return (row + col) % 3 === 0;
-        case 4: return (Math.floor(row / 2) + Math.floor(col / 3)) % 2 === 0;
-        case 5: return ((row * col) % 2) + ((row * col) % 3) === 0;
-        case 6: return (((row * col) % 2) + ((row * col) % 3)) % 2 === 0;
-        default: return (((row + col) % 2) + ((row * col) % 3)) % 2 === 0;
+        case 0:
+            return (row + col) % 2 === 0;
+        case 1:
+            return row % 2 === 0;
+        case 2:
+            return col % 3 === 0;
+        case 3:
+            return (row + col) % 3 === 0;
+        case 4:
+            return (Math.floor(row / 2) + Math.floor(col / 3)) % 2 === 0;
+        case 5:
+            return ((row * col) % 2) + ((row * col) % 3) === 0;
+        case 6:
+            return (((row * col) % 2) + ((row * col) % 3)) % 2 === 0;
+        default:
+            return (((row + col) % 2) + ((row * col) % 3)) % 2 === 0;
     }
 }
 
-function applyMask(
-    mask: number,
-    modules: boolean[][],
-    isFunction: boolean[][],
-): void {
+function applyMask(mask: number, modules: boolean[][], isFunction: boolean[][]): void {
     const size = modules.length;
     for (let r = 0; r < size; r += 1) {
         for (let c = 0; c < size; c += 1) {
@@ -493,10 +667,7 @@ function evaluatePenalty(modules: boolean[][]): number {
     return penalty;
 }
 
-export function encodeQrCode(
-    text: string,
-    ecLevel: QrErrorCorrectionLevel = "M",
-): QrMatrix {
+export function encodeQrCode(text: string, ecLevel: QrErrorCorrectionLevel = "M"): QrMatrix {
     const payload = new TextEncoder().encode(text);
     const { spec, version } = chooseVersion(payload.length, ecLevel);
     const data = buildDataCodewords(payload, version, spec);

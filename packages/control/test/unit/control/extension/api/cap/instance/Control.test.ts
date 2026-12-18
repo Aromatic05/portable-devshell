@@ -31,9 +31,7 @@ const stoppedSnapshot = {
     status: "stopped" as const,
 };
 
-function processStub(
-    overrides: Partial<ProcessTransport> = {},
-): ProcessTransport {
+function processStub(overrides: Partial<ProcessTransport> = {}): ProcessTransport {
     return {
         readLogs: async () => [],
         refresh: async () => ({ lastSeq: 1, snapshot: readySnapshot }),
@@ -52,9 +50,7 @@ function processStub(
     };
 }
 
-function runtimeStub(
-    overrides: Partial<InstanceRuntimeTransport> = {},
-): InstanceRuntimeTransport {
+function runtimeStub(overrides: Partial<InstanceRuntimeTransport> = {}): InstanceRuntimeTransport {
     return {
         acquireReference: async () => ({}),
         appendEvent: async () => {},
@@ -92,10 +88,7 @@ test("Instance observe capability watchEvents filters authoritative runtime even
                             at: "now",
                             instanceName: asInstanceName("demo-local"),
                             seq: step,
-                            type:
-                                step === 1
-                                    ? "log.appended"
-                                    : "instance.readyChanged",
+                            type: step === 1 ? "log.appended" : "instance.readyChanged",
                         },
                         kind: "event" as const,
                     };
@@ -147,13 +140,20 @@ test("retirement can cancel an Instance watch before subscription admission", as
         },
     });
     const capability = new ExtensionInstanceObserveCapabilityControl({
-        allowed: true, extensionId: "instance", listConfigured: () => [],
-        process: () => processStub(), runtime: () => runtime,
+        allowed: true,
+        extensionId: "instance",
+        listConfigured: () => [],
+        process: () => processStub(),
+        runtime: () => runtime,
     });
-    await assert.rejects(capability.watchEvents("demo-local", {
-        fromSeq: 11, signal: controller.signal,
-        onEvent: () => assert.fail("cancelled admission delivered an event"),
-    }), reason);
+    await assert.rejects(
+        capability.watchEvents("demo-local", {
+            fromSeq: 11,
+            signal: controller.signal,
+            onEvent: () => assert.fail("cancelled admission delivered an event"),
+        }),
+        reason,
+    );
 });
 
 test("Instance observe capability never exposes lifecycle mutation", async () => {
@@ -165,19 +165,16 @@ test("Instance observe capability never exposes lifecycle mutation", async () =>
         runtime: () => runtimeStub(),
     });
 
-    assert.deepEqual(
-        Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(),
-        [
-            "constructor",
-            "list",
-            "listEnvs",
-            "readLogs",
-            "refresh",
-            "resolveEnv",
-            "snapshot",
-            "watchEvents",
-        ],
-    );
+    assert.deepEqual(Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(), [
+        "constructor",
+        "list",
+        "listEnvs",
+        "readLogs",
+        "refresh",
+        "resolveEnv",
+        "snapshot",
+        "watchEvents",
+    ]);
     for (const operation of [
         "create",
         "createSchema",
@@ -221,13 +218,15 @@ test("Instance observe capability lists configured instances with authoritative 
                 async readLogs(query) {
                     assert.equal(name, "demo-local");
                     assert.deepEqual(query, logQuery);
-                    return [{
-                        at: "now",
-                        instanceName: asInstanceName(name),
-                        message: "worker output",
-                        seq: 2,
-                        stream: "stdout",
-                    }];
+                    return [
+                        {
+                            at: "now",
+                            instanceName: asInstanceName(name),
+                            message: "worker output",
+                            seq: 2,
+                            stream: "stdout",
+                        },
+                    ];
                 },
                 async refresh() {
                     refreshes += 1;
@@ -258,13 +257,15 @@ test("Instance observe capability lists configured instances with authoritative 
     assert.deepEqual(await capability.snapshot("demo-local"), readySnapshot);
     assert.deepEqual(await capability.refresh("demo-local"), stoppedSnapshot);
     assert.equal(refreshes, 1);
-    assert.deepEqual(await capability.readLogs("demo-local", logQuery), [{
-        at: "now",
-        instanceName: asInstanceName("demo-local"),
-        message: "worker output",
-        seq: 2,
-        stream: "stdout",
-    }]);
+    assert.deepEqual(await capability.readLogs("demo-local", logQuery), [
+        {
+            at: "now",
+            instanceName: asInstanceName("demo-local"),
+            message: "worker output",
+            seq: 2,
+            stream: "stdout",
+        },
+    ]);
 });
 
 test("Instance manage capability owns lifecycle operations without observation", async () => {
@@ -320,21 +321,15 @@ test("Instance manage capability owns lifecycle operations without observation",
         },
         editor: {
             async deleteInstance(params) {
-                calls.push(
-                    `delete:${(params as { instanceName: string }).instanceName}`,
-                );
+                calls.push(`delete:${(params as { instanceName: string }).instanceName}`);
                 return {};
             },
             async disableInstance(params) {
-                calls.push(
-                    `disable:${(params as { instanceName: string }).instanceName}`,
-                );
+                calls.push(`disable:${(params as { instanceName: string }).instanceName}`);
                 return {};
             },
             async enableInstance(params) {
-                calls.push(
-                    `enable:${(params as { instanceName: string }).instanceName}`,
-                );
+                calls.push(`enable:${(params as { instanceName: string }).instanceName}`);
                 return {};
             },
         },
@@ -342,8 +337,7 @@ test("Instance manage capability owns lifecycle operations without observation",
         process: (name) =>
             processStub({
                 async start() {
-                    if (name === "disabled")
-                        throw new Error("Instance disabled is disabled.");
+                    if (name === "disabled") throw new Error("Instance disabled is disabled.");
                     calls.push(`start:${name}`);
                     return {
                         cancel() {},
@@ -359,27 +353,18 @@ test("Instance manage capability owns lifecycle operations without observation",
     });
 
     // Management owns the lifecycle surface; observation methods are absent.
-    assert.deepEqual(
-        Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(),
-        [
-            "constructor",
-            "create",
-            "createSchema",
-            "delete",
-            "disable",
-            "enable",
-            "start",
-            "stop",
-            "validateCreate",
-        ],
-    );
-    for (const operation of [
-        "list",
-        "readLogs",
-        "refresh",
-        "snapshot",
-        "watchEvents",
-    ]) {
+    assert.deepEqual(Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(), [
+        "constructor",
+        "create",
+        "createSchema",
+        "delete",
+        "disable",
+        "enable",
+        "start",
+        "stop",
+        "validateCreate",
+    ]);
+    for (const operation of ["list", "readLogs", "refresh", "snapshot", "watchEvents"]) {
         assert.equal(
             (capability as unknown as Record<string, unknown>)[operation],
             undefined,
@@ -390,13 +375,7 @@ test("Instance manage capability owns lifecycle operations without observation",
     assert.deepEqual(await capability.createSchema(), {
         container: {
             defaultMode: "preset",
-            modes: [
-                "preset",
-                "dockerfile",
-                "compose",
-                "existingImage",
-                "existingStoppedContainer",
-            ],
+            modes: ["preset", "dockerfile", "compose", "existingImage", "existingStoppedContainer"],
             presets: [],
         },
         defaultEnabled: true,
@@ -450,17 +429,16 @@ test("Instance event publish capability is write-only and does not observe or ma
         runtime: (name) =>
             runtimeStub({
                 async appendEvent(type, data) {
-                    if (name !== "demo-local")
-                        throw new Error(`Instance ${name} was not found.`);
+                    if (name !== "demo-local") throw new Error(`Instance ${name} was not found.`);
                     appended.push({ data, type });
                 },
             }),
     });
 
-    assert.deepEqual(
-        Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(),
-        ["appendEvent", "constructor"],
-    );
+    assert.deepEqual(Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(), [
+        "appendEvent",
+        "constructor",
+    ]);
     for (const operation of [
         "list",
         "readLogs",
@@ -495,10 +473,7 @@ test("Instance event publish capability is write-only and does not observe or ma
         capability.appendEvent("demo-local", "not a namespaced event"),
         /event type is invalid/u,
     );
-    await assert.rejects(
-        capability.appendEvent("missing", "context.message.queued"),
-        /not found/u,
-    );
+    await assert.rejects(capability.appendEvent("missing", "context.message.queued"), /not found/u);
 });
 
 test("Instance capabilities reject undeclared access independently", async () => {
@@ -560,14 +535,8 @@ test("Instance capabilities reject undeclared access independently", async () =>
         runtime: () => runtimeStub(),
     });
 
-    await assert.rejects(
-        observe.list(),
-        /did not declare the instance\.observe capability/u,
-    );
-    await assert.rejects(
-        manage.createSchema(),
-        /did not declare the instance\.manage capability/u,
-    );
+    await assert.rejects(observe.list(), /did not declare the instance\.observe capability/u);
+    await assert.rejects(manage.createSchema(), /did not declare the instance\.manage capability/u);
     await assert.rejects(
         eventPublish.appendEvent("demo-local", "context.message.queued"),
         /did not declare the instance\.events\.publish capability/u,

@@ -1,11 +1,4 @@
-import {
-    existsSync,
-    mkdirSync,
-    readdirSync,
-    readFileSync,
-    rmSync,
-    writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -71,16 +64,11 @@ function isWorktreeClean() {
 
 function validateCommitSha(commitSha) {
     if (!/^[0-9a-f]{40}$/u.test(commitSha)) {
-        throw new Error(
-            "dev tag gate proof requires a full 40-character commit SHA.",
-        );
+        throw new Error("dev tag gate proof requires a full 40-character commit SHA.");
     }
 }
 
-if (
-    process.argv[1] !== undefined &&
-    import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
     try {
         const [mode, commitSha] = process.argv.slice(2);
         const proofDirectory = gitOutput([
@@ -89,18 +77,13 @@ if (
             "portable-devshell/dev-tag-gate",
         ]);
         if (mode === "--check") {
-            if (
-                commitSha === undefined ||
-                !hasDevTagGateProof(commitSha, proofDirectory)
-            ) {
+            if (commitSha === undefined || !hasDevTagGateProof(commitSha, proofDirectory)) {
                 throw new Error(
                     `dev tag push blocked: commit ${commitSha ?? "<missing>"} has not passed the local Linux x64 development gate. Run: node scripts/run-dev-tag-gate.mjs`,
                 );
             }
         } else if (mode !== undefined) {
-            throw new Error(
-                "usage: run-dev-tag-gate.mjs [--check <commit-sha>]",
-            );
+            throw new Error("usage: run-dev-tag-gate.mjs [--check <commit-sha>]");
         } else {
             const initialCommit = gitOutput(["rev-parse", "HEAD"]);
             const repositoryRoot = gitOutput(["rev-parse", "--show-toplevel"]);
@@ -122,9 +105,7 @@ if (
                     );
                 }
                 writeDevTagGateProof(initialCommit, proofDirectory);
-                console.log(
-                    `Recorded local dev tag gate proof for ${initialCommit}.`,
-                );
+                console.log(`Recorded local dev tag gate proof for ${initialCommit}.`);
             }
         }
     } catch (error) {
