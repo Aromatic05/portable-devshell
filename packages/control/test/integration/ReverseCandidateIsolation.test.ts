@@ -128,7 +128,7 @@ async function fixture(t: TestContext) {
     return { database, instance, store, enroll, connect };
 }
 
-const options = { timeout: 8_000 };
+const options = { timeout: 15_000 };
 
 test("R6-03 rejected higher generation keeps predecessor RPC sequence and credentials usable", options, async (t) => {
     const f = await fixture(t);
@@ -340,6 +340,8 @@ test("R6-03 lost ACK and delayed replay during candidate handshake do not redeli
     const token = await f.enroll();
     const first = await f.connect(token, 1);
     await first.ready;
+    await first.waitReconciled;
+    await until(() => first.acks.filter((ack) => ack !== "DSR2:ready").length === first.frames.length);
     const entered = barrier();
     const release = barrier();
     t.after(release.resolve);

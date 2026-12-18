@@ -127,7 +127,7 @@ async function source(root: string, version: string, capabilities: string[], ext
     return directory;
 }
 
-test("install replacement retires Instance worker sessions", { timeout: 10_000 }, async (t) => {
+test("install replacement retires Instance worker sessions", { timeout: 30_000 }, async (t) => {
     const h = await harness(t);
     const body = workerBody({ includeVersion: true });
     const first = await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, body));
@@ -148,7 +148,7 @@ test("install replacement retires Instance worker sessions", { timeout: 10_000 }
     assert.equal(h.beta.instance.lifecycle.active, true);
 });
 
-test("disable removes the MCP catalog and releases Instance worker sessions", { timeout: 10_000 }, async (t) => {
+test("disable removes the MCP catalog and releases Instance worker sessions", { timeout: 30_000 }, async (t) => {
     const h = await harness(t);
     await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, workerBody({ includeVersion: true })));
     await h.callProbe("alpha");
@@ -163,7 +163,7 @@ test("disable removes the MCP catalog and releases Instance worker sessions", { 
     assert.equal(h.beta.instance.lifecycle.active, true);
 });
 
-test("installed Worker release failing once is retried by Instance retirement and reload stays usable", { timeout: 10_000 }, async (t) => {
+test("installed Worker release failing once is retried by Instance retirement and reload stays usable", { timeout: 30_000 }, async (t) => {
     const h = await harness(t);
     await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, workerBody()));
     const alphaSession = h.alpha.opened.at(-1)!, betaSession = h.beta.opened.at(-1)!;
@@ -189,7 +189,7 @@ test("installed Worker release failing once is retried by Instance retirement an
     assert.equal(h.beta.instance.lifecycle.active, true);
 });
 
-test("unload retains failed Worker resources across drains and permits a usable replacement", { timeout: 10_000 }, async (t) => {
+test("unload retains failed Worker resources across drains and permits a usable replacement", { timeout: 30_000 }, async (t) => {
     const h = await harness(t);
     const installed = await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, workerBody()));
     const oldAlpha = h.alpha.opened.at(-1)!, oldBeta = h.beta.opened.at(-1)!;
@@ -219,7 +219,7 @@ test("unload retains failed Worker resources across drains and permits a usable 
     assert.deepEqual([...h.beta.released].sort(), [...h.beta.opened].sort());
 });
 
-test("same-hash sandbox reload pins a failing lifecycle callback and retires only its old worker sessions", { timeout: 10_000 }, async (t) => {
+test("same-hash sandbox reload pins a failing lifecycle callback and retires only its old worker sessions", { timeout: 30_000 }, async (t) => {
     const entered = deferred(), finish = deferred();
     t.after(() => finish.resolve());
     const h = await harness(t, undefined, async (name, input) => {

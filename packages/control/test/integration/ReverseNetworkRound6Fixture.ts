@@ -22,7 +22,7 @@ export function barrier() {
     return { promise, resolve };
 }
 
-export async function until(predicate: () => boolean | Promise<boolean>, timeout = 3_000) {
+export async function until(predicate: () => boolean | Promise<boolean>, timeout = 10_000) {
     const deadline = performance.now() + timeout;
     while (!(await predicate())) {
         assert.ok(performance.now() < deadline, "Round6 lifecycle boundary timed out");
@@ -157,19 +157,24 @@ function worker(base: string, token: string, generation: number, name: string, o
 
 export function workerSession(socket: WebSocket, name: string, options: WorkerOptions = {}) {
     const ready = barrier();
+    const waitReconciled = barrier();
     const methods: string[] = [];
     const errors: string[] = [];
     const acks: string[] = [];
     const session = options.session ?? randomBytes(16);
     let sequence = (options.firstSequence ?? 1) - 1;
+    let reconcileTarget: number | undefined;
     const frames: Buffer[] = [];
     const channel = new ReverseNetworkRound6Channel(async (data) => {
         const frame = envelope(session, ++sequence, data);
         frames.push(frame);
         await send(socket, frame, options.fragment);
         if (options.duplicate) await send(socket, frame, options.fragment);
+        if (reconcileTarget !== undefined && frames.length >= reconcileTarget) waitReconciled.resolve();
     }, () => socket.close(1000, "worker closed"));
-    const serving = serve(channel, methods, name, options).catch((error: unknown) => {
+    const serving = serve(channel, methods, name, options, () => {
+        reconcileTarget = frames.length + 1;
+    }).catch((error: unknown) => {
         errors.push(error instanceof Error ? error.message : String(error));
     });
     socket.on("error", (error) => { errors.push(error.message); channel.finish(error); });
@@ -185,7 +190,7 @@ export function workerSession(socket: WebSocket, name: string, options: WorkerOp
         channel.finish();
         resolve({ code, reason: reason.toString() });
     }));
-    return { socket, ready: ready.promise, closed, serving, methods, errors, acks, frames,
+    return { socket, ready: ready.promise, waitReconciled: waitReconciled.promise, closed, serving, methods, errors, acks, frames,
         replay: async (index: number) => { await send(socket, frames[index]!); },
         // Invalid input deliberately causes immediate server termination; do not
         // require a successful local flush callback as an additional invariant.

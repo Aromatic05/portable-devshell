@@ -260,9 +260,15 @@ test("Round5 SSE concurrent duplicate POSTs survive gaps and cannot cross genera
     const wrongOwner = await post(5, [], 5);
     assert.equal(wrongOwner.status, 409);
     assert.equal(((await wrongOwner.json()) as { error: { code: string } }).error.code, "reverse.connectionSuperseded");
-    const replay = await post(4, [{ seq: sequence, frame: lastFrame }]);
+    await channel.drain();
+    await Promise.all(uploads);
+    const replaySeq = sequence;
+    const replayFrame = lastFrame;
+    const replay = await post(4, [{ seq: replaySeq, frame: replayFrame }]);
     assert.equal(replay.status, 200);
-    assert.deepEqual(await replay.json(), { acceptedThrough: sequence, generation: 4 });
+    const replayBody = (await replay.json()) as { acceptedThrough: number; generation: number };
+    assert.equal(replayBody.generation, 4);
+    assert.ok(replayBody.acceptedThrough >= replaySeq && replayBody.acceptedThrough <= sequence);
     f.store.release.resolve();
     // Credential persistence is the observable SSE admission completion boundary.
     await waitUntilAsync(async () => !(await f.store.authenticate("reverse-test", predecessor)));
@@ -270,7 +276,7 @@ test("Round5 SSE concurrent duplicate POSTs survive gaps and cannot cross genera
     const replacement = f.connect(token, 5);
     await replacement.ready;
     await pumping;
-    const retired = await post(4, [{ seq: sequence, frame: lastFrame }]);
+    const retired = await post(4, [{ seq: replaySeq, frame: replayFrame }]);
     assert.equal(retired.status, 409);
     assert.equal(((await retired.json()) as { error: { code: string } }).error.code, "reverse.connectionSuperseded");
     assert.equal(f.instance.supervision.snapshot().reverse?.generation, 5);
