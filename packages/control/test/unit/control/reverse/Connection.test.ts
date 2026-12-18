@@ -11,7 +11,7 @@ import { asInstanceName, ReverseSseChannel, type Channel } from "@portable-devsh
 
 import { ReverseCredentials } from "../../../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../../../src/instance/reverse/credential/Store.ts";
-import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 
 class MemoryChannel implements Channel {
     readonly #closeListeners = new Set<(error?: Error) => void>();
@@ -35,12 +35,13 @@ class MemoryChannel implements Channel {
     async write(): Promise<void> {}
 }
 
-test("reverse credentials own enrollment and token authentication", async () => {
-    const home = await createTestTempDirectory("reverse-credentials");
+test("reverse credentials own enrollment and token authentication", async (t) => {
     const descriptor = reverseDescriptor();
     const instances = instanceLookup(descriptor);
+    const objectRegistry = createTestObjectRegistry(t);
     const credentials = new ReverseCredentials({
-        credentialStore: new ReverseCredentialStore(home),
+        credentialStore: new ReverseCredentialStore(objectRegistry),
+        objectRegistry,
         instanceRegistry: instances,
         publicBaseUrl: "https://controller.example.test/base",
     });
@@ -129,13 +130,14 @@ test("stalled WSS replacement does not steal active SSE upstream routing", async
     connections.stop();
 });
 
-test("credential rotation disconnects the active core transport", async () => {
-    const home = await createTestTempDirectory("reverse-credential-rotation");
+test("credential rotation disconnects the active core transport", async (t) => {
     const descriptor = reverseDescriptor();
     const instances = instanceLookup(descriptor);
     const connections = new ReverseConnections({ instances });
+    const objectRegistry = createTestObjectRegistry(t);
     const credentials = new ReverseCredentials({
-        credentialStore: new ReverseCredentialStore(home),
+        credentialStore: new ReverseCredentialStore(objectRegistry),
+        objectRegistry,
         instanceRegistry: instances,
         publicBaseUrl: "https://controller.example.test",
     });
@@ -158,13 +160,14 @@ test("credential rotation disconnects the active core transport", async () => {
     assert.equal(channel.closed, true);
 });
 
-test("re-enrollment only displaces the previous connection after replacement authenticates", async () => {
-    const home = await createTestTempDirectory("reverse-credential-reenroll");
+test("re-enrollment only displaces the previous connection after replacement authenticates", async (t) => {
     const descriptor = reverseDescriptor();
     const instances = instanceLookup(descriptor);
     const connections = new ReverseConnections({ instances });
+    const objectRegistry = createTestObjectRegistry(t);
     const credentials = new ReverseCredentials({
-        credentialStore: new ReverseCredentialStore(home),
+        credentialStore: new ReverseCredentialStore(objectRegistry),
+        objectRegistry,
         instanceRegistry: instances,
         publicBaseUrl: "https://controller.example.test",
     });

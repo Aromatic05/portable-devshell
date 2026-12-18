@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { request } from "node:http";
 import type { TestContext } from "node:test";
 
@@ -13,6 +13,7 @@ import { InstanceRegistry } from "../../src/instance/Registry.ts";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
 import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 
 export function barrier() {
@@ -76,10 +77,12 @@ export async function fixture(t: TestContext) {
     });
     const instances = ["r6-alpha", "r6-beta"].map((name) => Instance.create(normalizeConfigInstanceDraft({ enabled: true, name, provider: "reverse" })));
     const registry = new InstanceRegistry(instances);
-    const store = new ReverseNetworkRound6Store(home);
+    const database = join(home, "control.sqlite3");
+    const objectRegistry = createTestObjectRegistry(t, database);
+    const store = new ReverseNetworkRound6Store(objectRegistry);
     const connections = new ReverseConnections({ instances: registry });
     const publicBaseUrl = "http://127.0.0.1/base";
-    const credentials = new ReverseCredentials({ credentialStore: store, instanceRegistry: registry, publicBaseUrl });
+    const credentials = new ReverseCredentials({ credentialStore: store, instanceRegistry: registry, objectRegistry, publicBaseUrl });
     credentials.setDisconnectHandler((name) => connections.disconnect(name));
     const host = new HttpHost({ listenHost: "127.0.0.1", listenPort: 0, publicBaseUrl });
     const ingress = new ReverseIngress({ connections, credentials, publicBaseUrl });
@@ -97,7 +100,6 @@ export async function fixture(t: TestContext) {
         ingress.stop();
         await host.stop();
         await Promise.all(instances.map((instance) => instance.close()));
-        await rm(home, { recursive: true, force: true });
     });
     ingress.install(host);
     await host.start();
@@ -115,7 +117,7 @@ export async function fixture(t: TestContext) {
         workers.push(result);
         return result;
     };
-    return { home, store, credentials, connections, base, enroll, connect, alpha: instances[0]!, beta: instances[1]! };
+    return { database, store, credentials, connections, base, enroll, connect, alpha: instances[0]!, beta: instances[1]! };
 }
 
 export async function ping(instance: Instance) {

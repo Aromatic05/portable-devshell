@@ -1,9 +1,8 @@
 import { realpath } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 
 import {
     asInstanceName,
-    ControlPathHome,
     controlErrorCodes,
     createRemoteError,
     hashWorkspaceEnvKey,
@@ -27,28 +26,22 @@ import { openRegistryState } from "../../object/Public.js";
 const WORKSPACE_ENVS_PATH = "/instances/workspace-envs";
 
 export class WorkspaceEnvStore {
-    readonly #dispose: () => void;
     readonly #isLocalInstance: (instance: string) => boolean;
     readonly #state: StateNode<Record<string, WorkspaceEnvDocument>>;
 
     constructor(
-        homeDirectory: string | undefined,
         isLocalInstance: (instance: string) => boolean,
-        objectRegistry?: ObjectRegistry,
+        objectRegistry: ObjectRegistry,
     ) {
         this.#isLocalInstance = isLocalInstance;
-        const opened = openRegistryState<Record<string, WorkspaceEnvDocument>>(
-            join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"),
+        this.#state = openRegistryState(
             objectRegistry,
             WORKSPACE_ENVS_PATH,
             "instances.workspaceEnvs",
             {},
         );
-        this.#dispose = opened.dispose;
-        this.#state = opened.state;
     }
 
-    dispose(): void { this.#dispose(); }
 
     #toRecord(key: string, document: WorkspaceEnvDocument): WorkspaceEnvRecord {
         return { ...document, filePath: `${WORKSPACE_ENVS_PATH}/${key}`, key };

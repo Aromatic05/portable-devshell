@@ -1,28 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { ControlPathHome, controlErrorCodes, createRemoteError, type ReverseMigrationDirective } from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, type ReverseMigrationDirective } from "@portable-devshell/shared";
 import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
 import { openRegistryState } from "../../../object/Public.js";
 
 const STATE_PATH = "/network/reverse/migration";
 
 export class ReverseMigrationStore {
-    readonly #dispose: () => void;
     readonly #state: StateNode<ReverseMigrationDirective | null>;
 
-    constructor(homeDirectory?: string, objectRegistry?: ObjectRegistry) {
-        const opened = openRegistryState<ReverseMigrationDirective | null>(
-            join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"),
+    constructor(objectRegistry: ObjectRegistry) {
+        this.#state = openRegistryState(
             objectRegistry,
             STATE_PATH,
             "network.reverse.migration",
             null,
         );
-        this.#dispose = opened.dispose;
-        this.#state = opened.state;
     }
 
-    dispose(): void { this.#dispose(); }
 
     async getDirective(): Promise<ReverseMigrationDirective | null> { return this.#state.get(); }
 

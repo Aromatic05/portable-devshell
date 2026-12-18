@@ -12,6 +12,8 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import type { ArtifactPayloadDescriptor } from "@portable-devshell/shared";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
+
 import { ArtifactHostBridge } from "../../../../src/artifact/host/index.ts";
 import { type ArtifactHostAccessContext } from "../../../../src/artifact/host/Model.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
@@ -288,7 +290,9 @@ test("artifact service routes hidden host source and target with the real author
     const authorities: Array<string | undefined> = [];
     const { ArtifactService } =
         await import("../../../../src/artifact/Service.ts");
+    const objectRegistry = new ObjectRegistry();
     const service = new ArtifactService({
+        objectRegistry,
         resolveEndpoint: (name, authorityInstance) => {
             authorities.push(authorityInstance);
             return name === "host" &&
@@ -300,7 +304,7 @@ test("artifact service routes hidden host source and target with the real author
         storageDir: join(root, "service"),
     });
     await service.initialize();
-    t.after(() => service.stop());
+    t.after(async () => { await service.stop(); objectRegistry.dispose(); });
 
     const started = await service.startTransfer(
         {

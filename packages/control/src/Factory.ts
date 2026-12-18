@@ -206,7 +206,6 @@ export class ControlFactory {
         );
         try {
             const instanceEnvStore = new WorkspaceEnvStore(
-                options.homeDirectory,
                 (name) => getConfig().instances.some(({ name: instance, provider }) => instance === name && provider === "local"),
                 objectCore.registry,
             );
@@ -499,7 +498,7 @@ export class ControlFactory {
                 const connections = new ReverseConnections({ instances: options.instances.registry });
                 reverseConnections = connections;
                 reverseCredentials = new ReverseCredentials({
-                    credentialStore: new ReverseCredentialStore(options.homeDirectory, objectCore.registry),
+                    credentialStore: new ReverseCredentialStore(objectCore.registry),
                     lookupInviteInstance: async (name) => await configEngine.runExclusive(async () => {
                         const instance = configEngine.current.instances.find((entry) => entry.name === name);
                         return instance === undefined ? undefined : {
@@ -513,7 +512,6 @@ export class ControlFactory {
                     deleteReverseInstance: async (name, allocationId) => {
                         await instanceEditor.deleteInstance({ instanceName: name }, allocationId);
                     },
-                    homeDirectory: options.homeDirectory,
                     configuredReverseNames: () => configEngine.current.instances.filter((entry) => entry.provider === "reverse").map((entry) => entry.name),
                     projectEnrollment: async (name, state, credentialId) => {
                         const instance = options.instances.registry.get(name);

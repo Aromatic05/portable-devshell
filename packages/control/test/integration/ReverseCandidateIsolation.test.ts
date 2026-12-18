@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import test, { type TestContext } from "node:test";
@@ -17,6 +17,7 @@ import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
 import type { ReverseHttpHost } from "../../src/server/reverse/Api.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 import { barrier, ping, until, workerSession, type WorkerOptions } from "./ReverseNetworkRound6Fixture.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
 // Replace only the physical WebSocket boundary. Ingress, authentication, disk
 // credential commits, reliable frames, FrameProtocol and application RPC are real.
@@ -84,9 +85,11 @@ async function fixture(t: TestContext) {
     Object.assign(process.env, environment);
     const instance = Instance.create(normalizeConfigInstanceDraft({ enabled: true, name: "r6-alpha", provider: "reverse" }));
     const registry = new InstanceRegistry([instance]);
-    const store = new CommitBarrierStore(home);
+    const database = join(home, "control.sqlite3");
+    const objectRegistry = createTestObjectRegistry(t, database);
+    const store = new CommitBarrierStore(objectRegistry);
     const connections = new ReverseConnections({ instances: registry });
-    const credentials = new ReverseCredentials({ credentialStore: store, instanceRegistry: registry, publicBaseUrl: "http://test" });
+    const credentials = new ReverseCredentials({ credentialStore: store, instanceRegistry: registry, objectRegistry, publicBaseUrl: "http://test" });
     let upgrade!: Parameters<ReverseHttpHost["registerUpgradeHandler"]>[1];
     const ingress = new ReverseIngress({ connections, credentials, publicBaseUrl: "http://test" });
     ingress.install({
@@ -109,7 +112,6 @@ async function fixture(t: TestContext) {
             if (previous[key] === undefined) delete process.env[key];
             else process.env[key] = previous[key];
         }
-        await rm(home, { recursive: true, force: true });
     });
     const enroll = async () => (await store.consumeDeviceCode((await store.createDeviceCode("r6-alpha")).deviceCode)).deviceToken;
     const connect = async (token: string, generation: number, options: WorkerOptions = {}) => {
@@ -123,7 +125,7 @@ async function fixture(t: TestContext) {
             "sec-websocket-protocol": "devshell-worker-transport.v2" } } as unknown as IncomingMessage, server as unknown as Duplex, Buffer.alloc(0));
         return { ...worker, dropNextAck: () => { server.dropNextAck = true; } };
     };
-    return { home, instance, store, enroll, connect };
+    return { database, instance, store, enroll, connect };
 }
 
 const options = { timeout: 8_000 };
@@ -139,7 +141,7 @@ test("R6-03 rejected higher generation keeps predecessor RPC sequence and creden
     assert.equal(failed.acks.includes("DSR2:ready"), false);
     assert.equal(f.instance.supervision.snapshot().reverse?.generation, 1);
     assert.deepEqual(await ping(f.instance), { pong: true });
-    assert.equal(await new ReverseCredentialStore(f.home).authenticate("r6-alpha", token), true);
+    assert.equal(await new ReverseCredentialStore(createTestObjectRegistry(t, f.database)).authenticate("r6-alpha", token), true);
     const retry = await f.connect(token, 2);
     await retry.ready;
     await first.closed;
@@ -168,7 +170,7 @@ for (const sameSession of [false, true]) {
         assert.deepEqual(failed.methods, ["worker.ping", "worker.handshake"]);
         assert.equal(failed.acks.includes("DSR2:ready"), false);
         assert.deepEqual(await ping(f.instance), { pong: true });
-        const reopened = new ReverseCredentialStore(f.home);
+        const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
         assert.equal(await reopened.authenticate("r6-alpha", token), true);
         assert.equal(await reopened.authenticate("r6-alpha", replacement), true);
         const retry = await f.connect(replacement, 1, { session });
@@ -247,7 +249,7 @@ test("R6-03 successful takeover retires predecessor after handshake and READY fo
     assert.deepEqual(next.methods.slice(0, 2), ["worker.ping", "worker.handshake"]);
     assert.equal(f.instance.supervision.snapshot().reverse?.generation, 1);
     assert.equal(next.acks.includes("DSR2:ready"), false);
-    const reopened = new ReverseCredentialStore(f.home);
+    const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
     assert.equal(await reopened.authenticate("r6-alpha", token), true);
     assert.equal(await reopened.authenticate("r6-alpha", replacement), true);
     const queued = await f.connect(token, 21);
@@ -322,7 +324,7 @@ test("R6-03 handshake timeout retains predecessor RPC and both credentials befor
     assert.equal(slow.acks.includes("DSR2:ready"), false);
     assert.equal(f.instance.supervision.snapshot().reverse?.generation, 10);
     assert.deepEqual(await ping(f.instance), { pong: true });
-    const reopened = new ReverseCredentialStore(f.home);
+    const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
     assert.equal(await reopened.authenticate("r6-alpha", token), true);
     assert.equal(await reopened.authenticate("r6-alpha", replacement), true);
     release.resolve();

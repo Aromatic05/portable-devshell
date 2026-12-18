@@ -35,6 +35,7 @@ import { ReverseCredentialStore } from "../../src/instance/reverse/credential/St
 import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
 import { ControlTransportServer } from "../../src/server/transport/endpoint/Server.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(import.meta.dirname, "../../../..");
@@ -130,7 +131,8 @@ test(
             }),
         );
         const registry = new InstanceRegistry([instance]);
-        const credentialStore = new ReverseCredentialStore(controlHome);
+        const objectRegistry = createTestObjectRegistry(t);
+        const credentialStore = new ReverseCredentialStore(objectRegistry);
         const publicHost = new HttpHost({
             listenHost: "127.0.0.1",
             listenPort: 0,
@@ -140,6 +142,7 @@ test(
         const credentials = new ReverseCredentials({
             credentialStore,
             instanceRegistry: registry,
+            objectRegistry,
             publicBaseUrl: "http://127.0.0.1/base",
         });
         const ingress = new ReverseIngress({

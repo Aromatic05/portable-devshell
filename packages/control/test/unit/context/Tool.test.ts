@@ -20,6 +20,8 @@ import {
     type ProcessTransport,
 } from "@portable-devshell/shared";
 
+import { createTestObjectRegistry } from "../../support/ObjectRegistry.ts";
+
 import { createCodeTargetRouting } from "../../../src/code/Routing.ts";
 import type { ContextApi } from "../../../src/context/Api.ts";
 import { createContextRuntime } from "../../../src/context/index.ts";
@@ -676,7 +678,7 @@ for (const anchor of ["local", "remote"]) {
         const home = await mkdtemp(join(tmpdir(), "pds-env-read-error-"));
         const checkout = join(home, "project");
         await mkdir(checkout);
-        const store = new WorkspaceEnvStore(home, instance => instance === "local");
+        const store = new WorkspaceEnvStore(instance => instance === "local", createTestObjectRegistry(t));
         const record = await store.set(anchor === "local"
             ? { instance: "local", workspace: checkout, environments: [{ instance: "remote", workspace: "/project" }] }
             : { instance: "remote", workspace: "/project", environments: [{ instance: "local", workspace: checkout }] });
@@ -729,7 +731,7 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
         await mkdir(destination);
         const corruptWorkspace = join(home, corruptDeclaration);
         await mkdir(corruptWorkspace, { recursive: true });
-        const store = new WorkspaceEnvStore(home, instance => instance === "local");
+        const store = new WorkspaceEnvStore(instance => instance === "local", createTestObjectRegistry(t));
         await store.set({ instance: "local", workspace: original, environments: [{ instance: "automatic", workspace: "/original" }] });
         await store.set({ instance: "local", workspace: corruptWorkspace, environments: [{ instance: "automatic", workspace: "/other" }] });
         let cleanupAttempts = 0;
@@ -805,7 +807,7 @@ for (const anchor of ["local", "remote"]) {
         const linkedCheckout = join(home, "linked-project");
         await mkdir(realCheckout);
         await symlink(realCheckout, linkedCheckout);
-        const store = new WorkspaceEnvStore(home, instance => instance === "local");
+        const store = new WorkspaceEnvStore(instance => instance === "local", createTestObjectRegistry(t));
         await store.set(anchor === "local"
             ? { instance: "local", workspace: linkedCheckout, environments: [{ instance: "remote", workspace: "/project" }] }
             : { instance: "remote", workspace: "/project", environments: [{ instance: "local", workspace: linkedCheckout }] });

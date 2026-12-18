@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import test from "node:test";
 
 import { ArtifactRecordStore } from "../../../../src/artifact/RecordStore.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 
 test("artifact record store persists and reloads shares in SQLite", async (t) => {
     const root = await createTestTempDirectory("artifact-records-");
-    t.after(() => rm(root, { force: true, recursive: true }));
-
-    const store = new ArtifactRecordStore(root);
+    const database = join(root, "control.sqlite3");
+    const registry = new ObjectRegistry(database);
+    const store = new ArtifactRecordStore(registry);
     await store.persistShare({
         authorityInstance: "alpha",
         payloadClosed: false,
@@ -19,10 +21,8 @@ test("artifact record store persists and reloads shares in SQLite", async (t) =>
         token: "tok",
         version: 1,
     });
-    store.dispose();
-
-    const reopened = new ArtifactRecordStore(root);
-    t.after(() => reopened.dispose());
+    registry.dispose();
+    const reopened = new ArtifactRecordStore(createTestObjectRegistry(t, database));
     const shares = await reopened.loadShares();
     assert.deepEqual(shares.map((s) => s.result.shareId), ["s1"]);
 });

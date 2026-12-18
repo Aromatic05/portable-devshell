@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
 import test from "node:test";
 
 import { ReverseCredentialStore } from "../../../../src/instance/reverse/credential/Store.ts";
-import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
     let resolve!: () => void;
@@ -12,9 +11,8 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 test("reverse replacement revokes predecessor only after the authenticated operation finishes", async (t) => {
-    const home = await createTestTempDirectory("r4-reverse-activation-boundary");
-    t.after(async () => { await rm(home, { force: true, recursive: true }); });
-    const store = new ReverseCredentialStore(home);
+    const registry = createTestObjectRegistry(t);
+    const store = new ReverseCredentialStore(registry);
     const first = await store.consumeDeviceCode((await store.createDeviceCode("r4-reverse")).deviceCode);
     const second = await store.consumeDeviceCode((await store.createDeviceCode("r4-reverse")).deviceCode);
     const entered = deferred();
@@ -36,9 +34,8 @@ test("reverse replacement revokes predecessor only after the authenticated opera
 });
 
 test("failed reverse replacement preserves predecessor until a later completed admission", async (t) => {
-    const home = await createTestTempDirectory("r4-reverse-activation-retry");
-    t.after(async () => { await rm(home, { force: true, recursive: true }); });
-    const store = new ReverseCredentialStore(home);
+    const registry = createTestObjectRegistry(t);
+    const store = new ReverseCredentialStore(registry);
     const first = await store.consumeDeviceCode((await store.createDeviceCode("r4-reverse")).deviceCode);
     const second = await store.consumeDeviceCode((await store.createDeviceCode("r4-reverse")).deviceCode);
     await assert.rejects(

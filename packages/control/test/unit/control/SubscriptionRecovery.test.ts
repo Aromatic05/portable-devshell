@@ -3,6 +3,8 @@ import { rm } from "node:fs/promises";
 import test from "node:test";
 
 import type { MessageStream } from "@portable-devshell/shared";
+import { createTestObjectRegistry } from "../../support/ObjectRegistry.ts";
+
 import { ArtifactService } from "../../../src/artifact/Service.ts";
 import { createConfigControlObject } from "../../../src/config/Route.ts";
 import { createContextControlObject } from "../../../src/context/Route.ts";
@@ -112,6 +114,7 @@ test("Artifact service stops a live remote subscription before leaving its strea
     const storageDir = await createTestTempDirectory("artifact-subscription-retirement");
     t.after(async () => await rm(storageDir, { recursive: true, force: true }));
     const service = new ArtifactService({
+        objectRegistry: createTestObjectRegistry(t),
         storageDir,
         resolveEndpoint: () => undefined,
         shareUrl: (token) => `https://example.invalid/${token}`,

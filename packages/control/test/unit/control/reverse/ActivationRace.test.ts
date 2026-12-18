@@ -9,12 +9,11 @@ import {
 } from "@portable-devshell/shared";
 import { ReverseCredentials } from "../../../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../../../src/instance/reverse/credential/Store.ts";
-import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 
 for (const transport of ["wss", "sse"] as const) {
     for (const mutation of ["revoke", "rotate"] as const) {
         test(`${transport} activation cannot finish RPC after same-instance credential ${mutation}`, { timeout: 10_000 }, async (t) => {
-            const home = await createTestTempDirectory("reverse-activation-race");
             let attached!: Channel;
             const controller = new Endpoint({ connectChannel: async () => attached });
             let probeCalls = 0;
@@ -44,8 +43,10 @@ for (const transport of ["wss", "sse"] as const) {
             } as unknown as Instance;
             const registry = { get: () => instance };
             const connections = new ReverseConnections({ instances: registry });
+            const objectRegistry = createTestObjectRegistry(t);
             const credentials = new ReverseCredentials({
-                credentialStore: new ReverseCredentialStore(home),
+                credentialStore: new ReverseCredentialStore(objectRegistry),
+                objectRegistry,
                 instanceRegistry: registry,
                 publicBaseUrl: "https://controller.example.test",
             });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { Instance, ReverseConnections } from "@portable-devshell/core";
@@ -13,6 +13,7 @@ import { ReverseCredentials } from "../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
 import { ReverseIngress } from "../../src/server/reverse/Ingress.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
 function barrier() {
     let resolve!: () => void;
@@ -47,10 +48,12 @@ async function fixture(t: TestContext) {
         enabled: true, name: "reverse-test", provider: "reverse",
     }));
     const registry = new InstanceRegistry([instance]);
-    const store = new CommitBarrierStore(home);
+    const database = join(home, "control.sqlite3");
+    const objectRegistry = createTestObjectRegistry(t, database);
+    const store = new CommitBarrierStore(objectRegistry);
     const connections = new ReverseConnections({ instances: registry });
     const credentials = new ReverseCredentials({
-        credentialStore: store, instanceRegistry: registry, publicBaseUrl: "http://127.0.0.1/base",
+        credentialStore: store, instanceRegistry: registry, objectRegistry, publicBaseUrl: "http://127.0.0.1/base",
     });
     credentials.setDisconnectHandler((name) => connections.disconnect(name));
     const server = new HttpHost({ listenHost: "127.0.0.1", listenPort: 0, publicBaseUrl: "http://127.0.0.1/base" });
@@ -63,7 +66,6 @@ async function fixture(t: TestContext) {
         await Promise.all(workers.map((worker) => worker.closed));
         ingress.stop();
         await server.stop();
-        await rm(home, { recursive: true, force: true });
     });
     ingress.install(server);
     await server.start();
@@ -75,7 +77,7 @@ async function fixture(t: TestContext) {
         workers.push(worker);
         return worker;
     };
-    return { home, instance, store, connections, port, enroll, connect };
+    return { database, instance, store, connections, port, enroll, connect };
 }
 
 const options = { timeout: 8_000 };
@@ -98,7 +100,7 @@ test("Round5 WSS READY is a credential commit barrier even when instance readine
     f.store.release.resolve();
     await replacement.ready;
     assert.equal(await f.store.authenticate("reverse-test", oldToken), false);
-    assert.equal(await new ReverseCredentialStore(f.home).authenticate("reverse-test", oldToken), false);
+    assert.equal(await new ReverseCredentialStore(createTestObjectRegistry(t, f.database)).authenticate("reverse-test", oldToken), false);
     assert.equal(await f.store.authenticate("reverse-test", replacementToken), true);
     assert.ok(replacement.methods.includes("worker.ping"), "WSS must ping the admitted Worker");
     assert.ok(replacement.methods.includes("worker.handshake"), "WSS must complete an actual Worker handshake");

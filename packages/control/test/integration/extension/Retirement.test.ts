@@ -127,7 +127,7 @@ async function source(root: string, version: string, capabilities: string[], ext
     return directory;
 }
 
-test("install replacement retires both Instance worker sessions and removes its MCP catalog on disable", { timeout: 10_000 }, async (t) => {
+test("install replacement retires Instance worker sessions", { timeout: 10_000 }, async (t) => {
     const h = await harness(t);
     const body = workerBody({ includeVersion: true });
     const first = await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, body));
@@ -144,6 +144,15 @@ test("install replacement retires both Instance worker sessions and removes its 
     assert.notEqual(h.beta.opened.at(-1), previous[1]);
     assert.equal(new Set([...h.alpha.opened, ...h.beta.opened]).size, h.alpha.opened.length + h.beta.opened.length);
     assert.deepEqual((await h.callProbe("beta")).structuredContent, { version: "2.0.0", result: { instance: "beta", input: { path: "beta" } } });
+    assert.equal(h.alpha.instance.lifecycle.active, true);
+    assert.equal(h.beta.instance.lifecycle.active, true);
+});
+
+test("disable removes the MCP catalog and releases Instance worker sessions", { timeout: 10_000 }, async (t) => {
+    const h = await harness(t);
+    await h.installer.install(await source(h.root, "1.0.0", ["worker.execute"], probeDeclarations, workerBody({ includeVersion: true })));
+    await h.callProbe("alpha");
+    await h.callProbe("beta");
     await h.host.disable("probe");
     await h.host.waitForDrain("probe");
     assert.deepEqual(h.host.listDeclarations(CAPABILITY_POINT), []);

@@ -11,6 +11,7 @@ import { ExtensionArtifactCapabilityControl } from "../../../src/extension/api/c
 import { SandboxCapabilityDispatcher } from "../../../src/extension/sandbox/bridge/CapabilityDispatcher.ts";
 import { createObjectCore, ObjectRegistry, RevocationLeaseManager } from "../../../src/object/Public.ts";
 import { UUID_A, UUID_B, deferred, upsertBox } from "./ObjectTestHarness.js";
+import { createTestObjectRegistry } from "../../support/ObjectRegistry.ts";
 
 const PAYLOAD = new TextEncoder().encode("lease-transfer-payload"), BLAKE3 = "b".repeat(64);
 const START_REQ = { operation: "start" as const, sourcePath: "./src.txt", sourceWorkspace: "/ws", targetInstance: "box-b", targetPath: "./out.txt", targetWorkspace: "/ws" };
@@ -39,15 +40,16 @@ function seedTwo(core: ReturnType<typeof createObjectCore>, ctxId: string) {
     upsertBox(core, UUID_B, "box-b", { caps: ["artifact"], provider: "ssh" });
     core.registry.upsertContext({ ctxId, entryInstanceId: UUID_A });
 }
-async function setupTransferSvc(t: TestContext, prefix: string, source: WorkerArtifactApi, target: WorkerArtifactApi, opts: Partial<ConstructorParameters<typeof ArtifactTransferService>[0]> = {}) {
-    const dir = await createTestTempDirectory(prefix), store = new ArtifactRecordStore(dir);
+async function setupTransferSvc(t: TestContext, source: WorkerArtifactApi, target: WorkerArtifactApi, opts: Partial<ConstructorParameters<typeof ArtifactTransferService>[0]> = {}) {
+    const registry = new ObjectRegistry();
+    const store = new ArtifactRecordStore(registry);
     const svc = new ArtifactTransferService({ chunkBytes: 1024, recordEvent: () => undefined, recordStore: store, resolveEndpoint: (n) => (n === "box-a" ? source : n === "box-b" ? target : undefined), terminalHistoryLimit: 16, ...opts });
     await svc.initialize();
-    t.after(async () => { await svc.stop(); await rm(dir, { force: true, recursive: true }); });
+    t.after(async () => { await svc.stop(); registry.dispose(); });
     return { store, svc };
 }
 
-test("RevocationLease 3-state transitions, renewal denial, reentrant revoke, identity-safe dispose, TTL expiry, and projection order", async () => {
+test("RevocationLease 3-state transitions, renewal denial, reentrant revoke, identity-safe dispose, TTL expiry, and projection order", async (t) => {
     const core = createObjectCore();
     try {
         const gate = deferred(), reasons: string[] = [];
@@ -78,7 +80,7 @@ test("RevocationLease 3-state transitions, renewal denial, reentrant revoke, ide
         core.projection.maskInstance("ctx-1", UUID_B); assert.equal(projLease.state, "committed");
     } finally { core.dispose(); }
     let now = 1_000;
-    const mgr = new RevocationLeaseManager(new ObjectRegistry(), { now: () => now });
+    const mgr = new RevocationLeaseManager(createTestObjectRegistry(t), { now: () => now });
     try {
         const l = mgr.create({ dependencies: { policyScope: true }, revalidate: () => true, ttlMs: 100 });
         assert.deepEqual([l.renew(0).allowed, l.renew(Number.NaN).allowed], [false, false]);
@@ -113,9 +115,9 @@ test("RevocationLeaseManager triggers on ObjectRegistry mutations and dual-side 
     ] as const) {
         const storageDir = await createTestTempDirectory(`rev-xfer-${name}`), core = createObjectCore(), writeStarted = deferred(), beginCalls: Array<{ leaseTtlMs?: number; operationLeaseId?: string }> = [];
         const source = makeEndpoint(), target = makeEndpoint({ beginCalls, write: async (_i, sig) => { writeStarted.resolve(); await new Promise<never>((_r, rej) => { if (sig?.aborted) rej(new Error("aborted")); else sig?.addEventListener("abort", () => rej(new Error("aborted")), { once: true }); }); throw new Error("unreachable"); } });
-        const service = new ArtifactService({ resolveEndpoint: (n) => (n === "box-a" ? source : n === "box-b" ? target : undefined), resolveInstanceId: (n) => (n === "box-a" ? UUID_A : n === "box-b" ? UUID_B : undefined), resolveInstanceName: (id) => (id === UUID_A ? "box-a" : id === UUID_B ? "box-b" : undefined), shareUrl: (tok) => `http://127.0.0.1/share/${tok}`, storageDir });
+        const service = new ArtifactService({ objectRegistry: core.registry, resolveEndpoint: (n) => (n === "box-a" ? source : n === "box-b" ? target : undefined), resolveInstanceId: (n) => (n === "box-a" ? UUID_A : n === "box-b" ? UUID_B : undefined), resolveInstanceName: (id) => (id === UUID_A ? "box-a" : id === UUID_B ? "box-b" : undefined), shareUrl: (tok) => `http://127.0.0.1/share/${tok}`, storageDir });
         await service.initialize();
-        t.after(async () => { core.dispose(); await service.stop(); await rm(storageDir, { force: true, recursive: true }); });
+        t.after(async () => { await service.stop(); core.dispose(); await rm(storageDir, { force: true, recursive: true }); });
         seedTwo(core, "ctx-live");
         const disabledOnB: string[] = [];
         const dispatcher = new SandboxCapabilityDispatcher({ artifacts: new ExtensionArtifactCapabilityControl({ allowed: true, extensionId: "artifact", service }), leases: core.leases, registry: core.registry, resolveInstancePolicy: (n: string) => n === "box-a" ? { controlInstances: [], instanceId: UUID_A, remoteAcl: ["box-b"] } : n === "box-b" ? { controlInstances: [], disabledExtensions: disabledOnB, instanceId: UUID_B, remoteAcl: [] } : undefined, resolveInvocationToken: () => ({ aborted: false, scope: { ctxId: "ctx-live", entryInstance: "box-a", instance: "box-a", localOwner: false } }) } as never);
@@ -142,7 +144,7 @@ test("commit-point ambiguity reconciliation & guardArtifact forwarding", async (
     ] as const) {
         const core = createObjectCore(), lease = core.leases.create({ dependencies: { policyScope: true }, revalidate: () => true });
         const target = makeEndpoint({ descriptor: tc.desc, finish: async () => { if ("cancel" in tc) await lease.revoke("revoked-after-commit"); throw tc.err; }, probe: tc.probe });
-        const { svc } = await setupTransferSvc(t, `reconcile-${tc.name}`, makeEndpoint({ descriptor: tc.desc }), target);
+        const { svc } = await setupTransferSvc(t, makeEndpoint({ descriptor: tc.desc }), target);
         t.after(() => core.dispose());
         const terminal = await svc.waitForTransfer((await svc.startTransfer(START_REQ, "box-a", { lease })).transfer.transferId);
         assert.deepEqual([terminal.status, target.probeCalls, lease.state], [tc.status, tc.probes, "confirmed-stopped"], tc.name);
@@ -174,29 +176,30 @@ test("periodic lease renewal, restart interruption, persist-failure preservation
         const beginCalls: Array<{ leaseTtlMs?: number; operationLeaseId?: string }> = [];
         let valid = true;
         const target = makeEndpoint({ beginCalls, write: delayWrite(flipFalse ? 35 : 95, flipFalse ? () => { valid = false; } : undefined, flipFalse ? 180 : undefined) });
-        const { svc } = await setupTransferSvc(t, `renew-${flipFalse}`, makeEndpoint(), target, { leaseRenewIntervalMs: 15, leaseTtlMs: 60 });
+        const { svc } = await setupTransferSvc(t, makeEndpoint(), target, { leaseRenewIntervalMs: 15, leaseTtlMs: 60 });
         const lease = core.leases.create({ dependencies: { policyScope: true }, revalidate: () => valid, ttlMs: 60 }), term = await run(svc, lease);
         assert.equal(beginCalls[0]?.leaseTtlMs, 60);
         if (!flipFalse) assert.ok(term.status === "completed" && target.renewCalls.length >= 2 && target.revokeCalls.length === 0);
         else assert.deepEqual([term.status, target.finishCalls, target.revokeCalls], ["cancelled", 0, [lease.id]]);
     }
 
-    const tRestart = makeEndpoint(), { store: s1, svc: svc1 } = await setupTransferSvc(t, "restart-q", makeEndpoint(), tRestart, { schedule: () => undefined });
+    const tRestart = makeEndpoint(), { store: s1, svc: svc1 } = await setupTransferSvc(t, makeEndpoint(), tRestart, { schedule: () => undefined });
     const q = await svc1.startTransfer(START_REQ, "box-a", { lease: core.leases.create({ dependencies: { policyScope: true }, revalidate: () => true }) });
     await svc1.stop();
     const svc2 = new ArtifactTransferService({ chunkBytes: 1024, recordEvent: () => undefined, recordStore: s1, resolveEndpoint: (n) => (n === "box-a" ? makeEndpoint() : n === "box-b" ? tRestart : undefined), terminalHistoryLimit: 16 });
-    await svc2.initialize(); t.after(() => svc2.stop());
+    await svc2.initialize();
     assert.deepEqual([svc2.getTransfer(q.transfer.transferId).status, tRestart.finishCalls], ["interrupted", 0]);
+    await svc2.stop();
 
     const lease2 = core.leases.create({ dependencies: { policyScope: true }, revalidate: () => true });
     const t2 = makeEndpoint({ finish: async (id) => { void lease2.revoke("late"); return { blake3: BLAKE3, bytes: PAYLOAD.byteLength, receiveId: id, targetPath: "/ws/out.txt" }; } });
-    const { store: s2, svc: svc3 } = await setupTransferSvc(t, "post-commit", makeEndpoint(), t2), origP2 = s2.persistTransfer.bind(s2);
+    const { store: s2, svc: svc3 } = await setupTransferSvc(t, makeEndpoint(), t2), origP2 = s2.persistTransfer.bind(s2);
     s2.persistTransfer = async (tr) => { if (tr.record.status === "completed") throw new Error("disk full"); await origP2(tr); };
     assert.equal((await run(svc3, lease2)).status, "completed");
 
     const gate = deferred(), tExp = makeEndpoint();
     tExp.renewOperationLease = async () => { setTimeout(gate.resolve, 10); throw createRemoteError({ code: "worker.leaseExpired", message: "expired", retryable: false }); };
-    const { store: s3, svc: svc4 } = await setupTransferSvc(t, "renew-exp", makeEndpoint(), tExp, { leaseRenewIntervalMs: 10, leaseTtlMs: 50 }), origP3 = s3.persistTransfer.bind(s3);
+    const { store: s3, svc: svc4 } = await setupTransferSvc(t, makeEndpoint(), tExp, { leaseRenewIntervalMs: 10, leaseTtlMs: 50 }), origP3 = s3.persistTransfer.bind(s3);
     s3.persistTransfer = async (tr) => { await origP3(tr); if (tr.record.status === "verifying") await gate.promise; };
     t.after(() => gate.resolve());
     assert.deepEqual([(await run(svc4, core.leases.create({ dependencies: { policyScope: true }, revalidate: () => true, ttlMs: 50 }))).status, tExp.finishCalls], ["cancelled", 0]);
@@ -204,13 +207,13 @@ test("periodic lease renewal, restart interruption, persist-failure preservation
     let allow = true, revalCount = 0;
     const releaseRenew = deferred(), tReval = makeEndpoint({ write: delayWrite(90) });
     tReval.renewOperationLease = async () => await releaseRenew.promise;
-    const { svc: svc5 } = await setupTransferSvc(t, "local-reval", makeEndpoint(), tReval, { leaseRenewIntervalMs: 10, leaseTtlMs: 200 });
+    const { svc: svc5 } = await setupTransferSvc(t, makeEndpoint(), tReval, { leaseRenewIntervalMs: 10, leaseTtlMs: 200 });
     t.after(() => releaseRenew.resolve());
     assert.ok((await run(svc5, core.leases.create({ dependencies: { policyScope: true }, revalidate: () => { revalCount += 1; if (revalCount >= 3) allow = false; return allow; }, ttlMs: 200 }))).status === "cancelled" && revalCount >= 3 && tReval.finishCalls === 0);
 
     const releaseClose = deferred(), tClose = makeEndpoint({ finish: async () => { throw new Error("link closed"); }, probe: async () => ({ mediaType: "text/plain", name: "out.txt", payloadBlake3: BLAKE3, payloadBytes: PAYLOAD.byteLength, type: "file" }) });
     tClose.closeArtifactPayload = async () => await releaseClose.promise;
-    const { svc: svc6 } = await setupTransferSvc(t, "bounded-close", makeEndpoint(), tClose, { commitProbeTimeoutMs: 40 });
+    const { svc: svc6 } = await setupTransferSvc(t, makeEndpoint(), tClose, { commitProbeTimeoutMs: 40 });
     t.after(() => releaseClose.resolve());
     const t0 = Date.now(), termClose = await run(svc6); await svc6.stop();
     assert.ok(termClose.status === "completed" && Date.now() - t0 < 500);

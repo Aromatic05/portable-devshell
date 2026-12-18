@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import {
     createRemoteError,
     type ArtifactShareResult,
@@ -143,22 +142,17 @@ interface StoredArtifactState {
 const ARTIFACT_STATE_PATH = "/artifacts/state";
 
 export class ArtifactRecordStore {
-    readonly #dispose: () => void;
     readonly #state: StateNode<StoredArtifactState>;
 
-    constructor(storageDir: string, objectRegistry?: ObjectRegistry) {
-        const opened = openRegistryState<StoredArtifactState>(
-            join(storageDir, "control.sqlite3"),
+    constructor(objectRegistry: ObjectRegistry) {
+        this.#state = openRegistryState(
             objectRegistry,
             ARTIFACT_STATE_PATH,
             "artifacts.state",
             { shares: {}, transfers: {} },
         );
-        this.#dispose = opened.dispose;
-        this.#state = opened.state;
     }
 
-    dispose(): void { this.#dispose(); }
     async loadShares(): Promise<StoredArtifactShare[]> { return Object.values(this.#state.get().shares); }
     async loadTransfers(): Promise<StoredArtifactTransfer[]> { return Object.values(this.#state.get().transfers); }
     async persistShare(share: StoredArtifactShare): Promise<void> {

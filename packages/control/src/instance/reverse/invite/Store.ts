@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { ControlPathHome, controlErrorCodes, createRemoteError, runtimeErrorCodes, type ReverseInviteCreateInput, type ReverseInviteRecord } from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, runtimeErrorCodes, type ReverseInviteCreateInput, type ReverseInviteRecord } from "@portable-devshell/shared";
 import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
 import { openRegistryState } from "../../../object/Public.js";
 import { hashSecret, safeHashEquals } from "../credential/Record.js";
@@ -33,22 +32,17 @@ interface StoredInviteRecord extends ReverseInviteRecord {
 export interface CreatedReverseInvite { invite: ReverseInviteRecord; inviteCode: string; }
 
 export class ReverseInviteStore {
-    readonly #dispose: () => void;
     readonly #state: StateNode<Record<string, StoredInviteRecord>>;
 
-    constructor(homeDirectory?: string, objectRegistry?: ObjectRegistry) {
-        const opened = openRegistryState<Record<string, StoredInviteRecord>>(
-            join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"),
+    constructor(objectRegistry: ObjectRegistry) {
+        this.#state = openRegistryState(
             objectRegistry,
             STATE_PATH,
             "network.reverse.invites",
             {},
         );
-        this.#dispose = opened.dispose;
-        this.#state = opened.state;
     }
 
-    dispose(): void { this.#dispose(); }
 
     async createInvite(input: ReverseInviteCreateInput = {}): Promise<CreatedReverseInvite> {
         const ttlSeconds = normalizeTtlSeconds(input.ttlSeconds);

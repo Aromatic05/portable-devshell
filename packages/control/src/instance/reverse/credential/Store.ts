@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
-import { asInstanceName, ControlPathHome, createRemoteError, runtimeErrorCodes, type ReverseEnrollmentState } from "@portable-devshell/shared";
+import { asInstanceName, createRemoteError, runtimeErrorCodes, type ReverseEnrollmentState } from "@portable-devshell/shared";
 import type { ObjectRegistry, StateNode } from "../../../object/Api.js";
 import { openRegistryState } from "../../../object/Public.js";
 import type { ReverseEnrollmentCredential, StoredReverseDeviceCode } from "../Api.js";
@@ -11,22 +10,17 @@ const STATE_PATH = "/network/reverse/credentials";
 
 export class ReverseCredentialStore {
     readonly #activationQueues = new Map<string, Promise<void>>();
-    readonly #dispose: () => void;
     readonly #state: StateNode<Record<string, ReverseCredentialRecord>>;
 
-    constructor(homeDirectory?: string, objectRegistry?: ObjectRegistry) {
-        const opened = openRegistryState<Record<string, ReverseCredentialRecord>>(
-            join(new ControlPathHome(homeDirectory).controlHomeDir, "control.sqlite3"),
+    constructor(objectRegistry: ObjectRegistry) {
+        this.#state = openRegistryState(
             objectRegistry,
             STATE_PATH,
             "network.reverse.credentials",
             {},
         );
-        this.#dispose = opened.dispose;
-        this.#state = opened.state;
     }
 
-    dispose(): void { this.#dispose(); }
 
     async createDeviceCode(instance: string): Promise<StoredReverseDeviceCode> {
         asInstanceName(instance);

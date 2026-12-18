@@ -14,6 +14,8 @@ import {
     sourceTypeFromPayload,
     validateTransferStart,
 } from "../../../../src/artifact/Source.ts";
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
+
 import { ReverseCredentials } from "../../../../src/instance/reverse/Credentials.ts";
 
 test("artifact source helpers preserve handle and path variants", () => {
@@ -156,10 +158,11 @@ test("artifact source instance resolution and descriptors retain authority and s
     );
 });
 
-test("reverse credential service validates instance existence and provider before touching credentials", async () => {
+test("reverse credential service validates instance existence and provider before touching credentials", async (t) => {
     const calls: string[] = [];
     const service = new ReverseCredentials({
         credentialStore: credentialStore(calls),
+        objectRegistry: createTestObjectRegistry(t),
         instanceRegistry: {
             get(instance: string) {
                 if (instance === "local-one") {
@@ -200,10 +203,11 @@ test("reverse credential service validates instance existence and provider befor
     assert.deepEqual(calls, []);
 });
 
-test("reverse credentials coordinate enrollment, rotation, revocation, and disconnect ordering", async () => {
+test("reverse credentials coordinate enrollment, rotation, revocation, and disconnect ordering", async (t) => {
     const calls: string[] = [];
     const service = new ReverseCredentials({
         credentialStore: credentialStore(calls),
+        objectRegistry: createTestObjectRegistry(t),
         instanceRegistry: {
             get(instance: string) {
                 return instance === "reverse-one"

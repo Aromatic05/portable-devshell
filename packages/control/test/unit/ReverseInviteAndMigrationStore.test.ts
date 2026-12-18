@@ -8,9 +8,11 @@ import { ReverseCredentials } from "../../src/instance/reverse/Credentials.js";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.js";
 import { ReverseInviteStore } from "../../src/instance/reverse/invite/Store.js";
 import { ReverseMigrationStore } from "../../src/instance/reverse/migration/Store.js";
+import { ObjectRegistry } from "../../src/object/Public.js";
 
 test("multi-device invite enrolls distinct instances with independent tokens and respects limits/revocation", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-test-"));
+    const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
         const instances = new Map<string, { config: { name: string; provider: "reverse" }; allocationId: string }>();
         const credentials = new ReverseCredentials({
@@ -21,8 +23,8 @@ test("multi-device invite enrolls distinct instances with independent tokens and
                 const instance = instances.get(name);
                 return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
-            credentialStore: new ReverseCredentialStore(home),
-            homeDirectory: home,
+            credentialStore: new ReverseCredentialStore(objectRegistry),
+            objectRegistry,
             instanceRegistry: {
                 get: (name) => instances.get(name) as never,
             },
@@ -83,14 +85,16 @@ test("multi-device invite enrolls distinct instances with independent tokens and
             /revoked/iu,
         );
     } finally {
+        objectRegistry.dispose();
         await rm(home, { force: true, recursive: true });
     }
 });
 
 test("ReverseMigrationStore persists directive and records per-instance completion/failure", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-migration-test-"));
+    let objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
-        const store = new ReverseMigrationStore(home);
+        let store = new ReverseMigrationStore(objectRegistry);
         assert.equal(await store.getDirective(), null);
 
         const started = await store.startMigration({
@@ -104,7 +108,10 @@ test("ReverseMigrationStore persists directive and records per-instance completi
         await store.recordInstanceOutcome(started.migrationId, "reverse-win", false, "TLS timeout");
 
         // Reload from disk with a new store instance.
-        const reloaded = await new ReverseMigrationStore(home).getDirective();
+        objectRegistry.dispose();
+        objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
+        store = new ReverseMigrationStore(objectRegistry);
+        const reloaded = await store.getDirective();
         assert.ok(reloaded !== null);
         assert.deepEqual(reloaded.completedInstances, ["reverse-mac"]);
         assert.equal(reloaded.failedInstances["reverse-win"], "TLS timeout");
@@ -113,24 +120,28 @@ test("ReverseMigrationStore persists directive and records per-instance completi
         assert.equal(cancelled.cancelled, true);
         assert.equal(await store.getDirective(), null);
     } finally {
+        objectRegistry.dispose();
         await rm(home, { force: true, recursive: true });
     }
 });
 
 test("ReverseInviteStore validates TTL and maxUses bounds", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-bounds-"));
+    const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
-        const store = new ReverseInviteStore(home);
+        const store = new ReverseInviteStore(objectRegistry);
         await assert.rejects(() => store.createInvite({ ttlSeconds: 10 }), /ttlSeconds/iu);
         await assert.rejects(() => store.createInvite({ ttlSeconds: 8 * 86400 }), /ttlSeconds/iu);
         await assert.rejects(() => store.createInvite({ maxUses: 0 }), /maxUses/iu);
     } finally {
+        objectRegistry.dispose();
         await rm(home, { force: true, recursive: true });
     }
 });
 
 test("concurrent single-use invite enrollment allows only one winner and leaves zero orphans", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-race-"));
+    const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
         const instances = new Map<string, { config: { name: string; provider: "reverse" }; allocationId: string }>();
         const deleted: string[] = [];
@@ -143,12 +154,12 @@ test("concurrent single-use invite enrollment allows only one winner and leaves 
                 const instance = instances.get(name);
                 return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
-            credentialStore: new ReverseCredentialStore(home),
+            credentialStore: new ReverseCredentialStore(objectRegistry),
+            objectRegistry,
             deleteReverseInstance: async (name) => {
                 deleted.push(name);
                 instances.delete(name);
             },
-            homeDirectory: home,
             instanceRegistry: {
                 get: (name) => instances.get(name) as never,
             },
@@ -172,18 +183,18 @@ test("concurrent single-use invite enrollment allows only one winner and leaves 
         const midCredentials = new ReverseCredentials({
             createReverseInstance: async (name, allocationId) => {
                 instances.set(name, { config: { name, provider: "reverse" }, allocationId });
-                await new ReverseInviteStore(home).revokeInvite(second.invite.inviteId);
+                await new ReverseInviteStore(objectRegistry).revokeInvite(second.invite.inviteId);
             },
             lookupInviteInstance: async (name) => {
                 const instance = instances.get(name);
                 return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
-            credentialStore: new ReverseCredentialStore(home),
+            credentialStore: new ReverseCredentialStore(objectRegistry),
+            objectRegistry,
             deleteReverseInstance: async (name) => {
                 deleted.push(name);
                 instances.delete(name);
             },
-            homeDirectory: home,
             instanceRegistry: {
                 get: (name) => instances.get(name) as never,
             },
@@ -200,12 +211,14 @@ test("concurrent single-use invite enrollment allows only one winner and leaves 
         assert.equal(instances.has("host-c"), false);
         assert.deepEqual(deleted, ["host-c"]);
     } finally {
+        objectRegistry.dispose();
         await rm(home, { force: true, recursive: true });
     }
 });
 
 test("concurrent same-hostname invite enrollment auto-disambiguates and two-phase abort restores invite", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-samehost-"));
+    let objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
         const instances = new Map<string, { config: { name: string; provider: "reverse" }; allocationId: string }>();
         const credentials = new ReverseCredentials({
@@ -220,11 +233,11 @@ test("concurrent same-hostname invite enrollment auto-disambiguates and two-phas
                 const instance = instances.get(name);
                 return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
-            credentialStore: new ReverseCredentialStore(home),
+            credentialStore: new ReverseCredentialStore(objectRegistry),
+            objectRegistry,
             deleteReverseInstance: async (name) => {
                 instances.delete(name);
             },
-            homeDirectory: home,
             instanceRegistry: {
                 get: (name) => instances.get(name) as never,
             },
@@ -268,13 +281,15 @@ test("concurrent same-hostname invite enrollment auto-disambiguates and two-phas
         // Crash recovery & idempotency: a brand-new ReverseCredentials instance
         // after Control restart commits the same token idempotently without
         // double-incrementing usedCount.
+        objectRegistry.dispose();
+        objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
         const afterRestart = new ReverseCredentials({
             lookupInviteInstance: async (name) => {
                 const instance = instances.get(name);
                 return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
-            credentialStore: new ReverseCredentialStore(home),
-            homeDirectory: home,
+            credentialStore: new ReverseCredentialStore(objectRegistry),
+            objectRegistry,
             instanceRegistry: {
                 get: (name) => instances.get(name) as never,
             },
@@ -287,14 +302,16 @@ test("concurrent same-hostname invite enrollment auto-disambiguates and two-phas
         const storedSingle = invites.find((i) => i.inviteId === single.invite.inviteId);
         assert.equal(storedSingle?.usedCount, 1);
     } finally {
+        objectRegistry.dispose();
         await rm(home, { force: true, recursive: true });
     }
 });
 
 test("ReverseMigrationStore server-arbitrated commit rejects cancelled or superseded migrations", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-migration-arbitration-"));
+    const objectRegistry = new ObjectRegistry(join(home, "control.sqlite3"));
     try {
-        const store = new ReverseMigrationStore(home);
+        const store = new ReverseMigrationStore(objectRegistry);
         const migA = await store.startMigration({ controllerUrl: "https://ctrl-a.example.test" });
         const migB = await store.startMigration({ controllerUrl: "https://ctrl-b.example.test", targetInstances: ["reverse-mac", "reverse-win"] });
 
@@ -316,6 +333,7 @@ test("ReverseMigrationStore server-arbitrated commit rejects cancelled or supers
         await store.cancelMigration();
         assert.equal(await store.commitInstance(migB.migrationId, "reverse-win"), false);
     } finally {
+        objectRegistry.dispose();
         await rm(home, { force: true, recursive: true });
     }
 });

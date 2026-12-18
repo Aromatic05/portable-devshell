@@ -6,6 +6,7 @@ import WebSocket from "ws";
 
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
 import { barrier, fixture, headers, ping, post, sse, until, type UpstreamFrame } from "./ReverseNetworkRound6Fixture.ts";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
 const options = { timeout: 10_000 };
 
@@ -125,7 +126,7 @@ test("Round6 real slow WSS handshake times out while another instance activates 
     assert.equal(slow.acks.includes("DSR2:ready"), false);
     assert.equal(first.socket.readyState, WebSocket.OPEN);
     assert.equal(f.alpha.supervision.snapshot().reverse?.generation, 11);
-    const reopened = new ReverseCredentialStore(f.home);
+    const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
     assert.equal(await reopened.authenticate("r6-alpha", old), true);
     assert.equal(await reopened.authenticate("r6-alpha", replacement), true);
     release.resolve();
@@ -285,7 +286,7 @@ test("Round6 reenrollment during blocked WSS credential commit suppresses obsole
     await blocked.closed;
     await next.ready;
     assert.equal(blocked.acks.includes("DSR2:ready"), false);
-    const reopened = new ReverseCredentialStore(f.home);
+    const reopened = new ReverseCredentialStore(createTestObjectRegistry(t, f.database));
     assert.equal(await reopened.authenticate("r6-alpha", intermediate), false);
     assert.equal(await reopened.authenticate("r6-alpha", latest), true);
     assert.deepEqual(await ping(f.alpha), { pong: true });

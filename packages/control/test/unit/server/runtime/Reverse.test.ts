@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
 import test from "node:test";
 
 import { ReverseConnections, type Instance } from "@portable-devshell/core";
@@ -7,7 +6,7 @@ import { ReverseConnections, type Instance } from "@portable-devshell/core";
 import { ReverseCredentials } from "../../../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../../../src/instance/reverse/credential/Store.ts";
 import { ReverseIngress } from "../../../../src/server/reverse/Ingress.ts";
-import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
+import { createTestObjectRegistry } from "../../../support/ObjectRegistry.ts";
 
 class RecordingHttpHost {
     readonly rawPaths: string[] = [];
@@ -26,14 +25,12 @@ class RecordingHttpHost {
 }
 
 test("reverse ingress can install before the first reverse instance exists", async (t) => {
-    const homeDirectory = await createTestTempDirectory("reverse-runtime-empty");
-    t.after(
-        async () => await rm(homeDirectory, { force: true, recursive: true }),
-    );
     const instances = { get: () => undefined };
     const connections = new ReverseConnections({ instances });
+    const objectRegistry = createTestObjectRegistry(t);
     const credentials = new ReverseCredentials({
-        credentialStore: new ReverseCredentialStore(homeDirectory),
+        credentialStore: new ReverseCredentialStore(objectRegistry),
+        objectRegistry,
         instanceRegistry: instances,
         publicBaseUrl: "https://controller.example.test",
     });
@@ -57,10 +54,6 @@ test("reverse ingress can install before the first reverse instance exists", asy
 });
 
 test("reverse ingress and credentials adopt a replacement public URL", async (t) => {
-    const homeDirectory = await createTestTempDirectory("reverse-runtime");
-    t.after(
-        async () => await rm(homeDirectory, { force: true, recursive: true }),
-    );
     const descriptor = {
         config: { name: "reverse-worker", provider: "reverse" },
     } as unknown as Instance;
@@ -70,8 +63,10 @@ test("reverse ingress and credentials adopt a replacement public URL", async (t)
         },
     };
     const connections = new ReverseConnections({ instances });
+    const objectRegistry = createTestObjectRegistry(t);
     const credentials = new ReverseCredentials({
-        credentialStore: new ReverseCredentialStore(homeDirectory),
+        credentialStore: new ReverseCredentialStore(objectRegistry),
+        objectRegistry,
         instanceRegistry: instances,
         publicBaseUrl: "https://controller.example.test/old",
     });

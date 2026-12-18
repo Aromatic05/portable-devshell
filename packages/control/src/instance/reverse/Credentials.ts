@@ -65,14 +65,11 @@ export class ReverseCredentials {
         lookupInviteInstance?: (
             instance: string,
         ) => Promise<{ provider: string; allocationId?: string } | undefined>;
-        homeDirectory?: string;
         configuredReverseNames?: () => readonly string[];
         projectEnrollment?: (instance: string, state: ReverseEnrollmentState, credentialId?: string) => Promise<void>;
         instanceRegistry: ReverseInstanceLookup;
-        inviteStore?: ReverseInviteStore;
         inviteLandingUrl?: () => string | undefined;
-        migrationStore?: ReverseMigrationStore;
-        objectRegistry?: ObjectRegistry;
+        objectRegistry: ObjectRegistry;
         publicBaseUrl: string;
     }) {
         this.#credentialStore = options.credentialStore;
@@ -82,12 +79,8 @@ export class ReverseCredentials {
         this.#deleteReverseInstance = options.deleteReverseInstance;
         this.#lookupInviteInstance = options.lookupInviteInstance;
         this.#instanceRegistry = options.instanceRegistry;
-        this.#inviteStore =
-            options.inviteStore ??
-            new ReverseInviteStore(options.homeDirectory, options.objectRegistry);
-        this.#migrationStore =
-            options.migrationStore ??
-            new ReverseMigrationStore(options.homeDirectory, options.objectRegistry);
+        this.#inviteStore = new ReverseInviteStore(options.objectRegistry);
+        this.#migrationStore = new ReverseMigrationStore(options.objectRegistry);
         this.#publicBaseUrl = options.publicBaseUrl;
         this.#inviteLandingUrl = options.inviteLandingUrl;
     }

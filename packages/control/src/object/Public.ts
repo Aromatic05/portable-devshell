@@ -51,19 +51,12 @@ export const resolveConfiguredInstanceObjectId = (instance: Pick<ControlInstance
     instance.id ?? deriveLegacyInstanceUuid(instance.name);
 
 export function openRegistryState<T>(
-    databasePath: string,
-    objectRegistry: ObjectRegistry | undefined,
+    registry: ObjectRegistry,
     path: string,
     definitionId: string,
     initial: T,
-): { readonly dispose: () => void; readonly registry: ObjectRegistry; readonly state: StateNode<T> } {
-    const owned = objectRegistry === undefined ? new ObjectRegistry(databasePath) : undefined;
-    const registry = objectRegistry ?? owned!;
-    return {
-        dispose: () => owned?.dispose(),
-        registry,
-        state: registry.ensureState<T>(path, definitionId, initial, "sqlite"),
-    };
+): StateNode<T> {
+    return registry.ensureState<T>(path, definitionId, initial, "sqlite");
 }
 
 export function createObjectCore(options: CreateObjectCoreOptions = {}): ObjectCoreRuntime {

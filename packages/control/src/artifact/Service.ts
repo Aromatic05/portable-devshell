@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { deriveCapabilityUuid } from "@portable-devshell/shared";
 import type {
     ArtifactEvent,
     ArtifactEventType,
@@ -19,7 +18,7 @@ import type {
     WorkerArtifactApi,
 } from "@portable-devshell/shared";
 import type { StreamEvent, StreamNode } from "../object/Api.js";
-import { attachStreamNode, ObjectRegistry } from "../object/Public.js";
+import { attachStreamNode, CONTROL_ROOT_UUID, ObjectRegistry } from "../object/Public.js";
 import { ArtifactRecordStore } from "./RecordStore.js";
 import { ArtifactImageService } from "./Image.js";
 import {
@@ -57,13 +56,13 @@ export class ArtifactService implements ArtifactApi {
         if (!Number.isSafeInteger(this.#eventHistoryLimit) || this.#eventHistoryLimit < 1) {
             throw new TypeError("Artifact eventHistoryLimit must be a positive integer.");
         }
-        this.#objectRegistry = options.objectRegistry ?? new ObjectRegistry(join(options.storageDir, "control.sqlite3"));
+        this.#objectRegistry = options.objectRegistry;
         this.#imageService = new ArtifactImageService({
             chunkBytes,
             resolveEndpoint: options.resolveEndpoint,
             storageDir: options.storageDir,
         });
-        this.#recordStore = new ArtifactRecordStore(options.storageDir, this.#objectRegistry);
+        this.#recordStore = new ArtifactRecordStore(this.#objectRegistry);
         this.#shareService = new ArtifactShareService({
             recordEvent: (instance, type, data) =>
                 this.#recordEvent(instance, type, data),
@@ -108,7 +107,7 @@ export class ArtifactService implements ArtifactApi {
         this.#eventStream = this.#objectRegistry.stream(
             "/artifacts/events",
             "stream",
-            randomUUID(),
+            deriveCapabilityUuid(CONTROL_ROOT_UUID, "/artifacts/events"),
             { maxAgeMs: 30 * 86_400_000, maxBytes: 16 * 1024 * 1024, maxEntries: this.#eventHistoryLimit },
         );
 
@@ -120,6 +119,10 @@ export class ArtifactService implements ArtifactApi {
             this.#cleanupPending = false;
         } catch (error) {
             this.#initialized = false;
+            this.#streamAbort?.abort();
+            this.#streamAbort = undefined;
+            this.#objectRegistry.removeControlObject("/artifacts/events");
+            this.#eventStream = undefined;
             await this.#shareService.stop();
             try {
                 await this.#transferService.stop();
@@ -150,156 +153,55 @@ export class ArtifactService implements ArtifactApi {
         this.#cleanupPending = false;
     }
 
-    async viewImage(
-        input: ArtifactViewImageInput,
-        defaultInstance: string,
-        signal?: AbortSignal,
-    ): Promise<ArtifactViewImageResult> {
-        if (!this.#initialized) {
-            throw new Error("ArtifactService is not initialized.");
-        }
+    async viewImage(input: ArtifactViewImageInput, defaultInstance: string, signal?: AbortSignal): Promise<ArtifactViewImageResult> {
+        this.#assertInitialized();
         return await this.#imageService.view(input, defaultInstance, signal);
     }
-
     async readImage(imageRef: string): Promise<ArtifactImageContent> {
-        if (!this.#initialized) {
-            throw new Error("ArtifactService is not initialized.");
-        }
+        this.#assertInitialized();
         return await this.#imageService.read(imageRef);
     }
-
-    async persistImage(
-        bytes: Buffer,
-        mediaType?: import("@portable-devshell/shared").ArtifactImageMediaType,
-    ): Promise<ArtifactImageContent> {
-        if (!this.#initialized) {
-            throw new Error("ArtifactService is not initialized.");
-        }
+    async persistImage(bytes: Buffer, mediaType?: import("@portable-devshell/shared").ArtifactImageMediaType): Promise<ArtifactImageContent> {
+        this.#assertInitialized();
         return await this.#imageService.persist(bytes, mediaType);
     }
-
-    async commitDirectory(
-        instance: string,
-        input: import("@portable-devshell/shared").ArtifactDirectoryCommitInput,
-    ): Promise<import("@portable-devshell/shared").ArtifactDirectoryRecord> {
-        return await requireArtifactEndpoint(
-            this.#resolveEndpoint,
-            instance,
-            instance,
-        ).commitDirectory(input);
+    async commitDirectory(instance: string, input: import("@portable-devshell/shared").ArtifactDirectoryCommitInput): Promise<import("@portable-devshell/shared").ArtifactDirectoryRecord> {
+        return await requireArtifactEndpoint(this.#resolveEndpoint, instance, instance).commitDirectory(input);
     }
-
-    async inspectDirectory(
-        instance: string,
-        artifactId: string,
-    ): Promise<import("@portable-devshell/shared").ArtifactDirectoryRecord | undefined> {
-        return await requireArtifactEndpoint(
-            this.#resolveEndpoint,
-            instance,
-            instance,
-        ).inspectDirectory(artifactId);
+    async inspectDirectory(instance: string, artifactId: string): Promise<import("@portable-devshell/shared").ArtifactDirectoryRecord | undefined> {
+        return await requireArtifactEndpoint(this.#resolveEndpoint, instance, instance).inspectDirectory(artifactId);
     }
-
-    async listDirectories(
-        instance: string,
-    ): Promise<readonly import("@portable-devshell/shared").ArtifactDirectoryRecord[]> {
-        return await requireArtifactEndpoint(
-            this.#resolveEndpoint,
-            instance,
-            instance,
-        ).listDirectories();
+    async listDirectories(instance: string): Promise<readonly import("@portable-devshell/shared").ArtifactDirectoryRecord[]> {
+        return await requireArtifactEndpoint(this.#resolveEndpoint, instance, instance).listDirectories();
     }
-
     async retainText(instance: string, text: string): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }> {
         return await requireArtifactEndpoint(this.#resolveEndpoint, instance, instance).retainText(text);
     }
-
-    async createShare(
-        input: ArtifactShareInput,
-        defaultInstance: string,
-        ownership?: ArtifactOwnershipOptions,
-    ): Promise<ArtifactShareResult> {
-        return await this.#shareService.createShare(
-            input,
-            defaultInstance,
-            ownership,
-        );
+    async createShare(input: ArtifactShareInput, defaultInstance: string, ownership?: ArtifactOwnershipOptions): Promise<ArtifactShareResult> {
+        return await this.#shareService.createShare(input, defaultInstance, ownership);
     }
-
-    listShares(): ArtifactShareResult[] {
-        return this.#shareService.listShares();
-    }
-
-    async revokeShare(shareId: string): Promise<ArtifactShareRevokeResult> {
-        return await this.#shareService.revokeShare(shareId);
-    }
-
-    async resolveShare(token: string): Promise<ArtifactShareAccess> {
-        return await this.#shareService.resolveShare(token);
-    }
-
-    async beginShareDownload(
-        token: string,
-        options?: { consumesQuota?: boolean },
-    ): Promise<ArtifactShareAccess> {
+    listShares(): ArtifactShareResult[] { return this.#shareService.listShares(); }
+    async revokeShare(shareId: string): Promise<ArtifactShareRevokeResult> { return await this.#shareService.revokeShare(shareId); }
+    async resolveShare(token: string): Promise<ArtifactShareAccess> { return await this.#shareService.resolveShare(token); }
+    async beginShareDownload(token: string, options?: { consumesQuota?: boolean }): Promise<ArtifactShareAccess> {
         return await this.#shareService.beginShareDownload(token, options);
     }
-
-    async readSharePayload(
-        access: ArtifactShareAccess,
-        offsetBytes: number,
-        maxBytes: number,
-        signal?: AbortSignal,
-    ): Promise<ArtifactPayloadChunk> {
-        return await this.#shareService.readSharePayload(
-            access,
-            offsetBytes,
-            maxBytes,
-            signal,
-        );
+    async readSharePayload(access: ArtifactShareAccess, offsetBytes: number, maxBytes: number, signal?: AbortSignal): Promise<ArtifactPayloadChunk> {
+        return await this.#shareService.readSharePayload(access, offsetBytes, maxBytes, signal);
     }
-
-    async finishShareDownload(
-        token: string,
-        completed: boolean,
-        details?: JsonValue,
-        options?: { consumesQuota?: boolean },
-    ): Promise<void> {
-        await this.#shareService.finishShareDownload(
-            token,
-            completed,
-            details,
-            options,
-        );
+    async finishShareDownload(token: string, completed: boolean, details?: JsonValue, options?: { consumesQuota?: boolean }): Promise<void> {
+        await this.#shareService.finishShareDownload(token, completed, details, options);
     }
-
     async retireInstance(instance: string, instanceId?: string): Promise<void> {
-        if (!this.#initialized) {
-            throw new Error("ArtifactService is not initialized.");
-        }
+        this.#assertInitialized();
         await this.#shareService.retireInstance(instance, instanceId);
         await this.#transferService.retireInstance(instance, instanceId);
     }
-
-    async startTransfer(
-        input: ArtifactTransferStartInput,
-        defaultInstance: string,
-        ownership?: ArtifactOwnershipOptions,
-    ): Promise<ArtifactTransferResult> {
-        return await this.#transferService.startTransfer(
-            input,
-            defaultInstance,
-            ownership,
-        );
+    async startTransfer(input: ArtifactTransferStartInput, defaultInstance: string, ownership?: ArtifactOwnershipOptions): Promise<ArtifactTransferResult> {
+        return await this.#transferService.startTransfer(input, defaultInstance, ownership);
     }
-
-    getTransfer(transferId: string): ArtifactTransferRecord {
-        return this.#transferService.getTransfer(transferId);
-    }
-
-    listTransfers(): ArtifactTransferRecord[] {
-        return this.#transferService.listTransfers();
-    }
+    getTransfer(transferId: string): ArtifactTransferRecord { return this.#transferService.getTransfer(transferId); }
+    listTransfers(): ArtifactTransferRecord[] { return this.#transferService.listTransfers(); }
 
     /**
      * Captures the authoritative shares, transfers, and global event cursor in
@@ -308,15 +210,11 @@ export class ArtifactService implements ArtifactApi {
      * every event that is not already reflected in this snapshot.
      */
     snapshot(): ArtifactSnapshot {
-        if (!this.#initialized) {
-            throw new Error("ArtifactService is not initialized.");
-        }
-        return {
-            lastSeq: this.#eventStream?.headSeq ?? 0,
-            shares: this.#shareService.listShares(),
-            transfers: this.#transferService.listTransfers(),
-        };
+        this.#assertInitialized();
+        return { lastSeq: this.#eventStream?.headSeq ?? 0, shares: this.#shareService.listShares(), transfers: this.#transferService.listTransfers() };
     }
+
+    #assertInitialized(): void { if (!this.#initialized) throw new Error("ArtifactService is not initialized."); }
 
     async subscribe(
         stream: MessageStream,
@@ -354,7 +252,7 @@ export class ArtifactService implements ArtifactApi {
     #recordEvent(instance: string, type: ArtifactEventType, data?: JsonValue): void {
         if (this.#eventStream === undefined || this.#streamAbort?.signal.aborted) return;
         const seq = this.#eventStream.append(type, "info", { instance, ...(data === undefined ? {} : { data }) });
-        if (seq > this.#eventHistoryLimit) this.#objectRegistry.sweep();
+        if (seq > this.#eventHistoryLimit && seq % 64 === 0) this.#objectRegistry.sweep();
     }
 }
 
@@ -379,7 +277,7 @@ interface ArtifactServiceOptions {
     chunkBytes?: number;
     directTransfer?: boolean;
     eventHistoryLimit?: number;
-    objectRegistry?: ObjectRegistry;
+    objectRegistry: ObjectRegistry;
     resolveEndpoint: (
         instance: string,
         authorityInstance?: string,

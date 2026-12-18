@@ -5,17 +5,20 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
-    ControlPathHome,
     hashWorkspaceEnvKey,
     resolveWorkspaceEnvPeers,
 } from "@portable-devshell/shared";
 
+import { ObjectRegistry } from "../../src/object/Public.js";
 import { WorkspaceEnvStore } from "../../src/instance/env/Store.js";
+import { createTestObjectRegistry } from "../support/ObjectRegistry.ts";
 
-test("WorkspaceEnvStore stores TOML under ~/.devshell/control/environments/<sha256>.toml and resolves bidirectionally", async () => {
+test("WorkspaceEnvStore persists mappings in SQLite and resolves bidirectionally", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-env-store-"));
+    const database = join(home, "control.sqlite3");
+    let registry = new ObjectRegistry(database);
     try {
-        const store = new WorkspaceEnvStore(home, () => false);
+        let store = new WorkspaceEnvStore(() => false, registry);
         const created = await store.set({
             description: "Linux primary dev workstation",
             environments: [
@@ -45,12 +48,10 @@ test("WorkspaceEnvStore stores TOML under ~/.devshell/control/environments/<sha2
             },
         ]);
 
-        const reloaded = new WorkspaceEnvStore(home, () => false);
-        try {
-            assert.deepEqual(await reloaded.list(), [created]);
-        } finally {
-            reloaded.dispose();
-        }
+        registry.dispose();
+        registry = new ObjectRegistry(database);
+        store = new WorkspaceEnvStore(() => false, registry);
+        assert.deepEqual(await store.list(), [created]);
 
         // Direct hash lookup from anchor
         const direct = await store.resolve(
@@ -126,14 +127,15 @@ test("WorkspaceEnvStore stores TOML under ~/.devshell/control/environments/<sha2
         assert.equal(unsetResult.record, null);
         assert.deepEqual(await store.list(), []);
     } finally {
+        registry.dispose();
         await rm(home, { force: true, recursive: true });
     }
 });
 
-test("WorkspaceEnvStore rejects relative workspace paths and self-targeting", async () => {
+test("WorkspaceEnvStore rejects relative workspace paths and self-targeting", async (t) => {
     const home = await mkdtemp(join(tmpdir(), "devshell-env-validate-"));
     try {
-        const store = new WorkspaceEnvStore(home, () => false);
+        const store = new WorkspaceEnvStore(() => false, createTestObjectRegistry(t));
         await assert.rejects(
             store.set({
                 environments: [
@@ -167,7 +169,7 @@ test("workspace env operations share the Worker canonical key for a local symlin
     await mkdir(directory);
     await symlink(directory, alias, "junction");
     const canonical = await realpath(directory);
-    const store = new WorkspaceEnvStore(home, (instance) => instance === "local");
+    const store = new WorkspaceEnvStore((instance) => instance === "local", createTestObjectRegistry(t));
     const input = { instance: "local", workspace: alias };
     const remote = { instance: "remote", workspace: alias };
 
@@ -205,7 +207,7 @@ test("a local peer declared through a symlink resolves from the Worker canonical
     await mkdir(directory);
     await symlink(directory, alias, "junction");
     const canonical = await realpath(directory);
-    const store = new WorkspaceEnvStore(home, (instance) => instance === "local");
+    const store = new WorkspaceEnvStore((instance) => instance === "local", createTestObjectRegistry(t));
     const remote = { instance: "remote", workspace: "/remote/project" };
     const record = await store.set({ ...remote, environments: [{ instance: "local", workspace: alias }] });
 
@@ -222,7 +224,7 @@ test("delete can remove a listed declaration after its local workspace disappear
     t.after(() => rm(home, { force: true, recursive: true }));
     const directory = join(home, "repo");
     await mkdir(directory);
-    const store = new WorkspaceEnvStore(home, (instance) => instance === "local");
+    const store = new WorkspaceEnvStore((instance) => instance === "local", createTestObjectRegistry(t));
     const input = { instance: "local", workspace: directory, environments: [{ instance: "remote", workspace: "/repo" }] };
     const record = await store.set(input);
 

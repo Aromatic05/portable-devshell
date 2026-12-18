@@ -42,7 +42,7 @@ export interface ArtifactRuntimeOptions {
     controlPaths: ControlPathHome;
     homeDirectory?: string;
     instances: InstanceRegistry;
-    objectRegistry?: ObjectRegistry;
+    objectRegistry: ObjectRegistry;
 }
 
 export interface ArtifactDirectoryManifestResult {
