@@ -11,7 +11,7 @@ const SEC = `$` + `{SECRET:`;
 const SECB64 = `$` + `{SECRET_B64:`;
 
 test("SecretExpand supports UTF-8, Base64, binary guard, and escaped literals", () => {
-    const escapedText = `doc example \\${SEC}KEY} and \\${SECB64}BIN} plus ${SEC}REAL}`;
+    const escapedText = `doc example \\${SEC}KEY} and \\${SECB64}BIN} plus ${SEC}REAL} and \\\\${SEC}REAL} and \\\\\\${SEC}KEY}`;
     assert.deepEqual(secretReferenceNames(escapedText), ["REAL"]);
 
     const expanded = expandSecretReferences(
@@ -21,7 +21,7 @@ test("SecretExpand supports UTF-8, Base64, binary guard, and escaped literals", 
         },
         "inst-a",
     );
-    assert.equal(expanded, `doc example ${SEC}KEY} and ${SECB64}BIN} plus live-val`);
+    assert.equal(expanded, `doc example ${SEC}KEY} and ${SECB64}BIN} plus live-val and \\live-val and \\${SEC}KEY}`);
 
     const binBytes = Buffer.from([0x00, 0xff, 0x01, 0x02]);
     const binB64 = binBytes.toString("base64");

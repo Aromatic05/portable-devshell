@@ -357,13 +357,7 @@ export class ExtensionHost {
     async activateGeneration(id: string, generation: string): Promise<void> {
         await this.#exclusive(async () => {
             this.#assertRunning();
-            let candidate: ExtensionGeneration;
-            try {
-                await this.#preflightGeneration(id, generation);
-                candidate = await this.#loadCandidate(id, generation);
-            } catch (error) {
-                throw extensionFailure(id, generation, error);
-            }
+            const candidate = await this.#loadOrThrow(id, generation, true);
             const snapshot = this.#requireRegistry();
             const next = cloneExtensionRegistry(snapshot);
             next.extensions[id] = {
@@ -371,20 +365,7 @@ export class ExtensionHost {
                 lastKnownGoodGeneration: generation,
                 selectedGeneration: generation,
             };
-            try {
-                await this.#commitCandidate(id, candidate, snapshot, next);
-            } catch (error) {
-                if (error instanceof ExtensionCandidatePublicationError) {
-                    throw extensionFailure(
-                        id,
-                        generation,
-                        error.cause ?? error,
-                    );
-                }
-                throw error;
-            }
-            this.#failures.delete(id);
-            this.#runtimeFailures.delete(id);
+            await this.#commitOrThrow(id, generation, candidate, snapshot, next);
         });
     }
 
@@ -397,58 +378,26 @@ export class ExtensionHost {
             this.#assertRunning();
             const preSnapshot = this.#requireRegistry();
             const willBeEnabled = preSnapshot.extensions[id]?.enabled ?? true;
-            let candidate: ExtensionGeneration;
-            try {
-                await this.#preflightGeneration(id, generation, willBeEnabled);
-                candidate = await this.#loadCandidate(id, generation);
-            } catch (error) {
-                throw extensionFailure(id, generation, error);
-            }
+            const candidate = await this.#loadOrThrow(id, generation, true, willBeEnabled);
 
             let validationFailure: unknown;
             try {
-                this.#catalog.assertCanReplace(
-                    id,
-                    generation,
-                    candidate.manifest,
-                );
-                this.#config.assertCanReplace(
-                    id,
-                    generation,
-                    candidate.manifest,
-                );
-                if (willBeEnabled) {
-                    this.#assertDependencyGraphAllows(id, candidate.manifest);
-                }
+                this.#assertManifestReplaceable(id, generation, candidate.manifest, willBeEnabled);
                 if (candidate.state === "faulted") {
                     throw (
                         candidate.faultError ??
-                        new Error(
-                            `Extension generation ${generation} faulted during validation.`,
-                        )
+                        new Error(`Extension generation ${generation} faulted during validation.`)
                     );
                 }
             } catch (error) {
                 validationFailure = error;
             }
-            const cleanupFailures: unknown[] = [];
-            await this.#retirement
-                .retire(id, candidate)
-                .catch((error) => cleanupFailures.push(error));
-            if (validationFailure !== undefined || cleanupFailures.length > 0) {
-                const failures = [
-                    ...(validationFailure === undefined
-                        ? []
-                        : [validationFailure]),
-                    ...cleanupFailures,
-                ];
-                const cause =
-                    failures.length === 1
-                        ? failures[0]
-                        : new AggregateError(
-                              failures,
-                              `Extension ${id} generation ${generation} validation cleanup was incomplete.`,
-                          );
+            const retireError = await this.#retirement.retire(id, candidate).then(() => undefined, (e: unknown) => e);
+            if (validationFailure !== undefined || retireError !== undefined) {
+                const failures = [validationFailure, retireError].filter((e) => e !== undefined);
+                const cause = failures.length === 1
+                    ? failures[0]
+                    : new AggregateError(failures, `Extension ${id} generation ${generation} validation cleanup was incomplete.`);
                 throw extensionFailure(id, generation, cause);
             }
 
@@ -461,26 +410,8 @@ export class ExtensionHost {
                 selectedGeneration: generation,
             };
             if (enabled && (await this.#wantsEagerActivation(id, candidate.manifest))) {
-                let runtime: ExtensionGeneration;
-                try {
-                    runtime = await this.#loadCandidate(id, generation);
-                } catch (error) {
-                    throw extensionFailure(id, generation, error);
-                }
-                try {
-                    await this.#commitCandidate(id, runtime, snapshot, next);
-                } catch (error) {
-                    if (error instanceof ExtensionCandidatePublicationError) {
-                        throw extensionFailure(
-                            id,
-                            generation,
-                            error.cause ?? error,
-                        );
-                    }
-                    throw error;
-                }
-                this.#failures.delete(id);
-                this.#runtimeFailures.delete(id);
+                const runtime = await this.#loadOrThrow(id, generation, false);
+                await this.#commitOrThrow(id, generation, runtime, snapshot, next);
                 return;
             }
             await this.#registry.write(next);
@@ -499,8 +430,7 @@ export class ExtensionHost {
                 this.#active.delete(id);
                 this.#retirement.track(id, active);
             }
-            this.#failures.delete(id);
-            this.#runtimeFailures.delete(id);
+            this.#clearFailures(id);
         });
     }
 
@@ -514,33 +444,10 @@ export class ExtensionHost {
             const generation = entry.selectedGeneration;
             if (generation === undefined)
                 throw extensionInvalid(id, "has no selected generation");
-            let candidate: ExtensionGeneration;
-            try {
-                candidate = await this.#loadCandidate(id, generation);
-            } catch (error) {
-                this.#recordFailure(id, generation, error);
-                throw extensionFailure(id, generation, error);
-            }
+            const candidate = await this.#loadOrThrow(id, generation, false, true, true);
             const next = cloneExtensionRegistry(snapshot);
-            next.extensions[id] = {
-                ...entry,
-                lastKnownGoodGeneration: generation,
-            };
-            try {
-                await this.#commitCandidate(id, candidate, snapshot, next);
-            } catch (error) {
-                if (error instanceof ExtensionCandidatePublicationError) {
-                    this.#recordFailure(id, generation, error.cause ?? error);
-                    throw extensionFailure(
-                        id,
-                        generation,
-                        error.cause ?? error,
-                    );
-                }
-                throw error;
-            }
-            this.#failures.delete(id);
-            this.#runtimeFailures.delete(id);
+            next.extensions[id] = { ...entry, lastKnownGoodGeneration: generation };
+            await this.#commitOrThrow(id, generation, candidate, snapshot, next, true);
         });
     }
 
@@ -825,14 +732,7 @@ export class ExtensionHost {
         id: string,
         entry: ExtensionRegistryEntry,
     ): Promise<{ generation: string; manifest: ExtensionManifest } | undefined> {
-        const candidates = [
-            ...new Set(
-                [
-                    entry.selectedGeneration,
-                    entry.lastKnownGoodGeneration,
-                ].filter((value): value is string => value !== undefined),
-            ),
-        ];
+        const candidates = uniqueDefined(entry.selectedGeneration, entry.lastKnownGoodGeneration);
         if (candidates.length === 0) {
             this.#recordFailure(
                 id,
@@ -858,15 +758,7 @@ export class ExtensionHost {
         throwOnFailure = false,
         preloaded?: { generation: string; manifest: ExtensionManifest },
     ): Promise<void> {
-        const candidates = [
-            ...new Set(
-                [
-                    ...(preloaded === undefined ? [] : [preloaded.generation]),
-                    entry.selectedGeneration,
-                    entry.lastKnownGoodGeneration,
-                ].filter((value): value is string => value !== undefined),
-            ),
-        ];
+        const candidates = uniqueDefined(preloaded?.generation, entry.selectedGeneration, entry.lastKnownGoodGeneration);
         if (candidates.length === 0) {
             const error = new Error(
                 `Extension ${id} has no selected generation.`,
@@ -884,9 +776,7 @@ export class ExtensionHost {
                     preloaded.generation === generation
                         ? preloaded.manifest
                         : await this.#loader.readManifest(id, generation);
-                this.#catalog.assertCanReplace(id, generation, manifest);
-                this.#config.assertCanReplace(id, generation, manifest);
-                this.#assertDependencyGraphAllows(id, manifest);
+                this.#assertManifestReplaceable(id, generation, manifest, true);
             } catch (error) {
                 selectedFailure ??= error;
                 this.#recordFailure(id, generation, error);
@@ -907,8 +797,7 @@ export class ExtensionHost {
             }
             this.#config.replace(id, generation, manifest);
             this.#replaceCatalog(id, generation, manifest);
-            this.#failures.delete(id);
-            this.#runtimeFailures.delete(id);
+            this.#clearFailures(id);
             return;
         }
         const failure =
@@ -937,13 +826,7 @@ export class ExtensionHost {
         )
             return;
 
-        const candidates = [
-            ...new Set(
-                [catalog.generation, entry.lastKnownGoodGeneration].filter(
-                    (value): value is string => value !== undefined,
-                ),
-            ),
-        ];
+        const candidates = uniqueDefined(catalog.generation, entry.lastKnownGoodGeneration);
         let selectedFailure: unknown;
         for (const generation of candidates) {
             let candidate: ExtensionGeneration;
@@ -969,16 +852,12 @@ export class ExtensionHost {
             const currentSnapshot = this.#requireRegistry();
             const current = currentSnapshot.extensions[id];
             if (current === undefined) {
-                const failure = extensionNotFound(id);
-                try {
-                    await this.#retirement.retire(id, candidate);
-                } catch (cleanupError) {
-                    throw new AggregateError(
-                        [failure, cleanupError],
-                        `Extension ${id} disappeared after candidate load and cleanup was incomplete.`,
-                    );
-                }
-                throw failure;
+                throw await this.#retireWithCause(
+                    id,
+                    candidate,
+                    extensionNotFound(id),
+                    `Extension ${id} disappeared after candidate load and cleanup was incomplete.`,
+                );
             }
             const next = cloneExtensionRegistry(currentSnapshot);
             next.extensions[id] = {
@@ -1003,8 +882,7 @@ export class ExtensionHost {
                 this.#recordFailure(id, generation, error.cause ?? error);
                 continue;
             }
-            this.#failures.delete(id);
-            this.#runtimeFailures.delete(id);
+            this.#clearFailures(id);
             return;
         }
         throw extensionFailure(
@@ -1046,18 +924,12 @@ export class ExtensionHost {
             this.#activating.delete(id);
         }
         if (candidate.manifest.id !== id) {
-            const failure = new Error(
-                `Extension generation ${generation} declares id ${candidate.manifest.id}, expected ${id}.`,
+            throw await this.#retireWithCause(
+                id,
+                candidate,
+                new Error(`Extension generation ${generation} declares id ${candidate.manifest.id}, expected ${id}.`),
+                `Extension generation ${generation} identity validation failed and cleanup was incomplete.`,
             );
-            try {
-                await this.#retirement.retire(id, candidate);
-            } catch (cleanupError) {
-                throw new AggregateError(
-                    [failure, cleanupError],
-                    `Extension generation ${generation} identity validation failed and cleanup was incomplete.`,
-                );
-            }
-            throw failure;
         }
         return candidate;
     }
@@ -1068,10 +940,75 @@ export class ExtensionHost {
         willBeEnabled = true,
     ): Promise<ExtensionManifest> {
         const manifest = await this.#loader.readManifest(id, generation);
+        this.#assertManifestReplaceable(id, generation, manifest, willBeEnabled);
+        return manifest;
+    }
+
+    #assertManifestReplaceable(
+        id: string,
+        generation: string,
+        manifest: ExtensionManifest,
+        checkDeps: boolean,
+    ): void {
         this.#catalog.assertCanReplace(id, generation, manifest);
         this.#config.assertCanReplace(id, generation, manifest);
-        if (willBeEnabled) this.#assertDependencyGraphAllows(id, manifest);
-        return manifest;
+        if (checkDeps) this.#assertDependencyGraphAllows(id, manifest);
+    }
+
+    #clearFailures(id: string): void {
+        this.#failures.delete(id);
+        this.#runtimeFailures.delete(id);
+    }
+
+    async #loadOrThrow(
+        id: string,
+        generation: string,
+        preflight: boolean,
+        willBeEnabled = true,
+        recordFailure = false,
+    ): Promise<ExtensionGeneration> {
+        try {
+            if (preflight) await this.#preflightGeneration(id, generation, willBeEnabled);
+            return await this.#loadCandidate(id, generation);
+        } catch (error) {
+            if (recordFailure) this.#recordFailure(id, generation, error);
+            throw extensionFailure(id, generation, error);
+        }
+    }
+
+    async #commitOrThrow(
+        id: string,
+        generation: string,
+        candidate: ExtensionGeneration,
+        snapshot: ExtensionRegistrySnapshot,
+        next: ExtensionRegistrySnapshot,
+        recordFailure = false,
+    ): Promise<void> {
+        try {
+            await this.#commitCandidate(id, candidate, snapshot, next);
+        } catch (error) {
+            if (error instanceof ExtensionCandidatePublicationError) {
+                const cause = error.cause ?? error;
+                if (recordFailure) this.#recordFailure(id, generation, cause);
+                throw extensionFailure(id, generation, cause);
+            }
+            throw error;
+        }
+        this.#clearFailures(id);
+    }
+
+    async #retireWithCause(
+        id: string,
+        candidate: ExtensionGeneration,
+        primaryError: unknown,
+        aggregateMessage: string,
+    ): Promise<unknown> {
+        try {
+            await this.#retirement.retire(id, candidate);
+            return primaryError;
+        } catch (cleanupError) {
+            return new AggregateError([primaryError, cleanupError], aggregateMessage);
+        }
     }
 
     #assertDependencyGraphAllows(
@@ -1092,45 +1029,24 @@ export class ExtensionHost {
         nextRegistry: ExtensionRegistrySnapshot,
     ): Promise<void> {
         try {
-            this.#catalog.assertCanReplace(
-                id,
-                candidate.generation,
-                candidate.manifest,
-            );
-            this.#config.assertCanReplace(
-                id,
-                candidate.generation,
-                candidate.manifest,
-            );
-            this.#assertDependencyGraphAllows(id, candidate.manifest);
+            this.#assertManifestReplaceable(id, candidate.generation, candidate.manifest, true);
             candidate.activate();
         } catch (error) {
-            const cleanupFailures: unknown[] = [];
-            await this.#retirement
-                .retire(id, candidate)
-                .catch((cleanupError) => cleanupFailures.push(cleanupError));
-            const cause =
-                cleanupFailures.length === 0
-                    ? error
-                    : new AggregateError(
-                          [error, ...cleanupFailures],
-                          `Extension ${id} candidate activation failed and cleanup was incomplete.`,
-                      );
-            throw new ExtensionCandidatePublicationError(
-                candidate.generation,
-                cause,
+            const cause = await this.#retireWithCause(
+                id,
+                candidate,
+                error,
+                `Extension ${id} candidate activation failed and cleanup was incomplete.`,
             );
+            throw new ExtensionCandidatePublicationError(candidate.generation, cause);
         }
         try {
             await this.#registry.write(nextRegistry);
         } catch (error) {
-            const cleanupFailures: unknown[] = [];
-            await this.#retirement
-                .retire(id, candidate)
-                .catch((cleanupError) => cleanupFailures.push(cleanupError));
-            if (cleanupFailures.length === 0) throw error;
-            throw new AggregateError(
-                [error, ...cleanupFailures],
+            throw await this.#retireWithCause(
+                id,
+                candidate,
+                error,
                 `Extension ${id} registry commit failed and candidate cleanup was incomplete.`,
             );
         }
@@ -1345,4 +1261,8 @@ function assertRegistrationIdentity(
         !isDeepStrictEqual(expected.declaration, current.declaration)) {
         throw new Error(`Extension registration ${current.pointId}/${current.id} declaration changed.`);
     }
+}
+
+function uniqueDefined(...values: readonly (string | undefined)[]): string[] {
+    return [...new Set(values.filter((value): value is string => value !== undefined))];
 }
