@@ -6,12 +6,74 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use super::{
-    ArtifactPayloadStore, ArtifactPayloadType, MAX_ACTIVE_PAYLOADS, MAX_PAYLOAD_TTL_MS,
-    MAX_READ_BYTES, validate_expiration,
+    ArtifactPayloadOpenResult, ArtifactPayloadStore, ArtifactPayloadType, MAX_ACTIVE_PAYLOADS,
+    MAX_PAYLOAD_TTL_MS, MAX_READ_BYTES, validate_expiration,
 };
 use crate::capability::artifact::store::ArtifactStore;
 use crate::capability::artifact::types::ArtifactStream;
-use crate::instance::sandbox::policy::DisabledSecurityPolicy;
+use crate::instance::sandbox::path::ResolvedPath;
+use crate::instance::sandbox::policy::{DisabledSecurityPolicy, SecurityPolicy};
+use crate::tool::{ToolCancellation, ToolError};
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub(crate) struct ArtifactPayloadReadResult {
+    pub payload_id: String,
+    pub offset_bytes: u64,
+    pub returned_bytes: usize,
+    pub total_bytes: usize,
+    pub content: String,
+    pub encoding: &'static str,
+    pub eof: bool,
+    pub next_offset_bytes: Option<u64>,
+}
+
+impl ArtifactPayloadStore {
+    pub(crate) fn open_path(
+        &self,
+        workspace: &std::path::Path,
+        raw_path: &str,
+        policy: &dyn SecurityPolicy,
+        expires_at_ms: u128,
+    ) -> Result<ArtifactPayloadOpenResult, ToolError> {
+        self.open_path_cancellable(
+            workspace,
+            raw_path,
+            policy,
+            expires_at_ms,
+            &ToolCancellation::default(),
+        )
+    }
+
+    fn open_resolved_path(
+        &self,
+        resolved: &ResolvedPath,
+        expires_at_ms: u128,
+    ) -> Result<ArtifactPayloadOpenResult, ToolError> {
+        self.open_resolved_path_cancellable(resolved, expires_at_ms, &ToolCancellation::default())
+    }
+
+    pub(crate) fn read(
+        &self,
+        payload_id: &str,
+        offset_bytes: u64,
+        max_bytes: usize,
+    ) -> Result<ArtifactPayloadReadResult, ToolError> {
+        let (bytes, total_bytes) = self.read_bytes(payload_id, offset_bytes, max_bytes)?;
+        let next = offset_bytes.saturating_add(bytes.len() as u64);
+        let eof = next >= total_bytes as u64;
+        Ok(ArtifactPayloadReadResult {
+            payload_id: payload_id.to_string(),
+            offset_bytes,
+            returned_bytes: bytes.len(),
+            total_bytes,
+            content: STANDARD.encode(bytes),
+            encoding: "base64",
+            eof,
+            next_offset_bytes: (!eof).then_some(next),
+        })
+    }
+}
 
 fn expires_at_ms() -> u128 {
     SystemTime::now()

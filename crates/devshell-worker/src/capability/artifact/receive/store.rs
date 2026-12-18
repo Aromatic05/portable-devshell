@@ -4,8 +4,6 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-#[cfg(test)]
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use tempfile::Builder;
 use uuid::Uuid;
@@ -204,22 +202,6 @@ impl ArtifactReceiveStore {
         })
     }
 
-    #[cfg(test)]
-    pub fn write(
-        &self,
-        receive_id: &str,
-        offset_bytes: u64,
-        content: String,
-    ) -> Result<ArtifactReceiveWriteResult, ToolError> {
-        let bytes = STANDARD.decode(content).map_err(|error| {
-            ToolError::new(
-                "artifact.payloadInvalid",
-                format!("invalid base64 chunk: {error}"),
-            )
-        })?;
-        self.write_bytes(receive_id, offset_bytes, &bytes)
-    }
-
     pub(crate) fn write_bytes(
         &self,
         receive_id: &str,
@@ -278,11 +260,6 @@ impl ArtifactReceiveStore {
             ));
         }
         Ok(metadata.received_bytes as u64)
-    }
-
-    #[cfg(test)]
-    pub fn finish(&self, receive_id: &str) -> Result<ArtifactReceiveFinishResult, ToolError> {
-        self.finish_cancellable(receive_id, &crate::tool::ToolCancellation::default(), None)
     }
 
     pub fn finish_cancellable(

@@ -415,23 +415,6 @@ impl SecurePeer {
         }
     }
 
-    #[cfg(test)]
-    fn set_max_session_packets_for_test(&mut self, limit: u64) {
-        assert!((1..=MAX_SESSION_PACKETS).contains(&limit));
-        self.max_session_packets = limit;
-    }
-
-    #[cfg(test)]
-    fn set_init_limits_for_test(&mut self, max_seen: usize, max_per_grant: usize) {
-        self.max_seen_sessions = max_seen;
-        self.max_inits_per_grant = max_per_grant;
-    }
-
-    #[cfg(test)]
-    fn set_renewal_retry_ms_for_test(&mut self, retry_ms: u64) {
-        self.renewal_retry_ms = retry_ms;
-    }
-
     pub fn public_key(&self) -> String {
         URL_SAFE_NO_PAD.encode(self.identity.1.to_bytes())
     }

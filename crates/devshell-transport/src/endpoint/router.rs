@@ -181,16 +181,6 @@ impl PeerStreamHandle {
             })
     }
 
-    pub fn send_bytes(&mut self, bytes: Vec<u8>) -> Result<RouteTarget, String> {
-        self.send_seq += 1;
-        self.send_pinned(StreamPacket::Data {
-            id: self.id.clone(),
-            seq: self.send_seq,
-            message: None,
-            bytes: Some(bytes),
-        })
-    }
-
     pub fn send_message(&mut self, message: Value) -> Result<RouteTarget, String> {
         self.send_seq += 1;
         self.send_pinned(StreamPacket::Data {

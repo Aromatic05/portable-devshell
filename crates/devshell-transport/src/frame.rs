@@ -1,8 +1,6 @@
 mod codec;
 mod stream;
 
-#[cfg(test)]
-pub use codec::RESET_CANCELLED;
 pub use codec::{
     FRAME_MAX_DATA_SIZE, Frame, FrameDecoder, RESET_UNSUPPORTED_SERVICE, encode_frame,
 };
@@ -33,9 +31,6 @@ pub enum FrameEvent {
         message: String,
     },
 }
-
-#[cfg(test)]
-type FrameRead = Option<(Vec<u8>, Option<Frame>)>;
 
 #[derive(Debug)]
 pub struct FrameProtocol {
@@ -256,55 +251,6 @@ impl FrameProtocol {
         };
         self.cleanup(stream_id);
         Ok(window)
-    }
-
-    #[cfg(test)]
-    pub fn read(&mut self, stream_id: u32) -> Result<FrameRead, String> {
-        let Some(data) = self.read_data(stream_id)? else {
-            return Ok(None);
-        };
-        let byte_len =
-            u32::try_from(data.len()).map_err(|_| "Frame DATA length exceeds u32.".to_string())?;
-        let window = self.consume(stream_id, byte_len)?;
-        Ok(Some((data, window)))
-    }
-
-    #[cfg(test)]
-    pub fn finish(&mut self, stream_id: u32) -> Result<Frame, String> {
-        let stream = self.stream_mut(stream_id)?;
-        if stream.local_fin {
-            return Err("Frame stream write side is already closed.".to_string());
-        }
-        stream.local_fin = true;
-        let frame = Frame::Fin { stream_id };
-        self.cleanup(stream_id);
-        Ok(frame)
-    }
-
-    #[cfg(test)]
-    pub fn reset(&mut self, stream_id: u32, code: u16, message: String) -> Result<Frame, String> {
-        self.stream_mut(stream_id)?;
-        self.stream = None;
-        self.active_stream_id = None;
-        self.retired_stream_id = Some(stream_id);
-        Ok(Frame::Reset {
-            stream_id,
-            code,
-            message,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn stream_open(&self, stream_id: u32) -> bool {
-        self.active_stream_id == Some(stream_id) && self.stream.is_some()
-    }
-
-    #[cfg(test)]
-    pub fn remote_finished(&self, stream_id: u32) -> Result<bool, String> {
-        if self.active_stream_id != Some(stream_id) {
-            return Err(format!("Frame references unknown stream {stream_id}."));
-        }
-        Ok(self.stream.as_ref().expect("stream exists").remote_fin)
     }
 
     fn stream_mut(&mut self, stream_id: u32) -> Result<&mut StreamState, String> {

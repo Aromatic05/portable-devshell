@@ -8,8 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-#[cfg(test)]
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use tempfile::{Builder, NamedTempFile};
 use uuid::Uuid;
@@ -63,21 +61,6 @@ pub struct ArtifactPayloadOpenResult {
     pub payload_id: String,
     pub descriptor: ArtifactPayloadDescriptor,
     pub expires_at_ms: u128,
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ArtifactPayloadReadResult {
-    pub payload_id: String,
-    pub offset_bytes: u64,
-    pub returned_bytes: usize,
-    pub total_bytes: usize,
-    pub content: String,
-    pub encoding: &'static str,
-    pub eof: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_offset_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -294,23 +277,6 @@ impl ArtifactPayloadStore {
         })
     }
 
-    #[cfg(test)]
-    pub fn open_path(
-        &self,
-        workspace: &Path,
-        raw_path: &str,
-        policy: &dyn SecurityPolicy,
-        expires_at_ms: u128,
-    ) -> Result<ArtifactPayloadOpenResult, ToolError> {
-        self.open_path_cancellable(
-            workspace,
-            raw_path,
-            policy,
-            expires_at_ms,
-            &ToolCancellation::default(),
-        )
-    }
-
     pub fn open_path_cancellable(
         &self,
         workspace: &Path,
@@ -358,15 +324,6 @@ impl ArtifactPayloadStore {
             return Err(ToolError::from(denied));
         }
         self.open_resolved_path_cancellable(&resolved, expires_at_ms, cancellation)
-    }
-
-    #[cfg(test)]
-    fn open_resolved_path(
-        &self,
-        resolved: &ResolvedPath,
-        expires_at_ms: u128,
-    ) -> Result<ArtifactPayloadOpenResult, ToolError> {
-        self.open_resolved_path_cancellable(resolved, expires_at_ms, &ToolCancellation::default())
     }
 
     fn open_resolved_path_cancellable(
@@ -428,28 +385,6 @@ impl ArtifactPayloadStore {
             payload_id,
             descriptor,
             expires_at_ms,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn read(
-        &self,
-        payload_id: &str,
-        offset_bytes: u64,
-        max_bytes: usize,
-    ) -> Result<ArtifactPayloadReadResult, ToolError> {
-        let (bytes, total_bytes) = self.read_bytes(payload_id, offset_bytes, max_bytes)?;
-        let next = offset_bytes.saturating_add(bytes.len() as u64);
-        let eof = next >= total_bytes as u64;
-        Ok(ArtifactPayloadReadResult {
-            payload_id: payload_id.to_string(),
-            offset_bytes,
-            returned_bytes: bytes.len(),
-            total_bytes,
-            content: STANDARD.encode(bytes),
-            encoding: "base64",
-            eof,
-            next_offset_bytes: (!eof).then_some(next),
         })
     }
 

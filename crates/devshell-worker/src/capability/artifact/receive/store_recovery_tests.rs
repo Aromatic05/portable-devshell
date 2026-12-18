@@ -5,7 +5,32 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
 use std::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use super::{ArtifactReceiveBeginInput, ArtifactReceiveBeginResult, ArtifactReceivePhase, ArtifactReceiveStore, MAX_ACTIVE_RECEIVES, sibling_path};
+use super::{
+    ArtifactReceiveBeginInput, ArtifactReceiveBeginResult, ArtifactReceiveFinishResult,
+    ArtifactReceivePhase, ArtifactReceiveStore, ArtifactReceiveWriteResult, MAX_ACTIVE_RECEIVES,
+    sibling_path,
+};
+
+impl ArtifactReceiveStore {
+    pub(crate) fn write(
+        &self,
+        receive_id: &str,
+        offset_bytes: u64,
+        content: String,
+    ) -> Result<ArtifactReceiveWriteResult, ToolError> {
+        let bytes = STANDARD.decode(content).map_err(|error| {
+            ToolError::new(
+                "artifact.payloadInvalid",
+                format!("invalid base64 chunk: {error}"),
+            )
+        })?;
+        self.write_bytes(receive_id, offset_bytes, &bytes)
+    }
+
+    pub(crate) fn finish(&self, receive_id: &str) -> Result<ArtifactReceiveFinishResult, ToolError> {
+        self.finish_cancellable(receive_id, &ToolCancellation::default(), None)
+    }
+}
 use crate::capability::artifact::payload::{ArtifactPayloadDescriptor, ArtifactPayloadType};
 use crate::capability::rpc::lease::OperationLeaseRegistry;
 use crate::instance::sandbox::policy::DisabledSecurityPolicy;

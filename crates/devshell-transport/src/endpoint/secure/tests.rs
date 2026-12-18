@@ -2,6 +2,22 @@ use super::*;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use serde_json::json;
 
+impl SecurePeer {
+    fn set_max_session_packets_for_test(&mut self, limit: u64) {
+        assert!((1..=MAX_SESSION_PACKETS).contains(&limit));
+        self.max_session_packets = limit;
+    }
+
+    fn set_init_limits_for_test(&mut self, max_seen: usize, max_per_grant: usize) {
+        self.max_seen_sessions = max_seen;
+        self.max_inits_per_grant = max_per_grant;
+    }
+
+    fn set_renewal_retry_ms_for_test(&mut self, retry_ms: u64) {
+        self.renewal_retry_ms = retry_ms;
+    }
+}
+
 #[test]
 fn secure_envelope_typescript_interop() {
     let fixture: Value = serde_json::from_str(include_str!(concat!(
