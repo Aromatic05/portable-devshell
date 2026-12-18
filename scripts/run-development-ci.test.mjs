@@ -76,6 +76,7 @@ test("common CI owns source correctness without rebuilding release assets", () =
     assert.deepEqual(names, [
         "Compatibility expiry",
         "Script tests",
+        "Format check",
         "Lint",
         "Build",
         "Typecheck",
@@ -103,6 +104,7 @@ test("Windows common CI keeps source correctness and excludes only native proces
         assert.deepEqual(names, [
             "Compatibility expiry",
             "Script tests",
+            "Format check",
             "Lint",
             "Build",
             "Typecheck",
@@ -151,6 +153,7 @@ test("common CI shards partition static/rust, non-control packages, and control 
         [
             "Compatibility expiry",
             "Script tests",
+            "Format check",
             "Lint",
             "Build",
             "Typecheck",

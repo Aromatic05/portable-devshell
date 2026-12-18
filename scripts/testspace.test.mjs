@@ -1120,7 +1120,7 @@ test("recovery runtime dispatch requires running owned state and exposes the man
     assert.match(runtime, /Recovery:.*pnpm testspace recovery-smoke/u);
     assert.match(runtime, /Usage: pnpm testspace \[start\|recovery-smoke\|/u);
     assert.match(launcher, /ensureLinuxTestspaceNamespace\(root,/u);
-    assert.match(launcher, /runInsideTestspaceNamespace\(\s+namespace,\s+scriptPath,\s+runtimeArgv,/u);
+    assert.match(launcher, /runInsideTestspaceNamespace\(\s*namespace,\s+scriptPath,\s+runtimeArgv,/u);
 });
 
 test("recovery real Goal and SQLite event storage retain revision fencing across service lifetimes", async (t) => {
