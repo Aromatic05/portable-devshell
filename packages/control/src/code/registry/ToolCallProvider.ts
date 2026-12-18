@@ -41,11 +41,7 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
         return [...grouped.values()].map((entry) => entry.descriptor);
     }
 
-    owns(
-        objectId: string,
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): boolean {
+    owns(objectId: string, principal: CodeExecutionPrincipal, instance?: string): boolean {
         return this.#collectObjects(instance, principal.audience).has(objectId);
     }
 
@@ -60,20 +56,13 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
                 `devshell.${objectId}.${method}() requires an active instance and workspace.`,
             );
         }
-        const entry = this.#collectObjects(
-            context.instance,
-            context.audience,
-        ).get(objectId);
+        const entry = this.#collectObjects(context.instance, context.audience).get(objectId);
         const toolName = entry?.toolNames.get(method);
         if (toolName === undefined) {
             throw new TypeError(`Worker method devshell.${objectId}.${method} is unavailable.`);
         }
         const effectiveCtxId = context.toolCtxId ?? context.ctxId;
-        const clampedInput = clampToolWaitInputForDeadline(
-            toolName,
-            input,
-            context.deadlineMs,
-        );
+        const clampedInput = clampToolWaitInputForDeadline(toolName, input, context.deadlineMs);
         const transport = createToolTransport(this.#endpoint, context.instance);
         const rawOutput = await transport.callStreaming(toolName, clampedInput, context.workspace, {
             ...(context.autoRemote === true ? { autoRemote: true } : {}),
@@ -139,8 +128,7 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
             bucket.toolNames.set(parsed.method, definition.name);
             bucket.methods.push({
                 audiences: includeDisabledMcp ? ["native"] : ["native", "model"],
-                ...(definition.description !== undefined &&
-                definition.description.trim().length > 0
+                ...(definition.description !== undefined && definition.description.trim().length > 0
                     ? { description: definition.description.trim() }
                     : {}),
                 inputSchema: (definition.inputSchema ?? {
@@ -193,10 +181,7 @@ function clampToolWaitInputForDeadline(
         return input;
     }
     const remainingMs = Math.max(0, deadlineMs - Date.now());
-    const reserveMs =
-        remainingMs <= 2_000
-            ? Math.min(250, Math.floor(remainingMs / 4))
-            : 2_000;
+    const reserveMs = remainingMs <= 2_000 ? Math.min(250, Math.floor(remainingMs / 4)) : 2_000;
     const maxWaitMs = Math.max(0, Math.floor(remainingMs - reserveMs));
     const defaultWaitMs = toolName === "bash_run" ? 10_000 : 5_000;
     const requestedWaitMs =
@@ -212,9 +197,7 @@ function clampToolWaitInputForDeadline(
     };
 }
 
-function splitToolName(
-    name: string,
-): { method: string; namespace: string } | undefined {
+function splitToolName(name: string): { method: string; namespace: string } | undefined {
     const separator = name.indexOf("_");
     if (separator <= 0 || separator === name.length - 1) return undefined;
     const namespace = name.slice(0, separator);

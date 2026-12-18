@@ -23,11 +23,20 @@ test("all regular Node package tests are included in their test scripts", () => 
             const cwd = fileURLToPath(directory);
             const patterns = [...command.matchAll(globPattern)].map((entry) => entry[1]);
             assert.ok(patterns.length > 0, group + "/" + name + ": test globs required");
-            const selected = [...new Set(patterns.flatMap((pattern) => globSync(pattern, { cwd })))].map(normalizedPath).sort();
-            const expected = [...new Set(globEntries.flatMap((pattern) => globSync(pattern, { cwd })))].map(normalizedPath).filter(
-                (file) => !file.startsWith("test/stress/"),
-            ).sort();
-            assert.deepEqual(selected, expected, group + "/" + name + ": test discovery excludes regular tests");
+            const selected = [...new Set(patterns.flatMap((pattern) => globSync(pattern, { cwd })))]
+                .map(normalizedPath)
+                .sort();
+            const expected = [
+                ...new Set(globEntries.flatMap((pattern) => globSync(pattern, { cwd }))),
+            ]
+                .map(normalizedPath)
+                .filter((file) => !file.startsWith("test/stress/"))
+                .sort();
+            assert.deepEqual(
+                selected,
+                expected,
+                group + "/" + name + ": test discovery excludes regular tests",
+            );
         }
     }
     assert.ok(packageCount > 0, "expected Node test runner packages");

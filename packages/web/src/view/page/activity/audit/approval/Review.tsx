@@ -6,7 +6,13 @@ import { ConfirmationDialog } from "../../../../component/Confirm.js";
 
 export type ApprovalReviewSelection = { approval: ApprovalRequest; decision: "approve" | "deny" };
 
-export function ApprovalActions({ approval, disabled, pending, onReview, showInput = true }: {
+export function ApprovalActions({
+    approval,
+    disabled,
+    pending,
+    onReview,
+    showInput = true,
+}: {
     approval: ApprovalRequest;
     disabled: boolean;
     pending: boolean;
@@ -15,20 +21,43 @@ export function ApprovalActions({ approval, disabled, pending, onReview, showInp
 }) {
     return (
         <>
-        {showInput ? <ApprovalInput approval={approval} /> : null}
-        <span className="audit-approval-actions" onClick={(event) => {
-            event.preventDefault(); event.stopPropagation();
-        }}>
-            <button className="primary" disabled={disabled || pending}
-                onClick={() => onReview({ approval, decision: "approve" })} type="button">Approve</button>
-            <button className="danger subtle" disabled={disabled || pending}
-                onClick={() => onReview({ approval, decision: "deny" })} type="button">Deny</button>
-        </span>
+            {showInput ? <ApprovalInput approval={approval} /> : null}
+            <span
+                className="audit-approval-actions"
+                onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }}
+            >
+                <button
+                    className="primary"
+                    disabled={disabled || pending}
+                    onClick={() => onReview({ approval, decision: "approve" })}
+                    type="button"
+                >
+                    Approve
+                </button>
+                <button
+                    className="danger subtle"
+                    disabled={disabled || pending}
+                    onClick={() => onReview({ approval, decision: "deny" })}
+                    type="button"
+                >
+                    Deny
+                </button>
+            </span>
         </>
     );
 }
 
-export function ApprovalReview({ selection, available, disabled, pending, store, onClose }: {
+export function ApprovalReview({
+    selection,
+    available,
+    disabled,
+    pending,
+    store,
+    onClose,
+}: {
     selection: ApprovalReviewSelection;
     available: boolean;
     disabled: boolean;
@@ -43,7 +72,9 @@ export function ApprovalReview({ selection, available, disabled, pending, store,
     const working = useRef(false);
     useEffect(() => {
         epoch.current += 1;
-        return () => { epoch.current += 1; };
+        return () => {
+            epoch.current += 1;
+        };
     }, []);
     useEffect(() => {
         if (!available && !busy && failure === undefined) onClose();
@@ -59,33 +90,52 @@ export function ApprovalReview({ selection, available, disabled, pending, store,
         working.current = false;
         setBusy(false);
         if (succeeded) onClose();
-        else setFailure(store.operationFailure(approvalOperationKey(approval.instance, approval.approvalId)) ?? "Approval could not be recorded.");
+        else
+            setFailure(
+                store.operationFailure(
+                    approvalOperationKey(approval.instance, approval.approvalId),
+                ) ?? "Approval could not be recorded.",
+            );
     }
-    return <ConfirmationDialog
-        actionLabel={decision === "approve" ? "Approve" : "Deny"}
-        busy={busy || pending}
-        description={`${decision === "approve" ? "Approve" : "Deny"} ${approval.toolName} on ${approval.instance}${approval.workspace === undefined ? "" : ` in ${approval.workspace}`}? ${approval.reason}`}
-        disabled={disabled}
-        error={failure}
-        onCancel={onClose}
-        onConfirm={() => void confirm()}
-        variant={decision === "deny" ? "destructive" : "default"}
-    >
-        <ApprovalInput approval={approval} />
-    </ConfirmationDialog>;
+    return (
+        <ConfirmationDialog
+            actionLabel={decision === "approve" ? "Approve" : "Deny"}
+            busy={busy || pending}
+            description={`${decision === "approve" ? "Approve" : "Deny"} ${approval.toolName} on ${approval.instance}${approval.workspace === undefined ? "" : ` in ${approval.workspace}`}? ${approval.reason}`}
+            disabled={disabled}
+            error={failure}
+            onCancel={onClose}
+            onConfirm={() => void confirm()}
+            variant={decision === "deny" ? "destructive" : "default"}
+        >
+            <ApprovalInput approval={approval} />
+        </ConfirmationDialog>
+    );
 }
 
 /** Kept separate from the compact list summary; mounted only when requested. */
 export function ApprovalInput({ approval }: { approval: ApprovalRequest }) {
     const [expanded, setExpanded] = useState(false);
     if (approval.originalInput === undefined) return null;
-    return <div onClick={(event) => event.stopPropagation()}>
-        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            {expanded ? "Hide full input" : "Show full input"}
-        </button>
-        {expanded && <pre tabIndex={0} aria-label="Original approval input"
-            style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "24rem", overflow: "auto" }}>
-            {approval.originalInput}
-        </pre>}
-    </div>;
+    return (
+        <div onClick={(event) => event.stopPropagation()}>
+            <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                {expanded ? "Hide full input" : "Show full input"}
+            </button>
+            {expanded && (
+                <pre
+                    tabIndex={0}
+                    aria-label="Original approval input"
+                    style={{
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "anywhere",
+                        maxHeight: "24rem",
+                        overflow: "auto",
+                    }}
+                >
+                    {approval.originalInput}
+                </pre>
+            )}
+        </div>
+    );
 }

@@ -1,7 +1,4 @@
-import type {
-    ExtensionJsonValue,
-    ExtensionPointDeclaration,
-} from "@portable-devshell/extension";
+import type { ExtensionJsonValue, ExtensionPointDeclaration } from "@portable-devshell/extension";
 
 export interface ExtensionPointValidationContext {
     readonly codeDirectory: string;
@@ -34,10 +31,7 @@ export interface ExtensionPointSandboxInvokeOptions {
 }
 
 export interface ExtensionPointSandboxInterfacePort {
-    request(
-        operation: string,
-        input?: ExtensionJsonValue,
-    ): Promise<ExtensionJsonValue | undefined>;
+    request(operation: string, input?: ExtensionJsonValue): Promise<ExtensionJsonValue | undefined>;
 }
 
 export interface ExtensionPointSandboxInvocationContext extends ExtensionPointValidationContext {
@@ -67,10 +61,7 @@ export interface ExtensionPointDefinition {
         declaration: ExtensionPointDeclaration,
         extensionId: string,
     ): ExtensionPointDeclaration;
-    validateBinding(
-        binding: unknown,
-        context: ExtensionPointValidationContext,
-    ): void;
+    validateBinding(binding: unknown, context: ExtensionPointValidationContext): void;
     validateBindingResources?(
         binding: unknown,
         context: ExtensionPointValidationContext,
@@ -83,9 +74,7 @@ export class ExtensionPointRegistry {
 
     constructor(definitions: readonly ExtensionPointDefinition[]) {
         for (const definition of definitions) {
-            if (
-                !/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u.test(definition.id)
-            ) {
+            if (!/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u.test(definition.id)) {
                 throw new TypeError(
                     `Extension Point id must be a lowercase namespaced id: ${definition.id}.`,
                 );
@@ -108,10 +97,7 @@ export class ExtensionPointRegistry {
         declaration: ExtensionPointDeclaration,
         extensionId: string,
     ): ExtensionPointDeclaration {
-        return this.#require(pointId, extensionId).parseDeclaration(
-            declaration,
-            extensionId,
-        );
+        return this.#require(pointId, extensionId).parseDeclaration(declaration, extensionId);
     }
 
     createSandboxBinding(
@@ -120,14 +106,9 @@ export class ExtensionPointRegistry {
         context: ExtensionPointValidationContext,
         bridge: ExtensionPointSandboxBridge,
     ): unknown {
-        const create = this.#require(
-            pointId,
-            context.extensionId,
-        ).createSandboxBinding;
+        const create = this.#require(pointId, context.extensionId).createSandboxBinding;
         if (create === undefined) {
-            throw new TypeError(
-                `Extension Point ${pointId} does not support sandbox bindings.`,
-            );
+            throw new TypeError(`Extension Point ${pointId} does not support sandbox bindings.`);
         }
         return create(descriptor, context, bridge);
     }
@@ -137,10 +118,7 @@ export class ExtensionPointRegistry {
         binding: unknown,
         context: ExtensionPointValidationContext,
     ): void {
-        this.#require(pointId, context.extensionId).validateBinding(
-            binding,
-            context,
-        );
+        this.#require(pointId, context.extensionId).validateBinding(binding, context);
     }
 
     async validateBindingResources(
@@ -148,10 +126,10 @@ export class ExtensionPointRegistry {
         binding: unknown,
         context: ExtensionPointValidationContext,
     ): Promise<void> {
-        await this.#require(
-            pointId,
-            context.extensionId,
-        ).validateBindingResources?.(binding, context);
+        await this.#require(pointId, context.extensionId).validateBindingResources?.(
+            binding,
+            context,
+        );
     }
 
     #require(pointId: string, extensionId: string): ExtensionPointDefinition {

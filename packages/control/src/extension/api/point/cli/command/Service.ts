@@ -1,9 +1,29 @@
-import { compileCapabilityToCliDeclaration, objects as capabilityObjects, projectCapabilityObjectToCli, type CanonicalCapabilityObjectDescriptor } from "@portable-devshell/extension/capability";
-import type { CliCommandDeclaration, CliCommandIo, CliCommandResult, CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
-import { controlErrorCodes, createRemoteError, type CliCommandDescriptor } from "@portable-devshell/shared";
+import {
+    compileCapabilityToCliDeclaration,
+    objects as capabilityObjects,
+    projectCapabilityObjectToCli,
+    type CanonicalCapabilityObjectDescriptor,
+} from "@portable-devshell/extension/capability";
+import type {
+    CliCommandDeclaration,
+    CliCommandIo,
+    CliCommandResult,
+    CliModelCommandInvocationContext,
+    CliNativeCommandInvocationContext,
+} from "@portable-devshell/extension/cli";
+import {
+    controlErrorCodes,
+    createRemoteError,
+    type CliCommandDescriptor,
+} from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../../host/index.js";
 import type { SecretServiceApi } from "../../../../../secret/Api.js";
-import { createLazyCapabilityBinding, isCanonicalCapabilityRegistration, type InstanceExtensionEnableCheck, type InstanceIdResolver } from "../../capability/Guard.js";
+import {
+    createLazyCapabilityBinding,
+    isCanonicalCapabilityRegistration,
+    type InstanceExtensionEnableCheck,
+    type InstanceIdResolver,
+} from "../../capability/Guard.js";
 
 export type CliExtensionCommandSurface = "model" | "native";
 
@@ -46,23 +66,33 @@ export class CliExtensionCommandService {
         const entry = this.#findCapabilityCommand(commandId);
         if (entry === undefined) throw unavailable(commandId);
         const { descriptor: capDecl, extensionId } = entry;
-        const secretService = this.#secretService === undefined ? undefined : () => this.#secretService;
+        const secretService =
+            this.#secretService === undefined ? undefined : () => this.#secretService;
         const lazyBinding = createLazyCapabilityBinding({
             authorizeMethod: options?.authorizeMethod,
             decl: capDecl,
             extensionId,
             extensions: this.#extensions,
             isExtensionEnabled: this.#isExtensionEnabled,
-            onAcquireError: () => { throw unavailable(capDecl.id); },
+            onAcquireError: () => {
+                throw unavailable(capDecl.id);
+            },
             resolveInstanceId: this.#resolveInstanceId,
             secretService,
             surfaceLabel: "Command",
         });
-        const handler = projectCapabilityObjectToCli(capDecl, lazyBinding, this.#surface as "native") as (
+        const handler = projectCapabilityObjectToCli(
+            capDecl,
+            lazyBinding,
+            this.#surface as "native",
+        ) as (
             args: readonly string[],
             ctx: CliNativeCommandInvocationContext | CliModelCommandInvocationContext,
         ) => Promise<CliCommandResult>;
-        return await handler(argv, Object.freeze({ ...context, ...(io === undefined ? {} : { io }) }));
+        return await handler(
+            argv,
+            Object.freeze({ ...context, ...(io === undefined ? {} : { io }) }),
+        );
     }
 
     has(commandId: string): boolean {
@@ -72,25 +102,55 @@ export class CliExtensionCommandService {
     list(): readonly CliCommandDescriptor[] {
         const items: CliCommandDescriptor[] = [];
         for (const registration of this.#extensions.listDeclarations(capabilityObjects.id)) {
-            if (!isCanonicalCapabilityRegistration(registration) || !hasVisibleCliMethods(registration.declaration, this.#surface)) continue;
-            items.push(descriptor(registration.extensionId, compileCapabilityToCliDeclaration(registration.declaration, this.#surface)));
+            if (
+                !isCanonicalCapabilityRegistration(registration) ||
+                !hasVisibleCliMethods(registration.declaration, this.#surface)
+            )
+                continue;
+            items.push(
+                descriptor(
+                    registration.extensionId,
+                    compileCapabilityToCliDeclaration(registration.declaration, this.#surface),
+                ),
+            );
         }
-        return items.sort((left, right) => left.id.localeCompare(right.id) || left.extensionId.localeCompare(right.extensionId));
+        return items.sort(
+            (left, right) =>
+                left.id.localeCompare(right.id) ||
+                left.extensionId.localeCompare(right.extensionId),
+        );
     }
 
-    #findCapabilityCommand(commandId: string): { readonly descriptor: CanonicalCapabilityObjectDescriptor; readonly extensionId: string } | undefined {
+    #findCapabilityCommand(
+        commandId: string,
+    ):
+        | { readonly descriptor: CanonicalCapabilityObjectDescriptor; readonly extensionId: string }
+        | undefined {
         const entry = this.#extensions
             .listDeclarations(capabilityObjects.id)
-            .find((registration) => registration.id === commandId && isCanonicalCapabilityRegistration(registration));
-        if (entry === undefined || !isCanonicalCapabilityRegistration(entry) || !hasVisibleCliMethods(entry.declaration, this.#surface)) {
+            .find(
+                (registration) =>
+                    registration.id === commandId &&
+                    isCanonicalCapabilityRegistration(registration),
+            );
+        if (
+            entry === undefined ||
+            !isCanonicalCapabilityRegistration(entry) ||
+            !hasVisibleCliMethods(entry.declaration, this.#surface)
+        ) {
             return undefined;
         }
         return { descriptor: entry.declaration, extensionId: entry.extensionId };
     }
 }
 
-const hasVisibleCliMethods = (decl: CanonicalCapabilityObjectDescriptor, surface: CliExtensionCommandSurface): boolean =>
-    decl.methods.some((method) => method.audiences.includes(surface) && method.cli?.hidden !== true);
+const hasVisibleCliMethods = (
+    decl: CanonicalCapabilityObjectDescriptor,
+    surface: CliExtensionCommandSurface,
+): boolean =>
+    decl.methods.some(
+        (method) => method.audiences.includes(surface) && method.cli?.hidden !== true,
+    );
 
 const unavailable = (commandId: string): Error =>
     createRemoteError({
@@ -100,7 +160,10 @@ const unavailable = (commandId: string): Error =>
         retryable: false,
     });
 
-const descriptor = (extensionId: string, declaration: CliCommandDeclaration): CliCommandDescriptor =>
+const descriptor = (
+    extensionId: string,
+    declaration: CliCommandDeclaration,
+): CliCommandDescriptor =>
     Object.freeze({
         extensionId,
         id: declaration.id,

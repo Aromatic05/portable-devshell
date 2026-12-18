@@ -1,9 +1,4 @@
-import {
-    createContext,
-    useContext,
-    useSyncExternalStore,
-    type ReactNode,
-} from "react";
+import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 
 import type { TuiDomainSession } from "../../app/control/Client.js";
 
@@ -16,17 +11,12 @@ export function TuiDomainProvider({
     children: ReactNode;
     domains: TuiDomainSession;
 }) {
-    return (
-        <TuiDomainContext.Provider value={domains}>
-            {children}
-        </TuiDomainContext.Provider>
-    );
+    return <TuiDomainContext.Provider value={domains}>{children}</TuiDomainContext.Provider>;
 }
 
 export function useTuiDomains(): TuiDomainSession {
     const domains = useContext(TuiDomainContext);
-    if (domains === undefined)
-        throw new Error("TuiDomainProvider is not available.");
+    if (domains === undefined) throw new Error("TuiDomainProvider is not available.");
     return domains;
 }
 
@@ -35,9 +25,7 @@ export interface DomainObservable<State> {
     subscribe(listener: () => void): () => void;
 }
 
-export function useDomainSnapshot<State>(
-    viewModel: DomainObservable<State>,
-): Readonly<State> {
+export function useDomainSnapshot<State>(viewModel: DomainObservable<State>): Readonly<State> {
     return useSyncExternalStore(
         (listener) => viewModel.subscribe(listener),
         () => viewModel.state,

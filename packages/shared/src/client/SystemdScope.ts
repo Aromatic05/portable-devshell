@@ -52,8 +52,7 @@ export function formatSystemdScopeUnitName(
             .replace(/[^A-Za-z0-9._-]+/gu, "-")
             .replace(/^-+|-+$/gu, "")
             .slice(0, 120) || "portable-devshell";
-    const sanitizedSuffix =
-        suffix.replace(/[^A-Za-z0-9]+/gu, "").slice(0, 16) || "0";
+    const sanitizedSuffix = suffix.replace(/[^A-Za-z0-9]+/gu, "").slice(0, 16) || "0";
     return `${sanitizedPrefix}-${pid}-${sanitizedSuffix}.scope`;
 }
 
@@ -74,8 +73,7 @@ export function isolateProcessInSystemdScope(
     const optOut = options.optOutValue ?? env[SYSTEMD_SCOPE_ENV];
     if (isSystemdScopeDisabled(optOut)) return false;
 
-    const systemdBooted =
-        options.systemdBooted ?? (() => existsSync("/run/systemd/system"));
+    const systemdBooted = options.systemdBooted ?? (() => existsSync("/run/systemd/system"));
     if (!systemdBooted()) return false;
 
     const hasUserBus = options.hasUserBus ?? defaultHasUserBus;
@@ -137,8 +135,7 @@ export function isolateProcessInSystemdScope(
     const readCgroup = options.readCgroup ?? defaultReadCgroup;
     const now = options.now ?? Date.now;
     const sleep = options.sleepMs ?? defaultSleepMs;
-    const settleTimeoutMs =
-        options.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
+    const settleTimeoutMs = options.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
     const deadline = now() + settleTimeoutMs;
     while (true) {
         const cgroup = readCgroup(pid);
@@ -157,10 +154,7 @@ function defaultHasUserBus(env: NodeJS.ProcessEnv): boolean {
     ) {
         return true;
     }
-    if (
-        typeof env.XDG_RUNTIME_DIR === "string" &&
-        env.XDG_RUNTIME_DIR.length > 0
-    ) {
+    if (typeof env.XDG_RUNTIME_DIR === "string" && env.XDG_RUNTIME_DIR.length > 0) {
         return existsSync(join(env.XDG_RUNTIME_DIR, "bus"));
     }
     return false;

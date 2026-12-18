@@ -152,13 +152,34 @@ pub type RpcPermit = Box<dyn Any + Send + Sync>;
 pub trait RpcDispatcher: Send + Sync {
     fn is_control_method(&self, method: &str) -> bool;
     fn is_cancellable_control_method(&self, method: &str) -> bool;
-    fn acquire_tool_permit(&self, request: &request::RpcRequest) -> Result<RpcPermit, error::RpcError>;
-    fn dispatch_tool(&self, request: request::RpcRequest, permit: RpcPermit) -> response::RpcResponse;
-    fn acquire_control_permit(&self, request: &request::RpcRequest) -> Result<RpcPermit, error::RpcError>;
-    fn dispatch_cancellable_control(&self, request: request::RpcRequest, permit: RpcPermit) -> response::RpcResponse;
+    fn acquire_tool_permit(
+        &self,
+        request: &request::RpcRequest,
+    ) -> Result<RpcPermit, error::RpcError>;
+    fn dispatch_tool(
+        &self,
+        request: request::RpcRequest,
+        permit: RpcPermit,
+    ) -> response::RpcResponse;
+    fn acquire_control_permit(
+        &self,
+        request: &request::RpcRequest,
+    ) -> Result<RpcPermit, error::RpcError>;
+    fn dispatch_cancellable_control(
+        &self,
+        request: request::RpcRequest,
+        permit: RpcPermit,
+    ) -> response::RpcResponse;
     fn dispatch_control(&self, request: request::RpcRequest) -> response::RpcResponse;
-    fn cancel_request(&self, id: &str, owner: Option<&request::RpcOwner>) -> Result<bool, error::RpcError>;
+    fn cancel_request(
+        &self,
+        id: &str,
+        owner: Option<&request::RpcOwner>,
+    ) -> Result<bool, error::RpcError>;
     fn shutdown_requested(&self) -> bool;
-    fn register_notification_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) -> Box<dyn Send + Sync>;
+    fn register_notification_waker(
+        &self,
+        waker: Arc<dyn Fn() + Send + Sync>,
+    ) -> Box<dyn Send + Sync>;
     fn try_pop_notification(&self) -> Result<Option<serde_json::Value>, String>;
 }

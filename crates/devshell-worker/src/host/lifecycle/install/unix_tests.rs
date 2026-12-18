@@ -11,8 +11,7 @@ fn validates_repairs_and_atomically_switches_worker_bundle() {
     let home = crate::testing::temp_dir();
     let first = b"worker-v1";
     let first_sha = hex(digest::digest(&digest::SHA256, first).as_ref());
-    let first_binary =
-        install(first, home.path(), "linux-x64", &first_sha).expect("install v1");
+    let first_binary = install(first, home.path(), "linux-x64", &first_sha).expect("install v1");
     let alias = home.path().join("bin/devshell-worker");
     let first_target = fs::read_link(&alias).expect("read v1 alias");
 
@@ -42,8 +41,7 @@ fn alias_activation_failure_preserves_previous_worker() {
     let bin = home.path().join("bin");
     fs::create_dir_all(&bin).expect("create bin");
     let alias = bin.join("devshell-worker");
-    std::os::unix::fs::symlink("../workers/old/devshell-worker", &alias)
-        .expect("create old alias");
+    std::os::unix::fs::symlink("../workers/old/devshell-worker", &alias).expect("create old alias");
     let previous = fs::read_link(&alias).expect("read previous alias");
 
     let error = activate_alias_with(
@@ -118,7 +116,10 @@ fn installed_path_executes_after_staging_inode_is_replaced() {
             .output()
             .expect_err("deleted current_exe path must not execute");
         assert_eq!(stale.kind(), io::ErrorKind::NotFound);
-        assert_eq!(hex(digest::digest(&digest::SHA256, &fs::read(&installed).unwrap()).as_ref()), sha);
+        assert_eq!(
+            hex(digest::digest(&digest::SHA256, &fs::read(&installed).unwrap()).as_ref()),
+            sha
+        );
         let output = Command::new(&installed)
             .arg("--list")
             .env_remove(CHILD_HOME)

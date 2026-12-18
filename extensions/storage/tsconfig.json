@@ -8,12 +8,8 @@
         "rootDir": "src",
         "tsBuildInfoFile": "dist/.tsbuildinfo",
         "paths": {
-            "@portable-devshell/extension": [
-                "../../packages/extension/dist/index.d.ts"
-            ],
-            "@portable-devshell/extension/cli": [
-                "../../packages/extension/dist/domain/cli.d.ts"
-            ]
+            "@portable-devshell/extension": ["../../packages/extension/dist/index.d.ts"],
+            "@portable-devshell/extension/cli": ["../../packages/extension/dist/domain/cli.d.ts"]
         }
     },
     "include": ["src/**/*.ts"],

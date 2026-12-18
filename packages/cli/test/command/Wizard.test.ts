@@ -14,13 +14,7 @@ import { CliWizardInstanceCreate } from "../../src/command/instance/create/Wizar
 const schema: InstanceCreateSchema = {
     container: {
         defaultMode: "preset",
-        modes: [
-            "preset",
-            "dockerfile",
-            "compose",
-            "existingImage",
-            "existingStoppedContainer",
-        ],
+        modes: ["preset", "dockerfile", "compose", "existingImage", "existingStoppedContainer"],
         presets: [
             { image: "archlinux:latest", preset: "arch" },
             { image: "debian:stable", preset: "debian" },
@@ -38,13 +32,10 @@ const schema: InstanceCreateSchema = {
 test("instance wizard creates a minimal local draft", async () => {
     const output = createBuffer();
     let validated: InstanceCreateDraft | undefined;
-    const result = await createWizard(["local-one", ""], output).run(
-        schema,
-        async (draft) => {
-            validated = draft;
-            return summaryFor(draft);
-        },
-    );
+    const result = await createWizard(["local-one", ""], output).run(schema, async (draft) => {
+        validated = draft;
+        return summaryFor(draft);
+    });
 
     assert.deepEqual(validated, { name: "local-one", provider: "local" });
     assert.deepEqual(result?.draft, validated);
@@ -87,10 +78,10 @@ test("instance wizard asks only for the selected container source", async () => 
 
 test("instance wizard validates a preset with no optional container prompts", async () => {
     const output = createBuffer();
-    const result = await createWizard(
-        ["podman-one", "3", "podman", "", "debian"],
-        output,
-    ).run(schema, async (draft) => summaryFor(draft));
+    const result = await createWizard(["podman-one", "3", "podman", "", "debian"], output).run(
+        schema,
+        async (draft) => summaryFor(draft),
+    );
 
     assert.deepEqual(result?.draft.container, {
         containerName: "devshell-podman-one",
@@ -113,19 +104,16 @@ test("instance wizard validates instance name inline before asking provider ques
 test("instance wizard accepts full ssh command without double-wrapping and cancels on :q", async () => {
     const output = createBuffer();
     const sshSchema = { ...schema, defaultProvider: "ssh" as const };
-    const result = await createWizard(
-        ["gpu-box", "", "ssh -p 2222 ops@10.0.0.5"],
-        output,
-    ).run(sshSchema, async (draft) => summaryFor(draft));
+    const result = await createWizard(["gpu-box", "", "ssh -p 2222 ops@10.0.0.5"], output).run(
+        sshSchema,
+        async (draft) => summaryFor(draft),
+    );
     assert.equal(result?.draft.ssh?.command, "ssh -p 2222 ops@10.0.0.5");
 
     const cancelOut = createBuffer();
-    const cancelled = await createWizard(["gpu-box", ":q"], cancelOut).run(
-        schema,
-        async () => {
-            throw new Error("should not validate when cancelled");
-        },
-    );
+    const cancelled = await createWizard(["gpu-box", ":q"], cancelOut).run(schema, async () => {
+        throw new Error("should not validate when cancelled");
+    });
     assert.equal(cancelled, undefined);
     assert.match(cancelOut.flush(), /Cancelled\./u);
 });
@@ -143,9 +131,7 @@ function createWizard(
 function summaryFor(draft: InstanceCreateDraft): InstanceCreateSummary {
     const instance = normalizeConfigInstanceDraft(draft);
     return {
-        ...(instance.container === undefined
-            ? {}
-            : { container: instance.container }),
+        ...(instance.container === undefined ? {} : { container: instance.container }),
         enabled: instance.enabled,
         mcp: {
             auth: { mode: instance.mcp.auth.mode },

@@ -111,7 +111,12 @@ enum Commands {
 fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
-        Commands::ExtractRootfs { archive, dest, mirror, arch } => extract::extract_rootfs(&archive, &dest, mirror.as_deref(), arch.as_deref())
+        Commands::ExtractRootfs {
+            archive,
+            dest,
+            mirror,
+            arch,
+        } => extract::extract_rootfs(&archive, &dest, mirror.as_deref(), arch.as_deref())
             .map(|()| serde_json::json!({ "ok": true }).to_string()),
         Commands::BootstrapConfig {
             rootfs,
@@ -146,7 +151,9 @@ fn main() {
         })
         .and_then(|status| serde_json::to_string(&status).map_err(|e| e.to_string())),
         Commands::SyncWorker { rootfs, worker_bin } => rootfs_fs::RootfsDir::open(&rootfs)
-            .and_then(|root| root.copy_file_atomic(&worker_bin, "usr/local/bin/devshell-worker", 0o755))
+            .and_then(|root| {
+                root.copy_file_atomic(&worker_bin, "usr/local/bin/devshell-worker", 0o755)
+            })
             .map(|()| serde_json::json!({ "ok": true }).to_string()),
         Commands::Enter {
             state_dir,
@@ -170,7 +177,9 @@ fn main() {
             .and_then(|status| serde_json::to_string(&status).map_err(|e| e.to_string())),
         Commands::SyncDns { rootfs, servers } => bootstrap::sync_dns(&rootfs, &servers)
             .map(|()| serde_json::json!({ "ok": true }).to_string()),
-        Commands::TtyBridge { port, token } => tty_bridge::run(port, &token).map(|()| String::new()),
+        Commands::TtyBridge { port, token } => {
+            tty_bridge::run(port, &token).map(|()| String::new())
+        }
     };
 
     match result {

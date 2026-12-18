@@ -8,20 +8,14 @@
         "rootDir": "src",
         "tsBuildInfoFile": "dist/.tsbuildinfo",
         "paths": {
-            "@portable-devshell/extension": [
-                "../../packages/extension/dist/index.d.ts"
-            ],
+            "@portable-devshell/extension": ["../../packages/extension/dist/index.d.ts"],
             "@portable-devshell/extension/toolcall": [
                 "../../packages/extension/dist/domain/toolcall.d.ts"
             ],
-            "@portable-devshell/shared": [
-                "../../packages/shared/dist/index.d.ts"
-            ]
+            "@portable-devshell/shared": ["../../packages/shared/dist/index.d.ts"]
         }
     },
-    "include": [
-        "src/**/*.ts"
-    ],
+    "include": ["src/**/*.ts"],
     "references": [
         {
             "path": "../../packages/shared"

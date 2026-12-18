@@ -27,10 +27,7 @@ export class FrpProvider implements AccessProvider {
         const endpoint: FrpAccessEndpoint = input.endpoint;
         const command = await this.#binaries.resolve(this.kind, endpoint.binary);
         await mkdir(this.#context.runtimeDirectory, { mode: 0o700, recursive: true });
-        const configFile = join(
-            this.#context.runtimeDirectory,
-            `frpc-${endpoint.id}.toml`,
-        );
+        const configFile = join(this.#context.runtimeDirectory, `frpc-${endpoint.id}.toml`);
         await writeFile(configFile, renderFrpConfig(endpoint, input.target.origin), {
             mode: 0o600,
         });
@@ -42,10 +39,7 @@ export class FrpProvider implements AccessProvider {
     }
 }
 
-export function renderFrpConfig(
-    endpoint: FrpAccessEndpoint,
-    origin: URL,
-): string {
+export function renderFrpConfig(endpoint: FrpAccessEndpoint, origin: URL): string {
     const host = stripIpv6Brackets(origin.hostname);
     const port = Number(origin.port);
     const lines = [

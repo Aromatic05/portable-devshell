@@ -12,12 +12,7 @@ interface ToolCallLogEntry {
     stream: "stderr" | "stdout";
 }
 
-const failedStatuses = new Set<ToolCallStatus>([
-    "cancelled",
-    "denied",
-    "failed",
-    "queueTimeout",
-]);
+const failedStatuses = new Set<ToolCallStatus>(["cancelled", "denied", "failed", "queueTimeout"]);
 const pendingStatuses = new Set<ToolCallStatus>(["queued", "running"]);
 
 export function resolveToolOutput(
@@ -40,14 +35,11 @@ export function resolveToolOutput(
         ...(stdout.length === 0 ? {} : { stdout }),
     };
     if (output === undefined) return streams;
-    if (typeof output !== "object" || output === null || Array.isArray(output))
-        return output;
+    if (typeof output !== "object" || output === null || Array.isArray(output)) return output;
     return { ...streams, ...output };
 }
 
-export function toolCallOutcome(
-    status: ToolCallStatus,
-): "failure" | "pending" | "success" {
+export function toolCallOutcome(status: ToolCallStatus): "failure" | "pending" | "success" {
     if (status === "completed") return "success";
     if (pendingStatuses.has(status)) return "pending";
     return failedStatuses.has(status) ? "failure" : "failure";

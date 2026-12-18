@@ -23,14 +23,8 @@ import {
     buildTuiTerminalViewportRegion,
     tuiScreenSelectionColumnBounds,
 } from "../../src/view/projection/HitRegion.ts";
-import {
-    selectMainScreenModel,
-    selectMainScrollKey,
-} from "../../src/view/projection/View.ts";
-import {
-    TuiDomainHarness,
-    type TuiDomainHarnessOptions,
-} from "../support/DomainHarness.ts";
+import { selectMainScreenModel, selectMainScrollKey } from "../../src/view/projection/View.ts";
+import { TuiDomainHarness, type TuiDomainHarnessOptions } from "../support/DomainHarness.ts";
 
 {
     test("route chosen before Control startup completes still loads its domain data", async () => {
@@ -49,9 +43,7 @@ import {
             await startSession();
             await startupGate;
         };
-        const loadToolCalls = domains.session.toolCalls.load.bind(
-            domains.session.toolCalls,
-        );
+        const loadToolCalls = domains.session.toolCalls.load.bind(domains.session.toolCalls);
         let auditLoads = 0;
         domains.session.toolCalls.load = async (...args) => {
             auditLoads += 1;
@@ -60,10 +52,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             // Control is online, but its complete startup has not returned.
             runtime.store.setSelectedPage("audit");
             runtime.store.setSelectedInstance("alpha");
@@ -87,15 +76,10 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             assert.equal(runtime.store.getState().ui.selectedPage, "overview");
             terminal.write("1");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "instances",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "instances");
             await waitUntil(() => terminal.output.includes("Create Instance"));
 
             await waitUntil(() => terminal.rawModes.includes(true));
@@ -103,48 +87,26 @@ import {
             assert.match(terminal.output, /Create Instance/u);
 
             terminal.write("7");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "help",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "help");
             await waitUntil(() => terminal.output.includes("Navigation"));
 
             terminal.write("1");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "instances",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "instances");
             terminal.write("/");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "search",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "search");
             await writeCharacters(terminal, "alpha");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().ui.searchQueries.instances ===
-                    "alpha",
-            );
+            await waitUntil(() => runtime.store.getState().ui.searchQueries.instances === "alpha");
             await waitUntil(() => terminal.output.includes("/ alpha"));
 
             terminal.write("\u0008");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().ui.searchQueries.instances ===
-                    "alph",
-            );
+            await waitUntil(() => runtime.store.getState().ui.searchQueries.instances === "alph");
             terminal.write("\u001b");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope !==
-                    "search",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope !== "search");
 
             const beforeRedraw = terminal.output.length;
             terminal.write("\u000c");
             await waitUntil(() =>
-                terminal.output
-                    .slice(beforeRedraw)
-                    .includes("\u001B[2J\u001B[H"),
+                terminal.output.slice(beforeRedraw).includes("\u001B[2J\u001B[H"),
             );
 
             terminal.write("\u0004");
@@ -169,27 +131,14 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             terminal.write("1");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "instances",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "instances");
             terminal.write("/");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "search",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "search");
 
             terminal.write("\u001B[200~pasted\u001B[201~");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().ui.searchQueries.instances ===
-                    "pasted",
-            );
+            await waitUntil(() => runtime.store.getState().ui.searchQueries.instances === "pasted");
 
             terminal.write("\u0004");
             await running;
@@ -208,18 +157,13 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSidebarCursor({ id: "overview", kind: "context" });
             runtime.store.setFocusScope("sidebarContext");
 
             terminal.write("\u001B[B\u001B[B");
             await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.sidebarCursor?.id ===
-                    "config",
+                () => runtime.store.getState().interaction.sidebarCursor?.id === "config",
                 250,
             );
         } finally {
@@ -244,10 +188,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             terminal.write("4@");
             await waitUntil(
                 () =>
@@ -288,10 +229,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSelectedInstance("alpha");
             runtime.store.setSelectedPage("audit");
             runtime.store.replaceRoute({
@@ -301,23 +239,13 @@ import {
                 view: "context",
             });
             await refreshTuiAudit(runtime.domains, "alpha");
-            await waitUntil(
-                () =>
-                    runtime.reader.toolCalls.instances.alpha?.calls.length ===
-                    1,
-            );
+            await waitUntil(() => runtime.reader.toolCalls.instances.alpha?.calls.length === 1);
             await waitUntil(() =>
-                selectMainScreenModel(
-                    runtime.store.getState(),
-                    runtime.reader,
-                ).boxes.some(
+                selectMainScreenModel(runtime.store.getState(), runtime.reader).boxes.some(
                     (candidate) => candidate.id === "audit-call:rapid-input",
                 ),
             );
-            const box = selectMainScreenModel(
-                runtime.store.getState(),
-                runtime.reader,
-            ).boxes.find(
+            const box = selectMainScreenModel(runtime.store.getState(), runtime.reader).boxes.find(
                 (candidate) => candidate.id === "audit-call:rapid-input",
             )!;
             runtime.store.toggleExpanded(box.expandedKey);
@@ -339,13 +267,10 @@ import {
                 runtime.handleInput("", { return: true }),
             ]);
 
-            const overlay = topTuiOverlay(
-                runtime.store.getState().interaction.overlays,
-            );
+            const overlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
             assert.equal(overlay?.kind, "text-detail");
             assert.equal(
-                overlay?.kind === "text-detail" &&
-                    overlay.body.includes("rapid-input"),
+                overlay?.kind === "text-detail" && overlay.body.includes("rapid-input"),
                 true,
             );
         } finally {
@@ -401,50 +326,31 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSelectedInstance("alpha");
-            await waitUntil(
-                () => runtime.reader.runtime("alpha").snapshot?.ready === true,
-            );
+            await waitUntil(() => runtime.reader.runtime("alpha").snapshot?.ready === true);
             runtime.store.setSelectedPage("config");
             await waitUntil(() =>
-                selectMainScreenModel(
-                    runtime.store.getState(),
-                    runtime.reader,
-                ).boxes.some((box) => box.id === "logs"),
+                selectMainScreenModel(runtime.store.getState(), runtime.reader).boxes.some(
+                    (box) => box.id === "logs",
+                ),
             );
-            const logs = selectMainScreenModel(
-                runtime.store.getState(),
-                runtime.reader,
-            ).boxes.find((box) => box.id === "logs");
+            const logs = selectMainScreenModel(runtime.store.getState(), runtime.reader).boxes.find(
+                (box) => box.id === "logs",
+            );
             assert.ok(logs);
             if (!logs.expanded) runtime.store.toggleExpanded(logs.expandedKey);
             runtime.store.setMainFocusId(logs.id);
             runtime.store.setFocusScope("boxDetail");
-            runtime.store.setSelectedDetailLine(
-                logs.expandedKey,
-                "logs:field:logs.retentionDays",
-            );
+            runtime.store.setSelectedDetailLine(logs.expandedKey, "logs:field:logs.retentionDays");
 
             terminal.write("\r");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope === "form",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "form");
             terminal.write("\r");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.editor?.editing ===
-                    true,
-            );
+            await waitUntil(() => runtime.store.getState().interaction.editor?.editing === true);
             terminal.write("\u0008");
             await waitUntil(() => {
-                const draft = runtime.store.getState().ui.formDrafts[
-                    "config:alpha"
-                ] as
+                const draft = runtime.store.getState().ui.formDrafts["config:alpha"] as
                     | {
                           logs?: { retentionDays?: unknown };
                       }
@@ -452,11 +358,7 @@ import {
                 return draft?.logs?.retentionDays === "";
             });
             terminal.write("7");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().ui.dirtyForms["config:alpha"] ===
-                    false,
-            );
+            await waitUntil(() => runtime.store.getState().ui.dirtyForms["config:alpha"] === false);
             const unchangedActions = selectMainScreenModel(
                 runtime.store.getState(),
                 runtime.reader,
@@ -465,9 +367,7 @@ import {
 
             terminal.write("\u0008");
             await waitUntil(() => {
-                const draft = runtime.store.getState().ui.formDrafts[
-                    "config:alpha"
-                ] as
+                const draft = runtime.store.getState().ui.formDrafts["config:alpha"] as
                     | {
                           logs?: { retentionDays?: unknown };
                       }
@@ -476,9 +376,7 @@ import {
             });
             terminal.write("8");
             await waitUntil(() => {
-                const draft = runtime.store.getState().ui.formDrafts[
-                    "config:alpha"
-                ] as
+                const draft = runtime.store.getState().ui.formDrafts["config:alpha"] as
                     | {
                           logs?: { retentionDays?: unknown };
                       }
@@ -490,9 +388,7 @@ import {
                 await runtime.handleInput("", { tab: true });
             }
             await waitUntil(
-                () =>
-                    runtime.store.getState().ui.mainFocusId ===
-                    "configuration-actions",
+                () => runtime.store.getState().ui.mainFocusId === "configuration-actions",
             );
             const actions = selectMainScreenModel(
                 runtime.store.getState(),
@@ -500,46 +396,28 @@ import {
             ).boxes.find((box) => box.id === "configuration-actions");
             assert.ok(actions);
             assert.equal(
-                runtime.store.getState().interaction.selectedDetailLineIds[
-                    actions.expandedKey
-                ],
+                runtime.store.getState().interaction.selectedDetailLineIds[actions.expandedKey],
                 "configuration-actions:button:save-restart",
             );
 
             terminal.write("\r");
             await waitUntil(() => domains.configUpdates().length === 1);
             await waitUntil(
-                () =>
-                    domains.lifecycleActions().join(",") ===
-                    "stop:alpha,start:alpha",
+                () => domains.lifecycleActions().join(",") === "stop:alpha,start:alpha",
             );
-            await waitUntil(
-                () =>
-                    runtime.store.getState().ui.dirtyForms["config:alpha"] ===
-                    false,
-            );
-            assert.deepEqual(domains.lifecycleActions(), [
-                "stop:alpha",
-                "start:alpha",
-            ]);
+            await waitUntil(() => runtime.store.getState().ui.dirtyForms["config:alpha"] === false);
+            assert.deepEqual(domains.lifecycleActions(), ["stop:alpha", "start:alpha"]);
             assert.equal(
-                JSON.stringify(domains.configUpdates()[0]).includes(
-                    "effectiveMode",
-                ),
+                JSON.stringify(domains.configUpdates()[0]).includes("effectiveMode"),
                 false,
             );
             assert.equal(
-                JSON.stringify(domains.configUpdates()[0]).includes(
-                    "restartControlRequired",
-                ),
+                JSON.stringify(domains.configUpdates()[0]).includes("restartControlRequired"),
                 false,
             );
 
             terminal.write("\u0004");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope !== "form",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope !== "form");
             terminal.write("\u0004");
             await running;
         } finally {
@@ -557,21 +435,12 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
 
             terminal.write("1");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "instances",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "instances");
             terminal.write("\t");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "mainBoxes",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "mainBoxes");
             terminal.write(" ");
             await waitUntil(
                 () =>
@@ -580,14 +449,10 @@ import {
                     ] === true,
             );
 
-            const createRegion = buildTuiHitRegions(
-                runtime.store.getState(),
-                runtime.reader,
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            ).find((region) => {
+            const createRegion = buildTuiHitRegions(runtime.store.getState(), runtime.reader, {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            }).find((region) => {
                 return (
                     region.target.kind === "boxBody" &&
                     region.target.lineId?.endsWith(":button:create") === true
@@ -599,77 +464,39 @@ import {
             const mouse = `\u001B[<0;${createRegion.x};${createRegion.y}M`;
             terminal.write(mouse.slice(0, 5));
             await yieldEventLoop();
-            assert.equal(
-                runtime.store.getState().interaction.editor,
-                undefined,
-            );
+            assert.equal(runtime.store.getState().interaction.editor, undefined);
             terminal.write(mouse.slice(5));
-            terminal.write(
-                mouseSequence(0, createRegion.x, createRegion.y, "release"),
-            );
+            terminal.write(mouseSequence(0, createRegion.x, createRegion.y, "release"));
 
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.editor?.kind ===
-                    "create",
-            );
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "wizard",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.editor?.kind === "create");
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "wizard");
             await waitUntil(() => terminal.output.length > outputBeforeCreate);
 
             terminal.write("\r");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.editor?.editing ===
-                    true,
-            );
+            await waitUntil(() => runtime.store.getState().interaction.editor?.editing === true);
             await writeCharacters(terminal, "demo-instance");
             await waitUntil(() => {
                 const draft = runtime.store.getState().ui.formDrafts.create;
-                return (
-                    (draft as { name?: unknown } | undefined)?.name ===
-                    "demo-instance"
-                );
+                return (draft as { name?: unknown } | undefined)?.name === "demo-instance";
             });
 
             terminal.write("\u0004");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "confirm",
-            );
-            const discardOverlay = topTuiOverlay(
-                runtime.store.getState().interaction.overlays,
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "confirm");
+            const discardOverlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
             assert.equal(discardOverlay?.kind, "confirmation");
             assert.equal(
-                discardOverlay?.kind === "confirmation"
-                    ? discardOverlay.selectedAction
-                    : undefined,
+                discardOverlay?.kind === "confirmation" ? discardOverlay.selectedAction : undefined,
                 "cancel",
             );
 
             terminal.write("\u001B[C");
             await waitUntil(() => {
-                const overlay = topTuiOverlay(
-                    runtime.store.getState().interaction.overlays,
-                );
-                return (
-                    overlay?.kind === "confirmation" &&
-                    overlay.selectedAction === "confirm"
-                );
+                const overlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
+                return overlay?.kind === "confirmation" && overlay.selectedAction === "confirm";
             });
             terminal.write("\r");
-            await waitUntil(
-                () => runtime.store.getState().interaction.editor === undefined,
-            );
-            assert.equal(
-                runtime.store.getState().ui.formDrafts.create,
-                undefined,
-            );
+            await waitUntil(() => runtime.store.getState().interaction.editor === undefined);
+            assert.equal(runtime.store.getState().ui.formDrafts.create, undefined);
 
             terminal.write("\u0004");
             await running;
@@ -685,12 +512,9 @@ import {
     test("real Ink runtime renders connection failure and remains interactive until quit", async () => {
         const terminal = createTerminal();
         const domains = createDomains({
-            pingError: Object.assign(
-                new Error("control server is not running."),
-                {
-                    code: "control.notRunning",
-                },
-            ),
+            pingError: Object.assign(new Error("control server is not running."), {
+                code: "control.notRunning",
+            }),
         });
         const runtime = new TuiRuntime(
             { stdin: terminal.stdin, stdout: terminal.stdout },
@@ -699,17 +523,11 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () => runtime.store.getState().connection.status === "error",
-            );
-            await waitUntil(() =>
-                terminal.output.includes("control server is not running."),
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "error");
+            await waitUntil(() => terminal.output.includes("control server is not running."));
 
             terminal.write("7");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "help",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "help");
             terminal.write("\u0004");
             await running;
         } finally {
@@ -730,34 +548,19 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
 
             runtime.store.setSidebarCursor({ id: "help", kind: "context" });
             runtime.store.setFocusScope("sidebarContext");
-            const helpRegion = buildTuiHitRegions(
-                runtime.store.getState(),
-                runtime.reader,
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            ).find(
-                (region) =>
-                    region.target.kind === "context" &&
-                    region.target.id === "help",
-            );
+            const helpRegion = buildTuiHitRegions(runtime.store.getState(), runtime.reader, {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            }).find((region) => region.target.kind === "context" && region.target.id === "help");
             assert.ok(helpRegion);
 
-            terminal.write(
-                mouseSequence(64, helpRegion.x, helpRegion.y, "press"),
-            );
+            terminal.write(mouseSequence(64, helpRegion.x, helpRegion.y, "press"));
             await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.sidebarCursor?.id ===
-                    "messages",
+                () => runtime.store.getState().interaction.sidebarCursor?.id === "messages",
             );
             assert.equal(runtime.store.getState().ui.selectedPage, "overview");
             runtime.store.setSidebarCursor({ id: "help", kind: "context" });
@@ -768,51 +571,21 @@ import {
                     columns: runtime.columns,
                     rows: runtime.rows,
                 },
-            ).find(
-                (region) =>
-                    region.target.kind === "context" &&
-                    region.target.id === "help",
-            );
+            ).find((region) => region.target.kind === "context" && region.target.id === "help");
             assert.ok(refreshedHelpRegion);
 
             terminal.write(
-                mouseSequence(
-                    0,
-                    refreshedHelpRegion.x,
-                    refreshedHelpRegion.y,
-                    "release",
-                ),
+                mouseSequence(0, refreshedHelpRegion.x, refreshedHelpRegion.y, "release"),
             );
-            terminal.write(
-                mouseSequence(
-                    1,
-                    refreshedHelpRegion.x,
-                    refreshedHelpRegion.y,
-                    "press",
-                ),
-            );
+            terminal.write(mouseSequence(1, refreshedHelpRegion.x, refreshedHelpRegion.y, "press"));
             await yieldEventLoop();
             assert.equal(runtime.store.getState().ui.selectedPage, "overview");
 
+            terminal.write(mouseSequence(0, refreshedHelpRegion.x, refreshedHelpRegion.y, "press"));
             terminal.write(
-                mouseSequence(
-                    0,
-                    refreshedHelpRegion.x,
-                    refreshedHelpRegion.y,
-                    "press",
-                ),
+                mouseSequence(0, refreshedHelpRegion.x, refreshedHelpRegion.y, "release"),
             );
-            terminal.write(
-                mouseSequence(
-                    0,
-                    refreshedHelpRegion.x,
-                    refreshedHelpRegion.y,
-                    "release",
-                ),
-            );
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "help",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "help");
 
             const navigationBox = selectMainScreenModel(
                 runtime.store.getState(),
@@ -820,32 +593,19 @@ import {
             ).boxes.find((box) => box.id === "help-navigation");
             assert.ok(navigationBox);
             runtime.store.toggleExpanded(navigationBox.expandedKey);
-            const helpRegions = buildTuiHitRegions(
-                runtime.store.getState(),
-                runtime.reader,
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            );
-            const contentRegion = helpRegions.find(
-                (region) => region.target.kind === "boxBody",
-            );
+            const helpRegions = buildTuiHitRegions(runtime.store.getState(), runtime.reader, {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            });
+            const contentRegion = helpRegions.find((region) => region.target.kind === "boxBody");
             assert.ok(contentRegion);
             const scrollKey = selectMainScrollKey(runtime.store.getState());
             runtime.store.setScrollOffset(scrollKey, 0);
-            terminal.write(
-                mouseSequence(65, contentRegion.x, contentRegion.y, "press"),
-            );
-            await waitUntil(
-                () =>
-                    runtime.store.getState().ui.scrollOffsets[scrollKey] === 3,
-            );
+            terminal.write(mouseSequence(65, contentRegion.x, contentRegion.y, "press"));
+            await waitUntil(() => runtime.store.getState().ui.scrollOffsets[scrollKey] === 3);
 
             terminal.write("1");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "instances",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "instances");
 
             terminal.write("\u0004");
             await running;
@@ -899,10 +659,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             await runtime.commandDispatcher.dispatch({
                 body: "Move to Help?",
                 confirmIntent: { page: "help", type: "page.select" },
@@ -910,14 +667,10 @@ import {
                 title: "Confirm navigation",
                 type: "overlay.openConfirm",
             });
-            let regions = buildTuiHitRegions(
-                runtime.store.getState(),
-                runtime.reader,
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            );
+            let regions = buildTuiHitRegions(runtime.store.getState(), runtime.reader, {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            });
             const confirm = regions.find(
                 (region) =>
                     region.target.kind === "overlayAction" &&
@@ -927,13 +680,8 @@ import {
             assert.ok(confirm);
             terminal.write(mouseSequence(0, confirm.x, confirm.y, "press"));
             terminal.write(mouseSequence(0, confirm.x, confirm.y, "release"));
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "help",
-            );
-            assert.equal(
-                topTuiOverlay(runtime.store.getState().interaction.overlays),
-                undefined,
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "help");
+            assert.equal(topTuiOverlay(runtime.store.getState().interaction.overlays), undefined);
 
             runtime.store.setSelectedInstance("alpha");
             runtime.store.setSelectedPage("audit");
@@ -943,14 +691,10 @@ import {
                 instance: "alpha",
                 type: "approval.open",
             });
-            regions = buildTuiHitRegions(
-                runtime.store.getState(),
-                runtime.reader,
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            );
+            regions = buildTuiHitRegions(runtime.store.getState(), runtime.reader, {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            });
             const approve = regions.find(
                 (region) =>
                     region.target.kind === "overlayAction" &&
@@ -961,13 +705,8 @@ import {
             terminal.write(mouseSequence(0, approve.x, approve.y, "press"));
             terminal.write(mouseSequence(0, approve.x, approve.y, "release"));
             await waitUntil(() => {
-                const overlay = topTuiOverlay(
-                    runtime.store.getState().interaction.overlays,
-                );
-                return (
-                    overlay?.kind === "confirmation" &&
-                    overlay.title === "Confirm Approval"
-                );
+                const overlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
+                return overlay?.kind === "confirmation" && overlay.title === "Confirm Approval";
             });
         } finally {
             terminal.write("\u0004");
@@ -986,10 +725,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSelectedPage("help");
             const navigationBox = selectMainScreenModel(
                 runtime.store.getState(),
@@ -1007,15 +743,10 @@ import {
                 delta: 3,
                 type: "screen.scroll",
             });
-            await waitUntil(
-                () => (runtime.store.getState().ui.scrollOffsets[key] ?? 0) > 0,
-            );
+            await waitUntil(() => (runtime.store.getState().ui.scrollOffsets[key] ?? 0) > 0);
             await new Promise((resolve) => setTimeout(resolve, 40));
 
-            assert.equal(
-                countOccurrences(terminal.output, "\u001B[2J"),
-                clearsBefore,
-            );
+            assert.equal(countOccurrences(terminal.output, "\u001B[2J"), clearsBefore);
         } finally {
             terminal.write("\u0004");
             await running;
@@ -1033,17 +764,11 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             const beforeResize = terminal.output.length;
             terminal.resize(59, 20);
             await waitUntil(
-                () =>
-                    terminal.output
-                        .slice(beforeResize)
-                        .includes("Terminal too small"),
+                () => terminal.output.slice(beforeResize).includes("Terminal too small"),
                 250,
             );
         } finally {
@@ -1063,14 +788,9 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             terminal.write("7");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "help",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "help");
 
             const navigation = selectMainScreenModel(
                 runtime.store.getState(),
@@ -1081,14 +801,10 @@ import {
             runtime.store.setSidebarCursor({ id: "config", kind: "context" });
             runtime.store.setFocusScope("sidebarContext");
 
-            const region = buildTuiHitRegions(
-                runtime.store.getState(),
-                runtime.reader,
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            ).find(
+            const region = buildTuiHitRegions(runtime.store.getState(), runtime.reader, {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            }).find(
                 (candidate) =>
                     candidate.target.kind === "boxBody" &&
                     candidate.target.boxId === "help-navigation" &&
@@ -1099,16 +815,8 @@ import {
             terminal.write(mouseSequence(0, region.x, region.y, "press"));
             terminal.write(mouseSequence(0, region.x, region.y, "release"));
 
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "mainBoxes",
-            );
-            await waitUntil(
-                () =>
-                    runtime.store.getState().ui.mainFocusId ===
-                    "help-navigation",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "mainBoxes");
+            await waitUntil(() => runtime.store.getState().ui.mainFocusId === "help-navigation");
 
             terminal.write("\u0004");
             await running;
@@ -1127,10 +835,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             let helpRow: number | undefined;
             for (let row = 1; row <= runtime.rows; row += 1) {
                 await runtime.selection.beginSelection(1, row);
@@ -1144,18 +849,10 @@ import {
             assert.notEqual(helpRow, undefined);
             runtime.selection.clearSelection();
 
-            const helpRegion = buildTuiHitRegions(
-                runtime.store.getState(),
-                runtime.reader,
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            ).find(
-                (region) =>
-                    region.target.kind === "context" &&
-                    region.target.id === "help",
-            );
+            const helpRegion = buildTuiHitRegions(runtime.store.getState(), runtime.reader, {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            }).find((region) => region.target.kind === "context" && region.target.id === "help");
             assert.ok(helpRegion);
             assert.equal(helpRegion.y, helpRow);
 
@@ -1178,51 +875,32 @@ import {
             assert.ok(sidebarBounds.start <= helpRegion.x - 1);
             assert.ok(helpRegion.x - 1 < sidebarBounds.end);
             assert.equal(
-                tuiScreenSelectionColumnBounds(
-                    runtime.store.getState(),
-                    viewport,
-                    1,
-                    1,
-                ),
+                tuiScreenSelectionColumnBounds(runtime.store.getState(), viewport, 1, 1),
                 undefined,
             );
 
             await runtime.selection.beginSelection(helpRegion.x, helpRow!);
-            runtime.selection.updateSelection(
-                helpRegion.x + helpRegion.width - 1,
-                helpRow!,
-            );
+            runtime.selection.updateSelection(helpRegion.x + helpRegion.width - 1, helpRow!);
             assert.match(runtime.selection.getSelectionText(), /help/u);
             runtime.selection.clearSelection();
 
             const outputStart = terminal.output.length;
             terminal.write(mouseSequence(0, 1, helpRow!, "press"));
-            terminal.write(
-                mouseSequence(32, runtime.columns, helpRow!, "press"),
-            );
-            terminal.write(
-                mouseSequence(0, runtime.columns, helpRow!, "release"),
-            );
+            terminal.write(mouseSequence(32, runtime.columns, helpRow!, "press"));
+            terminal.write(mouseSequence(0, runtime.columns, helpRow!, "release"));
 
-            await waitUntil(() =>
-                terminal.output.slice(outputStart).includes("\u001B]52;c;"),
-            );
+            await waitUntil(() => terminal.output.slice(outputStart).includes("\u001B]52;c;"));
             const clipboard = terminal.output
                 .slice(outputStart)
                 .split("\u001B]52;c;", 2)[1]
                 ?.split("\u0007", 1)[0];
             assert.ok(clipboard);
-            assert.match(
-                Buffer.from(clipboard, "base64").toString("utf8"),
-                /help/u,
-            );
+            assert.match(Buffer.from(clipboard, "base64").toString("utf8"), /help/u);
             assert.equal(runtime.store.getState().ui.selectedPage, "overview");
             assert.ok(runtime.selection.getSnapshot().characters > 0);
 
             terminal.write("1");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "instances",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "instances");
             assert.equal(runtime.selection.getSnapshot().characters, 0);
 
             terminal.write("\u0004");
@@ -1239,9 +917,7 @@ import {
             { stdin: terminal.stdin, stdout: terminal.stdout },
             { domains: domains.session, inkDebug: true },
         );
-        const originalGetSnapshot = runtime.scheduler.getSnapshot.bind(
-            runtime.scheduler,
-        );
+        const originalGetSnapshot = runtime.scheduler.getSnapshot.bind(runtime.scheduler);
         let rootSnapshotReads = 0;
         Object.defineProperty(runtime.scheduler, "getSnapshot", {
             configurable: true,
@@ -1253,10 +929,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             await yieldEventLoop();
             rootSnapshotReads = 0;
 
@@ -1299,33 +972,18 @@ import {
             const running = runtime.run();
 
             try {
-                await waitUntil(
-                    () =>
-                        runtime.store.getState().connection.status ===
-                        "connected",
-                );
-                await waitUntil(() =>
-                    terminal.output.includes(terminalOptions.expected),
-                );
+                await waitUntil(() => runtime.store.getState().connection.status === "connected");
+                await waitUntil(() => terminal.output.includes(terminalOptions.expected));
                 assert.equal(runtime.columns, terminalOptions.columns);
                 assert.equal(runtime.rows, terminalOptions.rows);
                 if (terminalOptions.columns === 80) {
                     const beforeTerminal = terminal.output.length;
                     terminal.write("8");
-                    await waitUntil(
-                        () =>
-                            runtime.store.getState().ui.selectedPage ===
-                            "terminal",
-                    );
+                    await waitUntil(() => runtime.store.getState().ui.selectedPage === "terminal");
                     await waitUntil(() =>
-                        terminal.output
-                            .slice(beforeTerminal)
-                            .includes("▶8:terminal"),
+                        terminal.output.slice(beforeTerminal).includes("▶8:terminal"),
                     );
-                    assert.match(
-                        terminal.output.slice(beforeTerminal),
-                        /S\d+:/u,
-                    );
+                    assert.match(terminal.output.slice(beforeTerminal), /S\d+:/u);
                 }
                 terminal.write("\u0004");
                 await running;
@@ -1380,10 +1038,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSelectedPage("overview");
             const pages = [
                 "instances",
@@ -1397,11 +1052,7 @@ import {
             ] as const;
             for (let index = 0; index < pages.length; index += 1) {
                 terminal.write(String(index + 1));
-                await waitUntil(
-                    () =>
-                        runtime.store.getState().ui.selectedPage ===
-                        pages[index],
-                );
+                await waitUntil(() => runtime.store.getState().ui.selectedPage === pages[index]);
             }
 
             runtime.store.setSelectedInstance("alpha");
@@ -1417,80 +1068,54 @@ import {
             await waitUntil(() => terminal.output.includes("Approval"));
             terminal.write("\u001B[B");
             await waitUntil(() => {
-                const overlay = topTuiOverlay(
-                    runtime.store.getState().interaction.overlays,
-                );
-                return (
-                    overlay?.kind === "approval" &&
-                    overlay.selectedAction === "input"
-                );
+                const overlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
+                return overlay?.kind === "approval" && overlay.selectedAction === "input";
             });
             terminal.write("\r");
             await waitUntil(
                 () =>
-                    topTuiOverlay(runtime.store.getState().interaction.overlays)
-                        ?.kind === "text-detail",
+                    topTuiOverlay(runtime.store.getState().interaction.overlays)?.kind ===
+                    "text-detail",
             );
-            await waitUntil(() =>
-                terminal.output.includes("bash_run · approval input"),
-            );
+            await waitUntil(() => terminal.output.includes("bash_run · approval input"));
             terminal.write("\r");
             await waitUntil(
                 () =>
-                    topTuiOverlay(runtime.store.getState().interaction.overlays)
-                        ?.kind === "approval",
+                    topTuiOverlay(runtime.store.getState().interaction.overlays)?.kind ===
+                    "approval",
             );
 
             runtime.store.pushOverlay({
-                body: Array.from(
-                    { length: 80 },
-                    (_, index) => `line-${index}`,
-                ).join("\n"),
+                body: Array.from({ length: 80 }, (_, index) => `line-${index}`).join("\n"),
                 kind: "text-detail",
                 scrollOffset: 0,
                 title: "Long Detail",
             });
             runtime.store.setFocusScope("textDetail");
             assert.equal(
-                topTuiOverlay(runtime.store.getState().interaction.overlays)
-                    ?.kind,
+                topTuiOverlay(runtime.store.getState().interaction.overlays)?.kind,
                 "text-detail",
             );
             terminal.write("\u001B[6~");
             await waitUntil(() => {
-                const overlay = topTuiOverlay(
-                    runtime.store.getState().interaction.overlays,
-                );
-                return (
-                    overlay?.kind === "text-detail" &&
-                    overlay.scrollOffset === 10
-                );
+                const overlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
+                return overlay?.kind === "text-detail" && overlay.scrollOffset === 10;
             });
             terminal.write("\u001B[5~");
             await waitUntil(() => {
-                const overlay = topTuiOverlay(
-                    runtime.store.getState().interaction.overlays,
-                );
-                return (
-                    overlay?.kind === "text-detail" &&
-                    overlay.scrollOffset === 0
-                );
+                const overlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
+                return overlay?.kind === "text-detail" && overlay.scrollOffset === 0;
             });
             terminal.write("\u001B[B");
             await waitUntil(() => {
-                const overlay = topTuiOverlay(
-                    runtime.store.getState().interaction.overlays,
-                );
-                return (
-                    overlay?.kind === "text-detail" &&
-                    overlay.scrollOffset === 1
-                );
+                const overlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
+                return overlay?.kind === "text-detail" && overlay.scrollOffset === 1;
             });
             terminal.write("\r");
             await waitUntil(
                 () =>
-                    topTuiOverlay(runtime.store.getState().interaction.overlays)
-                        ?.kind === "approval",
+                    topTuiOverlay(runtime.store.getState().interaction.overlays)?.kind ===
+                    "approval",
             );
 
             terminal.write("\u0004");
@@ -1526,10 +1151,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             domains.setControlState(
                 [
                     {
@@ -1563,10 +1185,9 @@ import {
             runtime.store.setSelectedPage("instances");
 
             await waitUntil(() =>
-                selectMainScreenModel(
-                    runtime.store.getState(),
-                    runtime.reader,
-                ).boxes.some((box) => box.id === "instance:alpha"),
+                selectMainScreenModel(runtime.store.getState(), runtime.reader).boxes.some(
+                    (box) => box.id === "instance:alpha",
+                ),
             );
             let instanceBox = selectMainScreenModel(
                 runtime.store.getState(),
@@ -1584,10 +1205,7 @@ import {
             assert.ok(instanceBox?.expandedKey);
             assert.ok(attachLine?.id);
             runtime.store.setMainFocusId(instanceBox.id);
-            runtime.store.setSelectedDetailLine(
-                instanceBox.expandedKey,
-                attachLine.id,
-            );
+            runtime.store.setSelectedDetailLine(instanceBox.expandedKey, attachLine.id);
             runtime.store.setFocusScope("boxDetail");
 
             const enters = countOccurrences(host.output, "\u001B[?1049h");
@@ -1595,19 +1213,11 @@ import {
             await runtime.commandDispatcher.dispatch({
                 type: "focus.activate",
             });
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "terminal",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "terminal");
             await waitUntil(() => embedded.getSnapshot().status === "running");
 
-            assert.equal(
-                runtime.store.getState().interaction.focusScope,
-                "terminal",
-            );
-            assert.equal(
-                countOccurrences(host.output, "\u001B[?1049h"),
-                enters,
-            );
+            assert.equal(runtime.store.getState().interaction.focusScope, "terminal");
+            assert.equal(countOccurrences(host.output, "\u001B[?1049h"), enters);
             assert.equal(countOccurrences(host.output, "\u001B[?1049l"), exits);
             assert.equal(detached, 0);
 
@@ -1652,10 +1262,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             domains.setControlState(
                 [
                     {
@@ -1680,93 +1287,51 @@ import {
             runtime.store.setSelectedPage("instances");
 
             host.write("8");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "terminal",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "terminal");
             await waitUntil(() => embedded.getSnapshot().status === "running");
             host.write("\t");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "terminal",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "terminal");
             await waitUntil(() => host.output.includes("\u001B[?1h\u001B="));
 
             host.write("\u001B[A");
             await waitUntil(() => writes.includes("\u001B[A"));
 
-            const terminalRegion = buildTuiTerminalViewportRegion(
-                runtime.store.getState(),
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            );
+            const terminalRegion = buildTuiTerminalViewportRegion(runtime.store.getState(), {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            });
             assert.ok(terminalRegion);
             dataListener?.("select me");
             await waitUntil(
                 () =>
                     embedded
                         .getSnapshot()
-                        .lines[0]?.segments.some((segment) =>
-                            segment.text.includes("select"),
-                        ) === true,
+                        .lines[0]?.segments.some((segment) => segment.text.includes("select")) ===
+                    true,
             );
-            host.write(
-                mouseSequence(0, terminalRegion.x, terminalRegion.y, "press"),
-            );
-            host.write(
-                mouseSequence(
-                    32,
-                    terminalRegion.x + 5,
-                    terminalRegion.y,
-                    "press",
-                ),
-            );
-            host.write(
-                mouseSequence(
-                    0,
-                    terminalRegion.x + 5,
-                    terminalRegion.y,
-                    "release",
-                ),
-            );
-            await waitUntil(() =>
-                host.output.includes("\u001B]52;c;c2VsZWN0\u0007"),
-            );
+            host.write(mouseSequence(0, terminalRegion.x, terminalRegion.y, "press"));
+            host.write(mouseSequence(32, terminalRegion.x + 5, terminalRegion.y, "press"));
+            host.write(mouseSequence(0, terminalRegion.x + 5, terminalRegion.y, "release"));
+            await waitUntil(() => host.output.includes("\u001B]52;c;c2VsZWN0\u0007"));
 
             dataListener?.("\u001B[?2004h");
-            await waitUntil(
-                () => embedded.getSnapshot().modes.bracketedPaste === true,
-            );
+            await waitUntil(() => embedded.getSnapshot().modes.bracketedPaste === true);
             host.write("\u001B[200~pasted");
             host.write(" text\u001B[201~");
-            await waitUntil(() =>
-                writes.includes("\u001B[200~pasted text\u001B[201~"),
-            );
+            await waitUntil(() => writes.includes("\u001B[200~pasted text\u001B[201~"));
 
             dataListener?.("\u001B_Ga=T,f=100;AAAA\u001B\\");
             await waitUntil(() => embedded.getSnapshot().graphics.count === 1);
-            await waitUntil(() =>
-                host.output.includes("\u001B_Ga=T,f=100;AAAA\u001B\\"),
-            );
-            assert.equal(
-                host.output.includes("\u001B_Ga=d,d=A;\u001B\\"),
-                true,
-            );
+            await waitUntil(() => host.output.includes("\u001B_Ga=T,f=100;AAAA\u001B\\"));
+            assert.equal(host.output.includes("\u001B_Ga=d,d=A;\u001B\\"), true);
 
-            const clearsAfterGraphic = countOccurrences(
-                host.output,
-                "\u001B_Ga=d,d=A;\u001B\\",
-            );
+            const clearsAfterGraphic = countOccurrences(host.output, "\u001B_Ga=d,d=A;\u001B\\");
             dataListener?.("plain update");
             await waitUntil(() =>
                 embedded
                     .getSnapshot()
                     .lines.some((line) =>
-                        line.segments.some((segment) =>
-                            segment.text.includes("plain update"),
-                        ),
+                        line.segments.some((segment) => segment.text.includes("plain update")),
                     ),
             );
             await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1775,59 +1340,30 @@ import {
                 clearsAfterGraphic,
             );
 
-            dataListener?.(
-                Array.from({ length: 80 }, (_, index) => String(index)).join(
-                    "\r\n",
-                ),
-            );
-            await waitUntil(
-                () => embedded.getSnapshot().scroll.historyLines > 0,
-            );
+            dataListener?.(Array.from({ length: 80 }, (_, index) => String(index)).join("\r\n"));
+            await waitUntil(() => embedded.getSnapshot().scroll.historyLines > 0);
             host.write("\u001B[5;");
             await yieldEventLoop();
             assert.equal(embedded.getSnapshot().scroll.atBottom, true);
             host.write("2~");
-            await waitUntil(
-                () => embedded.getSnapshot().scroll.atBottom === false,
-            );
+            await waitUntil(() => embedded.getSnapshot().scroll.atBottom === false);
 
             dataListener?.("\u001B[?1000;1006h");
-            await waitUntil(
-                () => embedded.getSnapshot().modes.mouseTracking === "vt200",
-            );
-            host.write(
-                mouseSequence(
-                    0,
-                    terminalRegion.x + 4,
-                    terminalRegion.y + 2,
-                    "press",
-                ),
-            );
+            await waitUntil(() => embedded.getSnapshot().modes.mouseTracking === "vt200");
+            host.write(mouseSequence(0, terminalRegion.x + 4, terminalRegion.y + 2, "press"));
             await waitUntil(() => writes.includes("\u001B[<0;5;3M"));
 
-            const helpRegion = buildTuiHitRegions(
-                runtime.store.getState(),
-                runtime.reader,
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            ).find(
-                (region) =>
-                    region.target.kind === "context" &&
-                    region.target.id === "help",
-            );
+            const helpRegion = buildTuiHitRegions(runtime.store.getState(), runtime.reader, {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            }).find((region) => region.target.kind === "context" && region.target.id === "help");
             assert.ok(helpRegion);
             const beforePageChange = host.output.length;
             host.write(mouseSequence(0, helpRegion.x, helpRegion.y, "press"));
             host.write(mouseSequence(0, helpRegion.x, helpRegion.y, "release"));
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "help",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "help");
             await waitUntil(() =>
-                host.output
-                    .slice(beforePageChange)
-                    .includes("\u001B_Ga=d,d=A;\u001B\\"),
+                host.output.slice(beforePageChange).includes("\u001B_Ga=d,d=A;\u001B\\"),
             );
 
             host.write("\u0004");
@@ -1902,43 +1438,21 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
-            await waitUntil(
-                () => runtime.reader.instances.instances.length === 1,
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
+            await waitUntil(() => runtime.reader.instances.instances.length === 1);
             runtime.store.setSelectedInstance("alpha");
 
             host.write("8");
-            await waitUntil(
-                () => runtime.store.getState().ui.selectedPage === "terminal",
-            );
+            await waitUntil(() => runtime.store.getState().ui.selectedPage === "terminal");
             host.write("\tx");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "terminal",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "terminal");
             await waitUntil(() => ptyWrites.includes("x"), 250);
-            assert.equal(
-                currentTuiRoute(runtime.store.getState()).page,
-                "terminal",
-            );
+            assert.equal(currentTuiRoute(runtime.store.getState()).page, "terminal");
 
             host.write("\u001D");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope !==
-                    "terminal",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope !== "terminal");
             host.write("\t\u001B[");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "terminal",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "terminal");
             host.write("A");
             await waitUntil(() => ptyWrites.includes("\u001B[A"), 250);
 
@@ -1952,10 +1466,7 @@ import {
                 const route = currentTuiRoute(runtime.store.getState());
                 return route.page === "terminal" && route.tab === "sessions";
             });
-            await waitUntil(
-                () =>
-                    runtime.sharedTerminals.getSnapshot().sessions.length === 1,
-            );
+            await waitUntil(() => runtime.sharedTerminals.getSnapshot().sessions.length === 1);
             assert.ok(
                 buildTuiTerminalViewportRegion(runtime.store.getState(), {
                     columns: runtime.columns,
@@ -1963,14 +1474,10 @@ import {
                 }),
             );
 
-            const fullScreenRegions = buildTuiHitRegions(
-                runtime.store.getState(),
-                runtime.reader,
-                {
-                    columns: runtime.columns,
-                    rows: runtime.rows,
-                },
-            );
+            const fullScreenRegions = buildTuiHitRegions(runtime.store.getState(), runtime.reader, {
+                columns: runtime.columns,
+                rows: runtime.rows,
+            });
             const tabTargets = fullScreenRegions.filter(
                 (region) => region.target.kind === "terminalTab",
             );
@@ -1978,8 +1485,7 @@ import {
             assert.equal(
                 fullScreenRegions.some(
                     (region) =>
-                        region.target.kind === "context" ||
-                        region.target.kind === "instance",
+                        region.target.kind === "context" || region.target.kind === "instance",
                 ),
                 true,
                 "shared terminal output must retain the main side panel for switching and exit",
@@ -1987,25 +1493,10 @@ import {
 
             const instancesTabRegion = tabTargets.find(
                 (region) =>
-                    region.target.kind === "terminalTab" &&
-                    region.target.tab === "instances",
+                    region.target.kind === "terminalTab" && region.target.tab === "instances",
             )!;
-            host.write(
-                mouseSequence(
-                    0,
-                    instancesTabRegion.x,
-                    instancesTabRegion.y,
-                    "press",
-                ),
-            );
-            host.write(
-                mouseSequence(
-                    0,
-                    instancesTabRegion.x,
-                    instancesTabRegion.y,
-                    "release",
-                ),
-            );
+            host.write(mouseSequence(0, instancesTabRegion.x, instancesTabRegion.y, "press"));
+            host.write(mouseSequence(0, instancesTabRegion.x, instancesTabRegion.y, "release"));
             await waitUntil(() => {
                 const route = currentTuiRoute(runtime.store.getState());
                 return route.page === "terminal" && route.tab === "instances";
@@ -2027,29 +1518,19 @@ import {
             );
             const sessionsTabRegion = instancesLayoutRegions.find(
                 (region) =>
-                    region.target.kind === "terminalTab" &&
-                    region.target.tab === "sessions",
+                    region.target.kind === "terminalTab" && region.target.tab === "sessions",
             )!;
-            host.write(
-                mouseSequence(0, sessionsTabRegion.x, sessionsTabRegion.y, "press"),
-            );
-            host.write(
-                mouseSequence(0, sessionsTabRegion.x, sessionsTabRegion.y, "release"),
-            );
+            host.write(mouseSequence(0, sessionsTabRegion.x, sessionsTabRegion.y, "press"));
+            host.write(mouseSequence(0, sessionsTabRegion.x, sessionsTabRegion.y, "release"));
             await waitUntil(() => {
                 const route = currentTuiRoute(runtime.store.getState());
                 return route.page === "terminal" && route.tab === "sessions";
             });
-            await waitUntil(
-                () =>
-                    runtime.sharedTerminals.getSnapshot().sessions.length === 1,
-            );
+            await waitUntil(() => runtime.sharedTerminals.getSnapshot().sessions.length === 1);
 
             host.write("\r");
             await waitUntil(
-                () =>
-                    runtime.sharedTerminals.getSnapshot().active?.terminalId ===
-                    "process-agent",
+                () => runtime.sharedTerminals.getSnapshot().active?.terminalId === "process-agent",
             );
             host.write("echo hello\r");
             await waitUntil(() =>
@@ -2061,20 +1542,13 @@ import {
             );
             host.write("\u001B");
             await waitUntil(() => ptyWrites.includes("shared:\u001B"));
-            assert.equal(
-                runtime.sharedTerminals.getSnapshot().active?.terminalId,
-                "process-agent",
-            );
+            assert.equal(runtime.sharedTerminals.getSnapshot().active?.terminalId, "process-agent");
             host.write("\u0014");
             await waitUntil(() => {
                 const route = currentTuiRoute(runtime.store.getState());
                 return route.page === "terminal" && route.tab === "instances";
             });
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope ===
-                    "terminal",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope === "terminal");
             await waitUntil(() => embedded.getSnapshot().status === "running");
             assert.ok(
                 buildTuiTerminalViewportRegion(runtime.store.getState(), {
@@ -2088,11 +1562,7 @@ import {
             assert.equal(domains.toolCalls().length, 0);
 
             host.write("\u001D");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.focusScope !==
-                    "terminal",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.focusScope !== "terminal");
             host.write("\u0004");
             await running;
         } finally {
@@ -2177,10 +1647,7 @@ import {
         const running = runtime.run();
 
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSelectedInstance("alpha");
             runtime.store.setSelectedPage("audit");
             await waitUntil(
@@ -2203,38 +1670,25 @@ import {
                 view: "context",
             });
             assert.deepEqual(
-                runtime.reader.toolCalls.instances.alpha?.calls.map(
-                    (call) => call.callId,
-                ),
+                runtime.reader.toolCalls.instances.alpha?.calls.map((call) => call.callId),
                 ["image-call"],
             );
 
-            const box = selectMainScreenModel(
-                runtime.store.getState(),
-                runtime.reader,
-            ).boxes.find(
+            const box = selectMainScreenModel(runtime.store.getState(), runtime.reader).boxes.find(
                 (candidate) => candidate.id === "audit-call:image-call",
             );
             assert.ok(box);
             runtime.store.toggleExpanded(box.expandedKey);
             runtime.store.setFocusScope("boxDetail");
             runtime.store.setMainFocusId(box.id);
-            runtime.store.setSelectedDetailLine(
-                box.expandedKey,
-                "audit-call:image-call:output",
-            );
+            runtime.store.setSelectedDetailLine(box.expandedKey, "audit-call:image-call:output");
             await runtime.commandDispatcher.dispatch({
                 type: "focus.activate",
             });
 
             await waitUntil(() => {
-                const overlay = topTuiOverlay(
-                    runtime.store.getState().interaction.overlays,
-                );
-                return (
-                    overlay?.kind === "text-detail" &&
-                    overlay.image?.name === "preview.png"
-                );
+                const overlay = topTuiOverlay(runtime.store.getState().interaction.overlays);
+                return overlay?.kind === "text-detail" && overlay.image?.name === "preview.png";
             });
             await waitUntil(() => host.output.includes("a=T,f=100"));
             assert.equal(host.output.includes("c="), true);
@@ -2243,9 +1697,7 @@ import {
             await runtime.commandDispatcher.dispatch({
                 type: "textDetail.close",
             });
-            await waitUntil(() =>
-                host.output.slice(beforeClose).includes("a=d,d=A"),
-            );
+            await waitUntil(() => host.output.slice(beforeClose).includes("a=d,d=A"));
 
             host.write("\u0004");
             await running;
@@ -2276,9 +1728,7 @@ import {
         };
         domains.session.messages.clearContext = () => {};
         let sent = 0;
-        const queue = domains.session.messages.queue.bind(
-            domains.session.messages,
-        );
+        const queue = domains.session.messages.queue.bind(domains.session.messages);
         domains.session.messages.queue = async (...args) => {
             sent++;
             return await queue(...args);
@@ -2289,10 +1739,7 @@ import {
         );
         const running = runtime.run();
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSelectedPage("messages");
             runtime.store.pushRoute({
                 page: "messages",
@@ -2314,11 +1761,7 @@ import {
             await yieldEventLoop();
             assert.equal(sent, 0);
             assert.equal(
-                readContextMessageDraft(
-                    runtime.store.getState(),
-                    "alpha",
-                    "paste-context",
-                ),
+                readContextMessageDraft(runtime.store.getState(), "alpha", "paste-context"),
                 "line one\nline two\n",
             );
             await waitUntil(() => historyLoads > 0);
@@ -2326,21 +1769,13 @@ import {
             terminal.write("\u0012");
             await waitUntil(() => historyLoads > beforeRetry);
             assert.equal(
-                readContextMessageDraft(
-                    runtime.store.getState(),
-                    "alpha",
-                    "paste-context",
-                ),
+                readContextMessageDraft(runtime.store.getState(), "alpha", "paste-context"),
                 "line one\nline two\n",
             );
             terminal.write("\r");
             await waitUntil(() => sent === 1);
             assert.equal(
-                readContextMessageDraft(
-                    runtime.store.getState(),
-                    "alpha",
-                    "paste-context",
-                ),
+                readContextMessageDraft(runtime.store.getState(), "alpha", "paste-context"),
                 "",
             );
         } finally {
@@ -2358,43 +1793,28 @@ import {
         );
         const running = runtime.run();
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSelectedPage("instances");
             runtime.store.setMainFocusId("create-instance");
             runtime.store.setFocusScope("mainBoxes");
             terminal.write("\r");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.editor?.kind ===
-                    "create",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.editor?.kind === "create");
             for (let index = 0; index < 8; index++) {
                 const state = runtime.store.getState();
-                const box = selectMainScreenModel(
-                    state,
-                    runtime.reader,
-                ).boxes.find((item) => item.id === "create-wizard");
-                assert.ok(box);
-                const selected =
-                    state.interaction.selectedDetailLineIds[box.expandedKey];
-                const line = box.expandedLines.find(
-                    (item) => item.id === selected,
+                const box = selectMainScreenModel(state, runtime.reader).boxes.find(
+                    (item) => item.id === "create-wizard",
                 );
+                assert.ok(box);
+                const selected = state.interaction.selectedDetailLineIds[box.expandedKey];
+                const line = box.expandedLines.find((item) => item.id === selected);
                 assert.ok(line);
                 // Ink throttles terminal output independently of store updates.
                 await new Promise<void>((resolve) => setTimeout(resolve, 50));
                 const buffer = new TuiTerminalBuffer({ columns: 80, rows: 20 });
-                await buffer.write(
-                    terminal.output.replace(/(?<!\r)\n/gu, "\r\n"),
-                );
+                await buffer.write(terminal.output.replace(/(?<!\r)\n/gu, "\r\n"));
                 const screen = buffer
                     .getSnapshot()
-                    .lines.map((row) =>
-                        row.segments.map((segment) => segment.text).join(""),
-                    )
+                    .lines.map((row) => row.segments.map((segment) => segment.text).join(""))
                     .join("\n");
                 buffer.dispose();
                 const label = line.text.trim().split(/\s+/u)[0]!;
@@ -2405,9 +1825,9 @@ import {
                 terminal.write("\t");
                 await waitUntil(
                     () =>
-                        runtime.store.getState().interaction
-                            .selectedDetailLineIds[box.expandedKey] !==
-                        selected,
+                        runtime.store.getState().interaction.selectedDetailLineIds[
+                            box.expandedKey
+                        ] !== selected,
                 );
             }
         } finally {
@@ -2425,25 +1845,14 @@ import {
         );
         const running = runtime.run();
         try {
-            await waitUntil(
-                () =>
-                    runtime.store.getState().connection.status === "connected",
-            );
+            await waitUntil(() => runtime.store.getState().connection.status === "connected");
             runtime.store.setSelectedPage("instances");
             runtime.store.setMainFocusId("create-instance");
             runtime.store.setFocusScope("mainBoxes");
             terminal.write("\r");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.editor?.kind ===
-                    "create",
-            );
+            await waitUntil(() => runtime.store.getState().interaction.editor?.kind === "create");
             terminal.write("\r");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.editor?.editing ===
-                    true,
-            );
+            await waitUntil(() => runtime.store.getState().interaction.editor?.editing === true);
             terminal.write("\u001b[200~ssh-demo\u001b[201~");
             await waitUntil(
                 () =>
@@ -2474,27 +1883,17 @@ import {
                 "create-wizard:button:next",
             );
             terminal.write("\r");
-            await waitUntil(
-                () => runtime.store.getState().interaction.editor?.step === 2,
-            );
+            await waitUntil(() => runtime.store.getState().interaction.editor?.step === 2);
             terminal.write("\r");
-            await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.editor?.editing ===
-                    true,
-            );
+            await waitUntil(() => runtime.store.getState().interaction.editor?.editing === true);
             const command = `ssh ${"long-host-".repeat(18)}TAIL`;
             terminal.write(`\u001b[200~${command}\u001b[201~`);
             await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.editor?.cursor ===
-                    command.length,
+                () => runtime.store.getState().interaction.editor?.cursor === command.length,
             );
             terminal.write("Z");
             await waitUntil(
-                () =>
-                    runtime.store.getState().interaction.editor?.cursor ===
-                    command.length + 1,
+                () => runtime.store.getState().interaction.editor?.cursor === command.length + 1,
             );
             await new Promise<void>((resolve) => setTimeout(resolve, 50));
             const buffer = new TuiTerminalBuffer({ columns: 80, rows: 20 });
@@ -2503,21 +1902,13 @@ import {
             const row = snapshot.lines.find((line) =>
                 line.segments.some((segment) => segment.text.includes("TAILZ")),
             );
-            assert.ok(
-                row,
-                "The edited command tail must be on the terminal screen",
-            );
-            const box = selectMainScreenModel(
-                runtime.store.getState(),
-                runtime.reader,
-            ).boxes[0]!;
+            assert.ok(row, "The edited command tail must be on the terminal screen");
+            const box = selectMainScreenModel(runtime.store.getState(), runtime.reader).boxes[0]!;
             const editableRow = renderExpandableBoxLines(box, 72).find(
                 (line) => line.lineId === "create-wizard:field:ssh.command",
             );
             assert.ok(
-                editableRow?.segments?.some(
-                    (segment) => segment.underline && segment.text === " ",
-                ),
+                editableRow?.segments?.some((segment) => segment.underline && segment.text === " "),
                 "Ink must receive the visible cursor segment",
             );
             buffer.dispose();
@@ -2532,9 +1923,7 @@ import {
         return Object.assign(domains, { session: domains.value });
     }
 
-    function createTerminal(
-        options: { columns?: number; rows?: number } = {},
-    ): {
+    function createTerminal(options: { columns?: number; rows?: number } = {}): {
         output: string;
         rawModes: boolean[];
         resize(columns: number, rows: number): void;
@@ -2591,10 +1980,7 @@ import {
         };
     }
 
-    async function waitUntil(
-        predicate: () => boolean,
-        timeoutMs = 10_000,
-    ): Promise<void> {
+    async function waitUntil(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
         const deadline = Date.now() + timeoutMs;
         while (!predicate()) {
             if (Date.now() >= deadline) {

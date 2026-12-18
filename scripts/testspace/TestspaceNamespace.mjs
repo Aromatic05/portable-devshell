@@ -31,10 +31,7 @@ export function resolveTestspaceNamespaceDirectory(root, options = {}) {
         .update(`${userIdentity}:${resolve(root)}`)
         .digest("hex")
         .slice(0, 16);
-    return posix.join(
-        temporaryDirectory,
-        `pds-testspace-ns-${userIdentity}-${identity}`,
-    );
+    return posix.join(temporaryDirectory, `pds-testspace-ns-${userIdentity}-${identity}`);
 }
 
 export function buildTestspaceExecutionEnvironment(root, token, options = {}) {
@@ -47,10 +44,10 @@ export function buildTestspaceExecutionEnvironment(root, token, options = {}) {
         (typeof process.getuid === "function"
             ? String(process.getuid())
             : (process.env.USERNAME ?? process.env.USER ?? "unknown"));
-    const runtimeDirectory = resolveTestspaceRuntimeDirectory(
-        resolvedRoot,
-        { ...options.runtimeOptions, userIdentity: runtimeIdentity },
-    );
+    const runtimeDirectory = resolveTestspaceRuntimeDirectory(resolvedRoot, {
+        ...options.runtimeOptions,
+        userIdentity: runtimeIdentity,
+    });
     return {
         ...createTestspaceProcessEnvironment(
             homeDirectory,
@@ -69,50 +66,32 @@ export function buildTestspaceExecutionEnvironment(root, token, options = {}) {
     };
 }
 
-export function assertTestspaceExecutionContext(
-    root,
-    environment = process.env,
-    options = {},
-) {
+export function assertTestspaceExecutionContext(root, environment = process.env, options = {}) {
     const platform = options.platform ?? process.platform;
     const isolation = environment[TESTSPACE_ISOLATION_ENV];
     const token = environment[TESTSPACE_TOKEN_ENV];
     if (typeof token !== "string" || token.length < 32) {
-        throw new Error(
-            "Testspace lifecycle requires the guarded Testspace launcher.",
-        );
+        throw new Error("Testspace lifecycle requires the guarded Testspace launcher.");
     }
     if (environment[TESTSPACE_ROOT_ENV] !== resolve(root)) {
-        throw new Error(
-            "Testspace lifecycle root does not match the guarded launcher root.",
-        );
+        throw new Error("Testspace lifecycle root does not match the guarded launcher root.");
     }
     const expectedIsolation =
-        platform === "linux"
-            ? LINUX_TESTSPACE_ISOLATION
-            : PROCESS_TESTSPACE_ISOLATION;
+        platform === "linux" ? LINUX_TESTSPACE_ISOLATION : PROCESS_TESTSPACE_ISOLATION;
     if (isolation !== expectedIsolation) {
         throw new Error(`Testspace lifecycle requires ${expectedIsolation}.`);
     }
 }
 
-export function assertTestspaceLifecycleEnvironment(
-    root,
-    environment,
-    options = {},
-) {
+export function assertTestspaceLifecycleEnvironment(root, environment, options = {}) {
     assertTestspaceExecutionContext(root, environment, options);
     const resolvedRoot = resolve(root);
-    const expected = buildTestspaceExecutionEnvironment(
-        root,
-        environment[TESTSPACE_TOKEN_ENV],
-        {
-            baseEnvironment: environment,
-            isolation: environment[TESTSPACE_ISOLATION_ENV],
-            platform: options.platform ?? process.platform,
-            runtimeOptions: options.runtimeOptions,
-        },
-    );
+    const expected = buildTestspaceExecutionEnvironment(root, environment[TESTSPACE_TOKEN_ENV], {
+        baseEnvironment: environment,
+        isolation: environment[TESTSPACE_ISOLATION_ENV],
+        platform: options.platform ?? process.platform,
+        runtimeOptions: options.runtimeOptions,
+    });
     for (const name of [
         "HOME",
         "USERPROFILE",
@@ -122,9 +101,7 @@ export function assertTestspaceLifecycleEnvironment(
         "PORTABLE_DEVSHELL_HOME",
     ]) {
         if (environment[name] !== expected[name]) {
-            throw new Error(
-                `Testspace lifecycle refused non-isolated ${name}.`,
-            );
+            throw new Error(`Testspace lifecycle refused non-isolated ${name}.`);
         }
     }
     const runtimeDirectory = environment.XDG_RUNTIME_DIR;
@@ -132,17 +109,9 @@ export function assertTestspaceLifecycleEnvironment(
         throw new Error("Testspace lifecycle refused missing XDG_RUNTIME_DIR.");
     }
     const resolvedRuntime = resolve(runtimeDirectory);
-    const primaryRuntime = resolveTestspaceRuntimeDirectory(
-        resolvedRoot,
-        options.runtimeOptions,
-    );
-    if (
-        resolvedRuntime !== primaryRuntime &&
-        !pathIsWithin(resolvedRoot, resolvedRuntime)
-    ) {
-        throw new Error(
-            "Testspace lifecycle refused non-isolated XDG_RUNTIME_DIR.",
-        );
+    const primaryRuntime = resolveTestspaceRuntimeDirectory(resolvedRoot, options.runtimeOptions);
+    if (resolvedRuntime !== primaryRuntime && !pathIsWithin(resolvedRoot, resolvedRuntime)) {
+        throw new Error("Testspace lifecycle refused non-isolated XDG_RUNTIME_DIR.");
     }
 }
 
@@ -157,17 +126,11 @@ function pathIsWithin(parent, candidate) {
 }
 
 export async function ensureLinuxTestspaceNamespace(root, options = {}) {
-    const namespaceDirectory = resolveTestspaceNamespaceDirectory(
-        root,
-        options,
-    );
+    const namespaceDirectory = resolveTestspaceNamespaceDirectory(root, options);
     await ensurePrivateDirectory(namespaceDirectory);
     const statePath = join(namespaceDirectory, NAMESPACE_STATE_FILE);
     const existing = await readNamespaceState(statePath);
-    if (
-        existing !== undefined &&
-        (await validateNamespaceState(existing, root))
-    ) {
+    if (existing !== undefined && (await validateNamespaceState(existing, root))) {
         return { ...existing, created: false, namespaceDirectory, statePath };
     }
     if (existing !== undefined) await rm(statePath, { force: true });
@@ -222,21 +185,12 @@ export async function ensureLinuxTestspaceNamespace(root, options = {}) {
     return { ...state, created: true, namespaceDirectory, statePath };
 }
 
-export function runInsideTestspaceNamespace(
-    state,
-    scriptPath,
-    argv,
-    options = {},
-) {
-    const environment = buildTestspaceExecutionEnvironment(
-        state.root,
-        state.token,
-        {
-            baseEnvironment: options.baseEnvironment ?? process.env,
-            isolation: LINUX_TESTSPACE_ISOLATION,
-            platform: "linux",
-        },
-    );
+export function runInsideTestspaceNamespace(state, scriptPath, argv, options = {}) {
+    const environment = buildTestspaceExecutionEnvironment(state.root, state.token, {
+        baseEnvironment: options.baseEnvironment ?? process.env,
+        isolation: LINUX_TESTSPACE_ISOLATION,
+        platform: "linux",
+    });
     const result = spawnSync(
         options.nsenterCommand ?? "nsenter",
         [
@@ -272,9 +226,7 @@ export async function stopLinuxTestspaceNamespace(state, options = {}) {
         await delay(25);
     }
     if (isProcessAlive(state.initHostPid)) {
-        throw new Error(
-            `Testspace namespace PID ${state.initHostPid} did not stop.`,
-        );
+        throw new Error(`Testspace namespace PID ${state.initHostPid} did not stop.`);
     }
     await rm(state.statePath, { force: true });
     return true;
@@ -300,14 +252,9 @@ async function ensurePrivateDirectory(directory) {
     try {
         const current = await lstat(directory);
         if (!current.isDirectory() || current.isSymbolicLink()) {
-            throw new Error(
-                `Testspace namespace path is not a private directory: ${directory}`,
-            );
+            throw new Error(`Testspace namespace path is not a private directory: ${directory}`);
         }
-        if (
-            typeof process.getuid === "function" &&
-            current.uid !== process.getuid()
-        ) {
+        if (typeof process.getuid === "function" && current.uid !== process.getuid()) {
             throw new Error(
                 `Testspace namespace path is not owned by the current user: ${directory}`,
             );
@@ -318,9 +265,7 @@ async function ensurePrivateDirectory(directory) {
     }
     const current = await stat(directory);
     if ((current.mode & 0o077) !== 0) {
-        throw new Error(
-            `Testspace namespace path permissions are too broad: ${directory}`,
-        );
+        throw new Error(`Testspace namespace path permissions are too broad: ${directory}`);
     }
 }
 
@@ -344,8 +289,7 @@ async function readNamespaceState(path) {
 async function validateNamespaceState(state, root) {
     if (state.root !== resolve(root)) return false;
     if (state.token.length < 32) return false;
-    if (!isProcessAlive(state.unsharePid) || !isProcessAlive(state.initHostPid))
-        return false;
+    if (!isProcessAlive(state.unsharePid) || !isProcessAlive(state.initHostPid)) return false;
     try {
         const children = await readChildren(state.unsharePid);
         return children.includes(state.initHostPid);
@@ -358,19 +302,14 @@ async function waitForNamespaceChild(unsharePid, options = {}) {
     const deadline = Date.now() + (options.startTimeoutMs ?? 5_000);
     while (Date.now() < deadline) {
         if (!isProcessAlive(unsharePid)) {
-            throw new Error(
-                "Testspace namespace supervisor exited before becoming ready.",
-            );
+            throw new Error("Testspace namespace supervisor exited before becoming ready.");
         }
         const children = await readChildren(unsharePid).catch(() => []);
         const child = children[0];
-        if (Number.isInteger(child) && child > 0 && isProcessAlive(child))
-            return child;
+        if (Number.isInteger(child) && child > 0 && isProcessAlive(child)) return child;
         await delay(25);
     }
-    throw new Error(
-        "Timed out waiting for the Testspace namespace supervisor.",
-    );
+    throw new Error("Timed out waiting for the Testspace namespace supervisor.");
 }
 
 async function readChildren(pid) {

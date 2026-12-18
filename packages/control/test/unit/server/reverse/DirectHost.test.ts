@@ -48,28 +48,95 @@ test("Certificate generates, persists, and reloads ECDSA P-256 cert with stable 
 
 test("Candidates filters virtual interfaces, prioritizes advertisePorts (IPv4/IPv6/custom port) > LAN > mesh, and caps at 6", () => {
     const candidates = collectDirectCandidates({
-        advertisePorts: ["10.10.20.100:17890", "[2001:db8::1]:19443", "https://10.10.20.101/ignored"],
+        advertisePorts: [
+            "10.10.20.100:17890",
+            "[2001:db8::1]:19443",
+            "https://10.10.20.101/ignored",
+        ],
         interfaces: {
             "br-123456": [
-                { address: "172.18.0.1", cidr: "172.18.0.1/16", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.0.0" },
+                {
+                    address: "172.18.0.1",
+                    cidr: "172.18.0.1/16",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.0.0",
+                },
             ],
             docker0: [
-                { address: "172.17.0.1", cidr: "172.17.0.1/16", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.0.0" },
+                {
+                    address: "172.17.0.1",
+                    cidr: "172.17.0.1/16",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.0.0",
+                },
             ],
             eth0: [
-                { address: "192.168.10.20", cidr: "192.168.10.20/24", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.255.0" },
-                { address: "169.254.1.2", cidr: "169.254.1.2/16", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.0.0" },
+                {
+                    address: "192.168.10.20",
+                    cidr: "192.168.10.20/24",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.255.0",
+                },
+                {
+                    address: "169.254.1.2",
+                    cidr: "169.254.1.2/16",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.0.0",
+                },
             ],
             lo: [
-                { address: "127.0.0.1", cidr: "127.0.0.1/8", family: "IPv4", internal: true, mac: "00:00:00:00:00:00", netmask: "255.0.0.0" },
+                {
+                    address: "127.0.0.1",
+                    cidr: "127.0.0.1/8",
+                    family: "IPv4",
+                    internal: true,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.0.0.0",
+                },
             ],
             tailscale0: [
-                { address: "100.88.12.5", cidr: "100.88.12.5/32", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.255.255" },
+                {
+                    address: "100.88.12.5",
+                    cidr: "100.88.12.5/32",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.255.255",
+                },
             ],
             wlan0: [
-                { address: "192.168.10.21", cidr: "192.168.10.21/24", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.255.0" },
-                { address: "10.0.0.2", cidr: "10.0.0.2/24", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.255.0" },
-                { address: "10.0.0.3", cidr: "10.0.0.3/24", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.255.0" },
+                {
+                    address: "192.168.10.21",
+                    cidr: "192.168.10.21/24",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.255.0",
+                },
+                {
+                    address: "10.0.0.2",
+                    cidr: "10.0.0.2/24",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.255.0",
+                },
+                {
+                    address: "10.0.0.3",
+                    cidr: "10.0.0.3/24",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.255.0",
+                },
             ],
         },
         listenPort: 18443,
@@ -81,7 +148,15 @@ test("Candidates filters virtual interfaces, prioritizes advertisePorts (IPv4/IP
     assert.equal(candidates[0]?.priority, 120);
     assert.equal(candidates[1]?.url, "wss://[2001:db8::1]:19443/reverse/v1/connect");
     assert.equal(candidates[2]?.url, "wss://10.10.20.101:18443/reverse/v1/connect");
-    assert.ok(candidates.every((entry) => !entry.url.includes("172.17.") && !entry.url.includes("172.18.") && !entry.url.includes("169.254.") && !entry.url.includes("127.0.0.1")));
+    assert.ok(
+        candidates.every(
+            (entry) =>
+                !entry.url.includes("172.17.") &&
+                !entry.url.includes("172.18.") &&
+                !entry.url.includes("169.254.") &&
+                !entry.url.includes("127.0.0.1"),
+        ),
+    );
 });
 
 test("ReverseDirectHost serves SPKI-verified TLS /reverse/v1/probe and isolates other routes", async () => {
@@ -166,14 +241,22 @@ test("Control config preserves legacy defaults and enforces unified [network] co
     assert.equal(normalized.web.listenHost, "0.0.0.0");
     assert.equal(normalized.web.listenPort, 17890);
     assert.equal(normalized.web.publicBaseUrl, "https://devshell.example.com");
-    assert.deepEqual(normalized.network?.advertisePorts, ["10.10.20.100:17890", "[2001:db8::1]:17890"]);
+    assert.deepEqual(normalized.network?.advertisePorts, [
+        "10.10.20.100:17890",
+        "[2001:db8::1]:17890",
+    ]);
 
     // 3. Unified mode rejects split web port.
     const splitWeb = normalizeConfigDraft(
         parseConfigDraft({
             mcp: { enabled: true },
             network: { direct: true, listenHost: "0.0.0.0", listenPort: 17890, mode: "unified" },
-            web: { auth: "oauth2", enabled: true, listenPort: 17891, oauth2: { requiredScopes: [], resourceName: "devshell" } },
+            web: {
+                auth: "oauth2",
+                enabled: true,
+                listenPort: 17891,
+                oauth2: { requiredScopes: [], resourceName: "devshell" },
+            },
         }),
     );
     assert.throws(() => validateConfigSemantics(splitWeb), /same|share/iu);
@@ -195,17 +278,34 @@ test("Control config preserves legacy defaults and enforces unified [network] co
             network: { direct: true, listenHost: "0.0.0.0", listenPort: 17890, mode: "legacy" },
         }),
     );
-    assert.throws(() => validateConfigSemantics(legacyConflict), /conflicts with mcp\.listenPort/iu);
+    assert.throws(
+        () => validateConfigSemantics(legacyConflict),
+        /conflicts with mcp\.listenPort/iu,
+    );
 });
 
 test("Candidates respects specific listenHost instead of advertising unrelated NICs", () => {
     const candidates = collectDirectCandidates({
         interfaces: {
             eth0: [
-                { address: "192.168.10.20", cidr: "192.168.10.20/24", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.255.0" },
+                {
+                    address: "192.168.10.20",
+                    cidr: "192.168.10.20/24",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.255.0",
+                },
             ],
             wlan0: [
-                { address: "10.0.0.5", cidr: "10.0.0.5/24", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.255.0" },
+                {
+                    address: "10.0.0.5",
+                    cidr: "10.0.0.5/24",
+                    family: "IPv4",
+                    internal: false,
+                    mac: "00:00:00:00:00:00",
+                    netmask: "255.255.255.0",
+                },
             ],
         },
         listenHost: "192.168.10.20",

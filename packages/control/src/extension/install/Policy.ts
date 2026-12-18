@@ -20,9 +20,7 @@ export function resolveExtensionInstallLimits(
     };
     for (const [name, value] of Object.entries(limits)) {
         if (!Number.isSafeInteger(value) || value <= 0) {
-            throw new TypeError(
-                `Extension install limit ${name} must be a positive safe integer.`,
-            );
+            throw new TypeError(`Extension install limit ${name} must be a positive safe integer.`);
         }
     }
     return limits;

@@ -7,10 +7,16 @@ import { assertTestspaceExecutionContext } from "./TestspaceNamespace.mjs";
 import { withTestspaceControlConnection } from "./TestspaceReverse.mjs";
 
 export function assertRetiredInstance({ result, debts, name }) {
-    assert.equal(result?.cleanupPending, false,
-        "Instance deletion left worker retirement pending: " + JSON.stringify({ result, debts }));
-    assert.equal(debts.some((entry) => entry.instance === name && entry.state === "pending"), false,
-        "Deleted instance retained a pending generation debt: " + JSON.stringify(debts));
+    assert.equal(
+        result?.cleanupPending,
+        false,
+        "Instance deletion left worker retirement pending: " + JSON.stringify({ result, debts }),
+    );
+    assert.equal(
+        debts.some((entry) => entry.instance === name && entry.state === "pending"),
+        false,
+        "Deleted instance retained a pending generation debt: " + JSON.stringify(debts),
+    );
 }
 
 export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
@@ -20,25 +26,35 @@ export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
     const draft = { name, provider: "local", enabled: true, mcp: { enabled: false } };
     const configPath = join(root, "home", ".devshell", "control", "instances", name + ".toml");
     const control = (operation) =>
-        withTestspaceControlConnection(runtimeDirectory, (shared, endpoint) => operation(shared, endpoint));
+        withTestspaceControlConnection(runtimeDirectory, (shared, endpoint) =>
+            operation(shared, endpoint),
+        );
     const instances = (operation) =>
         control((shared, endpoint) => operation(shared.createInstanceTransport(endpoint)));
     const worker = (operation) =>
         control((shared, endpoint) => operation(shared.createProcessTransport(endpoint, name)));
-    const baseline = (await instances((client) => client.listInstances())).map((entry) => entry.name).sort();
+    const baseline = (await instances((client) => client.listInstances()))
+        .map((entry) => entry.name)
+        .sort();
     const phases = [];
     let exists = false;
     async function create() {
         await instances((client) => client.createInstance(draft));
         exists = true;
-        assert.ok((await instances((client) => client.listInstances())).some((entry) => entry.name === name));
+        assert.ok(
+            (await instances((client) => client.listInstances())).some(
+                (entry) => entry.name === name,
+            ),
+        );
         assert.match(await readFile(configPath, "utf8"), /provider = "local"/u);
     }
     async function deleteAndVerify(phase) {
         const result = await instances((client) => client.deleteInstance(name));
         exists = false;
         const debts = await instances((client) => client.listCleanupDebts());
-        process.stdout.write("[retirement-smoke] " + phase + " " + JSON.stringify({ result, debts }) + "\n");
+        process.stdout.write(
+            "[retirement-smoke] " + phase + " " + JSON.stringify({ result, debts }) + "\n",
+        );
         assertRetiredInstance({ result, debts, name });
         await assert.rejects(readFile(configPath), { code: "ENOENT" });
         phases.push(phase);
@@ -84,7 +100,9 @@ export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
         await control(async (shared, endpoint) => {
             const current = await shared.createInstanceTransport(endpoint).snapshotInstances();
             assert.ok(current.instances.some((entry) => entry.name === name));
-            const outcome = await shared.createServerTransport(endpoint, { clientKind: "cli" }).restart();
+            const outcome = await shared
+                .createServerTransport(endpoint, { clientKind: "cli" })
+                .restart();
             assert.equal(outcome.accepted, true);
         });
         await waitForRestartedControl();
@@ -93,14 +111,26 @@ export async function runTestspaceRetirementSmoke({ runtimeDirectory }) {
         assert.equal(stopped.ready, false);
         await deleteAndVerify("control-restart-then-stop");
 
-        assert.deepEqual((await instances((client) => client.listInstances())).map((entry) => entry.name).sort(), baseline);
-        return { phases, workerStoppedBeforeRetirement: true, controlRestart: true, nameReusable: true };
+        assert.deepEqual(
+            (await instances((client) => client.listInstances())).map((entry) => entry.name).sort(),
+            baseline,
+        );
+        return {
+            phases,
+            workerStoppedBeforeRetirement: true,
+            controlRestart: true,
+            nameReusable: true,
+        };
     } finally {
         if (exists) {
             // No silent deletion retries: preserve a failing cleanup diagnosis.
             const cleanup = await instances((client) => client.deleteInstance(name));
             if (cleanup.cleanupPending)
-                process.stderr.write("[retirement-smoke] cleanupPending after error: " + JSON.stringify(cleanup) + "\n");
+                process.stderr.write(
+                    "[retirement-smoke] cleanupPending after error: " +
+                        JSON.stringify(cleanup) +
+                        "\n",
+                );
         }
     }
 }

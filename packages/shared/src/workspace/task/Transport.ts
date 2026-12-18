@@ -1,16 +1,8 @@
-import {
-    InstanceEventStream,
-    type InstanceEventStreamPort,
-} from "../../client/Stream.js";
+import { InstanceEventStream, type InstanceEventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import { asInstanceName } from "../../types/Instance.js";
-import type {
-    GoalSnapshot,
-    GoalSnapshotEnvelope,
-    TaskEvent,
-    WaitRecord,
-} from "./Model.js";
+import type { GoalSnapshot, GoalSnapshotEnvelope, TaskEvent, WaitRecord } from "./Model.js";
 
 export interface TaskTransport {
     getGoal(ctxId: string): Promise<{ goal: GoalSnapshot | null; lastSeq: number }>;
@@ -19,16 +11,15 @@ export interface TaskTransport {
     subscribe(fromSeq: number): Promise<InstanceEventStreamPort<TaskEvent>>;
 }
 
-export function createTaskTransport(
-    endpoint: Endpoint,
-    instance: string,
-): TaskTransport {
+export function createTaskTransport(endpoint: Endpoint, instance: string): TaskTransport {
     const instanceName = asInstanceName(instance);
     const port = createPortClient(endpoint, instanceName, "task");
     return {
-        getGoal: (ctxId) => port.request<{ goal: GoalSnapshot | null; lastSeq: number }>("getGoal", { ctxId }),
+        getGoal: (ctxId) =>
+            port.request<{ goal: GoalSnapshot | null; lastSeq: number }>("getGoal", { ctxId }),
         getGoals: (signal) => port.request<GoalSnapshotEnvelope>("getGoals", undefined, signal),
-        getWaits: (ctxId) => port.request<{ waits: WaitRecord[]; lastSeq: number }>("getWaits", { ctxId }),
+        getWaits: (ctxId) =>
+            port.request<{ waits: WaitRecord[]; lastSeq: number }>("getWaits", { ctxId }),
         subscribe: async (fromSeq) =>
             new InstanceEventStream<TaskEvent>(
                 instanceName,

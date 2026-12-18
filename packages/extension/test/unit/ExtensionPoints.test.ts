@@ -20,14 +20,8 @@ test("domain Extension Point descriptors use stable string identity", () => {
     assert.equal(tuiPages.id, "tui.pages");
     assert.equal(review.id, "toolcall.review");
     assert.equal(rewrite.id, "toolcall.rewrite");
-    assert.notEqual(
-        capabilityObjects,
-        defineExtensionPoint("capability.objects"),
-    );
-    assert.equal(
-        defineExtensionPoint("capability.objects").id,
-        capabilityObjects.id,
-    );
+    assert.notEqual(capabilityObjects, defineExtensionPoint("capability.objects"));
+    assert.equal(defineExtensionPoint("capability.objects").id, capabilityObjects.id);
     assert.notEqual(review, rewrite);
 });
 

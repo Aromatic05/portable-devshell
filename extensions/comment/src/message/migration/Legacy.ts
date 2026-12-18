@@ -21,17 +21,17 @@ export async function migrateMessageDatabase(options: {
     if (basename(instance) !== instance || instance === "." || instance === "..") {
         return;
     }
-    const devshellHome = process.env.PORTABLE_DEVSHELL_HOME ??
-        join(homedir(), ".devshell");
+    const devshellHome = process.env.PORTABLE_DEVSHELL_HOME ?? join(homedir(), ".devshell");
     const legacyDirectory = join(devshellHome, instance, "control-worker");
-    const candidates = options.sourceFile === undefined
-        ? [
-            join(legacyDirectory, "conversation.sqlite3"),
-            join(legacyDirectory, "message.sqlite3"),
-        ]
-        : [options.sourceFile];
-    const present = candidates.filter((candidate) =>
-        candidate !== targetFile && existsSync(candidate)
+    const candidates =
+        options.sourceFile === undefined
+            ? [
+                  join(legacyDirectory, "conversation.sqlite3"),
+                  join(legacyDirectory, "message.sqlite3"),
+              ]
+            : [options.sourceFile];
+    const present = candidates.filter(
+        (candidate) => candidate !== targetFile && existsSync(candidate),
     );
     if (present.length > 1) {
         throw new Error(
@@ -65,16 +65,32 @@ export async function migrateMessageDatabase(options: {
 }
 
 const ENTRY_COLUMNS = [
-    "kind", "id", "ctx_id", "created_at", "text", "status",
-    "call_id", "delivered_at", "failed_at", "error",
+    "kind",
+    "id",
+    "ctx_id",
+    "created_at",
+    "text",
+    "status",
+    "call_id",
+    "delivered_at",
+    "failed_at",
+    "error",
 ] as const;
 const LEGACY_IMPORT_MARKER = "migration.legacy-conversation-imported";
 const LEGACY_MAILING_IMPORT_MARKER = "migration.legacy-mailing-notifications-imported";
 const NOTIFICATION_IDENTITY_COLUMNS = [
-    "instance", "workspace", "ctx_id", "mail_id", "notification_kind",
+    "instance",
+    "workspace",
+    "ctx_id",
+    "mail_id",
+    "notification_kind",
 ] as const;
 const NOTIFICATION_COLUMNS = [
-    ...NOTIFICATION_IDENTITY_COLUMNS, "comment_id", "created_at", "text", "queued_event_recorded",
+    ...NOTIFICATION_IDENTITY_COLUMNS,
+    "comment_id",
+    "created_at",
+    "text",
+    "queued_event_recorded",
 ] as const;
 type NotificationRow = Record<(typeof NOTIFICATION_COLUMNS)[number], SQLInputValue>;
 
@@ -86,7 +102,9 @@ function completeLegacyCopy(temporaryFile: string, sourceFile: string): void {
         const metadata = tables.metadata ?? "conversation_metadata";
         copy.exec("BEGIN IMMEDIATE");
         if (tables.metadata === undefined) {
-            copy.exec(`CREATE TABLE ${metadata} (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`);
+            copy.exec(
+                `CREATE TABLE ${metadata} (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`,
+            );
         }
         const imported = copy.prepare(
             `INSERT INTO ${metadata} (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -112,13 +130,18 @@ function reconcileLegacyMessageDatabase(sourceFile: string, targetFile: string):
         target.exec("BEGIN IMMEDIATE");
         try {
             let targetTables = messageTables(target, targetFile);
-            if (sourceTables.notifications && !targetTables.notifications &&
-                source.prepare("SELECT 1 FROM mailing_notifications LIMIT 1").get() !== undefined) {
+            if (
+                sourceTables.notifications &&
+                !targetTables.notifications &&
+                source.prepare("SELECT 1 FROM mailing_notifications LIMIT 1").get() !== undefined
+            ) {
                 targetTables = upgradeTargetForNotifications(source, target, targetTables);
             }
             const metadata = targetTables.metadata ?? "conversation_metadata";
             if (targetTables.metadata === undefined) {
-                target.exec(`CREATE TABLE ${metadata} (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`);
+                target.exec(
+                    `CREATE TABLE ${metadata} (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`,
+                );
             }
             const imported = target.prepare(`SELECT value FROM ${metadata} WHERE key = ?`);
             const insertMetadata = target.prepare(
@@ -130,19 +153,33 @@ function reconcileLegacyMessageDatabase(sourceFile: string, targetFile: string):
                 const insert = target.prepare(
                     `INSERT INTO ${targetTables.entries} (${ENTRY_COLUMNS.join(", ")}) VALUES (${ENTRY_COLUMNS.map(() => "?").join(", ")}) ON CONFLICT(kind, id) DO NOTHING`,
                 );
-                const compactedReceipt = targetTables.notifications ? target.prepare(`
+                const compactedReceipt = targetTables.notifications
+                    ? target.prepare(`
                     SELECT ${NOTIFICATION_COLUMNS.join(", ")} FROM mailing_notifications
                     WHERE comment_id = ? AND NOT EXISTS (
                         SELECT 1 FROM ${targetTables.entries} WHERE kind = 'comment' AND id = comment_id
                     )
-                `) : undefined;
-                for (const row of source.prepare(
-                    `SELECT ${ENTRY_COLUMNS.join(", ")} FROM ${sourceTables.entries} ORDER BY seq`,
-                ).iterate() as Iterable<Record<string, SQLInputValue>>) {
-                    const receipt = row.kind === "comment" ? compactedReceipt?.get(row.id ?? null) as NotificationRow | undefined : undefined;
+                `)
+                    : undefined;
+                for (const row of source
+                    .prepare(
+                        `SELECT ${ENTRY_COLUMNS.join(", ")} FROM ${sourceTables.entries} ORDER BY seq`,
+                    )
+                    .iterate() as Iterable<Record<string, SQLInputValue>>) {
+                    const receipt =
+                        row.kind === "comment"
+                            ? (compactedReceipt?.get(row.id ?? null) as NotificationRow | undefined)
+                            : undefined;
                     if (receipt !== undefined) {
-                        if (receipt.ctx_id !== row.ctx_id || receipt.created_at !== row.created_at || receipt.text !== row.text)
-                            throw notificationConflict(receipt, "compacted Comment ID refers to a different admission");
+                        if (
+                            receipt.ctx_id !== row.ctx_id ||
+                            receipt.created_at !== row.created_at ||
+                            receipt.text !== row.text
+                        )
+                            throw notificationConflict(
+                                receipt,
+                                "compacted Comment ID refers to a different admission",
+                            );
                         // A target receipt without history is an intentional
                         // retention tombstone, including on the first merge.
                         continue;
@@ -150,19 +187,31 @@ function reconcileLegacyMessageDatabase(sourceFile: string, targetFile: string):
                     insert.run(...ENTRY_COLUMNS.map((column) => row[column] ?? null));
                 }
                 if (sourceTables.metadata !== undefined) {
-                    for (const row of source.prepare(
-                        `SELECT key, value FROM ${sourceTables.metadata}`,
-                    ).iterate() as Iterable<{ key: string; value: string }>) {
-                        if (row.key !== LEGACY_IMPORT_MARKER && row.key !== LEGACY_MAILING_IMPORT_MARKER)
+                    for (const row of source
+                        .prepare(`SELECT key, value FROM ${sourceTables.metadata}`)
+                        .iterate() as Iterable<{ key: string; value: string }>) {
+                        if (
+                            row.key !== LEGACY_IMPORT_MARKER &&
+                            row.key !== LEGACY_MAILING_IMPORT_MARKER
+                        )
                             insertMetadata.run(row.key, row.value);
                     }
                 }
             }
-            if (sourceTables.notifications && imported.get(LEGACY_MAILING_IMPORT_MARKER) === undefined) {
-                for (const receipt of source.prepare(
-                    `SELECT ${NOTIFICATION_COLUMNS.join(", ")} FROM mailing_notifications`,
-                ).iterate() as Iterable<NotificationRow>) {
-                    mergeNotification(source, sourceTables.entries, target, targetTables.entries, receipt);
+            if (
+                sourceTables.notifications &&
+                imported.get(LEGACY_MAILING_IMPORT_MARKER) === undefined
+            ) {
+                for (const receipt of source
+                    .prepare(`SELECT ${NOTIFICATION_COLUMNS.join(", ")} FROM mailing_notifications`)
+                    .iterate() as Iterable<NotificationRow>) {
+                    mergeNotification(
+                        source,
+                        sourceTables.entries,
+                        target,
+                        targetTables.entries,
+                        receipt,
+                    );
                 }
                 insertMetadata.run(LEGACY_MAILING_IMPORT_MARKER, basename(sourceFile));
             }
@@ -209,10 +258,17 @@ function createMissingTableFromSource(
     target: DatabaseSync,
     table: "message_metadata" | "mailing_notifications",
 ): void {
-    if (target.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined) return;
+    if (
+        target
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .get(table) !== undefined
+    )
+        return;
     // The source already has the v3 schema. Reuse its table definition instead
     // of maintaining a second copy of the receipt constraints and defaults.
-    const definition = source.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string };
+    const definition = source
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table) as { sql: string };
     target.exec(definition.sql);
 }
 
@@ -226,28 +282,53 @@ function mergeNotification(
     const identity = NOTIFICATION_IDENTITY_COLUMNS.map((column) => receipt[column]);
     // Receipts outlive retained history, but any surviving Comment must still
     // describe this admission. Never bind a receipt to an unrelated ID collision.
-    for (const [database, entries] of [[source, sourceEntries], [target, targetEntries]] as const) {
-        const entry = database.prepare(
-            `SELECT ctx_id, created_at, text FROM ${entries} WHERE kind = 'comment' AND id = ?`,
-        ).get(receipt.comment_id);
-        if (entry !== undefined && (entry.ctx_id !== receipt.ctx_id ||
-            entry.created_at !== receipt.created_at || entry.text !== receipt.text)) {
+    for (const [database, entries] of [
+        [source, sourceEntries],
+        [target, targetEntries],
+    ] as const) {
+        const entry = database
+            .prepare(
+                `SELECT ctx_id, created_at, text FROM ${entries} WHERE kind = 'comment' AND id = ?`,
+            )
+            .get(receipt.comment_id);
+        if (
+            entry !== undefined &&
+            (entry.ctx_id !== receipt.ctx_id ||
+                entry.created_at !== receipt.created_at ||
+                entry.text !== receipt.text)
+        ) {
             throw notificationConflict(receipt, "Comment ID refers to a different admission");
         }
     }
     const where = NOTIFICATION_IDENTITY_COLUMNS.map((column) => `${column} = ?`).join(" AND ");
-    const existing = target.prepare(`SELECT comment_id, created_at, text FROM mailing_notifications WHERE ${where}`).get(...identity);
+    const existing = target
+        .prepare(`SELECT comment_id, created_at, text FROM mailing_notifications WHERE ${where}`)
+        .get(...identity);
     if (existing !== undefined) {
-        if (existing.comment_id !== receipt.comment_id || existing.created_at !== receipt.created_at || existing.text !== receipt.text)
+        if (
+            existing.comment_id !== receipt.comment_id ||
+            existing.created_at !== receipt.created_at ||
+            existing.text !== receipt.text
+        )
             throw notificationConflict(receipt, "identity already refers to a different admission");
         // Either durable acknowledgement is sufficient; do not replay an event
         // already recorded in the target when the source is an older snapshot.
-        target.prepare(`UPDATE mailing_notifications SET queued_event_recorded = MAX(queued_event_recorded, ?) WHERE ${where}`)
+        target
+            .prepare(
+                `UPDATE mailing_notifications SET queued_event_recorded = MAX(queued_event_recorded, ?) WHERE ${where}`,
+            )
             .run(receipt.queued_event_recorded, ...identity);
     } else {
-        if (target.prepare("SELECT 1 FROM mailing_notifications WHERE comment_id = ?").get(receipt.comment_id) !== undefined)
+        if (
+            target
+                .prepare("SELECT 1 FROM mailing_notifications WHERE comment_id = ?")
+                .get(receipt.comment_id) !== undefined
+        )
             throw notificationConflict(receipt, "Comment ID already belongs to another identity");
-        target.prepare(`INSERT INTO mailing_notifications (${NOTIFICATION_COLUMNS.join(", ")}) VALUES (${NOTIFICATION_COLUMNS.map(() => "?").join(", ")})`)
+        target
+            .prepare(
+                `INSERT INTO mailing_notifications (${NOTIFICATION_COLUMNS.join(", ")}) VALUES (${NOTIFICATION_COLUMNS.map(() => "?").join(", ")})`,
+            )
             .run(...NOTIFICATION_COLUMNS.map((column) => receipt[column]));
     }
 }
@@ -259,7 +340,10 @@ function notificationConflict(receipt: NotificationRow, reason: string): Error {
     );
 }
 
-function messageTables(database: DatabaseSync, filePath: string): {
+function messageTables(
+    database: DatabaseSync,
+    filePath: string,
+): {
     entries: "conversation_entries" | "message_entries";
     metadata: "conversation_metadata" | "message_metadata" | undefined;
     notifications: boolean;
@@ -269,17 +353,28 @@ function messageTables(database: DatabaseSync, filePath: string): {
     }
     const version = database.prepare("PRAGMA user_version").get()?.user_version;
     if (version !== 1 && version !== 2 && version !== 3) {
-        throw new Error(`Unsupported legacy message database schema ${String(version)}: ${filePath}`);
+        throw new Error(
+            `Unsupported legacy message database schema ${String(version)}: ${filePath}`,
+        );
     }
     const entries = version === 1 ? "conversation_entries" : "message_entries";
     const metadata = version === 1 ? "conversation_metadata" : "message_metadata";
-    const tableExists = (table: string) => database.prepare(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-    ).get(table) !== undefined;
-    for (const table of [entries, ...(version === 1 ? [] : [metadata]), ...(version === 3 ? ["mailing_notifications"] : [])]) {
+    const tableExists = (table: string) =>
+        database
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .get(table) !== undefined;
+    for (const table of [
+        entries,
+        ...(version === 1 ? [] : [metadata]),
+        ...(version === 3 ? ["mailing_notifications"] : []),
+    ]) {
         if (!tableExists(table)) {
             throw new Error(`Legacy message database is missing ${table}: ${filePath}`);
         }
     }
-    return { entries, metadata: tableExists(metadata) ? metadata : undefined, notifications: version === 3 };
+    return {
+        entries,
+        metadata: tableExists(metadata) ? metadata : undefined,
+        notifications: version === 3,
+    };
 }

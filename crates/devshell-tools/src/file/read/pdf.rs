@@ -8,15 +8,14 @@ use std::time::{Duration, Instant};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
-use devshell_worker_core::instance::sandbox::path::FilesystemCapability;
 use crate::file::model::{
     FileReadImageAttachment, FileReadOutput, FileReadRequest, FileReadResolvedView, FileReadView,
 };
 use crate::file::read::image::{
-    BatchImageBudget, MAX_IMAGE_EDGE_PX, MAX_IMAGE_INPUT_BYTES, PresentedImage,
-    process_image_bytes,
+    BatchImageBudget, MAX_IMAGE_EDGE_PX, MAX_IMAGE_INPUT_BYTES, PresentedImage, process_image_bytes,
 };
 use crate::{ToolCall, ToolError};
+use devshell_worker_core::instance::sandbox::path::FilesystemCapability;
 
 pub const MAX_PDF_INPUT_BYTES: u64 = 50 * 1024 * 1024;
 const DEFAULT_PDF_TEXT_PAGES: u32 = 5;
@@ -48,7 +47,10 @@ pub fn is_pdf_magic(header: &[u8]) -> bool {
     trimmed.starts_with(b"%PDF-")
 }
 
-pub fn probe_pdf_file(file: &mut File, file_len: u64) -> Result<Option<PdfMetadataProbe>, ToolError> {
+pub fn probe_pdf_file(
+    file: &mut File,
+    file_len: u64,
+) -> Result<Option<PdfMetadataProbe>, ToolError> {
     if file_len == 0 || file_len > MAX_PDF_INPUT_BYTES {
         return Ok(None);
     }
@@ -80,9 +82,7 @@ pub fn read_pdf_file(
     if file_len > MAX_PDF_INPUT_BYTES {
         return Err(ToolError::new(
             "file.pdfTooLarge",
-            format!(
-                "PDF file ({file_len} bytes) exceeds the {MAX_PDF_INPUT_BYTES}-byte limit"
-            ),
+            format!("PDF file ({file_len} bytes) exceeds the {MAX_PDF_INPUT_BYTES}-byte limit"),
         )
         .with_details(serde_json::json!({
             "bytes": file_len,
@@ -484,7 +484,10 @@ fn render_text_pages(
             included_pages.push(page_num);
             truncated = true;
             if idx + 1 < pages.len() {
-                let remaining = pages[idx + 1..].iter().map(|p| p.page_num).collect::<Vec<_>>();
+                let remaining = pages[idx + 1..]
+                    .iter()
+                    .map(|p| p.page_num)
+                    .collect::<Vec<_>>();
                 next_selector =
                     combine_page_continuation(&remaining, next_selector.as_deref(), page_count);
             }
@@ -624,7 +627,10 @@ fn collect_outline_items(
                 return;
             }
         }
-        current = dict.get(b"Next").ok().and_then(|obj| obj.as_reference().ok());
+        current = dict
+            .get(b"Next")
+            .ok()
+            .and_then(|obj| obj.as_reference().ok());
     }
 }
 
@@ -671,8 +677,11 @@ fn inspect_document(doc: &Document) -> PdfMetadataProbe {
     let title = extract_title(doc);
     let has_text_layer = (1..=page_count.min(3))
         .any(|p| extract_page_text(doc, p).is_some_and(|text| has_meaningful_text(&text)));
-    let has_embedded_images = (1..=page_count.min(10))
-        .any(|p| page_map.get(&p).is_some_and(|id| page_has_embedded_images(doc, *id)));
+    let has_embedded_images = (1..=page_count.min(10)).any(|p| {
+        page_map
+            .get(&p)
+            .is_some_and(|id| page_has_embedded_images(doc, *id))
+    });
     PdfMetadataProbe {
         page_count,
         title,
@@ -824,10 +833,17 @@ fn decode_pdf_string(doc: &Document, obj: &Object) -> Option<String> {
     if let Ok(utf8) = std::str::from_utf8(utf8_candidate) {
         return Some(utf8.to_string());
     }
-    if let Some(decoded) = encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes) {
+    if let Some(decoded) =
+        encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes)
+    {
         return Some(decoded.into_owned());
     }
-    Some(encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned())
+    Some(
+        encoding_rs::WINDOWS_1252
+            .decode_without_bom_handling(bytes)
+            .0
+            .into_owned(),
+    )
 }
 
 fn load_pdf_document(bytes: &[u8]) -> Result<Document, ToolError> {
@@ -1124,13 +1140,14 @@ fn rasterize_pdf_pages(
             *image_budget = saved_budget;
             return Err(error);
         }
-        let out_png = match rasterize_single_page(call, &input_path, temp.path(), page_num, rasterizer) {
-            Ok(png) => png,
-            Err(error) => {
-                *image_budget = saved_budget;
-                return Err(error);
-            }
-        };
+        let out_png =
+            match rasterize_single_page(call, &input_path, temp.path(), page_num, rasterizer) {
+                Ok(png) => png,
+                Err(error) => {
+                    *image_budget = saved_budget;
+                    return Err(error);
+                }
+            };
         let processed = match process_image_bytes(&out_png, Some(page_num), None) {
             Ok(processed) => processed,
             Err(error) => {

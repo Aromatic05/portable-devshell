@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    PiGuiWeb,
-    isManagedPiGuiRequest,
-} from "../../src/provider/pi/render/GuiWeb.ts";
+import { PiGuiWeb, isManagedPiGuiRequest } from "../../src/provider/pi/render/GuiWeb.ts";
 
 test("Pi GUI asset rebasing follows the current forwarded Agent mount path", async (t) => {
     const gui = await PiGuiWeb.start("/old/web/agent/");
@@ -32,11 +29,7 @@ test("Pi GUI exposes managed live-session controls but blocks local runtime esca
         ["POST", "/api/sessions/session-1/abort"],
         ["PATCH", "/api/sessions/session-1"],
     ] as const) {
-        assert.equal(
-            isManagedPiGuiRequest(method, path),
-            true,
-            `${method} ${path}`,
-        );
+        assert.equal(isManagedPiGuiRequest(method, path), true, `${method} ${path}`);
     }
 
     for (const [method, path] of [
@@ -50,10 +43,6 @@ test("Pi GUI exposes managed live-session controls but blocks local runtime esca
         ["POST", "/api/sessions/session-1/skills"],
         ["DELETE", "/api/sessions/session-1"],
     ] as const) {
-        assert.equal(
-            isManagedPiGuiRequest(method, path),
-            false,
-            `${method} ${path}`,
-        );
+        assert.equal(isManagedPiGuiRequest(method, path), false, `${method} ${path}`);
     }
 });

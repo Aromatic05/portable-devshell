@@ -38,43 +38,30 @@ export interface PiExtensionApiLike {
         event: "before_agent_start",
         handler: (
             event: BeforeAgentStartEvent,
-        ) =>
-            | BeforeAgentStartEventResult
-            | Promise<BeforeAgentStartEventResult | void>
-            | void,
+        ) => BeforeAgentStartEventResult | Promise<BeforeAgentStartEventResult | void> | void,
     ): void;
     on(
         event: "input",
-        handler: (
-            event: InputEvent,
-        ) => InputEventResult | Promise<InputEventResult | void> | void,
+        handler: (event: InputEvent) => InputEventResult | Promise<InputEventResult | void> | void,
     ): void;
-    on(
-        event: "session_start",
-        handler: (event: SessionStartEvent) => Promise<void> | void,
-    ): void;
+    on(event: "session_start", handler: (event: SessionStartEvent) => Promise<void> | void): void;
     on(
         event: "session_shutdown",
         handler: (event: SessionShutdownEvent) => Promise<void> | void,
     ): void;
     on(
         event: "tool_result",
-        handler: (
-            event: ToolResultEvent,
-        ) =>
+        handler: (event: ToolResultEvent) =>
             | {
                   content?: ToolResultEvent["content"];
                   details?: unknown;
                   isError?: boolean;
               }
-            | Promise<
-                  | {
-                        content?: ToolResultEvent["content"];
-                        details?: unknown;
-                        isError?: boolean;
-                    }
-                  | void
-              >
+            | Promise<{
+                  content?: ToolResultEvent["content"];
+                  details?: unknown;
+                  isError?: boolean;
+              } | void>
             | void,
     ): void;
     getCommands(): Array<{
@@ -90,10 +77,7 @@ export interface PiExtensionApiLike {
         },
     ): void;
     registerTool(tool: PiToolLike): void;
-    sendUserMessage(
-        content: string,
-        options?: { expandPromptTemplates?: boolean },
-    ): void;
+    sendUserMessage(content: string, options?: { expandPromptTemplates?: boolean }): void;
 }
 
 export interface DevshellPiSkillPolicy {
@@ -114,9 +98,7 @@ export interface DevshellPiToolSession {
     readonly modelTools: readonly AgentModelToolDefinitionLike[];
     readonly tools: readonly DevshellPiToolDefinition[];
     listControlSkills?(): Promise<readonly DevshellPiControlSkillEntry[]>;
-    loadControlSkill?(
-        name: string,
-    ): Promise<DevshellPiLoadedControlSkill | undefined>;
+    loadControlSkill?(name: string): Promise<DevshellPiLoadedControlSkill | undefined>;
     callTool(
         toolName: string,
         input: JsonValue,
@@ -143,10 +125,7 @@ export interface DevshellPiExtensionOptions {
 
 export interface DevshellPiWorkspaceBridge {
     close(): Promise<void>;
-    extension(
-        pi: PiExtensionApiLike,
-        options?: DevshellPiExtensionAttachOptions,
-    ): Promise<void>;
+    extension(pi: PiExtensionApiLike, options?: DevshellPiExtensionAttachOptions): Promise<void>;
     loadContextFiles(): Promise<DevshellPiContextFile[]>;
     loadResources(): Promise<DevshellPiWorkspaceResources>;
     refreshResources(): Promise<DevshellPiWorkspaceResources>;
@@ -177,25 +156,18 @@ export function createDevshellPiWorkspaceBridge(
     let closed = false;
     const catalog = [...session.modelTools];
     const toolNames = new Set(session.tools.map((tool) => tool.name));
-    const useTaskHandles =
-        session.capabilities?.taskHandles ?? modelToolsUseTaskHandles(catalog);
-    const taskHandles = useTaskHandles
-        ? new AgentTaskHandleRegistry()
-        : undefined;
+    const useTaskHandles = session.capabilities?.taskHandles ?? modelToolsUseTaskHandles(catalog);
+    const taskHandles = useTaskHandles ? new AgentTaskHandleRegistry() : undefined;
     let resources: DevshellPiWorkspaceResources | undefined;
     let resourcesPromise: Promise<DevshellPiWorkspaceResources> | undefined;
     let resourceGeneration = 0;
     let activeSkillNames: ReadonlySet<string> | undefined;
-    const structuredToolErrors = new Map<
-        string,
-        ProjectedStructuredToolError
-    >();
+    const structuredToolErrors = new Map<string, ProjectedStructuredToolError>();
 
     const fetchResources = async () => {
         const generation = ++resourceGeneration;
         const hasControlSkillHooks =
-            session.listControlSkills !== undefined &&
-            session.loadControlSkill !== undefined;
+            session.listControlSkills !== undefined && session.loadControlSkill !== undefined;
         const skillPolicy = {
             ...(session.skillPolicy?.allowedExtensions === undefined
                 ? {}
@@ -203,10 +175,8 @@ export function createDevshellPiWorkspaceBridge(
             ...(hasControlSkillHooks
                 ? {
                       controlSkills: {
-                          listControlSkills: () =>
-                              session.listControlSkills!(),
-                          loadControlSkill: (name: string) =>
-                              session.loadControlSkill!(name),
+                          listControlSkills: () => session.listControlSkills!(),
+                          loadControlSkill: (name: string) => session.loadControlSkill!(name),
                       },
                   }
                 : {}),
@@ -258,12 +228,7 @@ export function createDevshellPiWorkspaceBridge(
         extension: async (pi, attachOptions = {}) => {
             for (const definition of catalog) {
                 pi.registerTool(
-                    createPiToolDefinition(
-                        definition,
-                        session,
-                        structuredToolErrors,
-                        taskHandles,
-                    ),
+                    createPiToolDefinition(definition, session, structuredToolErrors, taskHandles),
                 );
             }
             pi.on("tool_result", (event) => {
@@ -293,9 +258,7 @@ export function createDevshellPiWorkspaceBridge(
                 return transformDevshellPiSkillInput(
                     active === undefined
                         ? loaded.skills
-                        : loaded.skills.filter((skill) =>
-                              active.has(skill.resource.name),
-                          ),
+                        : loaded.skills.filter((skill) => active.has(skill.resource.name)),
                     event,
                 );
             });

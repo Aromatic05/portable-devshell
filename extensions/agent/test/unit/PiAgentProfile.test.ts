@@ -63,10 +63,7 @@ test("Pi Agent namespace gives the main Agent a stable Codex-style path", () => 
     assert.equal(PI_MAIN_AGENT_PATH, "/root/main");
     assert.equal(createPiChildAgentPath("review_auth"), "/root/main/review_auth");
     assert.equal(resolvePiAgentReference("review_auth"), "/root/main/review_auth");
-    assert.equal(
-        resolvePiAgentReference("/root/main/review_auth"),
-        "/root/main/review_auth",
-    );
+    assert.equal(resolvePiAgentReference("/root/main/review_auth"), "/root/main/review_auth");
     assert.throws(() => createPiChildAgentPath("bad/name"), /Agent name/u);
     assert.throws(() => resolvePiAgentReference("/other/agent"), /\/root\/main/u);
 });

@@ -12,29 +12,37 @@ import { ApprovalViewModel } from "../../src/workspace/approval/ViewModel.ts";
 import type { StreamMessage } from "../../src/client/Stream.ts";
 import { asInstanceName } from "../../src/types/Instance.ts";
 
-test("a delayed snapshot cannot hide an approval already refreshed from the live event stream", { timeout: 5_000 }, async (t) => {
-    const h = fixture(t);
-    const stream = await h.load([request("old")], 1);
-    const older = h.model.refresh();
-    const oldReply = await h.snapshots.next();
+test(
+    "a delayed snapshot cannot hide an approval already refreshed from the live event stream",
+    { timeout: 5_000 },
+    async (t) => {
+        const h = fixture(t);
+        const stream = await h.load([request("old")], 1);
+        const older = h.model.refresh();
+        const oldReply = await h.snapshots.next();
 
-    stream.messages.push(event(2));
-    const newerReply = await h.snapshots.next();
-    newerReply.resolve({ approvals: [request("latest")], lastSeq: 2 });
-    await until(() => h.model.state.lastSeq === 2);
-    const latest = h.model.state;
-    oldReply.resolve({ approvals: [request("old")], lastSeq: 1 });
-    await older;
+        stream.messages.push(event(2));
+        const newerReply = await h.snapshots.next();
+        newerReply.resolve({ approvals: [request("latest")], lastSeq: 2 });
+        await until(() => h.model.state.lastSeq === 2);
+        const latest = h.model.state;
+        oldReply.resolve({ approvals: [request("old")], lastSeq: 1 });
+        await older;
 
-    assert.equal(h.model.state, latest, "the stale reply must not publish or rewind the cursor");
-    assert.deepEqual(ids(h.model), ["latest"]);
-    assert.equal(h.model.state.status, "live");
+        assert.equal(
+            h.model.state,
+            latest,
+            "the stale reply must not publish or rewind the cursor",
+        );
+        assert.deepEqual(ids(h.model), ["latest"]);
+        assert.equal(h.model.state.status, "live");
 
-    stream.messages.push(event(3));
-    (await h.snapshots.next()).resolve({ approvals: [request("next")], lastSeq: 3 });
-    await until(() => h.model.state.lastSeq === 3);
-    assert.deepEqual(ids(h.model), ["next"]);
-});
+        stream.messages.push(event(3));
+        (await h.snapshots.next()).resolve({ approvals: [request("next")], lastSeq: 3 });
+        await until(() => h.model.state.lastSeq === 3);
+        assert.deepEqual(ids(h.model), ["next"]);
+    },
+);
 
 test("equal-sequence refreshes retain the response from the later read", async (t) => {
     const h = fixture(t);
@@ -96,16 +104,30 @@ for (const decision of ["approve", "deny"] as const) {
 
         oldReply.resolve({ approvals: [request("review")], lastSeq: 1 });
         await older;
-        assert.deepEqual(ids(h.model), [], "an in-flight decision must stay optimistically removed");
+        assert.deepEqual(
+            ids(h.model),
+            [],
+            "an in-flight decision must stay optimistically removed",
+        );
 
         const duringDecision = h.model.refresh();
-        (await h.snapshots.next()).resolve({ approvals: [request("review"), request("other")], lastSeq: 1 });
+        (await h.snapshots.next()).resolve({
+            approvals: [request("review"), request("other")],
+            lastSeq: 1,
+        });
         await duringDecision;
-        assert.deepEqual(ids(h.model), ["other"], "refresh must retain other approvals while the decision is pending");
+        assert.deepEqual(
+            ids(h.model),
+            ["other"],
+            "refresh must retain other approvals while the decision is pending",
+        );
         const delayedDuringDecision = h.model.refresh();
         const duringReply = await h.snapshots.next();
 
-        const decided = { ...request("review"), status: decision === "approve" ? "approved" as const : "denied" as const };
+        const decided = {
+            ...request("review"),
+            status: decision === "approve" ? ("approved" as const) : ("denied" as const),
+        };
         action.reply.resolve(decided);
         assert.deepEqual(await deciding, decided);
         const beforeReconcile = h.model.state;
@@ -152,7 +174,11 @@ test("gap recovery cannot rewind a newer refresh and remains reconnecting until 
     recoveryReply.resolve({ approvals: [], lastSeq: 4 });
     const resumed = await h.opened.next();
     assert.equal(resumed.fromSeq, 6);
-    assert.notEqual(h.model.state.status, "live", "a successful snapshot alone does not make the stream live");
+    assert.notEqual(
+        h.model.state.status,
+        "live",
+        "a successful snapshot alone does not make the stream live",
+    );
     opening.resolve();
     await until(() => h.model.state.status === "live");
     assert.equal(stream.closed, true);
@@ -216,46 +242,57 @@ test("a fresh equal-sequence snapshot remains usable and filters terminal approv
     const h = fixture(t);
     await h.load([], 1);
     const refreshing = h.model.refresh();
-    (await h.snapshots.next()).resolve({ approvals: [request("pending"), { ...request("done"), status: "approved" }], lastSeq: 1 });
+    (await h.snapshots.next()).resolve({
+        approvals: [request("pending"), { ...request("done"), status: "approved" }],
+        lastSeq: 1,
+    });
     await refreshing;
     assert.deepEqual(ids(h.model), ["pending"]);
     assert.deepEqual(await h.model.get("pending"), request("pending"));
 });
 
-test("an interrupted live stream reconnects from its consumed cursor and delivers the next approval", { timeout: 5_000 }, async (t) => {
-    const h = fixture(t);
-    const stream = await h.load([], 1);
-    stream.messages.push(event(2));
-    (await h.snapshots.next()).resolve({ approvals: [request("current")], lastSeq: 2 });
-    await until(() => h.model.state.lastSeq === 2);
-    stream.messages.push({ kind: "closed" });
-    await until(() => stream.closed);
-    const resumed = await h.opened.next();
-    assert.equal(resumed.fromSeq, 3);
-    resumed.stream.messages.push(event(3));
-    (await h.snapshots.next()).resolve({ approvals: [request("next")], lastSeq: 3 });
-    await until(() => h.model.state.lastSeq === 3);
-    assert.deepEqual(ids(h.model), ["next"]);
-    assert.equal(h.model.state.status, "live");
-});
+test(
+    "an interrupted live stream reconnects from its consumed cursor and delivers the next approval",
+    { timeout: 5_000 },
+    async (t) => {
+        const h = fixture(t);
+        const stream = await h.load([], 1);
+        stream.messages.push(event(2));
+        (await h.snapshots.next()).resolve({ approvals: [request("current")], lastSeq: 2 });
+        await until(() => h.model.state.lastSeq === 2);
+        stream.messages.push({ kind: "closed" });
+        await until(() => stream.closed);
+        const resumed = await h.opened.next();
+        assert.equal(resumed.fromSeq, 3);
+        resumed.stream.messages.push(event(3));
+        (await h.snapshots.next()).resolve({ approvals: [request("next")], lastSeq: 3 });
+        await until(() => h.model.state.lastSeq === 3);
+        assert.deepEqual(ids(h.model), ["next"]);
+        assert.equal(h.model.state.status, "live");
+    },
+);
 
-test("failed gap recovery stays reconnecting and retries without skipping the missing events", { timeout: 5_000 }, async (t) => {
-    const h = fixture(t);
-    const stream = await h.load([request("current")], 1);
-    stream.messages.push(gap(2, 4));
-    (await h.snapshots.next()).reject(new Error("snapshot temporarily unavailable"));
-    await until(() => stream.closed);
-    assert.equal(h.model.state.status, "reconnecting");
-    assert.deepEqual(ids(h.model), ["current"]);
-    assert.equal(h.model.state.lastSeq, 1);
-    const retried = await h.opened.next();
-    assert.equal(retried.fromSeq, 2);
-    retried.stream.messages.push(gap(2, 4));
-    (await h.snapshots.next()).resolve({ approvals: [request("recovered")], lastSeq: 4 });
-    assert.equal((await h.opened.next()).fromSeq, 5);
-    await until(() => h.model.state.status === "live");
-    assert.deepEqual(ids(h.model), ["recovered"]);
-});
+test(
+    "failed gap recovery stays reconnecting and retries without skipping the missing events",
+    { timeout: 5_000 },
+    async (t) => {
+        const h = fixture(t);
+        const stream = await h.load([request("current")], 1);
+        stream.messages.push(gap(2, 4));
+        (await h.snapshots.next()).reject(new Error("snapshot temporarily unavailable"));
+        await until(() => stream.closed);
+        assert.equal(h.model.state.status, "reconnecting");
+        assert.deepEqual(ids(h.model), ["current"]);
+        assert.equal(h.model.state.lastSeq, 1);
+        const retried = await h.opened.next();
+        assert.equal(retried.fromSeq, 2);
+        retried.stream.messages.push(gap(2, 4));
+        (await h.snapshots.next()).resolve({ approvals: [request("recovered")], lastSeq: 4 });
+        assert.equal((await h.opened.next()).fromSeq, 5);
+        await until(() => h.model.state.status === "live");
+        assert.deepEqual(ids(h.model), ["recovered"]);
+    },
+);
 
 test("late initial load and refresh replies cannot repopulate a closed projection", async (t) => {
     const h = fixture(t);
@@ -278,7 +315,8 @@ for (const outcome of ["success", "failure"] as const) {
         const h = fixture(t);
         await h.load([request("review")], 10);
         const deciding = h.model.decide("review", "approve");
-        const completed = outcome === "failure" ? assert.rejects(deciding, /old decision failed/u) : deciding;
+        const completed =
+            outcome === "failure" ? assert.rejects(deciding, /old decision failed/u) : deciding;
         const action = await h.decisions.next();
         h.model.close();
         await h.load([request("replacement")], 1);
@@ -288,14 +326,22 @@ for (const outcome of ["success", "failure"] as const) {
         await completed;
         await turn();
         assert.equal(h.model.state, replacement);
-        assert.equal(h.snapshotCount(), 2, "the old decision must not refresh the replacement lifecycle");
+        assert.equal(
+            h.snapshotCount(),
+            2,
+            "the old decision must not refresh the replacement lifecycle",
+        );
     });
 }
 
 function fixture(t: TestContext) {
     const snapshots = new Queue<Deferred<ApprovalListResult>>();
     const decisions = new Queue<{
-        input: { approvalId: string; decision: ApprovalDecisionValue; options?: ApprovalDecisionOptions };
+        input: {
+            approvalId: string;
+            decision: ApprovalDecisionValue;
+            options?: ApprovalDecisionOptions;
+        };
         reply: Deferred<ApprovalRequest>;
     }>();
     const opened = new Queue<{ fromSeq: number; stream: ControlledStream }>();
@@ -329,7 +375,10 @@ function fixture(t: TestContext) {
     });
     t.after(() => model.close());
     return {
-        model, snapshots, decisions, opened,
+        model,
+        snapshots,
+        decisions,
+        opened,
         openCount: () => openCount,
         snapshotCount: () => snapshotCount,
         holdNextOpen() {
@@ -358,7 +407,10 @@ interface Deferred<T> {
 function deferred<T>(): Deferred<T> {
     let resolve!: (value: T) => void;
     let reject!: (error: Error) => void;
-    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+    const promise = new Promise<T>((yes, no) => {
+        resolve = yes;
+        reject = no;
+    });
     return { promise, resolve, reject };
 }
 
@@ -383,23 +435,41 @@ class ControlledStream {
     readonly messages = new Queue<StreamMessage<ApprovalEvent>>();
     closed = false;
 
-    next() { return this.messages.next(); }
-    close() { this.closed = true; this.messages.push({ kind: "closed" }); }
+    next() {
+        return this.messages.next();
+    }
+    close() {
+        this.closed = true;
+        this.messages.push({ kind: "closed" });
+    }
 }
 
 function request(approvalId: string): ApprovalRequest {
     return {
-        approvalId, callId: `call-${approvalId}`, instance: asInstanceName("alpha"),
-        createdAt: "2026-10-20T00:00:00.000Z", expiresAt: "2026-10-20T00:05:00.000Z",
-        inputSummary: "deploy", reason: "Review deployment", riskLevel: "high",
-        source: "web", status: "pending", toolName: "deploy",
+        approvalId,
+        callId: `call-${approvalId}`,
+        instance: asInstanceName("alpha"),
+        createdAt: "2026-10-20T00:00:00.000Z",
+        expiresAt: "2026-10-20T00:05:00.000Z",
+        inputSummary: "deploy",
+        reason: "Review deployment",
+        riskLevel: "high",
+        source: "web",
+        status: "pending",
+        toolName: "deploy",
     };
 }
 
 function event(seq: number): StreamMessage<ApprovalEvent> {
-    return { kind: "event", event: {
-        seq, instanceName: asInstanceName("alpha"), type: "approval.requested", at: "2026-10-20T00:00:00.000Z",
-    } };
+    return {
+        kind: "event",
+        event: {
+            seq,
+            instanceName: asInstanceName("alpha"),
+            type: "approval.requested",
+            at: "2026-10-20T00:00:00.000Z",
+        },
+    };
 }
 
 function gap(fromSeq: number, lastSeq: number): StreamMessage<ApprovalEvent> {

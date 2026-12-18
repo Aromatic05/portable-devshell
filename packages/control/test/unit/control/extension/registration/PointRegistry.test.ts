@@ -36,14 +36,10 @@ test("Extension Point registry delegates declaration, binding, and resource vali
                 return Object.freeze({ ...declaration, title: "Parsed" });
             },
             validateBinding(binding, context) {
-                events.push(
-                    `binding:${context.extensionId}:${context.id}:${String(binding)}`,
-                );
+                events.push(`binding:${context.extensionId}:${context.id}:${String(binding)}`);
             },
             async validateBindingResources(binding, context) {
-                events.push(
-                    `resources:${context.codeDirectory}:${context.id}:${String(binding)}`,
-                );
+                events.push(`resources:${context.codeDirectory}:${context.id}:${String(binding)}`);
             },
         },
     ]);
@@ -53,10 +49,10 @@ test("Extension Point registry delegates declaration, binding, and resource vali
         id: "entry",
     };
 
-    assert.deepEqual(
-        registry.parseDeclaration("test.point", { id: "entry" }, "example"),
-        { id: "entry", title: "Parsed" },
-    );
+    assert.deepEqual(registry.parseDeclaration("test.point", { id: "entry" }, "example"), {
+        id: "entry",
+        title: "Parsed",
+    });
     registry.validateBinding("test.point", "handler", context);
     await registry.validateBindingResources("test.point", "handler", context);
     assert.deepEqual(events, [
@@ -69,12 +65,7 @@ test("Extension Point registry delegates declaration, binding, and resource vali
 test("Extension Point registry rejects an unsupported point before owner validation", async () => {
     const registry = new ExtensionPointRegistry([]);
     assert.throws(
-        () =>
-            registry.parseDeclaration(
-                "future.point",
-                { id: "entry" },
-                "example",
-            ),
+        () => registry.parseDeclaration("future.point", { id: "entry" }, "example"),
         /Extension example declares unsupported Extension Point future\.point/u,
     );
     assert.throws(

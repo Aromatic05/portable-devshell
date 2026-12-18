@@ -12,10 +12,7 @@ import { findAuditContext } from "./Audit.js";
 
 const CONTEXT_SEPARATOR = "\u0000";
 
-export function tuiRouteContextKey(
-    page: TuiPageId,
-    instance: string | undefined,
-): string {
+export function tuiRouteContextKey(page: TuiPageId, instance: string | undefined): string {
     return `${page}${CONTEXT_SEPARATOR}${routeContextInstance(page, instance) ?? "-"}`;
 }
 
@@ -33,24 +30,15 @@ export function currentTuiRoute(state: TuiAppState): TuiRoute {
 }
 
 export function currentTuiRouteStack(state: TuiAppState): readonly TuiRoute[] {
-    const key = tuiRouteContextKey(
-        state.ui.selectedPage,
-        state.ui.selectedInstance,
-    );
+    const key = tuiRouteContextKey(state.ui.selectedPage, state.ui.selectedInstance);
     return state.ui.routeStacks[key] ?? [rootTuiRoute(state.ui.selectedPage)];
 }
 
-export function currentTuiRouteViewState(
-    state: TuiAppState,
-): TuiRouteViewState {
+export function currentTuiRouteViewState(state: TuiAppState): TuiRouteViewState {
     const route = currentTuiRoute(state);
     return (
         state.ui.routeViewStates[
-            tuiRouteViewKey(
-                state.ui.selectedPage,
-                state.ui.selectedInstance,
-                route,
-            )
+            tuiRouteViewKey(state.ui.selectedPage, state.ui.selectedInstance, route)
         ] ?? defaultTuiRouteViewState()
     );
 }
@@ -59,10 +47,7 @@ export function currentTuiRouteScrollKey(state: TuiAppState): string {
     return `${tuiRouteViewKey(state.ui.selectedPage, state.ui.selectedInstance, currentTuiRoute(state))}${CONTEXT_SEPARATOR}main`;
 }
 
-export function currentTuiRouteItemKey(
-    state: TuiAppState,
-    itemId: string,
-): string {
+export function currentTuiRouteItemKey(state: TuiAppState, itemId: string): string {
     const route = currentTuiRoute(state);
     const rootScoped =
         route.view === "list" ||
@@ -71,10 +56,7 @@ export function currentTuiRouteItemKey(
         route.view === "contexts" ||
         route.view === "index" ||
         route.view === "session";
-    const scopedInstance = routeContextInstance(
-        state.ui.selectedPage,
-        state.ui.selectedInstance,
-    );
+    const scopedInstance = routeContextInstance(state.ui.selectedPage, state.ui.selectedInstance);
     const prefix = rootScoped
         ? `${state.ui.selectedPage}:${scopedInstance}`
         : tuiRouteViewKey(state.ui.selectedPage, scopedInstance, route);
@@ -116,13 +98,8 @@ export function transitionTuiRouteContext(
 export function pushTuiRoute(state: TuiAppState, route: TuiRoute): TuiAppState {
     assertRoutePage(state, route);
     const saved = persistCurrentTuiRouteView(state);
-    const key = tuiRouteContextKey(
-        saved.ui.selectedPage,
-        saved.ui.selectedInstance,
-    );
-    const stack = saved.ui.routeStacks[key] ?? [
-        rootTuiRoute(saved.ui.selectedPage),
-    ];
+    const key = tuiRouteContextKey(saved.ui.selectedPage, saved.ui.selectedInstance);
+    const stack = saved.ui.routeStacks[key] ?? [rootTuiRoute(saved.ui.selectedPage)];
     return restoreCurrentTuiRouteView(
         {
             ...saved,
@@ -142,10 +119,7 @@ export function popTuiRoute(state: TuiAppState): TuiAppState {
     const stack = currentTuiRouteStack(state);
     if (stack.length <= 1) return state;
     const saved = persistCurrentTuiRouteView(state);
-    const key = tuiRouteContextKey(
-        saved.ui.selectedPage,
-        saved.ui.selectedInstance,
-    );
+    const key = tuiRouteContextKey(saved.ui.selectedPage, saved.ui.selectedInstance);
     return restoreCurrentTuiRouteView({
         ...saved,
         ui: {
@@ -155,19 +129,11 @@ export function popTuiRoute(state: TuiAppState): TuiAppState {
     });
 }
 
-export function replaceTuiRoute(
-    state: TuiAppState,
-    route: TuiRoute,
-): TuiAppState {
+export function replaceTuiRoute(state: TuiAppState, route: TuiRoute): TuiAppState {
     assertRoutePage(state, route);
     const saved = persistCurrentTuiRouteView(state);
-    const key = tuiRouteContextKey(
-        saved.ui.selectedPage,
-        saved.ui.selectedInstance,
-    );
-    const stack = saved.ui.routeStacks[key] ?? [
-        rootTuiRoute(saved.ui.selectedPage),
-    ];
+    const key = tuiRouteContextKey(saved.ui.selectedPage, saved.ui.selectedInstance);
+    const stack = saved.ui.routeStacks[key] ?? [rootTuiRoute(saved.ui.selectedPage)];
     return restoreCurrentTuiRouteView(
         {
             ...saved,
@@ -185,10 +151,7 @@ export function replaceTuiRoute(
 
 export function resetTuiRoute(state: TuiAppState): TuiAppState {
     const saved = persistCurrentTuiRouteView(state);
-    const key = tuiRouteContextKey(
-        saved.ui.selectedPage,
-        saved.ui.selectedInstance,
-    );
+    const key = tuiRouteContextKey(saved.ui.selectedPage, saved.ui.selectedInstance);
     return restoreCurrentTuiRouteView({
         ...saved,
         ui: {
@@ -206,11 +169,7 @@ export function updateCurrentTuiRouteView(
     update: (view: TuiRouteViewState) => TuiRouteViewState,
 ): TuiAppState {
     const route = currentTuiRoute(state);
-    const key = tuiRouteViewKey(
-        state.ui.selectedPage,
-        state.ui.selectedInstance,
-        route,
-    );
+    const key = tuiRouteViewKey(state.ui.selectedPage, state.ui.selectedInstance, route);
     const current = state.ui.routeViewStates[key] ?? defaultTuiRouteViewState();
     return {
         ...state,
@@ -236,8 +195,7 @@ export function reconcileTuiRouteResources(
         const instance = instanceValue === "-" ? undefined : instanceValue;
         let validLength = 1;
         for (let index = 1; index < stack.length; index += 1) {
-            if (!isTuiRouteResourceValid(domains, stack[index]!, instance))
-                break;
+            if (!isTuiRouteResourceValid(domains, stack[index]!, instance)) break;
             validLength = index + 1;
         }
         routeStacks[key] = stack.slice(0, validLength);
@@ -259,16 +217,10 @@ function isTuiRouteResourceValid(
         const resolved = route.instance ?? instance;
         if (resolved === undefined) return false;
         const registered = domains.context.contexts.some((context) =>
-            context.environments.some(
-                (environment) => environment.instance === resolved,
-            ),
+            context.environments.some((environment) => environment.instance === resolved),
         );
-        const messageEntries =
-            domains.messages.instances[resolved]?.entries ?? [];
-        return (
-            registered ||
-            messageEntries.some((entry) => entry.ctxId === route.ctxId)
-        );
+        const messageEntries = domains.messages.instances[resolved]?.entries ?? [];
+        return registered || messageEntries.some((entry) => entry.ctxId === route.ctxId);
     }
     if (route.page === "audit" && route.view !== "contexts") {
         if (instance === undefined) return false;
@@ -282,10 +234,7 @@ function isTuiRouteResourceValid(
     return true;
 }
 
-export function selectBreadcrumbSegments(
-    state: TuiAppState,
-    domains: TuiDomainReader,
-): string[] {
+export function selectBreadcrumbSegments(state: TuiAppState, domains: TuiDomainReader): string[] {
     const route = currentTuiRoute(state);
     const segments: string[] = [route.page];
     switch (route.page) {
@@ -311,52 +260,30 @@ export function selectBreadcrumbSegments(
                 const descriptor = domains.extension.tuiPages.find(
                     (page) => page.id === route.pageId,
                 );
-                segments.push(
-                    truncateTuiBreadcrumbSegment(
-                        descriptor?.title ?? route.pageId,
-                    ),
-                );
+                segments.push(truncateTuiBreadcrumbSegment(descriptor?.title ?? route.pageId));
             }
             break;
         case "connections":
             if (route.view === "connector")
-                segments.push(
-                    "connector",
-                    truncateTuiBreadcrumbSegment(route.connectorId),
-                );
+                segments.push("connector", truncateTuiBreadcrumbSegment(route.connectorId));
             if (route.view === "oauth")
-                segments.push(
-                    "oauth",
-                    truncateTuiBreadcrumbSegment(route.providerId),
-                );
+                segments.push("oauth", truncateTuiBreadcrumbSegment(route.providerId));
             if (route.view === "reverse")
-                segments.push(
-                    "reverse",
-                    truncateTuiBreadcrumbSegment(route.instanceId),
-                );
+                segments.push("reverse", truncateTuiBreadcrumbSegment(route.instanceId));
             break;
     }
     return segments;
 }
 
-
-
 export function truncateTuiBreadcrumbSegment(value: string): string {
-    return value.length <= 16
-        ? value
-        : `${value.slice(0, 8)}…${value.slice(-4)}`;
+    return value.length <= 16 ? value : `${value.slice(0, 8)}…${value.slice(-4)}`;
 }
 
 function persistCurrentTuiRouteView(state: TuiAppState): TuiAppState {
     const route = currentTuiRoute(state);
-    const key = tuiRouteViewKey(
-        state.ui.selectedPage,
-        state.ui.selectedInstance,
-        route,
-    );
+    const key = tuiRouteViewKey(state.ui.selectedPage, state.ui.selectedInstance, route);
     const scrollKey = currentTuiRouteScrollKey(state);
-    const previous =
-        state.ui.routeViewStates[key] ?? defaultTuiRouteViewState();
+    const previous = state.ui.routeViewStates[key] ?? defaultTuiRouteViewState();
     const focusRegion = isPersistentFocusScope(state.interaction.focusScope)
         ? state.interaction.focusScope
         : previous.focusRegion;
@@ -369,9 +296,7 @@ function persistCurrentTuiRouteView(state: TuiAppState): TuiAppState {
                 [key]: {
                     ...previous,
                     focusRegion,
-                    scrollOffset:
-                        state.ui.scrollOffsets[scrollKey] ??
-                        previous.scrollOffset,
+                    scrollOffset: state.ui.scrollOffsets[scrollKey] ?? previous.scrollOffset,
                     selectedItemId: state.ui.mainFocusId,
                 },
             },
@@ -379,10 +304,7 @@ function persistCurrentTuiRouteView(state: TuiAppState): TuiAppState {
     };
 }
 
-function restoreCurrentTuiRouteView(
-    state: TuiAppState,
-    forceMainFocus = false,
-): TuiAppState {
+function restoreCurrentTuiRouteView(state: TuiAppState, forceMainFocus = false): TuiAppState {
     const view = currentTuiRouteViewState(state);
     const route = currentTuiRoute(state);
     const focusScope = forceMainFocus ? "mainBoxes" : view.focusRegion;
@@ -405,9 +327,7 @@ function restoreCurrentTuiRouteView(
     };
 }
 
-function isPersistentFocusScope(
-    scope: TuiAppState["interaction"]["focusScope"],
-): boolean {
+function isPersistentFocusScope(scope: TuiAppState["interaction"]["focusScope"]): boolean {
     return (
         scope === "sidebarContext" ||
         scope === "sidebarInstances" ||
@@ -419,10 +339,7 @@ function isPersistentFocusScope(
     );
 }
 
-function routeContextInstance(
-    page: TuiPageId,
-    instance: string | undefined,
-): string | undefined {
+function routeContextInstance(page: TuiPageId, instance: string | undefined): string | undefined {
     return page === "messages" || page === "extensions" ? undefined : instance;
 }
 

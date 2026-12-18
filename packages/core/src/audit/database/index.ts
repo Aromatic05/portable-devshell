@@ -10,7 +10,12 @@ import {
 } from "node:zlib";
 
 import type { ToolCallQuery, ToolCallRecord } from "@portable-devshell/shared";
-import type { AuditToolCallFailureSummary, InstanceLogEntry, LogQuery, StateStore } from "../Api.js";
+import type {
+    AuditToolCallFailureSummary,
+    InstanceLogEntry,
+    LogQuery,
+    StateStore,
+} from "../Api.js";
 
 import {
     startAuditPayloadBackfill,
@@ -19,10 +24,7 @@ import {
 } from "./Background.js";
 import type { AuditRecordStore, AuditSequenceStore } from "../RecordStore.js";
 import { minimumAuditStorageBytes } from "./Limits.js";
-import {
-    assertSqliteSchemaVersionSupported,
-    readSqlitePragmaNumber,
-} from "./Schema.js";
+import { assertSqliteSchemaVersionSupported, readSqlitePragmaNumber } from "./Schema.js";
 
 export type AuditRecordCollection = "events" | "logs" | "toolCalls";
 
@@ -46,10 +48,7 @@ export interface AuditDatabaseStats {
 
 export interface AuditToolCallRecordStore extends AuditRecordStore<ToolCallRecord> {
     hasCall(callId: string): boolean;
-    readFailureSummary(
-        sinceMs: number,
-        untilMs: number,
-    ): AuditToolCallFailureSummary;
+    readFailureSummary(sinceMs: number, untilMs: number): AuditToolCallFailureSummary;
     readQuery(query: ToolCallQuery, options?: { deferFirstByteLimit: boolean }): ToolCallRecord[];
 }
 
@@ -120,13 +119,9 @@ export class AuditDatabase {
             get: async (key) => {
                 validateStateIdentifier("key", key);
                 const row = this.#database
-                    .prepare(
-                        "SELECT payload FROM state_records WHERE namespace = ? AND key = ?",
-                    )
+                    .prepare("SELECT payload FROM state_records WHERE namespace = ? AND key = ?")
                     .get(namespace, key) as { payload: string } | undefined;
-                return row === undefined
-                    ? undefined
-                    : (JSON.parse(row.payload) as TValue);
+                return row === undefined ? undefined : (JSON.parse(row.payload) as TValue);
             },
             list: async () => {
                 const rows = this.#database
@@ -140,9 +135,7 @@ export class AuditDatabase {
                 this.#assertAcceptingWrites();
                 validateStateIdentifier("key", key);
                 const removed = this.#database
-                    .prepare(
-                        "DELETE FROM state_records WHERE namespace = ? AND key = ?",
-                    )
+                    .prepare("DELETE FROM state_records WHERE namespace = ? AND key = ?")
                     .run(namespace, key);
                 if (removed.changes > 0) {
                     this.#walPendingBytes += WAL_MINIMUM_WRITE_BYTES;
@@ -166,15 +159,10 @@ export class AuditDatabase {
                 "INSERT INTO state_records(namespace, key, payload, payload_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(namespace, key) DO UPDATE SET payload = excluded.payload, payload_bytes = excluded.payload_bytes",
             )
             .run(namespace, key, payload, payloadBytes);
-        this.#walPendingBytes += Math.max(
-            payloadBytes,
-            WAL_MINIMUM_WRITE_BYTES,
-        );
+        this.#walPendingBytes += Math.max(payloadBytes, WAL_MINIMUM_WRITE_BYTES);
     }
 
-    toolCallStore(
-        options: AuditStoreOptions<ToolCallRecord>,
-    ): AuditToolCallRecordStore {
+    toolCallStore(options: AuditStoreOptions<ToolCallRecord>): AuditToolCallRecordStore {
         this.#assertOpen();
         return new AuditToolCallRecordStoreSqlite(this, options);
     }
@@ -242,7 +230,10 @@ export class AuditDatabase {
             this.#evictForPayloadLimit();
             this.#scheduleWalCheckpoint();
         });
-        this.#writeTail = write.then(() => undefined, () => undefined);
+        this.#writeTail = write.then(
+            () => undefined,
+            () => undefined,
+        );
         return write;
     }
 
@@ -253,10 +244,7 @@ export class AuditDatabase {
                 .prepare(
                     "SELECT payload, body, body_codec AS bodyCodec FROM audit_records WHERE collection = ? AND occurred_at_ms >= ? ORDER BY id ASC",
                 )
-                .all(
-                    collection,
-                    this.#retentionCutoff(),
-                ) as unknown as AuditStoredRow[]
+                .all(collection, this.#retentionCutoff()) as unknown as AuditStoredRow[]
         ).map((row) => decodeStoredRecord<TRecord>(collection, row));
     }
 
@@ -273,20 +261,14 @@ export class AuditDatabase {
             maxDecodedBytes !== undefined &&
             (!Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 1)
         ) {
-            throw new TypeError(
-                `Invalid audit decoded byte limit: ${maxDecodedBytes}.`,
-            );
+            throw new TypeError(`Invalid audit decoded byte limit: ${maxDecodedBytes}.`);
         }
         const statement = this.#database.prepare(
             "SELECT payload, body, body_codec AS bodyCodec FROM audit_records WHERE collection = ? AND occurred_at_ms >= ? ORDER BY id DESC LIMIT ?",
         );
         const records: TRecord[] = [];
         let decodedBytes = 0;
-        for (const value of statement.iterate(
-            collection,
-            this.#retentionCutoff(),
-            limit,
-        )) {
+        for (const value of statement.iterate(collection, this.#retentionCutoff(), limit)) {
             const record = decodeStoredRecord<TRecord>(
                 collection,
                 value as unknown as AuditStoredRow,
@@ -311,19 +293,14 @@ export class AuditDatabase {
         if (!Number.isSafeInteger(fromSeq) || fromSeq < 0) {
             throw new TypeError(`Invalid audit sequence start: ${fromSeq}.`);
         }
-        if (
-            limit !== undefined &&
-            (!Number.isSafeInteger(limit) || limit < 1)
-        ) {
+        if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
             throw new TypeError(`Invalid audit sequence limit: ${limit}.`);
         }
         if (
             maxDecodedBytes !== undefined &&
             (!Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 1)
         ) {
-            throw new TypeError(
-                `Invalid audit decoded byte limit: ${maxDecodedBytes}.`,
-            );
+            throw new TypeError(`Invalid audit decoded byte limit: ${maxDecodedBytes}.`);
         }
         const collectionSql = auditCollectionSql(collection);
         const statement = this.#database.prepare(
@@ -357,11 +334,20 @@ export class AuditDatabase {
         const fromSeq = query.fromSeq ?? 1;
         const limit = query.limit ?? 32;
         const maxDecodedBytes = query.maxDecodedBytes ?? 256 * 1024;
-        if (!query.callId || query.callId.length > 256 || !query.ctxId || query.ctxId.length > 256 ||
-            !Number.isSafeInteger(fromSeq) || fromSeq < 1 ||
-            !Number.isSafeInteger(limit) || limit < 1 || limit > 128 ||
-            !Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 1 ||
-            maxDecodedBytes > 1024 * 1024)
+        if (
+            !query.callId ||
+            query.callId.length > 256 ||
+            !query.ctxId ||
+            query.ctxId.length > 256 ||
+            !Number.isSafeInteger(fromSeq) ||
+            fromSeq < 1 ||
+            !Number.isSafeInteger(limit) ||
+            limit < 1 ||
+            limit > 128 ||
+            !Number.isSafeInteger(maxDecodedBytes) ||
+            maxDecodedBytes < 1 ||
+            maxDecodedBytes > 1024 * 1024
+        )
             throw new TypeError("Invalid ToolCall log query.");
         const statement = this.#database.prepare(
             `SELECT payload, body, body_codec AS bodyCodec FROM audit_records
@@ -373,9 +359,17 @@ export class AuditDatabase {
         );
         const records: InstanceLogEntry[] = [];
         let decodedBytes = 0;
-        for (const row of statement.iterate(this.#retentionCutoff(), query.callId,
-            query.ctxId, fromSeq, limit)) {
-            const record = decodeStoredRecord<InstanceLogEntry>("logs", row as unknown as AuditStoredRow);
+        for (const row of statement.iterate(
+            this.#retentionCutoff(),
+            query.callId,
+            query.ctxId,
+            fromSeq,
+            limit,
+        )) {
+            const record = decodeStoredRecord<InstanceLogEntry>(
+                "logs",
+                row as unknown as AuditStoredRow,
+            );
             records.push(record);
             decodedBytes += Buffer.byteLength(record.message, "utf8");
             if (decodedBytes >= maxDecodedBytes) break;
@@ -383,23 +377,19 @@ export class AuditDatabase {
         return records;
     }
 
-    readToolCallRecords(query: ToolCallQuery, options?: { deferFirstByteLimit: boolean }): ToolCallRecord[] {
+    readToolCallRecords(
+        query: ToolCallQuery,
+        options?: { deferFirstByteLimit: boolean },
+    ): ToolCallRecord[] {
         this.#assertOpen();
-        if (
-            query.limit !== undefined &&
-            (!Number.isSafeInteger(query.limit) || query.limit < 1)
-        ) {
-            throw new TypeError(
-                `Invalid audit tool-call limit: ${query.limit}.`,
-            );
+        if (query.limit !== undefined && (!Number.isSafeInteger(query.limit) || query.limit < 1)) {
+            throw new TypeError(`Invalid audit tool-call limit: ${query.limit}.`);
         }
         if (
             query.maxBytes !== undefined &&
             (!Number.isSafeInteger(query.maxBytes) || query.maxBytes < 1)
         ) {
-            throw new TypeError(
-                `Invalid audit tool-call maxBytes: ${query.maxBytes}.`,
-            );
+            throw new TypeError(`Invalid audit tool-call maxBytes: ${query.maxBytes}.`);
         }
         const predicates = ["collection = 'toolCalls'", "occurred_at_ms >= ?"];
         const parameters: Array<number | string> = [this.#retentionCutoff()];
@@ -456,8 +446,7 @@ export class AuditDatabase {
             const row = value as { payload: string };
             if (query.maxBytes !== undefined) {
                 const rowBytes =
-                    Buffer.byteLength(row.payload, "utf8") +
-                    (records.length === 0 ? 0 : 1);
+                    Buffer.byteLength(row.payload, "utf8") + (records.length === 0 ? 0 : 1);
                 if (bytes + rowBytes > query.maxBytes) {
                     if (records.length === 0) {
                         if (options?.deferFirstByteLimit !== true)
@@ -481,16 +470,9 @@ export class AuditDatabase {
         return this.#readToolCallId(callId) !== undefined;
     }
 
-    readToolCallFailureSummary(
-        sinceMs: number,
-        untilMs: number,
-    ): AuditToolCallFailureSummary {
+    readToolCallFailureSummary(sinceMs: number, untilMs: number): AuditToolCallFailureSummary {
         this.#assertOpen();
-        if (
-            !Number.isSafeInteger(sinceMs) ||
-            !Number.isSafeInteger(untilMs) ||
-            sinceMs > untilMs
-        ) {
+        if (!Number.isSafeInteger(sinceMs) || !Number.isSafeInteger(untilMs) || sinceMs > untilMs) {
             throw new TypeError("Invalid audit tool-call failure window.");
         }
         const effectiveSinceMs = Math.max(sinceMs, this.#retentionCutoff());
@@ -502,9 +484,7 @@ export class AuditDatabase {
             COALESCE(json_extract(payload, '$.source'), '') != 'extension'
         `;
         const count = this.#database
-            .prepare(
-                `SELECT COUNT(*) AS count FROM audit_records WHERE ${where}`,
-            )
+            .prepare(`SELECT COUNT(*) AS count FROM audit_records WHERE ${where}`)
             .get(effectiveSinceMs, untilMs) as { count: number };
         if (count.count === 0) return { count: 0 };
         const latest = this.#database
@@ -526,10 +506,7 @@ export class AuditDatabase {
         return value === undefined ? 0 : Number(value);
     }
 
-    #trimCollectionRecords(
-        collection: AuditRecordCollection,
-        maxRecords: number,
-    ): void {
+    #trimCollectionRecords(collection: AuditRecordCollection, maxRecords: number): void {
         const boundary = this.#database
             .prepare(
                 "SELECT id FROM audit_records WHERE collection = ? ORDER BY id DESC LIMIT 1 OFFSET ?",
@@ -542,14 +519,10 @@ export class AuditDatabase {
             )
             .get(collection, boundary.id) as { payloadBytes: number };
         this.#database
-            .prepare(
-                "DELETE FROM audit_records WHERE collection = ? AND id <= ?",
-            )
+            .prepare("DELETE FROM audit_records WHERE collection = ? AND id <= ?")
             .run(collection, boundary.id);
         if (this.#payloadBytes !== undefined) {
-            this.#setPayloadBytes(
-                Math.max(0, this.#payloadBytes - removed.payloadBytes),
-            );
+            this.#setPayloadBytes(Math.max(0, this.#payloadBytes - removed.payloadBytes));
         }
     }
 
@@ -557,12 +530,8 @@ export class AuditDatabase {
         this.#database.exec("PRAGMA cache_size = -512");
         this.#database.exec("PRAGMA journal_mode = WAL");
         this.#database.exec("PRAGMA synchronous = NORMAL");
-        this.#database.exec(
-            `PRAGMA wal_autocheckpoint = ${WAL_AUTOCHECKPOINT_PAGES}`,
-        );
-        this.#database.exec(
-            `PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT_BYTES}`,
-        );
+        this.#database.exec(`PRAGMA wal_autocheckpoint = ${WAL_AUTOCHECKPOINT_PAGES}`);
+        this.#database.exec(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT_BYTES}`);
         this.#database.exec("PRAGMA auto_vacuum = INCREMENTAL");
         this.#database.exec(`
             CREATE TABLE IF NOT EXISTS audit_records (
@@ -647,33 +616,23 @@ export class AuditDatabase {
         } else if (this.#payloadBackfill !== undefined) {
             this.#payloadBackfillBytes += stored.payloadBytes;
         }
-        this.#walPendingBytes += Math.max(
-            stored.payloadBytes,
-            WAL_MINIMUM_WRITE_BYTES,
-        );
+        this.#walPendingBytes += Math.max(stored.payloadBytes, WAL_MINIMUM_WRITE_BYTES);
 
         const sequence = options.sequence?.(record);
         if (sequence !== undefined) {
             if (!Number.isSafeInteger(sequence) || sequence < 0) {
-                throw new TypeError(
-                    `Invalid ${collection} sequence: ${sequence}`,
-                );
+                throw new TypeError(`Invalid ${collection} sequence: ${sequence}`);
             }
             const current = this.readHighWater(collection);
             if (sequence > current) {
-                this.#writeMetadata(
-                    `highWater:${collection}`,
-                    String(sequence),
-                );
+                this.#writeMetadata(`highWater:${collection}`, String(sequence));
             }
         }
     }
 
     #readPayloadBytes(): number {
         const row = this.#database
-            .prepare(
-                "SELECT COALESCE(SUM(payload_bytes), 0) AS payloadBytes FROM audit_records",
-            )
+            .prepare("SELECT COALESCE(SUM(payload_bytes), 0) AS payloadBytes FROM audit_records")
             .get() as { payloadBytes: number };
         return row.payloadBytes;
     }
@@ -688,11 +647,7 @@ export class AuditDatabase {
     }
 
     #startPayloadBackfill(): void {
-        if (
-            this.#payloadBytes !== undefined ||
-            this.#payloadBackfill !== undefined
-        )
-            return;
+        if (this.#payloadBytes !== undefined || this.#payloadBackfill !== undefined) return;
         const highWaterRow = this.#database
             .prepare("SELECT id FROM audit_records ORDER BY id DESC LIMIT 1")
             .get() as { id: number } | undefined;
@@ -704,13 +659,8 @@ export class AuditDatabase {
                 this.#filePath,
                 highWater,
                 (historicalBytes) => {
-                    if (
-                        this.#closed ||
-                        generation !== this.#payloadBackfillGeneration
-                    )
-                        return;
-                    const payloadBytes =
-                        historicalBytes + this.#payloadBackfillBytes;
+                    if (this.#closed || generation !== this.#payloadBackfillGeneration) return;
+                    const payloadBytes = historicalBytes + this.#payloadBackfillBytes;
                     this.#payloadBackfill = undefined;
                     this.#payloadBackfillBytes = 0;
                     this.#setPayloadBytes(payloadBytes);
@@ -755,10 +705,7 @@ export class AuditDatabase {
             if (this.#walCheckpoint !== checkpoint) return;
             this.#walCheckpoint = undefined;
             if (!checkpointComplete) this.#walPendingBytes += checkpointBytes;
-            if (
-                checkpointComplete &&
-                this.#walPendingBytes > WAL_CHECKPOINT_THRESHOLD_BYTES
-            ) {
+            if (checkpointComplete && this.#walPendingBytes > WAL_CHECKPOINT_THRESHOLD_BYTES) {
                 this.#scheduleWalCheckpoint();
             }
         };
@@ -768,11 +715,7 @@ export class AuditDatabase {
             this.#walPendingBytes += checkpointBytes;
         };
         try {
-            checkpoint = startAuditWalCheckpoint(
-                this.#filePath,
-                completed,
-                failed,
-            );
+            checkpoint = startAuditWalCheckpoint(this.#filePath, completed, failed);
             this.#walCheckpoint = checkpoint;
         } catch {
             this.#walPendingBytes += checkpointBytes;
@@ -829,9 +772,7 @@ export class AuditDatabase {
             cutoffId = row.id;
         }
         if (cutoffId !== undefined) {
-            this.#database
-                .prepare("DELETE FROM audit_records WHERE id <= ?")
-                .run(cutoffId);
+            this.#database.prepare("DELETE FROM audit_records WHERE id <= ?").run(cutoffId);
             this.#setPayloadBytes(payloadBytes);
         }
     }
@@ -855,9 +796,7 @@ export class AuditDatabase {
                 this.#database.exec("VACUUM");
                 this.#checkpointWal(true);
                 if (this.#fileBytes() > this.#maxBytes) {
-                    throw new Error(
-                        `audit database cannot fit within maxBytes=${this.#maxBytes}`,
-                    );
+                    throw new Error(`audit database cannot fit within maxBytes=${this.#maxBytes}`);
                 }
                 break;
             }
@@ -869,13 +808,9 @@ export class AuditDatabase {
                 evictedPayloadBytes += row.payloadBytes;
                 if (evictedPayloadBytes >= bytesToFree) break;
             }
-            this.#database
-                .prepare("DELETE FROM audit_records WHERE id <= ?")
-                .run(cutoffId);
+            this.#database.prepare("DELETE FROM audit_records WHERE id <= ?").run(cutoffId);
             if (this.#payloadBytes !== undefined) {
-                this.#setPayloadBytes(
-                    Math.max(0, this.#payloadBytes - evictedPayloadBytes),
-                );
+                this.#setPayloadBytes(Math.max(0, this.#payloadBytes - evictedPayloadBytes));
             }
             this.#compact(true);
             this.#checkpointWal(true);
@@ -889,10 +824,7 @@ export class AuditDatabase {
     }
 
     #compact(aggressive = false): void {
-        const freelist = readSqlitePragmaNumber(
-            this.#database,
-            "freelist_count",
-        );
+        const freelist = readSqlitePragmaNumber(this.#database, "freelist_count");
         if (freelist > 0) {
             const pages = aggressive
                 ? freelist
@@ -901,13 +833,8 @@ export class AuditDatabase {
         }
     }
 
-    #checkpointWal(
-        truncate: boolean,
-        database: DatabaseSync = this.#database,
-    ): void {
-        database.exec(
-            `PRAGMA wal_checkpoint(${truncate ? "TRUNCATE" : "PASSIVE"})`,
-        );
+    #checkpointWal(truncate: boolean, database: DatabaseSync = this.#database): void {
+        database.exec(`PRAGMA wal_checkpoint(${truncate ? "TRUNCATE" : "PASSIVE"})`);
         database.exec("PRAGMA shrink_memory");
         if (database === this.#databaseHandle) this.#walPendingBytes = 0;
     }
@@ -945,36 +872,39 @@ export class AuditDatabase {
                 filePath: this.#filePath,
                 supportedVersion: AUDIT_DATABASE_SCHEMA_VERSION,
             });
-            const hasAuditTable = database.prepare(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_records'",
-            ).get() !== undefined;
+            const hasAuditTable =
+                database
+                    .prepare(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_records'",
+                    )
+                    .get() !== undefined;
             if (userVersion === 0 && hasAuditTable) {
-                throw new Error("Unversioned audit database is unsupported. The database was not modified.");
+                throw new Error(
+                    "Unversioned audit database is unsupported. The database was not modified.",
+                );
             }
             if (userVersion === AUDIT_DATABASE_SCHEMA_VERSION) {
                 const columns = new Set(
-                    (database.prepare("PRAGMA table_info(audit_records)").all() as Array<{ name: string }>)
-                        .map((column) => column.name),
+                    (
+                        database.prepare("PRAGMA table_info(audit_records)").all() as Array<{
+                            name: string;
+                        }>
+                    ).map((column) => column.name),
                 );
                 if (!columns.has("body") || !columns.has("body_codec")) {
-                    throw new Error("Audit database schema is inconsistent: body columns are missing. The database was not modified.");
+                    throw new Error(
+                        "Audit database schema is inconsistent: body columns are missing. The database was not modified.",
+                    );
                 }
             }
             this.#initializeSchema();
-            const storedPayloadBytes = this.#readMetadata(
-                PAYLOAD_BYTES_METADATA_KEY,
-            );
-            if (
-                storedPayloadBytes !== undefined &&
-                /^\d+$/u.test(storedPayloadBytes)
-            ) {
+            const storedPayloadBytes = this.#readMetadata(PAYLOAD_BYTES_METADATA_KEY);
+            if (storedPayloadBytes !== undefined && /^\d+$/u.test(storedPayloadBytes)) {
                 this.#payloadBytes = Number(storedPayloadBytes);
             } else {
                 const hasRecords =
                     this.#database
-                        .prepare(
-                            "SELECT 1 AS present FROM audit_records LIMIT 1",
-                        )
+                        .prepare("SELECT 1 AS present FROM audit_records LIMIT 1")
                         .get() !== undefined;
                 if (!hasRecords) this.#setPayloadBytes(0);
             }
@@ -1018,7 +948,10 @@ class AuditRecordStoreSqlite<TRecord> implements AuditSequenceStore<TRecord> {
 
     readFromSeq(fromSeq: number, limit?: number, maxDecodedBytes?: number): TRecord[] {
         return this.database.readSequenceRecords<TRecord>(
-            this.collection, fromSeq, limit, maxDecodedBytes,
+            this.collection,
+            fromSeq,
+            limit,
+            maxDecodedBytes,
         );
     }
 
@@ -1094,10 +1027,7 @@ async function encodeStoredRecord<TRecord>(
         Math.min(message.byteLength, LOG_BODY_COMPRESSION_SAMPLE_BYTES),
     );
     const compressedSample = compressLogBody(sample);
-    if (
-        compressedSample.byteLength / sample.byteLength >
-        LOG_BODY_SAMPLE_MAX_RATIO
-    ) {
+    if (compressedSample.byteLength / sample.byteLength > LOG_BODY_SAMPLE_MAX_RATIO) {
         return bodyStoredRecord(payload, message, IDENTITY_BODY_CODEC);
     }
 
@@ -1110,7 +1040,6 @@ async function encodeStoredRecord<TRecord>(
     }
     return bodyStoredRecord(payload, compressed, ZSTD_BODY_CODEC);
 }
-
 
 function bodyStoredRecord(
     payload: string,
@@ -1139,8 +1068,7 @@ function compressLogBodyAsync(body: Uint8Array): Promise<Buffer> {
             body,
             {
                 params: {
-                    [zlibConstants.ZSTD_c_compressionLevel]:
-                        ZSTD_COMPRESSION_LEVEL,
+                    [zlibConstants.ZSTD_c_compressionLevel]: ZSTD_COMPRESSION_LEVEL,
                 },
             },
             (error, compressed) => {
@@ -1151,9 +1079,7 @@ function compressLogBodyAsync(body: Uint8Array): Promise<Buffer> {
     });
 }
 
-function inlineStoredRecord(
-    payload: string,
-): AuditStoredRow & { payloadBytes: number } {
+function inlineStoredRecord(payload: string): AuditStoredRow & { payloadBytes: number } {
     return {
         body: null,
         bodyCodec: null,
@@ -1162,10 +1088,7 @@ function inlineStoredRecord(
     };
 }
 
-function decodeStoredRecord<TRecord>(
-    collection: string,
-    row: AuditStoredRow,
-): TRecord {
+function decodeStoredRecord<TRecord>(collection: string, row: AuditStoredRow): TRecord {
     const payload = JSON.parse(row.payload) as unknown;
     if (row.bodyCodec === null) {
         if (row.body !== null) {
@@ -1174,15 +1097,9 @@ function decodeStoredRecord<TRecord>(
         return payload as TRecord;
     }
     if (collection !== "logs" || row.body === null) {
-        throw new Error(
-            `Unsupported audit record body codec: ${row.bodyCodec}.`,
-        );
+        throw new Error(`Unsupported audit record body codec: ${row.bodyCodec}.`);
     }
-    if (
-        typeof payload !== "object" ||
-        payload === null ||
-        Array.isArray(payload)
-    ) {
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
         throw new Error("Externalized audit log metadata must be an object.");
     }
     const message =
@@ -1192,9 +1109,7 @@ function decodeStoredRecord<TRecord>(
               ? Buffer.from(row.body).toString("utf8")
               : undefined;
     if (message === undefined) {
-        throw new Error(
-            `Unsupported audit record body codec: ${row.bodyCodec}.`,
-        );
+        throw new Error(`Unsupported audit record body codec: ${row.bodyCodec}.`);
     }
     return {
         ...(payload as Record<string, unknown>),
@@ -1203,8 +1118,7 @@ function decodeStoredRecord<TRecord>(
 }
 
 function decodedLogMessageBytes(record: unknown): number {
-    if (typeof record !== "object" || record === null || Array.isArray(record))
-        return 0;
+    if (typeof record !== "object" || record === null || Array.isArray(record)) return 0;
     const message = (record as { message?: unknown }).message;
     return typeof message === "string" ? Buffer.byteLength(message, "utf8") : 0;
 }
@@ -1221,39 +1135,24 @@ function auditCollectionSql(collection: AuditRecordCollection): string {
 }
 
 function validateOptions(options: AuditDatabaseOptions): void {
-    if (
-        !Number.isSafeInteger(options.maxBytes) ||
-        options.maxBytes < minimumAuditStorageBytes
-    ) {
-        throw new TypeError(
-            `maxBytes must be an integer of at least ${minimumAuditStorageBytes}.`,
-        );
+    if (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < minimumAuditStorageBytes) {
+        throw new TypeError(`maxBytes must be an integer of at least ${minimumAuditStorageBytes}.`);
     }
-    if (
-        !Number.isSafeInteger(options.retentionDays) ||
-        options.retentionDays < 1
-    ) {
+    if (!Number.isSafeInteger(options.retentionDays) || options.retentionDays < 1) {
         throw new TypeError("retentionDays must be a positive safe integer.");
     }
 }
 
-function validateStoreOptions<TRecord>(
-    options: AuditStoreOptions<TRecord>,
-): void {
+function validateStoreOptions<TRecord>(options: AuditStoreOptions<TRecord>): void {
     if (
         options.maxRecords !== undefined &&
         (!Number.isSafeInteger(options.maxRecords) || options.maxRecords < 1)
     ) {
-        throw new TypeError(
-            "maxRecords must be a positive safe integer when provided.",
-        );
+        throw new TypeError("maxRecords must be a positive safe integer when provided.");
     }
 }
 
-function validateStateIdentifier(
-    kind: "key" | "namespace",
-    value: string,
-): void {
+function validateStateIdentifier(kind: "key" | "namespace", value: string): void {
     if (typeof value !== "string" || value.length === 0) {
         throw new TypeError(`State ${kind} must be a non-empty string.`);
     }
@@ -1291,9 +1190,7 @@ function loadDatabaseSync(): typeof import("node:sqlite").DatabaseSync {
         const type =
             typeof args[0] === "string"
                 ? args[0]
-                : typeof args[0] === "object" &&
-                    args[0] !== null &&
-                    "type" in args[0]
+                : typeof args[0] === "object" && args[0] !== null && "type" in args[0]
                   ? String((args[0] as { type?: unknown }).type)
                   : undefined;
         if (type === "ExperimentalWarning" && message.includes("SQLite")) {
@@ -1302,8 +1199,7 @@ function loadDatabaseSync(): typeof import("node:sqlite").DatabaseSync {
         Reflect.apply(originalEmitWarning, process, [warning, ...args]);
     }) as typeof process.emitWarning;
     try {
-        return (require("node:sqlite") as typeof import("node:sqlite"))
-            .DatabaseSync;
+        return (require("node:sqlite") as typeof import("node:sqlite")).DatabaseSync;
     } finally {
         process.emitWarning = originalEmitWarning;
     }

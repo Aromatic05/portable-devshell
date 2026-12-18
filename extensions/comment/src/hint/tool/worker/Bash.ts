@@ -1,23 +1,10 @@
 import type { RemoteErrorBody } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
-import {
-    asArray,
-    asBoolean,
-    asNumber,
-    asRecord,
-    asString,
-} from "../Value.js";
-import {
-    diagnosticHint,
-    errorHint,
-    type ToolDiagnosticHint,
-} from "../../Hint.js";
+import { asArray, asBoolean, asNumber, asRecord, asString } from "../Value.js";
+import { diagnosticHint, errorHint, type ToolDiagnosticHint } from "../../Hint.js";
 import { workerErrorHints } from "../Error.js";
 
-export function bashResultHints(
-    result: JsonValue,
-    instance?: string,
-): ToolDiagnosticHint[] {
+export function bashResultHints(result: JsonValue, instance?: string): ToolDiagnosticHint[] {
     const record = asRecord(result);
     if (record === undefined) return [];
     const hints: ToolDiagnosticHint[] = [];
@@ -27,10 +14,12 @@ export function bashResultHints(
     const termSignal = asNumber(record.termSignal);
 
     if (asBoolean(record.detached) === true) {
-        hints.push(diagnosticHint(
-            "bash.waitDetached",
-            "The synchronous wait window ended. The process is still running; continue with task_input (omit input to poll) using the returned task ID and cursor.",
-        ));
+        hints.push(
+            diagnosticHint(
+                "bash.waitDetached",
+                "The synchronous wait window ended. The process is still running; continue with task_input (omit input to poll) using the returned task ID and cursor.",
+            ),
+        );
     } else if (termination === "timeout" || asBoolean(record.timedOut) === true) {
         hints.push(
             errorHint(
@@ -50,9 +39,7 @@ export function bashResultHints(
         } else {
             const taskId = asString(task?.id);
             const attachGuidance =
-                asBoolean(task?.pty) === true &&
-                instance !== undefined &&
-                taskId !== undefined
+                asBoolean(task?.pty) === true && instance !== undefined && taskId !== undefined
                     ? ` If human intervention is needed, tell the user to run: devshell terminal attach ${instance} ${taskId} --takeover (or open TUI Sessions).`
                     : "";
             hints.push(
@@ -77,17 +64,8 @@ export function bashResultHints(
                 `Terminated by signal ${termSignal ?? "unknown"}; inspect output.`,
             ),
         );
-    } else if (
-        termination === "exited" &&
-        exitCode !== undefined &&
-        exitCode !== 0
-    ) {
-        hints.push(
-            errorHint(
-                "bash.nonZeroExit",
-                `Exited with code ${exitCode}; inspect output.`,
-            ),
-        );
+    } else if (termination === "exited" && exitCode !== undefined && exitCode !== 0) {
+        hints.push(errorHint("bash.nonZeroExit", `Exited with code ${exitCode}; inspect output.`));
     }
 
     const stdoutTruncated = asBoolean(record.stdoutTruncated) === true;
@@ -97,22 +75,12 @@ export function bashResultHints(
             ...(stdoutTruncated ? ["stdout"] : []),
             ...(stderrTruncated ? ["stderr"] : []),
         ].join(" and ");
-        hints.push(
-            diagnosticHint(
-                "bash.outputTruncated",
-                `${streams} output is incomplete.`,
-            ),
-        );
+        hints.push(diagnosticHint("bash.outputTruncated", `${streams} output is incomplete.`));
     }
 
     const warnings = asArray(record.artifactWarnings);
     if (warnings !== undefined && warnings.length > 0) {
-        hints.push(
-            diagnosticHint(
-                "bash.artifactWarning",
-                "Full output may not be stored.",
-            ),
-        );
+        hints.push(diagnosticHint("bash.artifactWarning", "Full output may not be stored."));
     }
 
     return hints;
@@ -121,12 +89,7 @@ export function bashResultHints(
 export function bashErrorHints(body: RemoteErrorBody): ToolDiagnosticHint[] {
     switch (body.code) {
         case "bash.invalidCommand":
-            return [
-                errorHint(
-                    "bash.invalidCommand",
-                    "Provide one non-empty command line.",
-                ),
-            ];
+            return [errorHint("bash.invalidCommand", "Provide one non-empty command line.")];
         case "bash.invalidCwd":
             return [
                 errorHint(
@@ -137,18 +100,10 @@ export function bashErrorHints(body: RemoteErrorBody): ToolDiagnosticHint[] {
         case "bash.spawnFailed":
             return [errorHint("bash.spawnFailed", "Check the shell runtime.")];
         case "bash.shellUnavailable":
-            return [
-                errorHint(
-                    "bash.shellUnavailable",
-                    "Verify the shell installation.",
-                ),
-            ];
+            return [errorHint("bash.shellUnavailable", "Verify the shell installation.")];
         case "tool.cancelled":
             return [
-                errorHint(
-                    "tool.cancelled",
-                    "Cancelled; inspect output and possible side effects.",
-                ),
+                errorHint("tool.cancelled", "Cancelled; inspect output and possible side effects."),
             ];
         default:
             return workerErrorHints(body);

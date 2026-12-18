@@ -54,8 +54,7 @@ fn stalled_attempt(proxy_scheme: Option<&str>, target_scheme: &str, tunnel: bool
         address.port()
     ))
     .unwrap();
-    let proxy_url =
-        proxy_scheme.map(|scheme| format!("{scheme}://127.0.0.1:{}", address.port()));
+    let proxy_url = proxy_scheme.map(|scheme| format!("{scheme}://127.0.0.1:{}", address.port()));
     let started = Instant::now();
     let result = super::connect_tcp(
         proxy_url.as_deref(),

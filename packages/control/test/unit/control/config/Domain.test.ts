@@ -81,10 +81,15 @@ test("Config domain controller reads defaults, persists atomically, validates wr
     );
     const store = {
         read: () => state.get() ?? undefined,
-        write: async (value: Readonly<Record<string, JsonValue>>) => { await state.update(() => value); },
+        write: async (value: Readonly<Record<string, JsonValue>>) => {
+            await state.update(() => value);
+        },
     };
     const registry = new ConfigRegistry([definition("gen-a")]);
-    const mutationRunner = { runExclusive: <T>(op: () => Promise<T>) => objectRegistry.withResourceLock("config.toml", op) };
+    const mutationRunner = {
+        runExclusive: <T>(op: () => Promise<T>) =>
+            objectRegistry.withResourceLock("config.toml", op),
+    };
     const controller = new ConfigDomainController({
         definition: definition("gen-a"),
         mutationRunner,
@@ -94,10 +99,10 @@ test("Config domain controller reads defaults, persists atomically, validates wr
 
     try {
         assert.deepEqual(await controller.read(), { enabled: false });
-        assert.deepEqual(
-            await controller.write({ enabled: true, name: "saved" }),
-            { enabled: true, name: "saved" },
-        );
+        assert.deepEqual(await controller.write({ enabled: true, name: "saved" }), {
+            enabled: true,
+            name: "saved",
+        });
         assert.deepEqual(state.get(), {
             enabled: true,
             name: "saved",

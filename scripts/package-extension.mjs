@@ -43,15 +43,11 @@ export const PACKAGED_OFFICIAL_EXTENSIONS = Object.freeze({
 
 function buildWorkspacePackage(packageName) {
     const pnpm = resolvePnpmCommand();
-    const result = spawnSync(
-        pnpm.command,
-        [...pnpm.args, "--filter", packageName, "build"],
-        {
-            cwd: repoRoot,
-            env: process.env,
-            stdio: "inherit",
-        },
-    );
+    const result = spawnSync(pnpm.command, [...pnpm.args, "--filter", packageName, "build"], {
+        cwd: repoRoot,
+        env: process.env,
+        stdio: "inherit",
+    });
     if (result.error !== undefined || result.status !== 0) {
         throw new Error(
             `Building ${packageName} failed with exit code ${result.status ?? "unknown"}.`,
@@ -84,9 +80,7 @@ async function assertNoSymbolicLinks(directory) {
         const fullPath = join(directory, entry.name);
         const metadata = await lstat(fullPath);
         if (metadata.isSymbolicLink()) {
-            throw new Error(
-                `Packaged extension must not contain symbolic links: ${fullPath}`,
-            );
+            throw new Error(`Packaged extension must not contain symbolic links: ${fullPath}`);
         }
         if (metadata.isDirectory()) {
             await assertNoSymbolicLinks(fullPath);
@@ -96,11 +90,7 @@ async function assertNoSymbolicLinks(directory) {
 
 async function writeSha256(filePath) {
     const digest = await sha256File(filePath);
-    await writeFile(
-        `${filePath}.sha256`,
-        `${digest}  ${basename(filePath)}\n`,
-        "utf8",
-    );
+    await writeFile(`${filePath}.sha256`, `${digest}  ${basename(filePath)}\n`, "utf8");
 }
 
 export async function packageOfficialExtension(extensionId, options = {}) {
@@ -110,19 +100,10 @@ export async function packageOfficialExtension(extensionId, options = {}) {
             `Unsupported official extension: ${String(extensionId)}. Expected one of: ${Object.keys(PACKAGED_OFFICIAL_EXTENSIONS).join(", ")}.`,
         );
     }
-    const outputDirectory = resolve(
-        repoRoot,
-        options.outputDirectory ?? "release-assets",
-    );
+    const outputDirectory = resolve(repoRoot, options.outputDirectory ?? "release-assets");
     const skipBuild = options.skipBuild === true;
-    const archiveModulePath = resolve(
-        repoRoot,
-        "packages/control/dist/artifact/Archive.js",
-    );
-    const policyModulePath = resolve(
-        repoRoot,
-        "packages/control/dist/extension/install/Policy.js",
-    );
+    const archiveModulePath = resolve(repoRoot, "packages/control/dist/artifact/Archive.js");
+    const policyModulePath = resolve(repoRoot, "packages/control/dist/extension/install/Policy.js");
     if (!skipBuild) {
         buildWorkspacePackage(target.packageName);
     }
@@ -130,9 +111,7 @@ export async function packageOfficialExtension(extensionId, options = {}) {
         buildWorkspacePackage("@portable-devshell/control");
     }
 
-    const stagingRoot = await mkdtemp(
-        join(tmpdir(), `portable-devshell-${target.id}-`),
-    );
+    const stagingRoot = await mkdtemp(join(tmpdir(), `portable-devshell-${target.id}-`));
     const stagedDirectory = resolve(stagingRoot, target.id);
     const extensionAsset = resolve(outputDirectory, target.assetName);
 
@@ -191,10 +170,7 @@ export async function packageOfficialExtension(extensionId, options = {}) {
 
 export async function packageOfficialExtensions(options = {}) {
     const requested = options.extension ?? "all";
-    const ids =
-        requested === "all"
-            ? Object.keys(PACKAGED_OFFICIAL_EXTENSIONS)
-            : [requested];
+    const ids = requested === "all" ? Object.keys(PACKAGED_OFFICIAL_EXTENSIONS) : [requested];
     const results = [];
     for (const id of ids) {
         results.push(await packageOfficialExtension(id, options));
@@ -212,10 +188,7 @@ function readOption(args, name) {
     return value;
 }
 
-if (
-    process.argv[1] !== undefined &&
-    import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const args = process.argv.slice(2);
     const results = await packageOfficialExtensions({
         extension: readOption(args, "--extension") ?? "all",

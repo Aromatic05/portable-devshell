@@ -66,9 +66,7 @@ test("EnvelopeCodec restores byte-at-a-time fragmentation", async () => {
     right.connect(left);
     const sender = new EnvelopeCodec(left);
     const receiver = new EnvelopeCodec(right);
-    const received = new Promise<Envelope>((resolve) =>
-        receiver.onEnvelope(resolve),
-    );
+    const received = new Promise<Envelope>((resolve) => receiver.onEnvelope(resolve));
     const envelope: Envelope = {
         source: { host: "a", port: "tool" },
         dest: { host: "b", port: "tool" },
@@ -85,9 +83,7 @@ test("EnvelopeCodec preserves raw Stream DATA bytes", async () => {
     right.connect(left);
     const sender = new EnvelopeCodec(left);
     const receiver = new EnvelopeCodec(right);
-    const received = new Promise<Envelope>((resolve) =>
-        receiver.onEnvelope(resolve),
-    );
+    const received = new Promise<Envelope>((resolve) => receiver.onEnvelope(resolve));
     const envelope: Envelope = {
         source: { host: "a", port: "process" },
         dest: { host: "b", port: "process" },
@@ -107,9 +103,16 @@ test("Envelope encoding preserves the length-delimited UTF-8 wire representation
     const encoded = encodeWireEnvelope({
         source: { host: "a", port: "tool" },
         dest: { host: "b", port: "tool" },
-        packet: { protocol: "event", name: "progress", message: { text: "\u4e2d\u6587\ud83d\ude00\ud800" } },
+        packet: {
+            protocol: "event",
+            name: "progress",
+            message: { text: "\u4e2d\u6587\ud83d\ude00\ud800" },
+        },
     });
-    assert.equal(Buffer.from(encoded).toString("hex"), "660a090a01611204746f6f6c12090a01621204746f6f6c1a4e0a4c7b2270726f746f636f6c223a226576656e74222c226e616d65223a2270726f6772657373222c226d657373616765223a7b2274657874223a22e4b8ade69687f09f98805c7564383030227d7d");
+    assert.equal(
+        Buffer.from(encoded).toString("hex"),
+        "660a090a01611204746f6f6c12090a01621204746f6f6c1a4e0a4c7b2270726f746f636f6c223a226576656e74222c226e616d65223a2270726f6772657373222c226d657373616765223a7b2274657874223a22e4b8ade69687f09f98805c7564383030227d7d",
+    );
 });
 
 test("EnvelopeCodec preserves an unread tail after releasing an oversized receive buffer", (t) => {
@@ -121,7 +124,13 @@ test("EnvelopeCodec preserves an unread tail after releasing an oversized receiv
     const large: Envelope = {
         source: { host: "a", port: "process" },
         dest: { host: "b", port: "process" },
-        packet: { protocol: "stream", type: "data", id: "stream-1", seq: 1, bytes: new Uint8Array(512 * 1024).fill(42) },
+        packet: {
+            protocol: "stream",
+            type: "data",
+            id: "stream-1",
+            seq: 1,
+            bytes: new Uint8Array(512 * 1024).fill(42),
+        },
     };
     const small: Envelope = {
         source: large.source,
@@ -146,9 +155,7 @@ test("EnvelopeCodec preserves an unread tail after releasing an oversized receiv
 test("EnvelopeCodec closes malformed wire envelopes", async () => {
     const channel = new FragmentChannel();
     const codec = new EnvelopeCodec(channel);
-    const closed = new Promise<Error | undefined>((resolve) =>
-        codec.onClose(resolve),
-    );
+    const closed = new Promise<Error | undefined>((resolve) => codec.onClose(resolve));
     channel.inject(Uint8Array.of(0));
     assert.match((await closed)?.message ?? "", /Envelope source/u);
 });

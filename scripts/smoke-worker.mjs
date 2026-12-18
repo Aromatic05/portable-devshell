@@ -16,9 +16,7 @@ const workerArgument = process.argv[2];
 if (workerArgument === undefined) {
     throw new Error("usage: node scripts/smoke-worker.mjs <worker executable>");
 }
-const worker = isAbsolute(workerArgument)
-    ? workerArgument
-    : resolve(process.cwd(), workerArgument);
+const worker = isAbsolute(workerArgument) ? workerArgument : resolve(process.cwd(), workerArgument);
 const root = await createTestTempDirectory("worker-smoke");
 const workspace = resolve(root, "workspace");
 const instance = `worker-smoke-${process.pid}`;
@@ -62,14 +60,9 @@ try {
         const tools = await protocol.listTools();
         catalog.refresh(tools.tools);
         const names = tools.tools.map((tool) => tool.name);
-        if (!names.includes("bash_run"))
-            throw new Error("bash_run is missing from tools.list");
+        if (!names.includes("bash_run")) throw new Error("bash_run is missing from tools.list");
         if (handshake.platform.os === "windows") {
-            for (const name of [
-                "task_input",
-                "task_inspect",
-                "task_manage",
-            ]) {
+            for (const name of ["task_input", "task_inspect", "task_manage"]) {
                 if (!names.includes(name)) {
                     throw new Error(
                         `Windows worker is missing embedded persistent-pane tool ${name}`,
@@ -77,9 +70,7 @@ try {
                 }
             }
             if (handshake.platform.shell?.kind !== "powershell") {
-                throw new Error(
-                    "Windows handshake did not report the PowerShell runtime",
-                );
+                throw new Error("Windows handshake did not report the PowerShell runtime");
             }
         }
 
@@ -91,13 +82,9 @@ try {
         if (
             !Array.isArray(written.operations) ||
             written.operations.length === 0 ||
-            written.operations.some(
-                (operation) => operation?.status !== "applied",
-            )
+            written.operations.some((operation) => operation?.status !== "applied")
         ) {
-            throw new Error(
-                `file_edit smoke failed: ${JSON.stringify(written)}`,
-            );
+            throw new Error(`file_edit smoke failed: ${JSON.stringify(written)}`);
         }
         stage("file_read");
         const read = await callTool("file_read", {
@@ -120,10 +107,7 @@ try {
             command,
             waitMs: 10_000,
         });
-        if (
-            result.exitCode !== 0 ||
-            !result.stdout.includes("portable-devshell-smoke")
-        ) {
+        if (result.exitCode !== 0 || !result.stdout.includes("portable-devshell-smoke")) {
             throw new Error(`bash_run smoke failed: ${JSON.stringify(result)}`);
         }
 
@@ -140,29 +124,16 @@ try {
             windows: handshake.platform.os === "windows",
         };
         if (terminalClient.windows) {
-            await waitForTerminalOutput(
-                terminalPort,
-                terminal,
-                terminalClient,
-                "\u001B[6n",
-            );
+            await waitForTerminalOutput(terminalPort, terminal, terminalClient, "\u001B[6n");
         }
         await terminalPort.write({
             terminalId: terminal.terminalId,
             generation: terminal.generation,
             version: terminalClient.version,
             clientSeq: terminalClient.clientSeq++,
-            data: Buffer.from(
-                terminalPrintCommand("worker-pty-smoke"),
-                "utf8",
-            ).toString("base64"),
+            data: Buffer.from(terminalPrintCommand("worker-pty-smoke"), "utf8").toString("base64"),
         });
-        await waitForTerminalOutput(
-            terminalPort,
-            terminal,
-            terminalClient,
-            "worker-pty-smoke",
-        );
+        await waitForTerminalOutput(terminalPort, terminal, terminalClient, "worker-pty-smoke");
 
         stage("terminal.resize");
         const resized = await terminalPort.resize({
@@ -179,9 +150,7 @@ try {
             generation: terminal.generation,
             version: terminalClient.version,
             clientSeq: terminalClient.clientSeq++,
-            data: Buffer.from(terminalSizeProbeCommand(), "utf8").toString(
-                "base64",
-            ),
+            data: Buffer.from(terminalSizeProbeCommand(), "utf8").toString("base64"),
         });
         await waitForTerminalOutput(terminalPort, terminal, terminalClient, "40 100");
 
@@ -242,17 +211,13 @@ async function waitForTerminalOutput(terminalPort, terminal, client, expected) {
         for (const frame of attached.replay) {
             if (frame.seq <= client.fromSeq) continue;
             client.fromSeq = frame.seq;
-            const data = Buffer.from(frame.dataBase64, "base64").toString(
-                "utf8",
-            );
+            const data = Buffer.from(frame.dataBase64, "base64").toString("utf8");
             output += data;
         }
         if (output.includes(expected)) return;
         await delay(50);
     }
-    throw new Error(
-        `terminal output did not include ${expected}: ${JSON.stringify(output)}`,
-    );
+    throw new Error(`terminal output did not include ${expected}: ${JSON.stringify(output)}`);
 }
 
 async function waitForTerminalExit(terminalPort, terminal) {
@@ -300,20 +265,13 @@ async function reportFailure(error) {
     }
     const rendered = [
         error instanceof Error ? (error.stack ?? error.message) : String(error),
-        workerLog.length > 0
-            ? `worker.log:\n${workerLog}`
-            : "worker.log was unavailable",
+        workerLog.length > 0 ? `worker.log:\n${workerLog}` : "worker.log was unavailable",
     ].join("\n\n");
-    process.stderr.write(
-        `::error title=Worker smoke::${escapeWorkflowCommand(rendered)}\n`,
-    );
+    process.stderr.write(`::error title=Worker smoke::${escapeWorkflowCommand(rendered)}\n`);
 }
 
 function escapeWorkflowCommand(value) {
-    return value
-        .replaceAll("%", "%25")
-        .replaceAll("\r", "%0D")
-        .replaceAll("\n", "%0A");
+    return value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }
 
 function stage(message) {

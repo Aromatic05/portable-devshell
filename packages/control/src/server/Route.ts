@@ -2,7 +2,22 @@ import { statSync } from "node:fs";
 import v8 from "node:v8";
 
 import type { InstanceRegistry } from "../instance/Api.js";
-import { controlErrorCodes, createRemoteError, requirePort, routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlInstanceLoadFailure, type ControlPortDefinition, type ToolCallProvenanceApi, type JsonValue, ControlObject, Errors, Input, type ControlObjectSpec } from "@portable-devshell/shared";
+import {
+    controlErrorCodes,
+    createRemoteError,
+    requirePort,
+    routeModule,
+    mergeControlPortsByName,
+    type ControlHostDefinition,
+    type ControlInstanceLoadFailure,
+    type ControlPortDefinition,
+    type ToolCallProvenanceApi,
+    type JsonValue,
+    ControlObject,
+    Errors,
+    Input,
+    type ControlObjectSpec,
+} from "@portable-devshell/shared";
 
 import { negotiateControlProtocol } from "./Protocol.js";
 import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
@@ -11,10 +26,7 @@ import type { ArtifactRouteApi } from "../artifact/Api.js";
 import { createArtifactControlObject } from "../artifact/Public.js";
 import type { CodePort } from "../code/Api.js";
 import { createCodeRouteModule } from "../code/Public.js";
-import {
-    createCliRouteModule,
-    createExtensionControlObject,
-} from "../extension/Public.js";
+import { createCliRouteModule, createExtensionControlObject } from "../extension/Public.js";
 import type { ContextAdminPort, ContextApi } from "../context/Api.js";
 import { createContextControlObject } from "../context/Public.js";
 import type {
@@ -96,16 +108,11 @@ const defaultIsRuntimeStale = createRuntimeStaleChecker(process.argv[1]);
 export function createServerHandshakePort(): ControlPortDefinition {
     return routeModule("server", {
         hello: (request, context) =>
-            negotiateControlProtocol(
-                request.payload,
-                context.peer,
-            ) as unknown as JsonValue,
+            negotiateControlProtocol(request.payload, context.peer) as unknown as JsonValue,
     });
 }
 
-export function createServerControlObject(
-    options: ServerControlObjectOptions,
-): ControlObjectSpec {
+export function createServerControlObject(options: ServerControlObjectOptions): ControlObjectSpec {
     return ControlObject.define({
         objectId: "/control/server",
         methods: {
@@ -121,8 +128,7 @@ export function createServerControlObject(
             }),
             ping: ControlObject.ownerRead(() => ({ pong: true })),
             restart: ControlObject.ownerWrite((_input, context) => {
-                if (options.restart !== undefined)
-                    context.portContext?.afterReply(options.restart);
+                if (options.restart !== undefined) context.portContext?.afterReply(options.restart);
                 return { accepted: true };
             }),
             shutdown: ControlObject.ownerWrite((_input, context) => {
@@ -130,7 +136,7 @@ export function createServerControlObject(
                 return { accepted: true };
             }),
             status: ControlObject.ownerRead(async (input) => {
-                const degradedServices = [...(await options.degradedServices?.() ?? [])];
+                const degradedServices = [...((await options.degradedServices?.()) ?? [])];
                 const includeMemory = Input.isRecord(input) && input.includeMemory === true;
                 const memory = includeMemory
                     ? await collectServerMemory(options.activeExtensions)
@@ -156,9 +162,7 @@ export function createServerControlObject(
                     pid: process.pid,
                     ready: options.ready(),
                     ...(runtimeStale ? { runtimeStale: true } : {}),
-                    ...(options.sandboxEnabled === false
-                        ? { sandboxEnabled: false }
-                        : {}),
+                    ...(options.sandboxEnabled === false ? { sandboxEnabled: false } : {}),
                 };
             }),
         },
@@ -258,42 +262,66 @@ export class ControlRouteRegistry {
                 ...(options.resolveContextEntryInstance === undefined
                     ? {}
                     : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
-                status: options.mcpStatus ?? (() => ({ running: false, reason: "MCP runtime is disabled." })),
+                status:
+                    options.mcpStatus ??
+                    (() => ({ running: false, reason: "MCP runtime is disabled." })),
             }),
             createOperationalOverviewControlObject(this.#overview),
             createConfigControlObject(
                 options.config,
                 {
-                    get revision() { return objectCore.registry.revision; },
-                    subscribe: (stream, fromRevision) => attachObjectChangeStream(
-                        stream,
-                        objectCore.registry,
-                        fromRevision,
-                        (change) => change.kind === "config" && Input.isRecord(change.detail) && Array.isArray(change.detail.paths),
-                        (change) => ({ paths: (change.detail as { paths: JsonValue[] }).paths, revision: change.revision }),
-                    ),
+                    get revision() {
+                        return objectCore.registry.revision;
+                    },
+                    subscribe: (stream, fromRevision) =>
+                        attachObjectChangeStream(
+                            stream,
+                            objectCore.registry,
+                            fromRevision,
+                            (change) =>
+                                change.kind === "config" &&
+                                Input.isRecord(change.detail) &&
+                                Array.isArray(change.detail.paths),
+                            (change) => ({
+                                paths: (change.detail as { paths: JsonValue[] }).paths,
+                                revision: change.revision,
+                            }),
+                        ),
                 },
                 options.configRegistry,
             ),
-            ...createConfigSectionControlObjects(options.config, options.configRegistry, options.instanceLoadFailures),
+            ...createConfigSectionControlObjects(
+                options.config,
+                options.configRegistry,
+                options.instanceLoadFailures,
+            ),
             createInstanceConfigControlObject({
                 configuredInstances: options.configuredInstances,
                 create: options.instanceCreate,
                 editor: options.instanceEditor,
-                ...(options.instanceEnvStore === undefined ? {} : { envStore: options.instanceEnvStore }),
+                ...(options.instanceEnvStore === undefined
+                    ? {}
+                    : { envStore: options.instanceEnvStore }),
                 objectRegistry: objectCore.registry,
                 registry: options.instances,
             }),
-            options.contextAdmin === undefined ? undefined : createContextControlObject(options.contextAdmin),
+            options.contextAdmin === undefined
+                ? undefined
+                : createContextControlObject(options.contextAdmin),
             options.debug === undefined ? undefined : createDebugControlObject(options.debug),
             ControlObject.define({
                 objectId: "/debug/leases",
                 nodeKind: "collection",
                 methods: {
-                    list: ControlObject.ownerRead(() => objectCore.leases.list() as unknown as JsonValue),
+                    list: ControlObject.ownerRead(
+                        () => objectCore.leases.list() as unknown as JsonValue,
+                    ),
                     revoke: ControlObject.ownerWrite(async (input) => {
                         const rec = Input.isRecord(input) ? input : {};
-                        const leaseId = Input.string(rec.leaseId ?? rec.id, "debug.leases.revoke leaseId");
+                        const leaseId = Input.string(
+                            rec.leaseId ?? rec.id,
+                            "debug.leases.revoke leaseId",
+                        );
                         const reason = typeof rec.reason === "string" ? rec.reason : undefined;
                         return { revoked: await objectCore.leases.revoke(leaseId, reason) };
                     }),
@@ -304,7 +332,11 @@ export class ControlRouteRegistry {
                         objectCore.registry,
                         Input.revision(request.payload, "debug.leases.subscribe"),
                         (change) => change.path === "/debug/leases",
-                        (change) => ({ leases: objectCore.leases.list(), revision: change.revision }) as unknown as JsonValue,
+                        (change) =>
+                            ({
+                                leases: objectCore.leases.list(),
+                                revision: change.revision,
+                            }) as unknown as JsonValue,
                     );
                 },
             }),
@@ -325,24 +357,56 @@ export class ControlRouteRegistry {
                 methods: {
                     diff: ControlObject.ownerRead((input, ctx) => {
                         const owner = ownerPrincipalFromControlSubject(ctx.portContext?.subject);
-                        if (!owner) throw createRemoteError({ code: controlErrorCodes.ownerAccessDenied, message: "Projection diff requires Owner authority.", retryable: false });
+                        if (!owner)
+                            throw createRemoteError({
+                                code: controlErrorCodes.ownerAccessDenied,
+                                message: "Projection diff requires Owner authority.",
+                                retryable: false,
+                            });
                         const rec = Input.isRecord(input) ? input : {};
                         const resolveSpace = (selector: unknown) => {
-                            if (selector === undefined || selector === null || selector === "" || selector === "root") return owner;
-                            return downgradeOwnerPrincipal(owner, resolveDowngradeSpace(String(selector), {
-                                ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
-                                objectCore,
-                                ...(options.resolveContextEntryInstance === undefined ? {} : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
-                            }).space);
+                            if (
+                                selector === undefined ||
+                                selector === null ||
+                                selector === "" ||
+                                selector === "root"
+                            )
+                                return owner;
+                            return downgradeOwnerPrincipal(
+                                owner,
+                                resolveDowngradeSpace(String(selector), {
+                                    ...(options.contexts === undefined
+                                        ? {}
+                                        : { contexts: options.contexts }),
+                                    objectCore,
+                                    ...(options.resolveContextEntryInstance === undefined
+                                        ? {}
+                                        : {
+                                              resolveContextEntryInstance:
+                                                  options.resolveContextEntryInstance,
+                                          }),
+                                }).space,
+                            );
                         };
-                        const left = new Map(objectCore.dispatcher.headers(resolveSpace(rec.left)).map((h) => [h.path, h]));
-                        const right = new Map(objectCore.dispatcher.headers(resolveSpace(rec.right)).map((h) => [h.path, h]));
+                        const left = new Map(
+                            objectCore.dispatcher
+                                .headers(resolveSpace(rec.left))
+                                .map((h) => [h.path, h]),
+                        );
+                        const right = new Map(
+                            objectCore.dispatcher
+                                .headers(resolveSpace(rec.right))
+                                .map((h) => [h.path, h]),
+                        );
                         const onlyLeft = [...left.values()].filter((h) => !right.has(h.path));
                         const onlyRight = [...right.values()].filter((h) => !left.has(h.path));
                         const common = [...left.values()].filter((h) => right.has(h.path));
                         return {
-                            common, definitionRevision: objectCore.registry.definitionRevision,
-                            onlyLeft, onlyRight, policyEpoch: objectCore.registry.policyEpoch,
+                            common,
+                            definitionRevision: objectCore.registry.definitionRevision,
+                            onlyLeft,
+                            onlyRight,
+                            policyEpoch: objectCore.registry.policyEpoch,
                             revision: objectCore.registry.revision,
                         } as unknown as JsonValue;
                     }),
@@ -358,12 +422,20 @@ export class ControlRouteRegistry {
                 objectId: "/network/direct",
                 nodeKind: "state",
                 methods: {
-                    get: ControlObject.ownerRead(() => ({
-                        endpoints: options.reverseDirectHost?.createEndpointsMessage({ allowEmpty: true }) ?? null,
-                        listeningPort: options.reverseDirectHost?.listeningPort ?? null,
-                        spkiSha256: options.reverseDirectHost?.spkiSha256 ?? null,
-                    }) as unknown as JsonValue),
-                    reprobe: ControlObject.ownerWrite(() => ({ delivered: options.reverseIngress?.broadcastDirectEndpoints() ?? 0 })),
+                    get: ControlObject.ownerRead(
+                        () =>
+                            ({
+                                endpoints:
+                                    options.reverseDirectHost?.createEndpointsMessage({
+                                        allowEmpty: true,
+                                    }) ?? null,
+                                listeningPort: options.reverseDirectHost?.listeningPort ?? null,
+                                spkiSha256: options.reverseDirectHost?.spkiSha256 ?? null,
+                            }) as unknown as JsonValue,
+                    ),
+                    reprobe: ControlObject.ownerWrite(() => ({
+                        delivered: options.reverseIngress?.broadcastDirectEndpoints() ?? 0,
+                    })),
                 },
             }),
             options.peer === undefined ? undefined : createPeerControlObject(options.peer),
@@ -379,20 +451,23 @@ export class ControlRouteRegistry {
                           : { configuredDefault: options.configuredDefaultInstance }),
                       instances: options.instances,
                       ...(options.tuiPages === undefined ? {} : { tuiPages: options.tuiPages }),
-                      ...(options.webApplications === undefined ? {} : { webApplications: options.webApplications }),
+                      ...(options.webApplications === undefined
+                          ? {}
+                          : { webApplications: options.webApplications }),
                       ...(options.webPages === undefined ? {} : { webPages: options.webPages }),
                   }),
         ]);
         this.#disposeObjectHandlers = registered.dispose;
         this.#objectPort = createObjectRouteModule({
             objectCore,
-            resolveDowngradeSpace: (asSpace) => resolveDowngradeSpace(asSpace, {
-                ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
-                objectCore,
-                ...(options.resolveContextEntryInstance === undefined
-                    ? {}
-                    : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
-            }),
+            resolveDowngradeSpace: (asSpace) =>
+                resolveDowngradeSpace(asSpace, {
+                    ...(options.contexts === undefined ? {} : { contexts: options.contexts }),
+                    objectCore,
+                    ...(options.resolveContextEntryInstance === undefined
+                        ? {}
+                        : { resolveContextEntryInstance: options.resolveContextEntryInstance }),
+                }),
             subscriptions: registered.subscriptions,
         });
         this.#hosts = this.#build();
@@ -439,14 +514,20 @@ export class ControlRouteRegistry {
                 ports: mergeControlPortsByName([
                     createServerHandshakePort(),
                     this.#objectPort,
-                    ...(opt.code === undefined ? [] : [createCodeRouteModule(opt.code, downgradeDeps)]),
+                    ...(opt.code === undefined
+                        ? []
+                        : [createCodeRouteModule(opt.code, downgradeDeps)]),
                     ...(opt.cliCommands === undefined
                         ? []
                         : [
                               createCliRouteModule(opt.cliCommands, {
                                   ...downgradeDeps,
-                                  ...(opt.configuredDefaultInstance === undefined ? {} : { configuredDefault: opt.configuredDefaultInstance }),
-                                  ...(opt.modelCommands === undefined ? {} : { modelCommands: opt.modelCommands }),
+                                  ...(opt.configuredDefaultInstance === undefined
+                                      ? {}
+                                      : { configuredDefault: opt.configuredDefaultInstance }),
+                                  ...(opt.modelCommands === undefined
+                                      ? {}
+                                      : { modelCommands: opt.modelCommands }),
                               }),
                           ]),
                 ]),
@@ -473,9 +554,7 @@ async function collectServerMemory(
     const usage = process.memoryUsage();
     const heap = v8.getHeapStatistics();
     const active =
-        activeExtensions === undefined
-            ? undefined
-            : [...(await activeExtensions())].sort();
+        activeExtensions === undefined ? undefined : [...(await activeExtensions())].sort();
     return {
         ...(active === undefined ? {} : { activeExtensions: active }),
         arrayBuffersBytes: usage.arrayBuffers,
@@ -491,15 +570,29 @@ async function collectServerMemory(
 function createReverseControlObject(service?: ReverseCredentials): ControlObjectSpec {
     const conn = () => requirePort(service, "Connection management is not available.");
     const reqStr = (params: JsonValue | undefined, field: string, label: string) =>
-        Input.string(Input.isRecord(params) ? params[field] : undefined, label, undefined, () => Errors.invalidTarget(label));
+        Input.string(Input.isRecord(params) ? params[field] : undefined, label, undefined, () =>
+            Errors.invalidTarget(label),
+        );
     return ControlObject.define({
         objectId: "/network/reverse",
         nodeKind: "state",
         methods: {
-            cancelMigration: ControlObject.ownerWrite(async () => (await conn().cancelMigration()) as unknown as JsonValue),
-            createCode: ControlObject.ownerWrite(async (input) => (await conn().createDeviceCode(reqStr(input, "instance", "Reverse connection operation requires instance."))) as unknown as JsonValue),
+            cancelMigration: ControlObject.ownerWrite(
+                async () => (await conn().cancelMigration()) as unknown as JsonValue,
+            ),
+            createCode: ControlObject.ownerWrite(
+                async (input) =>
+                    (await conn().createDeviceCode(
+                        reqStr(
+                            input,
+                            "instance",
+                            "Reverse connection operation requires instance.",
+                        ),
+                    )) as unknown as JsonValue,
+            ),
             createInvite: ControlObject.ownerWrite(async (input) => {
-                if (input !== undefined && input !== null && !Input.isRecord(input)) throw Errors.invalidTarget("createInvite payload must be an object.");
+                if (input !== undefined && input !== null && !Input.isRecord(input))
+                    throw Errors.invalidTarget("createInvite payload must be an object.");
                 const p = Input.isRecord(input) ? input : {};
                 return (await conn().createInvite({
                     ...(typeof p.label === "string" ? { label: p.label } : {}),
@@ -507,15 +600,52 @@ function createReverseControlObject(service?: ReverseCredentials): ControlObject
                     ...(typeof p.ttlSeconds === "number" ? { ttlSeconds: p.ttlSeconds } : {}),
                 })) as unknown as JsonValue;
             }),
-            getMigrationStatus: ControlObject.ownerRead(async () => (await conn().getMigrationStatus()) as unknown as JsonValue),
-            listInvites: ControlObject.ownerRead(async () => (await conn().listInvites()) as unknown as JsonValue),
-            revokeInvite: ControlObject.ownerWrite(async (input) => (await conn().revokeInvite(reqStr(input, "inviteId", "revokeInvite requires inviteId."))) as unknown as JsonValue),
-            revokeToken: ControlObject.ownerWrite(async (input) => (await conn().revokeDeviceToken(reqStr(input, "instance", "Reverse connection operation requires instance."))) as unknown as JsonValue),
-            rotateToken: ControlObject.ownerWrite(async (input) => (await conn().rotateDeviceToken(reqStr(input, "instance", "Reverse connection operation requires instance."))) as unknown as JsonValue),
+            getMigrationStatus: ControlObject.ownerRead(
+                async () => (await conn().getMigrationStatus()) as unknown as JsonValue,
+            ),
+            listInvites: ControlObject.ownerRead(
+                async () => (await conn().listInvites()) as unknown as JsonValue,
+            ),
+            revokeInvite: ControlObject.ownerWrite(
+                async (input) =>
+                    (await conn().revokeInvite(
+                        reqStr(input, "inviteId", "revokeInvite requires inviteId."),
+                    )) as unknown as JsonValue,
+            ),
+            revokeToken: ControlObject.ownerWrite(
+                async (input) =>
+                    (await conn().revokeDeviceToken(
+                        reqStr(
+                            input,
+                            "instance",
+                            "Reverse connection operation requires instance.",
+                        ),
+                    )) as unknown as JsonValue,
+            ),
+            rotateToken: ControlObject.ownerWrite(
+                async (input) =>
+                    (await conn().rotateDeviceToken(
+                        reqStr(
+                            input,
+                            "instance",
+                            "Reverse connection operation requires instance.",
+                        ),
+                    )) as unknown as JsonValue,
+            ),
             startMigration: ControlObject.ownerWrite(async (input) => {
-                const controllerUrl = reqStr(input, "controllerUrl", "startMigration requires controllerUrl.");
-                const spkiSha256 = Input.isRecord(input) && typeof input.spkiSha256 === "string" ? input.spkiSha256 : undefined;
-                return (await conn().startMigration({ controllerUrl, ...(spkiSha256 === undefined ? {} : { spkiSha256 }) })) as unknown as JsonValue;
+                const controllerUrl = reqStr(
+                    input,
+                    "controllerUrl",
+                    "startMigration requires controllerUrl.",
+                );
+                const spkiSha256 =
+                    Input.isRecord(input) && typeof input.spkiSha256 === "string"
+                        ? input.spkiSha256
+                        : undefined;
+                return (await conn().startMigration({
+                    controllerUrl,
+                    ...(spkiSha256 === undefined ? {} : { spkiSha256 }),
+                })) as unknown as JsonValue;
             }),
         },
     });

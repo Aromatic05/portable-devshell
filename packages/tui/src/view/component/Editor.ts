@@ -5,17 +5,8 @@ import type { TuiBoxLine } from "../../state/Ui.js";
 
 type EditableLine = TuiBoxLine & { editable: true; id: string };
 
-export function fieldLine(
-    id: string,
-    label: string,
-    value: JsonValue | undefined,
-): EditableLine {
-    return editableLine(
-        id,
-        label,
-        displayValue(value),
-        `  (${valueType(value)})`,
-    );
+export function fieldLine(id: string, label: string, value: JsonValue | undefined): EditableLine {
+    return editableLine(id, label, displayValue(value), `  (${valueType(value)})`);
 }
 
 export function secretFieldLine(
@@ -34,9 +25,7 @@ export function secretRecordFieldLine(
 ): EditableLine {
     const keys =
         typeof value === "object" && value !== null && !Array.isArray(value)
-            ? Object.keys(value).sort((left, right) =>
-                  left.localeCompare(right),
-              )
+            ? Object.keys(value).sort((left, right) => left.localeCompare(right))
             : [];
     return editableLine(
         id,
@@ -46,11 +35,7 @@ export function secretRecordFieldLine(
     );
 }
 
-export function choiceLine(
-    id: string,
-    label: string,
-    value: JsonValue | undefined,
-): EditableLine {
+export function choiceLine(id: string, label: string, value: JsonValue | undefined): EditableLine {
     const choice = displayValue(value);
     const prefix = `${label.padEnd(18, " ")} `;
     const display = choice.length === 0 ? "<empty>" : choice;
@@ -67,12 +52,7 @@ export function choiceLine(
     };
 }
 
-export function editableLine(
-    id: string,
-    label: string,
-    value: string,
-    suffix = "",
-): EditableLine {
+export function editableLine(id: string, label: string, value: string, suffix = ""): EditableLine {
     const prefix = `${label.padEnd(18, " ")} `;
     const display = value.length === 0 ? "<empty>" : value;
     return {
@@ -130,9 +110,7 @@ export function editorErrorLine(
 
 export function displayValue(value: JsonValue | undefined): string {
     if (Array.isArray(value)) {
-        return value.every(
-            (entry) => typeof entry !== "object" || entry === null,
-        )
+        return value.every((entry) => typeof entry !== "object" || entry === null)
             ? value.join(", ")
             : JSON.stringify(value);
     }

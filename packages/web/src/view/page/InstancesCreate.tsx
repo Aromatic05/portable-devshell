@@ -42,7 +42,10 @@ export function InstanceCreate({
     const [validationError, setValidationError] = useState<string>();
     const operation = `instance-create:${form.name.trim() || "new"}`;
     const busy = store.state.operations[operation] !== undefined;
-    const dirty = !busy && schema !== undefined && JSON.stringify(form) !== JSON.stringify(formFromSchema(schema));
+    const dirty =
+        !busy &&
+        schema !== undefined &&
+        JSON.stringify(form) !== JSON.stringify(formFromSchema(schema));
     useUnsavedChangesGuard(dirty);
 
     useEffect(() => {
@@ -64,10 +67,7 @@ export function InstanceCreate({
         };
     }, [store]);
 
-    function update<K extends keyof CreateFormState>(
-        key: K,
-        value: CreateFormState[K],
-    ): void {
+    function update<K extends keyof CreateFormState>(key: K, value: CreateFormState[K]): void {
         setForm((current) => ({ ...current, [key]: value }));
         setValidationError(undefined);
     }
@@ -91,9 +91,7 @@ export function InstanceCreate({
             const result = await store.createInstance(draft);
             if (generation.current !== requestGeneration) return;
             if (!result.succeeded) {
-                setValidationError(
-                    store.state.error ?? "Instance could not be created.",
-                );
+                setValidationError(store.state.error ?? "Instance could not be created.");
                 return;
             }
             setValidationError(undefined);
@@ -209,10 +207,7 @@ export function InstanceCreate({
                                     setForm((current) => ({
                                         ...current,
                                         sshHost,
-                                        name:
-                                            current.name.length === 0
-                                                ? sshHost
-                                                : current.name,
+                                        name: current.name.length === 0 ? sshHost : current.name,
                                     }));
                                     setValidationError(undefined);
                                 }}
@@ -226,8 +221,8 @@ export function InstanceCreate({
                                 ))}
                             </datalist>
                             <small className="hint">
-                                Uses the Control host’s OpenSSH config, including HostName,
-                                User, Port, IdentityFile and ProxyJump.
+                                Uses the Control host’s OpenSSH config, including HostName, User,
+                                Port, IdentityFile and ProxyJump.
                             </small>
                         </Field>
                     </fieldset>
@@ -242,17 +237,14 @@ export function InstanceCreate({
                                     <select
                                         onChange={(event) =>
                                             changeProvider(
-                                                event.target
-                                                    .value as InstanceCreateProvider,
+                                                event.target.value as InstanceCreateProvider,
                                             )
                                         }
                                         value={form.provider}
                                     >
                                         {containerProviders.map((provider) => (
                                             <option key={provider} value={provider}>
-                                                {provider === "docker"
-                                                    ? "Docker"
-                                                    : "Podman"}
+                                                {provider === "docker" ? "Docker" : "Podman"}
                                             </option>
                                         ))}
                                     </select>
@@ -261,10 +253,7 @@ export function InstanceCreate({
                             <Field label="Environment">
                                 <select
                                     onChange={(event) =>
-                                        update(
-                                            "containerMode",
-                                            event.target.value as ContainerMode,
-                                        )
+                                        update("containerMode", event.target.value as ContainerMode)
                                     }
                                     value={form.containerMode}
                                 >
@@ -275,11 +264,7 @@ export function InstanceCreate({
                                     ))}
                                 </select>
                             </Field>
-                            <ContainerFields
-                                form={form}
-                                schema={schema}
-                                update={update}
-                            />
+                            <ContainerFields form={form} schema={schema} update={update} />
                         </div>
                     </fieldset>
                 ) : null}
@@ -293,11 +278,7 @@ export function InstanceCreate({
                     <button onClick={onCancel} type="button">
                         Cancel
                     </button>
-                    <button
-                        className="primary"
-                        disabled={disabled || busy}
-                        type="submit"
-                    >
+                    <button className="primary" disabled={disabled || busy} type="submit">
                         {busy ? "Creating…" : "Create"}
                     </button>
                 </div>
@@ -346,9 +327,7 @@ function ContainerFields({
             return (
                 <Field label="Existing container">
                     <input
-                        onChange={(event) =>
-                            update("existingContainer", event.target.value)
-                        }
+                        onChange={(event) => update("existingContainer", event.target.value)}
                         required
                         value={form.existingContainer}
                     />
@@ -358,9 +337,7 @@ function ContainerFields({
             return (
                 <Field label="Build context">
                     <input
-                        onChange={(event) =>
-                            update("buildContext", event.target.value)
-                        }
+                        onChange={(event) => update("buildContext", event.target.value)}
                         placeholder="."
                         required
                         value={form.buildContext}
@@ -372,9 +349,7 @@ function ContainerFields({
                 <>
                     <Field label="Compose file">
                         <input
-                            onChange={(event) =>
-                                update("composeFile", event.target.value)
-                            }
+                            onChange={(event) => update("composeFile", event.target.value)}
                             placeholder="compose.yaml"
                             required
                             value={form.composeFile}
@@ -382,9 +357,7 @@ function ContainerFields({
                     </Field>
                     <Field label="Service">
                         <input
-                            onChange={(event) =>
-                                update("composeService", event.target.value)
-                            }
+                            onChange={(event) => update("composeService", event.target.value)}
                             required
                             value={form.composeService}
                         />
@@ -407,12 +380,7 @@ function ProviderChoice({
 }) {
     return (
         <label className={checked ? "provider-choice selected" : "provider-choice"}>
-            <input
-                checked={checked}
-                name="instance-provider"
-                onChange={onSelect}
-                type="radio"
-            />
+            <input checked={checked} name="instance-provider" onChange={onSelect} type="radio" />
             <span>
                 <strong>{label}</strong>
                 <small>{description}</small>
@@ -485,10 +453,7 @@ function buildDraft(
                 break;
             case "existingStoppedContainer":
                 draft.container = {
-                    containerName: required(
-                        form.existingContainer,
-                        "Existing container",
-                    ),
+                    containerName: required(form.existingContainer, "Existing container"),
                     mode: "existingStoppedContainer",
                 };
                 break;

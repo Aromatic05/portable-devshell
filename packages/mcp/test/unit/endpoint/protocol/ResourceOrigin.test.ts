@@ -47,9 +47,7 @@ test("buildLocalBindOrigins returns bound HTTP origins only for explicit non-zer
         "http://[::1]:17890",
         "http://localhost:17890",
     ]);
-    assert.deepEqual(buildLocalBindOrigins("10.50.250.105", 17890), [
-        "http://10.50.250.105:17890",
-    ]);
+    assert.deepEqual(buildLocalBindOrigins("10.50.250.105", 17890), ["http://10.50.250.105:17890"]);
 });
 
 test("resolveResourceOriginCandidates preserves public path prefix and deduplicates origins", () => {
@@ -59,10 +57,7 @@ test("resolveResourceOriginCandidates preserves public path prefix and deduplica
             "https://alt.example.com",
             "http://10.50.250.105:17890",
         ],
-        localBindOrigins: [
-            "http://127.0.0.1:17890",
-            "http://localhost:17890",
-        ],
+        localBindOrigins: ["http://127.0.0.1:17890", "http://localhost:17890"],
         path: "/demo/mcp/agy-session",
         publicBaseUrl: "https://dev.example.com/prefix",
     });

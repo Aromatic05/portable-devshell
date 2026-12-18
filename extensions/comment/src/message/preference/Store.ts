@@ -34,9 +34,7 @@ export class MessagePreferenceStore {
         return await this.#exclusive(async () => await this.#read());
     }
 
-    async update(
-        patch: MessagePreferencesPatch,
-    ): Promise<MessagePreferencesSnapshot> {
+    async update(patch: MessagePreferencesPatch): Promise<MessagePreferencesSnapshot> {
         const normalized = parseMessagePreferencesPatch(patch);
         return await this.#exclusive(async () => {
             const database = await this.#open();
@@ -44,11 +42,8 @@ export class MessagePreferenceStore {
                 const row = await connection.get<{ value: string }>(
                     "SELECT value FROM message_preferences WHERE key = 'snapshot'",
                 );
-                if (row === undefined)
-                    throw new Error("Message preference snapshot is missing.");
-                const current = parseMessagePreferencesSnapshot(
-                    JSON.parse(row.value) as unknown,
-                );
+                if (row === undefined) throw new Error("Message preference snapshot is missing.");
+                const current = parseMessagePreferencesSnapshot(JSON.parse(row.value) as unknown);
                 const next = applyPatch(current, normalized);
                 if (samePreferences(current, next)) return current;
                 await connection.run(
@@ -69,8 +64,7 @@ export class MessagePreferenceStore {
     }
 
     async #open(): Promise<ExtensionDatabaseConnection> {
-        if (this.#closed)
-            throw new Error("Message preference store is closed.");
+        if (this.#closed) throw new Error("Message preference store is closed.");
         if (this.#connection !== undefined) return this.#connection;
         const database = await this.#database.open("message-preferences");
         try {
@@ -85,23 +79,17 @@ export class MessagePreferenceStore {
                     "SELECT value FROM message_preferences WHERE key = 'snapshot'",
                 );
                 if (current !== undefined) {
-                    parseMessagePreferencesSnapshot(
-                        JSON.parse(current.value) as unknown,
-                    );
+                    parseMessagePreferencesSnapshot(JSON.parse(current.value) as unknown);
                     return;
                 }
-                const source = await readFile(this.#filePath, "utf8").catch(
-                    (error: unknown) => {
-                        if (isMissing(error)) return undefined;
-                        throw error;
-                    },
-                );
+                const source = await readFile(this.#filePath, "utf8").catch((error: unknown) => {
+                    if (isMissing(error)) return undefined;
+                    throw error;
+                });
                 const snapshot =
                     source === undefined
                         ? createEmptyMessagePreferences()
-                        : parseMessagePreferencesSnapshot(
-                              JSON.parse(source) as unknown,
-                          );
+                        : parseMessagePreferencesSnapshot(JSON.parse(source) as unknown);
                 await connection.run(
                     "INSERT INTO message_preferences(key, value) VALUES ('snapshot', ?)",
                     [JSON.stringify(snapshot)],
@@ -120,11 +108,8 @@ export class MessagePreferenceStore {
         const row = await database.get<{ value: string }>(
             "SELECT value FROM message_preferences WHERE key = 'snapshot'",
         );
-        if (row === undefined)
-            throw new Error("Message preference snapshot is missing.");
-        return parseMessagePreferencesSnapshot(
-            JSON.parse(row.value) as unknown,
-        );
+        if (row === undefined) throw new Error("Message preference snapshot is missing.");
+        return parseMessagePreferencesSnapshot(JSON.parse(row.value) as unknown);
     }
 
     async #exclusive<T>(operation: () => Promise<T>): Promise<T> {

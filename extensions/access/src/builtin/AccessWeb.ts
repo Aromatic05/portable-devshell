@@ -36,7 +36,8 @@ export class AccessWebServer {
     async #startOnce(): Promise<URL> {
         const server = createServer((request, response) => {
             void this.#handle(request, response).catch((error: unknown) => {
-                if (!response.headersSent) writeJson(response, 500, { error: toError(error).message });
+                if (!response.headersSent)
+                    writeJson(response, 500, { error: toError(error).message });
                 else response.destroy();
             });
         });
@@ -78,7 +79,9 @@ export class AccessWebServer {
             writeJson(response, 200, record as unknown as ExtensionJsonValue);
             return;
         }
-        const match = /^\/api\/endpoints\/([a-z][a-z0-9-]*)(?:\/(enable|disable))?$/u.exec(url.pathname);
+        const match = /^\/api\/endpoints\/([a-z][a-z0-9-]*)(?:\/(enable|disable))?$/u.exec(
+            url.pathname,
+        );
         if (match !== null && method === "DELETE" && match[2] === undefined) {
             writeJson(response, 200, await this.#runtime.remove(match[1]!));
             return;

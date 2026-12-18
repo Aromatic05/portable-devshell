@@ -49,11 +49,15 @@ test("round3 Lease failed revocation rolls back capabilities then retry durably 
 test("round3 Lease queued issue/revoke/issue creates a fresh capability without resurrecting the revoked one", async () => {
     const store = new McpAppLeaseStore();
     const [first, , second] = await Promise.all([
-        store.issue("demo", "ctx-race"), store.revokeContext("ctx-race"), store.issue("demo", "ctx-race"),
+        store.issue("demo", "ctx-race"),
+        store.revokeContext("ctx-race"),
+        store.issue("demo", "ctx-race"),
     ]);
     assert.notEqual(first, second);
     assert.equal(await store.verify("demo", "ctx-race", first), false);
     assert.equal(await store.verify("demo", "ctx-race", second), true);
-    const duplicates = await Promise.all(Array.from({ length: 12 }, () => store.issue("demo", "ctx-race")));
+    const duplicates = await Promise.all(
+        Array.from({ length: 12 }, () => store.issue("demo", "ctx-race")),
+    );
     assert.deepEqual(duplicates, Array(12).fill(second));
 });

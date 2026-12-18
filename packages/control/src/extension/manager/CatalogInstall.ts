@@ -70,9 +70,7 @@ export async function installOfficialExtensionInControl(
         version: resolvedVersion,
     };
 
-    const stagingRoot = await mkdtemp(
-        join(tmpdir(), `devshell-control-catalog-${entry.id}-`),
-    );
+    const stagingRoot = await mkdtemp(join(tmpdir(), `devshell-control-catalog-${entry.id}-`));
     try {
         options.signal?.throwIfAborted();
         const bundleSpec = officialExtensionBundleAssetUrl(entry, releaseOptions);
@@ -164,9 +162,7 @@ export async function installOfficialExtensionInControl(
             version: resolvedVersion,
         };
     } finally {
-        await rm(stagingRoot, { force: true, recursive: true }).catch(
-            () => undefined,
-        );
+        await rm(stagingRoot, { force: true, recursive: true }).catch(() => undefined);
     }
 }
 
@@ -233,11 +229,7 @@ async function installReleaseRuntime(input: {
             status: "skipped",
         };
     }
-    const runtimeSpec = officialExtensionRuntimeAssetUrl(
-        input.entry,
-        target,
-        input.releaseOptions,
-    );
+    const runtimeSpec = officialExtensionRuntimeAssetUrl(input.entry, target, input.releaseOptions);
     if (runtimeSpec === undefined) {
         return {
             hint: input.retryHint,
@@ -319,10 +311,7 @@ async function downloadVerifiedAsset(input: {
             retryable: true,
         });
     }
-    const expected = (await checksumResponse.text())
-        .trim()
-        .split(/\s+/u)[0]
-        ?.toLowerCase();
+    const expected = (await checksumResponse.text()).trim().split(/\s+/u)[0]?.toLowerCase();
     input.signal?.throwIfAborted();
     if (expected === undefined || !/^[0-9a-f]{64}$/u.test(expected)) {
         throw createRemoteError({

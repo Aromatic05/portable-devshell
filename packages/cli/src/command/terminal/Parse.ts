@@ -27,9 +27,7 @@ export type CliTerminalCommand =
     | { instance: string; kind: "terminal.inspect"; target?: string }
     | { instance: string; kind: "terminal.close"; target?: string };
 
-export function parseTerminalCommand(
-    argv: readonly string[],
-): CliParsedCommand {
+export function parseTerminalCommand(argv: readonly string[]): CliParsedCommand {
     switch (argv[0]) {
         case undefined:
         case "help":
@@ -65,9 +63,7 @@ function parseList(argv: readonly string[]): CliTerminalCommand {
             throw CliRenderError.usage(`Unknown option for terminal list: ${arg}`);
         }
         if (instance !== undefined) {
-            throw CliRenderError.usage(
-                "Usage: devshell terminal list <instance> [--all]",
-            );
+            throw CliRenderError.usage("Usage: devshell terminal list <instance> [--all]");
         }
         instance = arg;
     }
@@ -118,15 +114,11 @@ function parseCreate(argv: readonly string[]): CliTerminalCommand {
         } else if (arg === "--detach" || arg === "-d") {
             detach = true;
         } else if (arg.startsWith("-")) {
-            throw CliRenderError.usage(
-                `Unknown option for terminal create: ${arg}`,
-            );
+            throw CliRenderError.usage(`Unknown option for terminal create: ${arg}`);
         } else if (instance === undefined) {
             instance = arg;
         } else {
-            throw CliRenderError.usage(
-                `Unexpected argument for terminal create: ${arg}`,
-            );
+            throw CliRenderError.usage(`Unexpected argument for terminal create: ${arg}`);
         }
     }
     if (instance === undefined) {
@@ -157,9 +149,7 @@ function parseAttach(argv: readonly string[]): CliTerminalCommand {
             continue;
         }
         if (arg.startsWith("-")) {
-            throw CliRenderError.usage(
-                `Unknown option for terminal attach: ${arg}`,
-            );
+            throw CliRenderError.usage(`Unknown option for terminal attach: ${arg}`);
         }
         if (instance === undefined) {
             instance = arg;
@@ -188,18 +178,14 @@ function parseSingleTarget(
     let target: string | undefined;
     for (const arg of argv) {
         if (arg.startsWith("-")) {
-            throw CliRenderError.usage(
-                `Unknown option for terminal ${label}: ${arg}`,
-            );
+            throw CliRenderError.usage(`Unknown option for terminal ${label}: ${arg}`);
         }
         if (instance === undefined) {
             instance = arg;
         } else if (target === undefined) {
             target = arg;
         } else {
-            throw CliRenderError.usage(
-                `Usage: devshell terminal ${label} <instance> [target]`,
-            );
+            throw CliRenderError.usage(`Usage: devshell terminal ${label} <instance> [target]`);
         }
     }
     if (instance === undefined) {

@@ -1,12 +1,6 @@
 import { Input } from "@portable-devshell/shared";
-import type {
-    GoalSnapshot,
-    JsonValue,
-} from "@portable-devshell/shared";
-import type {
-    McpAppReentryDirective,
-    McpAppReentryView,
-} from "./model/Contract.js";
+import type { GoalSnapshot, JsonValue } from "@portable-devshell/shared";
+import type { McpAppReentryDirective, McpAppReentryView } from "./model/Contract.js";
 
 export type {
     McpAppSnapshot,
@@ -25,21 +19,12 @@ export function projectMcpAppReentry(
         state.uncertain === true ||
         state.attempted === true ||
         goal?.continuationUncertain === true;
-    const paused =
-        state.paused === true ||
-        state.mode === "paused" ||
-        state.mode === "user_owned";
+    const paused = state.paused === true || state.mode === "paused" || state.mode === "user_owned";
     const executionLeaseAt =
-        typeof state.executionLeaseUntil === "string"
-            ? state.executionLeaseUntil
-            : undefined;
+        typeof state.executionLeaseUntil === "string" ? state.executionLeaseUntil : undefined;
     const executionLeaseUntil =
-        executionLeaseAt === undefined
-            ? Number.NaN
-            : Date.parse(executionLeaseAt);
-    const leaseIsFuture =
-        Number.isFinite(executionLeaseUntil) &&
-        executionLeaseUntil > Date.now();
+        executionLeaseAt === undefined ? Number.NaN : Date.parse(executionLeaseAt);
+    const leaseIsFuture = Number.isFinite(executionLeaseUntil) && executionLeaseUntil > Date.now();
     // A future dueAt is not permission to resume. The Instance computes due.
     const hasDueTrigger = goal?.continuationDue === true;
     const goalEligible =
@@ -50,11 +35,7 @@ export function projectMcpAppReentry(
         !goal.continuationPending &&
         !goal.autoContinueExhausted;
     const goalReadyAt = goalEligible
-        ? latestTimestamp(
-              goal.continuationDueAt,
-              goal.continuationRetryAfter,
-              executionLeaseAt,
-          )
+        ? latestTimestamp(goal.continuationDueAt, goal.continuationRetryAfter, executionLeaseAt)
         : undefined;
     const source =
         goalReadyAt === undefined
@@ -85,9 +66,7 @@ export function projectMcpAppReentry(
     };
 }
 
-function latestTimestamp(
-    ...values: Array<string | undefined>
-): string | undefined {
+function latestTimestamp(...values: Array<string | undefined>): string | undefined {
     const valid = values.flatMap((value) =>
         value !== undefined && Number.isFinite(Date.parse(value))
             ? [{ value, time: Date.parse(value) }]

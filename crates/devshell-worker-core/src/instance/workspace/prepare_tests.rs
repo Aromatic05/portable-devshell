@@ -99,8 +99,7 @@ fn gc_removes_stale_context_temp_directories() {
     let stale_modified = SystemTime::now()
         .checked_sub(std::time::Duration::from_secs(2 * 60 * 60))
         .unwrap();
-    filetime::set_file_mtime(&stale, filetime::FileTime::from_system_time(stale_modified))
-        .unwrap();
+    filetime::set_file_mtime(&stale, filetime::FileTime::from_system_time(stale_modified)).unwrap();
 
     gc_stale_context_temp(root.path(), std::time::Duration::from_secs(60 * 60));
 

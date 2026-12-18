@@ -30,27 +30,18 @@ export function createSecretRewrite(): ToolCallRewriteBinding {
             const names = secretNames(input.value.payload);
             const escaped = payloadHasEscapedReference(input.value.payload);
             if (names.length === 0 && !escaped) return input.value;
-            const values =
-                names.length === 0
-                    ? {}
-                    : await readSecretValues(context, names);
+            const values = names.length === 0 ? {} : await readSecretValues(context, names);
             return {
                 ...input.value,
                 payload: mapStrings(input.value.payload, (text) =>
-                    expandSecretReferences(
-                        text,
-                        values,
-                        input.value.context.instance,
-                    ),
+                    expandSecretReferences(text, values, input.value.context.instance),
                 ),
             };
         }
         const values = await readSecretValues(context);
         return {
             ...input.value,
-            payload: mapStrings(input.value.payload, (text) =>
-                maskSecretValues(text, values),
-            ),
+            payload: mapStrings(input.value.payload, (text) => maskSecretValues(text, values)),
         };
     };
 }
@@ -76,21 +67,14 @@ function mapStrings(
     transform: (text: string) => string,
 ): ExtensionJsonValue {
     if (typeof value === "string") return transform(value);
-    if (Array.isArray(value))
-        return value.map((entry) => mapStrings(entry, transform));
+    if (Array.isArray(value)) return value.map((entry) => mapStrings(entry, transform));
     if (typeof value !== "object" || value === null) return value;
     return Object.fromEntries(
-        Object.entries(value).map(([key, entry]) => [
-            key,
-            mapStrings(entry, transform),
-        ]),
+        Object.entries(value).map(([key, entry]) => [key, mapStrings(entry, transform)]),
     );
 }
 
-function visitStrings(
-    value: ExtensionJsonValue,
-    visit: (text: string) => void,
-): void {
+function visitStrings(value: ExtensionJsonValue, visit: (text: string) => void): void {
     const stack: ExtensionJsonValue[] = [value];
     while (stack.length > 0) {
         const current = stack.pop()!;

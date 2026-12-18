@@ -29,9 +29,7 @@ const childModulePath = join(
 );
 
 test("Pi process factory shares one child across live Agents and stops it only after the last Agent", async () => {
-    const runtimeDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-pi-shared-"),
-    );
+    const runtimeDirectory = await mkdtemp(join(tmpdir(), "devshell-pi-shared-"));
     const piAgentDir = join(runtimeDirectory, "user-pi-state");
     const previousPiAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = piAgentDir;
@@ -45,18 +43,11 @@ test("Pi process factory shares one child across live Agents and stops it only a
     try {
         const firstTarget = parseAgentWorkerTarget("worker-a:/repo/a");
         const secondTarget = parseAgentWorkerTarget("worker-a:/repo/b");
-        const first = await factory.start(
-            startOptions(base, "ag-one", firstTarget),
-        );
-        const second = await factory.start(
-            startOptions(base, "ag-two", secondTarget),
-        );
+        const first = await factory.start(startOptions(base, "ag-one", firstTarget));
+        const second = await factory.start(startOptions(base, "ag-two", secondTarget));
 
         assert.equal(first.web?.upstream.toString(), "http://127.0.0.1:43199/");
-        assert.equal(
-            second.web?.upstream.toString(),
-            first.web?.upstream.toString(),
-        );
+        assert.equal(second.web?.upstream.toString(), first.web?.upstream.toString());
         await first.prompt("first");
         await first.waitForIdle?.();
         await first.reload?.();
@@ -65,22 +56,10 @@ test("Pi process factory shares one child across live Agents and stops it only a
 
         let entries = await readEntries(runtimeDirectory);
         assert.equal(new Set(entries.map((entry) => entry.pid)).size, 1);
-        assert.equal(
-            entries.filter((entry) => entry.type === "init").length,
-            1,
-        );
-        assert.equal(
-            entries.filter((entry) => entry.type === "agent.start").length,
-            2,
-        );
-        assert.equal(
-            entries.filter((entry) => entry.command === "wait").length,
-            1,
-        );
-        assert.equal(
-            entries.filter((entry) => entry.command === "reload").length,
-            1,
-        );
+        assert.equal(entries.filter((entry) => entry.type === "init").length, 1);
+        assert.equal(entries.filter((entry) => entry.type === "agent.start").length, 2);
+        assert.equal(entries.filter((entry) => entry.command === "wait").length, 1);
+        assert.equal(entries.filter((entry) => entry.command === "reload").length, 1);
         assert.equal(
             entries.some((entry) => entry.type === "shutdown"),
             false,
@@ -89,23 +68,17 @@ test("Pi process factory shares one child across live Agents and stops it only a
 
         await second.stop();
         entries = await readEntries(runtimeDirectory);
-        assert.equal(
-            entries.filter((entry) => entry.type === "shutdown").length,
-            1,
-        );
+        assert.equal(entries.filter((entry) => entry.type === "shutdown").length, 1);
         assert.equal(new Set(entries.map((entry) => entry.pid)).size, 1);
     } finally {
-        if (previousPiAgentDir === undefined)
-            delete process.env.PI_CODING_AGENT_DIR;
+        if (previousPiAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = previousPiAgentDir;
         await rm(runtimeDirectory, { force: true, recursive: true });
     }
 });
 
 test("Pi process Web hub starts without an Agent and shares its child with later Agent sessions", async () => {
-    const runtimeDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-pi-web-hub-"),
-    );
+    const runtimeDirectory = await mkdtemp(join(tmpdir(), "devshell-pi-web-hub-"));
     const factory = new PiAgentProcessFactory({ childModulePath });
     const base = {
         entrypoint: "/managed/pi/dist/index.js",
@@ -118,17 +91,12 @@ test("Pi process Web hub starts without an Agent and shares its child with later
         assert.equal(web.upstream.toString(), "http://127.0.0.1:43199/");
 
         const target = parseAgentWorkerTarget("worker-a:/repo/web-hub");
-        const agent = await factory.start(
-            startOptions(base, "ag-web-hub", target),
-        );
+        const agent = await factory.start(startOptions(base, "ag-web-hub", target));
         await agent.stop();
 
         let entries = await readEntries(runtimeDirectory);
         assert.equal(new Set(entries.map((entry) => entry.pid)).size, 1);
-        assert.equal(
-            entries.filter((entry) => entry.type === "init").length,
-            1,
-        );
+        assert.equal(entries.filter((entry) => entry.type === "init").length, 1);
         assert.equal(
             entries.some((entry) => entry.type === "shutdown"),
             false,
@@ -136,19 +104,14 @@ test("Pi process Web hub starts without an Agent and shares its child with later
 
         await web.stop();
         entries = await readEntries(runtimeDirectory);
-        assert.equal(
-            entries.filter((entry) => entry.type === "shutdown").length,
-            1,
-        );
+        assert.equal(entries.filter((entry) => entry.type === "shutdown").length, 1);
     } finally {
         await rm(runtimeDirectory, { force: true, recursive: true });
     }
 });
 
 test("Pi process forwards child tool calls, cancellation, and close to the parent-held session", async () => {
-    const runtimeDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-pi-tools-"),
-    );
+    const runtimeDirectory = await mkdtemp(join(tmpdir(), "devshell-pi-tools-"));
     const factory = new PiAgentProcessFactory({ childModulePath });
     const base = {
         entrypoint: "/managed/pi/dist/index.js",
@@ -191,9 +154,7 @@ test("Pi process forwards child tool calls, cancellation, and close to the paren
     });
 
     try {
-        const handle = await factory.start(
-            startOptions(base, "ag-tools", target, tools),
-        );
+        const handle = await factory.start(startOptions(base, "ag-tools", target, tools));
         await handle.prompt("__tool__");
         assert.deepEqual(calls[0], {
             input: { value: "from-child" },
@@ -213,9 +174,7 @@ test("Pi process forwards child tool calls, cancellation, and close to the paren
 });
 
 test("Pi process preserves structured tool errors across the child IPC boundary", async () => {
-    const runtimeDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-pi-tool-error-"),
-    );
+    const runtimeDirectory = await mkdtemp(join(tmpdir(), "devshell-pi-tool-error-"));
     const factory = new PiAgentProcessFactory({ childModulePath });
     const base = {
         entrypoint: "/managed/pi/dist/index.js",
@@ -238,9 +197,7 @@ test("Pi process preserves structured tool errors across the child IPC boundary"
     });
 
     try {
-        const handle = await factory.start(
-            startOptions(base, "ag-tool-error", target, tools),
-        );
+        const handle = await factory.start(startOptions(base, "ag-tool-error", target, tools));
         await handle.prompt("__tool-error__");
 
         const entries = await readEntries(runtimeDirectory);
@@ -270,9 +227,7 @@ test("Pi process preserves structured tool errors across the child IPC boundary"
 });
 
 test("Pi process factory retires a crashed shared child and starts a replacement", async () => {
-    const runtimeDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-pi-crash-"),
-    );
+    const runtimeDirectory = await mkdtemp(join(tmpdir(), "devshell-pi-crash-"));
     const piAgentDir = join(runtimeDirectory, "user-pi-state");
     const previousPiAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = piAgentDir;
@@ -285,9 +240,7 @@ test("Pi process factory retires a crashed shared child and starts a replacement
 
     try {
         const firstTarget = parseAgentWorkerTarget("worker-a:/repo/a");
-        const first = await factory.start(
-            startOptions(base, "ag-crash", firstTarget),
-        );
+        const first = await factory.start(startOptions(base, "ag-crash", firstTarget));
 
         await assert.rejects(
             () => first.prompt("__crash__"),
@@ -296,31 +249,24 @@ test("Pi process factory retires a crashed shared child and starts a replacement
         await first.closed;
 
         const secondTarget = parseAgentWorkerTarget("worker-a:/repo/b");
-        const second = await factory.start(
-            startOptions(base, "ag-replacement", secondTarget),
-        );
+        const second = await factory.start(startOptions(base, "ag-replacement", secondTarget));
         await second.prompt("replacement works");
 
         const entries = await readEntries(runtimeDirectory);
-        const initPids = entries
-            .filter((entry) => entry.type === "init")
-            .map((entry) => entry.pid);
+        const initPids = entries.filter((entry) => entry.type === "init").map((entry) => entry.pid);
         assert.equal(initPids.length, 2);
         assert.equal(new Set(initPids).size, 2);
 
         await second.stop();
     } finally {
-        if (previousPiAgentDir === undefined)
-            delete process.env.PI_CODING_AGENT_DIR;
+        if (previousPiAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = previousPiAgentDir;
         await rm(runtimeDirectory, { force: true, recursive: true });
     }
 });
 
 test("Pi process factory retires a child whose IPC disconnects without process exit", async () => {
-    const runtimeDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-pi-disconnect-"),
-    );
+    const runtimeDirectory = await mkdtemp(join(tmpdir(), "devshell-pi-disconnect-"));
     const piAgentDir = join(runtimeDirectory, "user-pi-state");
     const previousPiAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = piAgentDir;
@@ -334,9 +280,7 @@ test("Pi process factory retires a child whose IPC disconnects without process e
 
     try {
         const firstTarget = parseAgentWorkerTarget("worker-a:/repo/a");
-        first = await factory.start(
-            startOptions(base, "ag-disconnect", firstTarget),
-        );
+        first = await factory.start(startOptions(base, "ag-disconnect", firstTarget));
 
         await assert.rejects(
             Promise.race([
@@ -356,26 +300,20 @@ test("Pi process factory retires a child whose IPC disconnects without process e
 
         const entries = await readEntries(runtimeDirectory);
         assert.equal(
-            new Set(
-                entries
-                    .filter((entry) => entry.type === "init")
-                    .map((entry) => entry.pid),
-            ).size,
+            new Set(entries.filter((entry) => entry.type === "init").map((entry) => entry.pid))
+                .size,
             2,
         );
     } finally {
         await first?.stop().catch(() => undefined);
-        if (previousPiAgentDir === undefined)
-            delete process.env.PI_CODING_AGENT_DIR;
+        if (previousPiAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = previousPiAgentDir;
         await rm(runtimeDirectory, { force: true, recursive: true });
     }
 });
 
 test("Pi provider child does not inherit Extension sandbox permission flags", async () => {
-    const runtimeDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-pi-execargv-"),
-    );
+    const runtimeDirectory = await mkdtemp(join(tmpdir(), "devshell-pi-execargv-"));
     const previousExecArgv = [...process.execArgv];
     const factory = new PiAgentProcessFactory({ childModulePath });
     const base = {
@@ -392,29 +330,19 @@ test("Pi provider child does not inherit Extension sandbox permission flags", as
             "--allow-worker",
         );
         const target = parseAgentWorkerTarget("worker-a:/repo/execargv");
-        const handle = await factory.start(
-            startOptions(base, "ag-execargv", target),
-        );
+        const handle = await factory.start(startOptions(base, "ag-execargv", target));
         await handle.stop();
 
-        const init = (await readEntries(runtimeDirectory)).find(
-            (entry) => entry.type === "init",
-        );
+        const init = (await readEntries(runtimeDirectory)).find((entry) => entry.type === "init");
         assert.ok(init !== undefined);
         assert.equal(
             init.execArgv.some(
-                (argument) =>
-                    argument === "--permission" ||
-                    argument.startsWith("--allow-"),
+                (argument) => argument === "--permission" || argument.startsWith("--allow-"),
             ),
             false,
         );
     } finally {
-        process.execArgv.splice(
-            0,
-            process.execArgv.length,
-            ...previousExecArgv,
-        );
+        process.execArgv.splice(0, process.execArgv.length, ...previousExecArgv);
         await rm(runtimeDirectory, { force: true, recursive: true });
     }
 });
@@ -461,11 +389,7 @@ function startOptions(
     };
 }
 
-function webOptions(base: {
-    entrypoint: string;
-    runtimeDirectory: string;
-    webBasePath: string;
-}) {
+function webOptions(base: { entrypoint: string; runtimeDirectory: string; webBasePath: string }) {
     return {
         ...base,
         agentDirectory: join(base.runtimeDirectory, "user-pi-state"),
@@ -513,9 +437,7 @@ function toolSession(
 
 function nodeProcessCapability(): ExtensionProcessCapability {
     return {
-        async start(
-            input: ExtensionProcessStartInput,
-        ): Promise<ExtensionManagedProcess> {
+        async start(input: ExtensionProcessStartInput): Promise<ExtensionManagedProcess> {
             const child = spawn(input.command, [...(input.args ?? [])], {
                 cwd: input.cwd,
                 env: { ...process.env, ...(input.environment ?? {}) },
@@ -524,9 +446,7 @@ function nodeProcessCapability(): ExtensionProcessCapability {
                     ? ["ignore", "ignore", "pipe", "ipc"]
                     : ["ignore", "ignore", "pipe"],
             });
-            const messageListeners = new Set<
-                (message: ExtensionJsonValue) => void
-            >();
+            const messageListeners = new Set<(message: ExtensionJsonValue) => void>();
             const stderrListeners = new Set<(chunk: string) => void>();
             let settled = false;
             let resolveClosed!: (exit: ExtensionProcessExit) => void;
@@ -545,8 +465,7 @@ function nodeProcessCapability(): ExtensionProcessCapability {
                 for (const listener of stderrListeners) listener(chunk);
             });
             child.on("message", (message: unknown) => {
-                for (const listener of messageListeners)
-                    listener(message as ExtensionJsonValue);
+                for (const listener of messageListeners) listener(message as ExtensionJsonValue);
             });
             child.once("disconnect", () => {
                 if (input.messages && !settled) child.kill("SIGTERM");
@@ -573,9 +492,7 @@ function nodeProcessCapability(): ExtensionProcessCapability {
                 },
                 async send(message: ExtensionJsonValue) {
                     if (!child.connected || child.send === undefined) {
-                        throw new Error(
-                            "Test managed process message channel is unavailable.",
-                        );
+                        throw new Error("Test managed process message channel is unavailable.");
                     }
                     const send = child.send as (
                         value: unknown,
@@ -614,25 +531,18 @@ async function readEntries(runtimeDirectory: string): Promise<
         type: string;
     }>
 > {
-    const text = await readFile(
-        join(runtimeDirectory, "fake-pi-child.log"),
-        "utf8",
-    );
+    const text = await readFile(join(runtimeDirectory, "fake-pi-child.log"), "utf8");
     return text
         .trim()
         .split("\n")
         .filter(Boolean)
         .map((line) => {
-            const [pid, stateDir, type, agentId, command, execArgv, payload] =
-                line.split("\t");
+            const [pid, stateDir, type, agentId, command, execArgv, payload] = line.split("\t");
             return {
                 agentDir: stateDir ?? "",
                 agentId: agentId ?? "",
                 command: command ?? "",
-                execArgv:
-                    execArgv === undefined
-                        ? []
-                        : (JSON.parse(execArgv) as string[]),
+                execArgv: execArgv === undefined ? [] : (JSON.parse(execArgv) as string[]),
                 payload:
                     payload === undefined || payload === ""
                         ? undefined

@@ -5,15 +5,11 @@ import {
 } from "@portable-devshell/extension";
 
 type ExtensionCapabilityRuntimeValues = {
-    [Key in keyof ExtensionCapabilities]-?: NonNullable<
-        ExtensionCapabilities[Key]
-    >;
+    [Key in keyof ExtensionCapabilities]-?: NonNullable<ExtensionCapabilities[Key]>;
 };
 
 export type ExtensionCapabilityRuntimeFactories = {
-    [
-        Key in keyof ExtensionCapabilityRuntimeValues
-    ]: () => ExtensionCapabilityRuntimeValues[Key];
+    [Key in keyof ExtensionCapabilityRuntimeValues]: () => ExtensionCapabilityRuntimeValues[Key];
 };
 
 export const EXTENSION_CAPABILITY_CONTEXT_KEYS = Object.freeze({

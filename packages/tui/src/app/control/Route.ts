@@ -3,11 +3,7 @@ import { type TuiAppStore } from "../../state/store/App.js";
 import { type TuiDomainSession } from "./Client.js";
 import { tuiRouteIdentity, type TuiRoute } from "../../state/route/Model.js";
 import { currentTuiRoute } from "../../state/route/State.js";
-import {
-    refreshTuiAudit,
-    refreshTuiAuditInstances,
-    refreshTuiGoals,
-} from "./Refresh.js";
+import { refreshTuiAudit, refreshTuiAuditInstances, refreshTuiGoals } from "./Refresh.js";
 
 /**
  * Loads the data a route needs on entry. It coordinates the existing domain
@@ -23,9 +19,7 @@ export class TuiRouteDataLoader {
         },
     ) {}
 
-    async enter(
-        context: TuiRouteLifecycleContext,
-    ): Promise<void | (() => void)> {
+    async enter(context: TuiRouteLifecycleContext): Promise<void | (() => void)> {
         const { instance, route, signal } = context;
         const domains = this.options.domains;
         switch (route.page) {
@@ -35,10 +29,7 @@ export class TuiRouteDataLoader {
                 return;
             case "instances":
                 if (signal.aborted) return;
-                await Promise.all([
-                    domains.config.refresh(),
-                    domains.instances.refresh(),
-                ]);
+                await Promise.all([domains.config.refresh(), domains.instances.refresh()]);
                 return;
             case "config":
                 if (signal.aborted) return;
@@ -49,18 +40,15 @@ export class TuiRouteDataLoader {
                 await Promise.all([
                     domains.config.refresh(),
                     domains.mcp.refresh(),
-                    ...(instance === undefined
-                        ? []
-                        : [domains.runtime(instance).load()]),
+                    ...(instance === undefined ? [] : [domains.runtime(instance).load()]),
                 ]);
                 return;
             case "audit":
                 if (instance !== undefined) {
                     if (signal.aborted) return;
                     await refreshTuiAudit(domains, instance);
-                    if (!signal.aborted && route.view === "context" &&
-                        route.scope === "context") {
-                        const selection = this.#auditSelection = Symbol();
+                    if (!signal.aborted && route.view === "context" && route.scope === "context") {
+                        const selection = (this.#auditSelection = Symbol());
                         await domains.toolCalls.loadContext(instance, route.ctxId);
                         return () => {
                             if (this.#auditSelection !== selection) return;
@@ -74,9 +62,7 @@ export class TuiRouteDataLoader {
                     if (signal.aborted) return;
                     await refreshTuiAuditInstances(
                         domains,
-                        domains.instances.state.instances.map(
-                            ({ name }) => name,
-                        ),
+                        domains.instances.state.instances.map(({ name }) => name),
                     );
                 }
                 return;
@@ -84,7 +70,7 @@ export class TuiRouteDataLoader {
                 if (signal.aborted) return;
                 await loadSessionMessages(domains);
                 if (!signal.aborted && route.view === "thread") {
-                    const selection = this.#messageSelection = Symbol();
+                    const selection = (this.#messageSelection = Symbol());
                     await domains.messages.loadContext(route.instance, route.ctxId);
                     return () => {
                         if (this.#messageSelection !== selection) return;
@@ -120,10 +106,7 @@ export interface TuiRouteLifecycleContext {
 
 export interface TuiRouteLifecycleControllerOptions {
     onEnter(context: TuiRouteLifecycleContext): Promise<void | (() => void)>;
-    onError?(
-        context: Omit<TuiRouteLifecycleContext, "signal">,
-        error: unknown,
-    ): void;
+    onError?(context: Omit<TuiRouteLifecycleContext, "signal">, error: unknown): void;
     store: TuiAppStore;
 }
 
@@ -173,20 +156,14 @@ export class TuiRouteLifecycleController {
         const context = { instance, route, signal: abort.signal };
         void this.#options.onEnter(context).then(
             (cleanup) => {
-                if (
-                    !this.#running ||
-                    this.#abort !== abort ||
-                    abort.signal.aborted
-                ) {
+                if (!this.#running || this.#abort !== abort || abort.signal.aborted) {
                     cleanup?.();
                     return;
                 }
-                this.#cleanup =
-                    typeof cleanup === "function" ? cleanup : undefined;
+                this.#cleanup = typeof cleanup === "function" ? cleanup : undefined;
             },
             (error: unknown) => {
-                if (!abort.signal.aborted)
-                    this.#options.onError?.({ instance, route }, error);
+                if (!abort.signal.aborted) this.#options.onError?.({ instance, route }, error);
             },
         );
     }

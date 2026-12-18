@@ -26,24 +26,19 @@ import { TuiInputFramer } from "../../src/testing.ts";
 
         router.reset();
         assert.deepEqual(router.push("\u001B["), []);
-        assert.deepEqual(router.push("C"), [
-            { data: "\u001B[C", type: "data" },
-        ]);
+        assert.deepEqual(router.push("C"), [{ data: "\u001B[C", type: "data" }]);
     });
 
     test("input framer preserves mouse, text, and bracketed paste order", () => {
         const router = new TuiInputFramer();
 
-        assert.deepEqual(
-            router.push("a\u001B[<0;5;3Mb\u001B[200~x\u001B[B\u001B[201~c"),
-            [
-                { data: "a", type: "data" },
-                { button: 0, kind: "press", type: "mouse", x: 5, y: 3 },
-                { data: "b", type: "data" },
-                { data: "x\u001B[B", type: "paste" },
-                { data: "c", type: "data" },
-            ],
-        );
+        assert.deepEqual(router.push("a\u001B[<0;5;3Mb\u001B[200~x\u001B[B\u001B[201~c"), [
+            { data: "a", type: "data" },
+            { button: 0, kind: "press", type: "mouse", x: 5, y: 3 },
+            { data: "b", type: "data" },
+            { data: "x\u001B[B", type: "paste" },
+            { data: "c", type: "data" },
+        ]);
     });
 
     test("input framer preserves UTF-8 split across Buffer chunks", () => {
@@ -75,12 +70,8 @@ import { TuiInputFramer } from "../../src/testing.ts";
         assert.deepEqual(dispatcher.dispatch("approvalDetail", shiftTab), [
             { direction: "previous", type: "focus.move" },
         ]);
-        assert.deepEqual(dispatcher.dispatch("form", ctrlD), [
-            { type: "editor.discard" },
-        ]);
-        assert.deepEqual(dispatcher.dispatch("mainBoxes", ctrlD), [
-            { type: "app.requestQuit" },
-        ]);
+        assert.deepEqual(dispatcher.dispatch("form", ctrlD), [{ type: "editor.discard" }]);
+        assert.deepEqual(dispatcher.dispatch("mainBoxes", ctrlD), [{ type: "app.requestQuit" }]);
     });
 
     test("key dispatcher maps left/right arrows to cursor movement in search, toolForm, and reverseMigrationForm", () => {

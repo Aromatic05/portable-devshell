@@ -84,8 +84,15 @@ pub(super) fn decode_task_xml(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() % 2 != 0 {
         return Err("invalid UTF-16 Scheduled Task XML length".to_string());
     }
-    let decode = if little_endian { u16::from_le_bytes } else { u16::from_be_bytes };
-    let units: Vec<_> = bytes.chunks_exact(2).map(|pair| decode([pair[0], pair[1]])).collect();
+    let decode = if little_endian {
+        u16::from_le_bytes
+    } else {
+        u16::from_be_bytes
+    };
+    let units: Vec<_> = bytes
+        .chunks_exact(2)
+        .map(|pair| decode([pair[0], pair[1]]))
+        .collect();
     String::from_utf16(&units)
         .map_err(|error| format!("invalid Scheduled Task XML encoding: {error}"))
 }
@@ -203,7 +210,11 @@ pub fn install(
     state_dir: &Path,
     spec: &ServiceInstallSpec,
 ) -> Result<ServiceStatus, String> {
-    let owner = ownership(runner, &spec.instance, spec.devshell_home_override.as_deref())?;
+    let owner = ownership(
+        runner,
+        &spec.instance,
+        spec.devshell_home_override.as_deref(),
+    )?;
     owner.reject_foreign()?;
     write_task(runner, state_dir, spec, owner == Ownership::Owned)
 }
@@ -213,7 +224,11 @@ pub fn refresh(
     state_dir: &Path,
     spec: &ServiceInstallSpec,
 ) -> Result<(), String> {
-    if ownership(runner, &spec.instance, spec.devshell_home_override.as_deref())? == Ownership::Owned
+    if ownership(
+        runner,
+        &spec.instance,
+        spec.devshell_home_override.as_deref(),
+    )? == Ownership::Owned
     {
         write_task(runner, state_dir, spec, true)?;
     }

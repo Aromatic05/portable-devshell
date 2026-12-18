@@ -1,9 +1,6 @@
 import type { JsonValue } from "./Json.js";
 
-export interface CommandDiagnostic extends Record<
-    string,
-    JsonValue | undefined
-> {
+export interface CommandDiagnostic extends Record<string, JsonValue | undefined> {
     causeCode?: string;
     causeMessage?: string;
     command?: string[];

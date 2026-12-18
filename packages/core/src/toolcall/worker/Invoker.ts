@@ -19,11 +19,7 @@ export class WorkerToolInvoker {
     readonly #endpoint: Endpoint;
     readonly #workerHost: string;
 
-    constructor(
-        endpoint: Endpoint,
-        workerHost: string,
-        catalog: WorkerToolCatalog,
-    ) {
+    constructor(endpoint: Endpoint, workerHost: string, catalog: WorkerToolCatalog) {
         this.#endpoint = endpoint;
         this.#workerHost = workerHost;
         this.#catalog = catalog;
@@ -65,15 +61,14 @@ export class WorkerToolInvoker {
 
         const operationId = context?.operationId ?? randomUUID();
         const command = Input.isRecord(input) ? input.command : undefined;
-        const createsTask = toolName === "bash_run" || (toolName === "task_manage" && command === "create");
+        const createsTask =
+            toolName === "bash_run" || (toolName === "task_manage" && command === "create");
         const taskCreationId = createsTask ? `process-${randomUUID()}` : undefined;
-        const awaitCancellationReply = createsTask || toolName === "task_input" ||
+        const awaitCancellationReply =
+            createsTask ||
+            toolName === "task_input" ||
             (toolName === "task_manage" && command === "close");
-        const connection = await this.#endpoint.connect(
-            this.#workerHost,
-            "tool",
-            signal,
-        );
+        const connection = await this.#endpoint.connect(this.#workerHost, "tool", signal);
         const rpc = new Rpc(connection);
         const events = new Event(connection);
         const off =
@@ -93,7 +88,8 @@ export class WorkerToolInvoker {
                 toolName,
                 {
                     context: {
-                        ...(context ?? {}), operationId,
+                        ...(context ?? {}),
+                        operationId,
                         ...(taskCreationId === undefined ? {} : { taskCreationId }),
                     },
                     input,
@@ -105,7 +101,9 @@ export class WorkerToolInvoker {
             const body = toRemoteErrorBody(error);
             if (taskCreationId !== undefined && body?.code === TRANSPORT_RPC_RESULT_UNCERTAIN_CODE)
                 throw createRemoteError({
-                    ...body, cause: error, retryable: false,
+                    ...body,
+                    cause: error,
+                    retryable: false,
                     details: { taskId: taskCreationId, taskStart: "unknown" },
                 });
             throw error;

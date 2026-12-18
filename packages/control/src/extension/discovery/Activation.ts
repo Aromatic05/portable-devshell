@@ -17,10 +17,7 @@ import {
     type ExtensionRegistrationSet,
 } from "../registration/Registration.js";
 import type { SandboxInstanceControlPolicy } from "../sandbox/bridge/CapabilityDispatcher.js";
-import {
-    ExtensionSandboxHost,
-    type ExtensionSandboxHostOptions,
-} from "../sandbox/bridge/index.js";
+import { ExtensionSandboxHost, type ExtensionSandboxHostOptions } from "../sandbox/bridge/index.js";
 import type { ExtensionSandboxReadyDescriptor } from "../sandbox/bridge/Protocol.js";
 import {
     disposeInProcessGeneration,
@@ -39,13 +36,9 @@ export interface ExtensionGenerationActivatorOptions {
     importer?: (url: string) => Promise<unknown>;
     isInstanceMasked?: (ctxId: string, instance: string) => boolean;
     points: ExtensionPointRegistry;
-    resolveInstancePolicy?: (
-        entryInstance: string,
-    ) => SandboxInstanceControlPolicy | undefined;
+    resolveInstancePolicy?: (entryInstance: string) => SandboxInstanceControlPolicy | undefined;
     sandboxEnabled?: boolean;
-    sandboxFactory?: (
-        options: ExtensionSandboxHostOptions,
-    ) => ExtensionSandboxHost;
+    sandboxFactory?: (options: ExtensionSandboxHostOptions) => ExtensionSandboxHost;
     sandboxResourceLimits?: ResourceLimits;
 }
 
@@ -70,17 +63,15 @@ export class ExtensionGenerationActivator {
     readonly #resolveInstancePolicy?: (
         entryInstance: string,
     ) => SandboxInstanceControlPolicy | undefined;
-    readonly #sandboxFactory: (
-        options: ExtensionSandboxHostOptions,
-    ) => ExtensionSandboxHost;
+    readonly #sandboxFactory: (options: ExtensionSandboxHostOptions) => ExtensionSandboxHost;
     readonly #sandboxResourceLimits?: ResourceLimits;
 
     constructor(options: ExtensionGenerationActivatorOptions) {
         this.#hostModuleResolver =
             options.hostModuleResolver ?? sharedExtensionHostModuleResolver();
-        this.#importer = options.importer ?? (options.sandboxEnabled === false
-            ? (url) => import(url)
-            : undefined);
+        this.#importer =
+            options.importer ??
+            (options.sandboxEnabled === false ? (url) => import(url) : undefined);
         this.#isInstanceMasked = options.isInstanceMasked;
         this.#points = options.points;
         this.#resolveInstancePolicy = options.resolveInstancePolicy;
@@ -90,9 +81,7 @@ export class ExtensionGenerationActivator {
         this.#sandboxResourceLimits = options.sandboxResourceLimits;
     }
 
-    async activate(
-        input: ExtensionGenerationActivationInput,
-    ): Promise<ExtensionGeneration> {
+    async activate(input: ExtensionGenerationActivationInput): Promise<ExtensionGeneration> {
         return this.#importer === undefined
             ? await this.#activateSandbox(input)
             : await this.#activateInProcess(input);
@@ -139,12 +128,8 @@ export class ExtensionGenerationActivator {
                 },
                 retireInstanceHostResources: async (instance) => {
                     await Promise.all([
-                        input.capabilities.workerDelegate.retireInstance(
-                            instance,
-                        ),
-                        input.capabilities.workerExecute.retireInstance(
-                            instance,
-                        ),
+                        input.capabilities.workerDelegate.retireInstance(instance),
+                        input.capabilities.workerExecute.retireInstance(instance),
                         input.capabilities.workerProcesses.retireInstance(instance),
                     ]);
                 },
@@ -212,15 +197,9 @@ export class ExtensionGenerationActivator {
                             },
                         );
                     }
-                    void input.capabilities.processes
-                        .closeAll()
-                        .catch(() => undefined);
-                    void input.capabilities.workerDelegate
-                        .closeAll()
-                        .catch(() => undefined);
-                    void input.capabilities.workerExecute
-                        .closeAll()
-                        .catch(() => undefined);
+                    void input.capabilities.processes.closeAll().catch(() => undefined);
+                    void input.capabilities.workerDelegate.closeAll().catch(() => undefined);
+                    void input.capabilities.workerExecute.closeAll().catch(() => undefined);
                     void input.capabilities.workerProcesses.closeAll().catch(() => undefined);
                 },
                 processes: input.capabilities.processes,
@@ -269,12 +248,8 @@ export class ExtensionGenerationActivator {
                 },
                 retireInstanceHostResources: async (instance) => {
                     await Promise.all([
-                        input.capabilities.workerDelegate.retireInstance(
-                            instance,
-                        ),
-                        input.capabilities.workerExecute.retireInstance(
-                            instance,
-                        ),
+                        input.capabilities.workerDelegate.retireInstance(instance),
+                        input.capabilities.workerExecute.retireInstance(instance),
                         input.capabilities.workerProcesses.retireInstance(instance),
                     ]);
                 },
@@ -304,11 +279,7 @@ async function registrationsFromSandbox(
     points: ExtensionPointRegistry,
     sandbox: ExtensionSandboxHost,
 ): Promise<ExtensionRegistrationSet> {
-    const registrations = new ExtensionRegistrationBuilder(
-        manifest,
-        codeDirectory,
-        points,
-    );
+    const registrations = new ExtensionRegistrationBuilder(manifest, codeDirectory, points);
     for (const registration of descriptor.registrations) {
         const binding = points.createSandboxBinding(
             registration.pointId,
@@ -320,11 +291,7 @@ async function registrationsFromSandbox(
             }),
             sandbox,
         );
-        registrations.registerById(
-            registration.pointId,
-            registration.id,
-            binding,
-        );
+        registrations.registerById(registration.pointId, registration.id, binding);
     }
     return await registrations.finalize();
 }

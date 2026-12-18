@@ -64,10 +64,7 @@ export class McpHost {
         this.#contexts = state.context;
         const configuredOAuth = oauthConfig(config.instances);
         const trustProxy = config.trustProxy ?? Protocol.isLoopbackHost(config.listenHost);
-        const localBindOrigins = buildLocalBindOrigins(
-            config.listenHost,
-            config.listenPort,
-        );
+        const localBindOrigins = buildLocalBindOrigins(config.listenHost, config.listenPort);
         this.#oauth =
             config.publicBaseUrl !== undefined && config.storageDir !== undefined
                 ? this.#runtimeState.oauthResource(
@@ -79,7 +76,10 @@ export class McpHost {
                   )
                 : undefined;
 
-        this.#httpServer = http.acquire({ listenHost: config.listenHost, listenPort: config.listenPort });
+        this.#httpServer = http.acquire({
+            listenHost: config.listenHost,
+            listenPort: config.listenPort,
+        });
         this.#protocol = new McpProtocolRoute(this.#httpServer, {
             ...(config.additionalBaseUrls === undefined
                 ? {}
@@ -119,7 +119,11 @@ export class McpHost {
                 this.#oauthUninstall = this.#oauth.attach(this.#httpServer);
             if (appReady) {
                 try {
-                    const route = this.#runtimeState.app.attachHost(this.#httpServer, this.#contexts, this.#config.publicBaseUrl);
+                    const route = this.#runtimeState.app.attachHost(
+                        this.#httpServer,
+                        this.#contexts,
+                        this.#config.publicBaseUrl,
+                    );
                     for (const instance of this.#protocol.instanceNames()) route.register(instance);
                     this.#appRoute = route;
                     this.#appReady = true;
@@ -187,7 +191,9 @@ export class McpHost {
         // Initial declarations are validated by prepare() before HTTP mounts;
         // live additions must fail before mutating a running Host.
         if (this.#started && wantsOAuth && this.#oauth === undefined)
-            throw new Error("mcp.publicBaseUrl and storageDir are required when an instance uses oauth2 auth");
+            throw new Error(
+                "mcp.publicBaseUrl and storageDir are required when an instance uses oauth2 auth",
+            );
         const mountOAuth = this.#started && wantsOAuth && this.#oauthUninstall === undefined;
         if (mountOAuth) this.#oauthUninstall = this.#oauth!.attach(this.#httpServer);
         const mountApp = this.#appRoute !== undefined && !this.#appRoute.has(instance.name);
@@ -198,8 +204,7 @@ export class McpHost {
         try {
             if (mountApp) this.#appRoute?.register(instance.name);
             const remoteAcl = instance.remoteAcl;
-            const resolveAcl =
-                typeof remoteAcl === "function" ? remoteAcl : () => remoteAcl;
+            const resolveAcl = typeof remoteAcl === "function" ? remoteAcl : () => remoteAcl;
             const common = {
                 auth: instance.auth,
                 context: this.#contexts,
@@ -213,49 +218,77 @@ export class McpHost {
             } satisfies McpEndpointOptions;
             const version = this.#config.serverVersion;
             this.#protocol.register(instance.name, [
-                ...createMcpRouteEntries({
-                    ...common,
-                    contextMode: "openai-session",
-                    appEnabled: () => this.#appReady,
-                    extensions: new McpExtensionRegistry([mcpAppExtension]),
-                    toolAdapter: (dispatch) =>
-                        new McpAppCall({
-                            actions: this.#runtimeState.app.actions,
-                            context: this.#contexts,
-                            dispatch,
-                            instance: instance.name,
-                            ownsPresentation: (toolName) => {
-                                if (!this.#appReady) return false;
-                                const definition = this.#config.toolSource.get(instance.name, toolName)?.definition;
-                                const meta = definition?._meta;
-                                if (typeof meta !== "object" || meta === null || Array.isArray(meta)) return true;
-                                const ui = meta.ui;
-                                // The Catalog respects extensions' own MCP App
-                                // resources; those apps must not receive the
-                                // DevShell Context's private Live capability.
-                                return typeof meta["openai/outputTemplate"] !== "string" &&
-                                    !(typeof ui === "object" && ui !== null && !Array.isArray(ui) &&
-                                        typeof ui.resourceUri === "string");
-                            },
-                            toolCallResourceUriForTool: mcpAppExtension.presentation!.toolCallResourceUriForTool,
-                            ...(this.#runtimeState.app.view === undefined
-                                ? {}
-                                : { view: this.#runtimeState.app.view }),
-                            bootstrap: (_result, request) =>
-                                this.#runtimeState.app.bootstrap({
-                                    context: this.#contexts,
-                                    instance: instance.name,
-                                    publicBaseUrl: this.#config.publicBaseUrl,
-                                    request,
-                                }),
-                        }),
-                }, [path, `${path}/openai-session`], version),
-                ...createMcpRouteEntries({ ...common, appEnabled: false, contextMode: "explicit" },
-                    [`${path}/explicit`], version),
-                ...createMcpRouteEntries({ ...common, appEnabled: false, contextMode: "agy-session" },
-                    [`${path}/agy-session`], version),
-                ...createMcpRouteEntries({ ...common, appEnabled: false, contextMode: "stateless" },
-                    [`${path}/stateless`], version),
+                ...createMcpRouteEntries(
+                    {
+                        ...common,
+                        contextMode: "openai-session",
+                        appEnabled: () => this.#appReady,
+                        extensions: new McpExtensionRegistry([mcpAppExtension]),
+                        toolAdapter: (dispatch) =>
+                            new McpAppCall({
+                                actions: this.#runtimeState.app.actions,
+                                context: this.#contexts,
+                                dispatch,
+                                instance: instance.name,
+                                ownsPresentation: (toolName) => {
+                                    if (!this.#appReady) return false;
+                                    const definition = this.#config.toolSource.get(
+                                        instance.name,
+                                        toolName,
+                                    )?.definition;
+                                    const meta = definition?._meta;
+                                    if (
+                                        typeof meta !== "object" ||
+                                        meta === null ||
+                                        Array.isArray(meta)
+                                    )
+                                        return true;
+                                    const ui = meta.ui;
+                                    // The Catalog respects extensions' own MCP App
+                                    // resources; those apps must not receive the
+                                    // DevShell Context's private Live capability.
+                                    return (
+                                        typeof meta["openai/outputTemplate"] !== "string" &&
+                                        !(
+                                            typeof ui === "object" &&
+                                            ui !== null &&
+                                            !Array.isArray(ui) &&
+                                            typeof ui.resourceUri === "string"
+                                        )
+                                    );
+                                },
+                                toolCallResourceUriForTool:
+                                    mcpAppExtension.presentation!.toolCallResourceUriForTool,
+                                ...(this.#runtimeState.app.view === undefined
+                                    ? {}
+                                    : { view: this.#runtimeState.app.view }),
+                                bootstrap: (_result, request) =>
+                                    this.#runtimeState.app.bootstrap({
+                                        context: this.#contexts,
+                                        instance: instance.name,
+                                        publicBaseUrl: this.#config.publicBaseUrl,
+                                        request,
+                                    }),
+                            }),
+                    },
+                    [path, `${path}/openai-session`],
+                    version,
+                ),
+                ...createMcpRouteEntries(
+                    { ...common, appEnabled: false, contextMode: "explicit" },
+                    [`${path}/explicit`],
+                    version,
+                ),
+                ...createMcpRouteEntries(
+                    { ...common, appEnabled: false, contextMode: "agy-session" },
+                    [`${path}/agy-session`],
+                    version,
+                ),
+                ...createMcpRouteEntries(
+                    { ...common, appEnabled: false, contextMode: "stateless" },
+                    [`${path}/stateless`],
+                    version,
+                ),
             ]);
         } catch (error) {
             if (mountApp) this.#appRoute?.unregister(instance.name);
@@ -321,7 +354,8 @@ export class McpHost {
         const authProviders = registered
             .map((instance) => instance.auth?.provider)
             .filter(
-                (provider): provider is "oauth2" | "token" => provider === "oauth2" || provider === "token",
+                (provider): provider is "oauth2" | "token" =>
+                    provider === "oauth2" || provider === "token",
             );
         const authMode = authProviders.includes("oauth2")
             ? "oauth2"

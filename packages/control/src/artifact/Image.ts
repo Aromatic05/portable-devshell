@@ -17,16 +17,7 @@ import {
     requireArtifactEndpoint,
     sourceDescriptor,
 } from "./Source.js";
-import {
-    chmod,
-    mkdir,
-    readdir,
-    readFile,
-    stat,
-    unlink,
-    utimes,
-    writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { artifactBlake3 } from "./host/Hash.js";
 
@@ -52,10 +43,7 @@ export class ArtifactImageService {
         ) => WorkerArtifactApi | undefined;
         storageDir: string;
     }) {
-        this.#chunkBytes = Math.min(
-            options.chunkBytes,
-            MAX_ARTIFACT_IMAGE_CHUNK_BYTES,
-        );
+        this.#chunkBytes = Math.min(options.chunkBytes, MAX_ARTIFACT_IMAGE_CHUNK_BYTES);
         this.#resolveEndpoint = options.resolveEndpoint;
         this.#store = new ArtifactImageStore(options.storageDir);
     }
@@ -101,10 +89,7 @@ export class ArtifactImageService {
         signal?: AbortSignal,
     ): Promise<ArtifactViewImageResult> {
         throwIfAborted(signal);
-        const sourceInstance = readSourceInstance(
-            input.instance,
-            defaultInstance,
-        );
+        const sourceInstance = readSourceInstance(input.instance, defaultInstance);
         const endpoint = requireArtifactEndpoint(
             this.#resolveEndpoint,
             sourceInstance,
@@ -118,9 +103,7 @@ export class ArtifactImageService {
 
         try {
             if (opened.descriptor.type === "directoryArchive") {
-                throw unsupported(
-                    "Artifact image source must be a file or byte artifact.",
-                );
+                throw unsupported("Artifact image source must be a file or byte artifact.");
             }
             if (opened.descriptor.payloadBytes <= 0) {
                 throw unsupported("Artifact image source is empty.");
@@ -143,24 +126,16 @@ export class ArtifactImageService {
                 opened.descriptor.payloadBytes,
                 signal,
             );
-            const mediaType = detectArtifactImageMediaType(
-                bytes.subarray(0, 16),
-            );
+            const mediaType = detectArtifactImageMediaType(bytes.subarray(0, 16));
             const stored = await this.#store.persist(bytes, mediaType);
 
             return {
                 ...stored,
                 name: opened.descriptor.name,
-                source: sourceDescriptor(
-                    sourceInstance,
-                    sourceInput,
-                    opened.descriptor,
-                ),
+                source: sourceDescriptor(sourceInstance, sourceInput, opened.descriptor),
             };
         } finally {
-            await endpoint
-                .closeArtifactPayload(opened.payloadId)
-                .catch(() => undefined);
+            await endpoint.closeArtifactPayload(opened.payloadId).catch(() => undefined);
         }
     }
 
@@ -184,9 +159,7 @@ export class ArtifactImageService {
             validateChunk(chunk, payloadId, offsetBytes, totalBytes);
             const decoded = Buffer.from(chunk.bytes);
             if (decoded.length !== chunk.returnedBytes) {
-                throw invalidPayload(
-                    "Artifact image payload returned an invalid byte chunk.",
-                );
+                throw invalidPayload("Artifact image payload returned an invalid byte chunk.");
             }
             chunks.push(decoded);
             offsetBytes += decoded.length;
@@ -194,34 +167,21 @@ export class ArtifactImageService {
 
         const result = Buffer.concat(chunks, totalBytes);
         if (result.length !== totalBytes) {
-            throw invalidPayload(
-                "Artifact image payload length changed during reading.",
-            );
+            throw invalidPayload("Artifact image payload length changed during reading.");
         }
         return result;
     }
 }
 
-export function detectArtifactImageMediaType(
-    header: Uint8Array,
-): ArtifactImageMediaType {
+export function detectArtifactImageMediaType(header: Uint8Array): ArtifactImageMediaType {
     const bytes = Buffer.from(header);
     if (
         bytes.length >= 8 &&
-        bytes
-            .subarray(0, 8)
-            .equals(
-                Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-            )
+        bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
     ) {
         return "image/png";
     }
-    if (
-        bytes.length >= 3 &&
-        bytes[0] === 0xff &&
-        bytes[1] === 0xd8 &&
-        bytes[2] === 0xff
-    ) {
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
         return "image/jpeg";
     }
     if (bytes.length >= 6) {
@@ -237,9 +197,7 @@ export function detectArtifactImageMediaType(
     ) {
         return "image/webp";
     }
-    throw unsupported(
-        "Unsupported artifact image format; expected PNG, JPEG, GIF, or WebP.",
-    );
+    throw unsupported("Unsupported artifact image format; expected PNG, JPEG, GIF, or WebP.");
 }
 
 function validateChunk(
@@ -263,20 +221,14 @@ function validateChunk(
         chunk.returnedBytes <= 0 ||
         chunk.returnedBytes > expectedTotal - expectedOffset
     ) {
-        throw invalidPayload(
-            "Artifact image payload returned inconsistent chunk metadata.",
-        );
+        throw invalidPayload("Artifact image payload returned inconsistent chunk metadata.");
     }
     const expectedNext = expectedOffset + chunk.returnedBytes;
     if (chunk.eof !== expectedNext >= expectedTotal) {
-        throw invalidPayload(
-            "Artifact image payload returned an inconsistent eof marker.",
-        );
+        throw invalidPayload("Artifact image payload returned an inconsistent eof marker.");
     }
     if (!chunk.eof && chunk.nextOffsetBytes !== expectedNext) {
-        throw invalidPayload(
-            "Artifact image payload returned an unexpected next offset.",
-        );
+        throw invalidPayload("Artifact image payload returned an unexpected next offset.");
     }
 }
 
@@ -288,10 +240,7 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
         code: runtimeErrorCodes.toolCallCancelled,
         cause: signal.reason,
         details: {
-            reason:
-                typeof signal.reason === "string"
-                    ? signal.reason
-                    : "client cancelled",
+            reason: typeof signal.reason === "string" ? signal.reason : "client cancelled",
         },
         message: "Artifact image viewing was cancelled by the client.",
         retryable: true,
@@ -335,8 +284,7 @@ export class ArtifactImageStore {
     ) {
         this.#root = join(storageDir, "images");
         this.#maxBytes = options?.maxBytes ?? DEFAULT_ARTIFACT_IMAGE_MAX_BYTES;
-        this.#retentionMs =
-            options?.retentionMs ?? DEFAULT_ARTIFACT_IMAGE_RETENTION_MS;
+        this.#retentionMs = options?.retentionMs ?? DEFAULT_ARTIFACT_IMAGE_RETENTION_MS;
     }
 
     async initialize(): Promise<void> {
@@ -345,10 +293,7 @@ export class ArtifactImageStore {
         await this.prune().catch(() => undefined);
     }
 
-    async persist(
-        bytes: Buffer,
-        mediaType: ArtifactImageMediaType,
-    ): Promise<ArtifactImageContent> {
+    async persist(bytes: Buffer, mediaType: ArtifactImageMediaType): Promise<ArtifactImageContent> {
         const blake3 = await artifactBlake3(bytes);
         const imageRef = `${blake3}.${extensionForMediaType(mediaType)}`;
         const directory = join(this.#root, blake3.slice(0, 2));
@@ -390,8 +335,7 @@ export class ArtifactImageStore {
             if (isNodeError(error, "ENOENT")) return;
             throw error;
         }
-        const entries: Array<{ path: string; bytes: number; mtimeMs: number }> =
-            [];
+        const entries: Array<{ path: string; bytes: number; mtimeMs: number }> = [];
         const cutoffMs = nowMs - this.#retentionMs;
         let totalBytes = 0;
 
@@ -443,25 +387,14 @@ export class ArtifactImageStore {
             bytes = await readFile(path);
         } catch (error) {
             if (isNodeError(error, "ENOENT"))
-                throw unavailable(
-                    imageRef,
-                    "Stored artifact image is unavailable.",
-                );
+                throw unavailable(imageRef, "Stored artifact image is unavailable.");
             throw error;
         }
         const actualBlake3 = await artifactBlake3(bytes);
         if (actualBlake3 !== parsed.blake3) {
-            throw unavailable(
-                imageRef,
-                "Stored artifact image failed its content hash check.",
-            );
+            throw unavailable(imageRef, "Stored artifact image failed its content hash check.");
         }
-        return result(
-            parsed.blake3,
-            imageRef,
-            mediaTypeForExtension(parsed.extension),
-            bytes,
-        );
+        return result(parsed.blake3, imageRef, mediaTypeForExtension(parsed.extension), bytes);
     }
 }
 
@@ -484,9 +417,7 @@ function parseImageRef(imageRef: string): {
     };
 }
 
-function extensionForMediaType(
-    mediaType: ArtifactImageMediaType,
-): "gif" | "jpg" | "png" | "webp" {
+function extensionForMediaType(mediaType: ArtifactImageMediaType): "gif" | "jpg" | "png" | "webp" {
     switch (mediaType) {
         case "image/gif":
             return "gif";
@@ -499,9 +430,7 @@ function extensionForMediaType(
     }
 }
 
-function mediaTypeForExtension(
-    extension: "gif" | "jpg" | "png" | "webp",
-): ArtifactImageMediaType {
+function mediaTypeForExtension(extension: "gif" | "jpg" | "png" | "webp"): ArtifactImageMediaType {
     switch (extension) {
         case "gif":
             return "image/gif";

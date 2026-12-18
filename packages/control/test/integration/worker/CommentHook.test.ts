@@ -9,14 +9,23 @@ import {
     createCommentToolCallGate,
     type CommentPort,
 } from "@portable-devshell/comment-extension";
-import { asInstanceName, presentToolCallResult, type JsonValue, type ToolCallContext, type ToolDefinition } from "@portable-devshell/shared";
+import {
+    asInstanceName,
+    presentToolCallResult,
+    type JsonValue,
+    type ToolCallContext,
+    type ToolDefinition,
+} from "@portable-devshell/shared";
 import { CONTEXT_MESSAGE_PUSH_TOOL_BUDGET } from "@portable-devshell/shared/testing";
 
 import { createToolCallScope } from "../../../../core/src/toolcall/execution/Context.ts";
 import { ToolCallExecutionTarget } from "../../../../core/src/toolcall/execution/ExecutionTarget.ts";
 import { ToolCallExtensionBinding } from "../../../src/extension/api/point/toolcall/index.ts";
 import { TestMcpHost } from "../../../../mcp/test/ContextRuntime.ts";
-import { modernRpcHeaders, modernRpcRequest } from "../../../../mcp/test/integration/ModernProtocol.ts";
+import {
+    modernRpcHeaders,
+    modernRpcRequest,
+} from "../../../../mcp/test/integration/ModernProtocol.ts";
 import { requireTcpPort } from "../../../../../test/TestHttpSupport.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 import { databaseCapability } from "../../../../../extensions/comment/test/helpers/Database.ts";
@@ -44,10 +53,7 @@ test("Comment #stop/#resume/#push gate real MCP tools/call through ToolCall Hook
             list: () => [
                 {
                     appendEvent: async () => undefined,
-                    messageDatabaseFile: join(
-                        root,
-                        "message.sqlite3",
-                    ),
+                    messageDatabaseFile: join(root, "message.sqlite3"),
                     enabled: true,
                     key: instanceKey,
                     legacyReports: async () => [],
@@ -63,9 +69,7 @@ test("Comment #stop/#resume/#push gate real MCP tools/call through ToolCall Hook
                 : join(root, "message.sqlite3"),
         ),
     });
-    const binding = new ToolCallExtensionBinding(
-        commentReviewRegistrationHost(comment.comment),
-    );
+    const binding = new ToolCallExtensionBinding(commentReviewRegistrationHost(comment.comment));
     let executions = 0;
     const target = new ToolCallExecutionTarget({
         assertReady() {},
@@ -107,7 +111,9 @@ test("Comment #stop/#resume/#push gate real MCP tools/call through ToolCall Hook
                 executions += 1;
                 const result = { exitCode: 0, stderr: "", stdout: "ok" };
                 return input.command === "printf native-comment"
-                    ? presentToolCallResult(result, { content: [{ type: "text", text: "native presentation" }] })
+                    ? presentToolCallResult(result, {
+                          content: [{ type: "text", text: "native presentation" }],
+                      })
                     : result;
             },
         },
@@ -156,7 +162,8 @@ test("Comment #stop/#resume/#push gate real MCP tools/call through ToolCall Hook
         modernRpcHeaders("tools/call", environmentParams),
     );
     assert.equal(context.result?.structuredContent, undefined);
-    const ctxId = context.result?.content?.find((item) => item.type === "text")
+    const ctxId = context.result?.content
+        ?.find((item) => item.type === "text")
         ?.text?.match(/^ctxId=([^\s]+)$/mu)?.[1];
     assert.ok(typeof ctxId === "string", JSON.stringify(context));
 
@@ -176,85 +183,34 @@ test("Comment #stop/#resume/#push gate real MCP tools/call through ToolCall Hook
     assert.equal(executions, 1);
 
     await queueComment(comment, ctxId, "#push Reply before continuing");
-    const pushDelivered = await callBash(
-        endpoint,
-        headers,
-        ctxId,
-        "push-delivery",
-    );
+    const pushDelivered = await callBash(endpoint, headers, ctxId, "push-delivery");
     assert.equal(pushDelivered.error, undefined, JSON.stringify(pushDelivered));
-    assert.match(
-        JSON.stringify(pushDelivered.result),
-        /#push Reply before continuing/u,
-    );
+    assert.match(JSON.stringify(pushDelivered.result), /#push Reply before continuing/u);
     assert.equal(executions, 2);
 
     for (let index = 0; index < 2; index += 1) {
-        const withinBudget = await callBash(
-            endpoint,
-            headers,
-            ctxId,
-            `push-budget-${index}`,
-        );
-        assert.equal(
-            withinBudget.error,
-            undefined,
-            JSON.stringify(withinBudget),
-        );
+        const withinBudget = await callBash(endpoint, headers, ctxId, `push-budget-${index}`);
+        assert.equal(withinBudget.error, undefined, JSON.stringify(withinBudget));
     }
     await queueComment(comment, ctxId, "Also include the current blocker");
-    const followUpDelivered = await callBash(
-        endpoint,
-        headers,
-        ctxId,
-        "push-follow-up-delivery",
-    );
-    assert.equal(
-        followUpDelivered.error,
-        undefined,
-        JSON.stringify(followUpDelivered),
-    );
-    assert.match(
-        JSON.stringify(followUpDelivered.result),
-        /Also include the current blocker/u,
-    );
+    const followUpDelivered = await callBash(endpoint, headers, ctxId, "push-follow-up-delivery");
+    assert.equal(followUpDelivered.error, undefined, JSON.stringify(followUpDelivered));
+    assert.match(JSON.stringify(followUpDelivered.result), /Also include the current blocker/u);
 
-    const exhausted = await callBash(
-        endpoint,
-        headers,
-        ctxId,
-        "push-exhausted",
-    );
-    assert.match(
-        JSON.stringify(exhausted.error),
-        /control\.modelReplyRequired/u,
-    );
-    assert.match(
-        JSON.stringify(exhausted.error),
-        /#push Reply before continuing/u,
-    );
-    assert.match(
-        JSON.stringify(exhausted.error),
-        /Also include the current blocker/u,
-    );
+    const exhausted = await callBash(endpoint, headers, ctxId, "push-exhausted");
+    assert.match(JSON.stringify(exhausted.error), /control\.modelReplyRequired/u);
+    assert.match(JSON.stringify(exhausted.error), /#push Reply before continuing/u);
+    assert.match(JSON.stringify(exhausted.error), /Also include the current blocker/u);
     assert.equal(executions, 5);
 
-    const pendingReport = await comment.comment.pendingReport(
-        instanceName,
-        ctxId,
-    );
+    const pendingReport = await comment.comment.pendingReport(instanceName, ctxId);
     await comment.messageHistory.recordReport(instanceName, {
         callId: "push-report",
         ctxId,
         ...pendingReport,
         text: "Reported progress and blocker.",
     });
-    const afterReport = await callBash(
-        endpoint,
-        headers,
-        ctxId,
-        "after-report",
-    );
+    const afterReport = await callBash(endpoint, headers, ctxId, "after-report");
     assert.equal(afterReport.error, undefined, JSON.stringify(afterReport));
     assert.equal(executions, 6);
 
@@ -262,8 +218,11 @@ test("Comment #stop/#resume/#push gate real MCP tools/call through ToolCall Hook
     const native = await callBash(endpoint, headers, ctxId, "native-comment");
     assert.equal(native.error, undefined, JSON.stringify(native));
     assert.equal(native.result?.structuredContent, undefined);
-    const nativeText = native.result?.content?.filter((item) => item.type === "text")
-        .map((item) => item.text).join("\n") ?? "";
+    const nativeText =
+        native.result?.content
+            ?.filter((item) => item.type === "text")
+            .map((item) => item.text)
+            .join("\n") ?? "";
     assert.match(nativeText, /Native MCP results must deliver this Comment/u);
     assert.match(nativeText, /native presentation/u);
     assert.equal(executions, 7);
@@ -349,11 +308,7 @@ function createWorker(workspace: string) {
         },
         async prepareWorkspace(inputWorkspace: string) {
             return {
-                projectMemoryAgentFile: join(
-                    inputWorkspace,
-                    ".devshell",
-                    "AGENT.md",
-                ),
+                projectMemoryAgentFile: join(inputWorkspace, ".devshell", "AGENT.md"),
                 projectMemoryDirectory: join(inputWorkspace, ".devshell"),
                 projectMemoryPresent: false,
                 temporaryDirectory: join(inputWorkspace, ".devshell", "tmp"),
@@ -371,11 +326,7 @@ function createWorker(workspace: string) {
     };
 }
 
-async function queueComment(
-    comment: CommentExtension,
-    ctxId: string,
-    text: string,
-): Promise<void> {
+async function queueComment(comment: CommentExtension, ctxId: string, text: string): Promise<void> {
     queueSequence += 1;
     await comment.queueContextMessage(instanceName, { ctxId, text });
 }

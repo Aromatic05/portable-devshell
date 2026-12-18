@@ -1,25 +1,42 @@
 import { PassThrough } from "node:stream";
 import { createRound4Peer } from "./Round4Peer.js";
-import { Endpoint, Rpc, StreamChannel, ToolCallViewModel, GoalViewModel,
-    asInstanceName, createTaskTransport, createToolTransport, type ToolCallRecord, type GoalSnapshot } from "@portable-devshell/shared";
+import {
+    Endpoint,
+    Rpc,
+    StreamChannel,
+    ToolCallViewModel,
+    GoalViewModel,
+    asInstanceName,
+    createTaskTransport,
+    createToolTransport,
+    type ToolCallRecord,
+    type GoalSnapshot,
+} from "@portable-devshell/shared";
 import { WebTestDomains } from "./DomainHarness.js";
-
 
 export async function startRound4Peer(database: string) {
     const server = createRound4Peer(database);
-    const outbound = new PassThrough(); const inbound = new PassThrough();
+    const outbound = new PassThrough();
+    const inbound = new PassThrough();
     const accepting = server.endpoint.accept(new StreamChannel(outbound, inbound));
-    const endpoint = new Endpoint({ connectChannel: async () => new StreamChannel(inbound, outbound) });
+    const endpoint = new Endpoint({
+        connectChannel: async () => new StreamChannel(inbound, outbound),
+    });
     const rpc = new Rpc(await endpoint.connect("@control", "round4"));
     await accepting;
     return {
         endpoint,
         put: async (instance: string, kind: string, value: unknown, event?: unknown) =>
             await rpc.request("put", { instance, kind, value, event }),
-        read: async (instance: string, kind: string) => await rpc.request("read", { instance, kind }),
+        read: async (instance: string, kind: string) =>
+            await rpc.request("read", { instance, kind }),
         subscribers: async () => await rpc.request<Record<string, number>>("subscribers"),
         async close() {
-            rpc.close(); endpoint.close(); server.close(); outbound.destroy(); inbound.destroy();
+            rpc.close();
+            endpoint.close();
+            server.close();
+            outbound.destroy();
+            inbound.destroy();
         },
     };
 }
@@ -27,28 +44,62 @@ export async function startRound4Peer(database: string) {
 export function round4Domains(peer: Awaited<ReturnType<typeof startRound4Peer>>) {
     const harness = new WebTestDomains();
     harness.setInstances([{ name: "alpha" }, { name: "beta" }]);
-    const toolCalls = new ToolCallViewModel({ cursor: async () => 0, refreshDelayMs: 0,
-        transport: (instance) => createToolTransport(peer.endpoint, instance) });
-    const goals = new GoalViewModel({ refreshDelayMs: 0,
-        transport: (instance) => createTaskTransport(peer.endpoint, instance) });
+    const toolCalls = new ToolCallViewModel({
+        cursor: async () => 0,
+        refreshDelayMs: 0,
+        transport: (instance) => createToolTransport(peer.endpoint, instance),
+    });
+    const goals = new GoalViewModel({
+        refreshDelayMs: 0,
+        transport: (instance) => createTaskTransport(peer.endpoint, instance),
+    });
     Object.assign(harness.domains, { toolCalls, goals });
-    return { harness, toolCalls, goals,
-        close() { toolCalls.close(); goals.close(); } };
+    return {
+        harness,
+        toolCalls,
+        goals,
+        close() {
+            toolCalls.close();
+            goals.close();
+        },
+    };
 }
 
 export function round4Calls(count: number): ToolCallRecord[] {
-    return Array.from({ length: count }, (_, index) => ({ instance: asInstanceName("alpha"), source: "mcp", input: { command: "deploy" },
-        inputSummary: "deploy", workspace: "/temporary/alpha",
-        callId: `call-${index.toString().padStart(3, "0")}`, ctxId: undefined,
+    return Array.from({ length: count }, (_, index) => ({
+        instance: asInstanceName("alpha"),
+        source: "mcp",
+        input: { command: "deploy" },
+        inputSummary: "deploy",
+        workspace: "/temporary/alpha",
+        callId: `call-${index.toString().padStart(3, "0")}`,
+        ctxId: undefined,
         toolName: `operation_${index.toString().padStart(3, "0")}`,
         startedAt: new Date(Date.UTC(2026, 9, 20, 0, 0, index)).toISOString(),
-        status: "completed", output: { stdout: `result-${index}` } }));
+        status: "completed",
+        output: { stdout: `result-${index}` },
+    }));
 }
 
-export function round4Goal(revision: number, status: "active" | "completed" = "active"): GoalSnapshot {
-    return { autoContinueExhausted: false, continuationCount: 0, continuationDue: false,
-        continuationDueAt: "2099-01-01T00:00:00Z", continuationPending: false, continuationUncertain: false,
-        goalId: "goal-alpha", objective: "Verify round4 persistence",
-        revision, status, workspace: "/temporary/alpha", createdAt: "2026-10-20T00:00:00Z", updatedAt: "2026-10-20T00:00:00Z",
-        lastAgentActivityAt: "2026-10-20T00:00:00Z", lastProgressAt: "2026-10-20T00:00:00Z" };
+export function round4Goal(
+    revision: number,
+    status: "active" | "completed" = "active",
+): GoalSnapshot {
+    return {
+        autoContinueExhausted: false,
+        continuationCount: 0,
+        continuationDue: false,
+        continuationDueAt: "2099-01-01T00:00:00Z",
+        continuationPending: false,
+        continuationUncertain: false,
+        goalId: "goal-alpha",
+        objective: "Verify round4 persistence",
+        revision,
+        status,
+        workspace: "/temporary/alpha",
+        createdAt: "2026-10-20T00:00:00Z",
+        updatedAt: "2026-10-20T00:00:00Z",
+        lastAgentActivityAt: "2026-10-20T00:00:00Z",
+        lastProgressAt: "2026-10-20T00:00:00Z",
+    };
 }

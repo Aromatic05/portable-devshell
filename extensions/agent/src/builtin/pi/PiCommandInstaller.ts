@@ -1,12 +1,4 @@
-import {
-    chmod,
-    lstat,
-    mkdir,
-    readFile,
-    rename,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -34,20 +26,13 @@ export async function ensurePiCommand(
     const environment = options.environment ?? process.env;
     const homeDirectory = options.homeDirectory ?? homedir();
     const platform = options.platform ?? process.platform;
-    const launcher = join(
-        context.paths.codeDirectory,
-        "dist",
-        "builtin",
-        "pi",
-        "PiLauncher.js",
-    );
+    const launcher = join(context.paths.codeDirectory, "dist", "builtin", "pi", "PiLauncher.js");
     const launcherMetadata = await lstat(launcher).catch((error: unknown) => {
         if (isMissing(error)) return undefined;
         throw error;
     });
     const binDirectory =
-        environment.PORTABLE_DEVSHELL_BIN_DIR ??
-        resolve(homeDirectory, ".local", "bin");
+        environment.PORTABLE_DEVSHELL_BIN_DIR ?? resolve(homeDirectory, ".local", "bin");
     const command = join(binDirectory, platform === "win32" ? "pi.cmd" : "pi");
     if (
         launcherMetadata === undefined ||
@@ -58,8 +43,7 @@ export async function ensurePiCommand(
     }
 
     const existing = await inspectExistingCommand(command);
-    if (existing === "foreign")
-        return { command, installed: false, reason: "collision" };
+    if (existing === "foreign") return { command, installed: false, reason: "collision" };
 
     await mkdir(binDirectory, { recursive: true });
     const launcherUrl = pathToFileURL(launcher).href;
@@ -89,11 +73,7 @@ export async function ensurePiCommand(
     return { command, installed: true };
 }
 
-async function replaceFile(
-    path: string,
-    source: string,
-    mode: number,
-): Promise<void> {
+async function replaceFile(path: string, source: string, mode: number): Promise<void> {
     const temporary = `${path}.${process.pid}.tmp`;
     try {
         await writeFile(temporary, source, { mode });
@@ -105,9 +85,7 @@ async function replaceFile(
     }
 }
 
-async function inspectExistingCommand(
-    path: string,
-): Promise<"absent" | "foreign" | "owned"> {
+async function inspectExistingCommand(path: string): Promise<"absent" | "foreign" | "owned"> {
     const metadata = await lstat(path).catch((error: unknown) => {
         if (isMissing(error)) return undefined;
         throw error;

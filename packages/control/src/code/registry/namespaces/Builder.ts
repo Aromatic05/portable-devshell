@@ -1,7 +1,17 @@
-import { controlErrorCodes, createRemoteError, type JsonValue, Input } from "@portable-devshell/shared";
+import {
+    controlErrorCodes,
+    createRemoteError,
+    type JsonValue,
+    Input,
+} from "@portable-devshell/shared";
 import type {
-    CodeAudience, CodeExecutionPrincipal, CodeMethodDescriptor, CodeMethodInvocationContext,
-    CodeObjectDescriptor, CodeObjectScopeLevel, ControlCodeObjectProviderOptions,
+    CodeAudience,
+    CodeExecutionPrincipal,
+    CodeMethodDescriptor,
+    CodeMethodInvocationContext,
+    CodeObjectDescriptor,
+    CodeObjectScopeLevel,
+    ControlCodeObjectProviderOptions,
 } from "../../Api.js";
 import type { CodeTargetRouting } from "../../Routing.js";
 
@@ -10,15 +20,29 @@ export interface ControlNamespaceDeps {
     readonly targets: CodeTargetRouting;
 }
 
-export type MethodDescriptorOverrides = Partial<Pick<CodeMethodDescriptor, "description" | "example" | "inputSchema" | "outputSchema" | "summary">>;
-export type CallableDescriptorOverrides = Pick<CodeObjectDescriptor, "callableExample" | "callableInterface" | "callableSignature">;
+export type MethodDescriptorOverrides = Partial<
+    Pick<
+        CodeMethodDescriptor,
+        "description" | "example" | "inputSchema" | "outputSchema" | "summary"
+    >
+>;
+export type CallableDescriptorOverrides = Pick<
+    CodeObjectDescriptor,
+    "callableExample" | "callableInterface" | "callableSignature"
+>;
 
 export interface DeclarativeMethodDefinition {
     readonly audiences: readonly CodeAudience[];
-    readonly describe?: (principal: CodeExecutionPrincipal) => MethodDescriptorOverrides | undefined;
+    readonly describe?: (
+        principal: CodeExecutionPrincipal,
+    ) => MethodDescriptorOverrides | undefined;
     readonly description?: string;
     readonly example?: string;
-    readonly handler: (input: Record<string, JsonValue>, context: CodeMethodInvocationContext, deps: ControlNamespaceDeps) => Promise<JsonValue | undefined> | JsonValue | undefined;
+    readonly handler: (
+        input: Record<string, JsonValue>,
+        context: CodeMethodInvocationContext,
+        deps: ControlNamespaceDeps,
+    ) => Promise<JsonValue | undefined> | JsonValue | undefined;
     readonly inputSchema: JsonValue;
     readonly name: string;
     readonly outputSchema?: JsonValue;
@@ -33,7 +57,9 @@ export interface DeclarativeNamespaceDefinition {
     readonly callableExample?: string;
     readonly callableInterface?: string;
     readonly callableSignature?: string;
-    readonly describeCallable?: (principal: CodeExecutionPrincipal) => CallableDescriptorOverrides | undefined;
+    readonly describeCallable?: (
+        principal: CodeExecutionPrincipal,
+    ) => CallableDescriptorOverrides | undefined;
     readonly id: string;
     readonly methods: readonly DeclarativeMethodDefinition[];
     readonly scopeLevel: CodeObjectScopeLevel;
@@ -41,7 +67,9 @@ export interface DeclarativeNamespaceDefinition {
 }
 
 export const defineMethod = (d: DeclarativeMethodDefinition): DeclarativeMethodDefinition => d;
-export const defineNamespace = (d: DeclarativeNamespaceDefinition): DeclarativeNamespaceDefinition => d;
+export const defineNamespace = (
+    d: DeclarativeNamespaceDefinition,
+): DeclarativeNamespaceDefinition => d;
 
 function projectNamespace(
     namespace: DeclarativeNamespaceDefinition,
@@ -83,8 +111,9 @@ function projectNamespace(
     };
 }
 
-export const buildGlobalNamespaceDescriptor = (namespace: DeclarativeNamespaceDefinition): CodeObjectDescriptor =>
-    projectNamespace(namespace)!;
+export const buildGlobalNamespaceDescriptor = (
+    namespace: DeclarativeNamespaceDefinition,
+): CodeObjectDescriptor => projectNamespace(namespace)!;
 
 export const buildNamespaceDescriptor = (
     namespace: DeclarativeNamespaceDefinition,
@@ -99,12 +128,19 @@ export async function invokeNamespaceMethod(
     context: CodeMethodInvocationContext,
     deps: ControlNamespaceDeps,
 ): Promise<JsonValue | undefined> {
-    const record = Input.record(input, "Arguments", () => new TypeError("Arguments must be a JSON object."));
+    const record = Input.record(
+        input,
+        "Arguments",
+        () => new TypeError("Arguments must be a JSON object."),
+    );
     const method = namespace.methods.find((entry) => entry.name === methodName);
     if (!method) throw new Error(`Unknown method devshell.${namespace.id}.${methodName}`);
     const operation = `devshell.${namespace.id}.${methodName}`;
     if (!method.audiences.includes(context.audience)) {
-        const expected = method.audiences.length === 1 && method.audiences[0] === "native" ? "native" : method.audiences.join("/");
+        const expected =
+            method.audiences.length === 1 && method.audiences[0] === "native"
+                ? "native"
+                : method.audiences.join("/");
         throw createRemoteError({
             code: controlErrorCodes.ownerAccessDenied,
             details: { audience: context.audience, operation },
@@ -124,11 +160,21 @@ export async function invokeNamespaceMethod(
 }
 
 export const requireString = (input: Record<string, JsonValue>, key: string): string =>
-    Input.string(input[key], key, undefined, () => new TypeError(`Missing required string field "${key}".`));
+    Input.string(
+        input[key],
+        key,
+        undefined,
+        () => new TypeError(`Missing required string field "${key}".`),
+    );
 
 export function requirePort<T>(value: T | undefined, label: string): T {
     if (value === undefined) {
-        throw createRemoteError({ code: controlErrorCodes.invalidTarget, details: { port: label }, message: `${label} is unavailable.`, retryable: false });
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            details: { port: label },
+            message: `${label} is unavailable.`,
+            retryable: false,
+        });
     }
     return value;
 }

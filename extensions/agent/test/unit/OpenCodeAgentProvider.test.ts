@@ -26,11 +26,7 @@ test("OpenCode provider resolves only its client-installed absolute command and 
             rootDirectory: root,
             version: OPENCODE_PROVIDER_VERSION,
         });
-        const packageRoot = join(
-            runtime.prefixDirectory,
-            "node_modules",
-            OPENCODE_PACKAGE_NAME,
-        );
+        const packageRoot = join(runtime.prefixDirectory, "node_modules", OPENCODE_PACKAGE_NAME);
         const command = join(packageRoot, "bin", "opencode.exe");
         await mkdir(join(packageRoot, "bin"), { recursive: true });
         await writeFile(

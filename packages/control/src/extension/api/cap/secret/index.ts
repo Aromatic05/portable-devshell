@@ -30,7 +30,8 @@ export class ExtensionSecretCapabilityControl implements ExtensionSecretCapabili
 
     async get(key: string): Promise<ExtensionSecretValue | undefined> {
         const resolved = this.#vault().get(this.#scope, key);
-        if (resolved === undefined || resolved.metadata.visibility === "user-only") return undefined;
+        if (resolved === undefined || resolved.metadata.visibility === "user-only")
+            return undefined;
         this.#options.onConsumed?.(this.#scope, key);
         return Object.freeze({
             ...Input.compact({ utf8: resolved.utf8 }),
@@ -53,9 +54,12 @@ export class ExtensionSecretCapabilityControl implements ExtensionSecretCapabili
 
     #vault(): PersistentSecretStoreApi {
         if (!this.#options.allowed) {
-            throw new Error(`Extension ${this.#options.extensionId} did not declare the secrets capability.`);
+            throw new Error(
+                `Extension ${this.#options.extensionId} did not declare the secrets capability.`,
+            );
         }
-        if (this.#options.vault === undefined) throw new Error("Control persistent secret vault is unavailable.");
+        if (this.#options.vault === undefined)
+            throw new Error("Control persistent secret vault is unavailable.");
         return this.#options.vault;
     }
 }

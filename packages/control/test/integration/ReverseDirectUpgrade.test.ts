@@ -64,8 +64,7 @@ test("v3 stays backward-compatible while v4 receives direct endpoints and upgrad
             mode: "legacy",
             stunServers: [],
         },
-        onUpgrade: (req, socket, head) =>
-            ingress.handleDirectWebSocketUpgrade(req, socket, head),
+        onUpgrade: (req, socket, head) => ingress.handleDirectWebSocketUpgrade(req, socket, head),
     });
     ingress.setDirectEndpointsProvider(() => directHost.createEndpointsMessage());
     ingress.install(server);
@@ -75,19 +74,16 @@ test("v3 stays backward-compatible while v4 receives direct endpoints and upgrad
     try {
         const publicPort = (server.address as { port: number }).port;
         const code = await credentialStore.createDeviceCode("reverse-direct-test");
-        const enrollRes = await fetch(
-            `http://127.0.0.1:${publicPort}/base/reverse/v1/enroll`,
-            {
-                body: JSON.stringify({
-                    arch: "x64",
-                    deviceCode: code.deviceCode,
-                    os: "test",
-                    workerVersion: "test",
-                }),
-                headers: { "content-type": "application/json" },
-                method: "POST",
-            },
-        );
+        const enrollRes = await fetch(`http://127.0.0.1:${publicPort}/base/reverse/v1/enroll`, {
+            body: JSON.stringify({
+                arch: "x64",
+                deviceCode: code.deviceCode,
+                os: "test",
+                workerVersion: "test",
+            }),
+            headers: { "content-type": "application/json" },
+            method: "POST",
+        });
         assert.equal(enrollRes.status, 200);
         const { deviceToken } = (await enrollRes.json()) as { deviceToken: string };
 

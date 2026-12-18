@@ -12,10 +12,7 @@ export class InstanceRegistry {
         for (const instance of instances) {
             const id = resolveEffectiveInstanceId(instance.config);
             const existingById = this.#byId.get(id);
-            if (
-                existingById !== undefined &&
-                existingById.config.name !== instance.config.name
-            ) {
+            if (existingById !== undefined && existingById.config.name !== instance.config.name) {
                 throw new Error(
                     `Duplicate instance id ${id} for ${instance.config.name} and ${existingById.config.name}.`,
                 );
@@ -23,8 +20,7 @@ export class InstanceRegistry {
             const replaced = this.#instances.get(instance.config.name);
             if (replaced !== undefined) {
                 const replacedId =
-                    this.#idByInstance.get(replaced) ??
-                    resolveEffectiveInstanceId(replaced.config);
+                    this.#idByInstance.get(replaced) ?? resolveEffectiveInstanceId(replaced.config);
                 if (this.#byId.get(replacedId) === replaced) {
                     this.#byId.delete(replacedId);
                 }
@@ -81,7 +77,10 @@ export class InstanceRegistry {
                 }
             }
             if (failures.length === 1) throw error;
-            throw new AggregateError(failures, `Instance ${instance.config.name} registration rollback failed.`);
+            throw new AggregateError(
+                failures,
+                `Instance ${instance.config.name} registration rollback failed.`,
+            );
         }
         this.#instances.set(instance.config.name, instance);
         this.#byId.set(id, instance);
@@ -116,8 +115,7 @@ export class InstanceRegistry {
         void retirement.catch(() => undefined);
         this.#instances.delete(name);
         const registeredId =
-            this.#idByInstance.get(instance) ??
-            resolveEffectiveInstanceId(instance.config);
+            this.#idByInstance.get(instance) ?? resolveEffectiveInstanceId(instance.config);
         if (this.#byId.get(registeredId) === instance) {
             this.#byId.delete(registeredId);
         }

@@ -63,18 +63,14 @@ export interface ExtensionWorkerSession {
 }
 
 export interface ExtensionWorkerCapability {
-    openSession(
-        input: ExtensionWorkerOpenInput,
-    ): Promise<ExtensionWorkerSession>;
+    openSession(input: ExtensionWorkerOpenInput): Promise<ExtensionWorkerSession>;
 }
 
 /** Worker execution whose ToolCall transcript remains host-owned. */
-export interface ExtensionWorkerExecuteCapability
-    extends ExtensionWorkerCapability {}
+export interface ExtensionWorkerExecuteCapability extends ExtensionWorkerCapability {}
 
 /** Worker execution delegated to an Extension-owned transcript/runtime. */
-export interface ExtensionWorkerDelegateCapability
-    extends ExtensionWorkerCapability {}
+export interface ExtensionWorkerDelegateCapability extends ExtensionWorkerCapability {}
 
 /** A path within the owning Extension's Worker resource collection. */
 export interface ExtensionWorkerResourcePath {
@@ -99,5 +95,8 @@ export interface ExtensionWorkerProcess {
 }
 
 export interface ExtensionWorkerProcessCapability {
-    start(input: ExtensionWorkerProcessStartInput, signal?: AbortSignal): Promise<ExtensionWorkerProcess>;
+    start(
+        input: ExtensionWorkerProcessStartInput,
+        signal?: AbortSignal,
+    ): Promise<ExtensionWorkerProcess>;
 }

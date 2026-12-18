@@ -79,8 +79,7 @@ export function parseCompatibilityAnnotations(source, path = "<source>") {
 
 export async function checkCompatibilityExpiry(options = {}) {
     const root = resolve(options.root ?? defaultRepoRoot);
-    const currentVersion =
-        options.currentVersion ?? (await readProjectVersion(root));
+    const currentVersion = options.currentVersion ?? (await readProjectVersion(root));
     parseVersion(currentVersion);
     const files = options.files ?? listTrackedSourceFiles(root);
     const annotations = [];
@@ -94,12 +93,7 @@ export async function checkCompatibilityExpiry(options = {}) {
     }
     for (const annotation of annotations) {
         if (annotation.removeAt === null) continue;
-        if (
-            compareVersions(
-                annotation.removeAt,
-                CURRENT_COMPATIBILITY_DEBT_DEADLINE,
-            ) > 0
-        ) {
+        if (compareVersions(annotation.removeAt, CURRENT_COMPATIBILITY_DEBT_DEADLINE) > 0) {
             issues.push({
                 ...annotation,
                 deadline: CURRENT_COMPATIBILITY_DEBT_DEADLINE,
@@ -117,18 +111,14 @@ export async function checkCompatibilityExpiry(options = {}) {
     annotations.sort(compareAnnotationLocation);
     issues.sort(compareIssueLocation);
     if (issues.length !== 0) {
-        throw new CompatibilityExpiryError(
-            "Compatibility expiry check failed.",
-            issues,
-        );
+        throw new CompatibilityExpiryError("Compatibility expiry check failed.", issues);
     }
     return { annotations, currentVersion };
 }
 
 export async function listCompatibilityExpiry(options = {}) {
     const root = resolve(options.root ?? defaultRepoRoot);
-    const currentVersion =
-        options.currentVersion ?? (await readProjectVersion(root));
+    const currentVersion = options.currentVersion ?? (await readProjectVersion(root));
     parseVersion(currentVersion);
     const files = options.files ?? listTrackedSourceFiles(root);
     const annotations = [];
@@ -149,12 +139,7 @@ export async function listCompatibilityExpiry(options = {}) {
     }
     for (const annotation of annotations) {
         if (annotation.removeAt === null) continue;
-        if (
-            compareVersions(
-                annotation.removeAt,
-                CURRENT_COMPATIBILITY_DEBT_DEADLINE,
-            ) > 0
-        ) {
+        if (compareVersions(annotation.removeAt, CURRENT_COMPATIBILITY_DEBT_DEADLINE) > 0) {
             issues.push({
                 ...annotation,
                 deadline: CURRENT_COMPATIBILITY_DEBT_DEADLINE,
@@ -197,11 +182,7 @@ function sourceComments(source) {
             }
             continue;
         }
-        if (
-            trimmed.startsWith("//") ||
-            trimmed === "#" ||
-            trimmed.startsWith("# ")
-        ) {
+        if (trimmed.startsWith("//") || trimmed === "#" || trimmed.startsWith("# ")) {
             if (lineRun === undefined) {
                 lineRun = { line: index + 1, text };
             } else {
@@ -237,9 +218,7 @@ function shouldScanSourceFile(path) {
 }
 
 async function readProjectVersion(root) {
-    const packageJson = JSON.parse(
-        await readFile(resolve(root, "package.json"), "utf8"),
-    );
+    const packageJson = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
     if (typeof packageJson.version !== "string") {
         throw new Error("package.json version is missing");
     }
@@ -251,8 +230,7 @@ function compareAnnotationLocation(left, right) {
 }
 
 function compareIssueLocation(left, right) {
-    return compareAnnotationLocation(left, right) ||
-        left.kind.localeCompare(right.kind);
+    return compareAnnotationLocation(left, right) || left.kind.localeCompare(right.kind);
 }
 
 function formatIssue(issue) {
@@ -275,9 +253,7 @@ function readRootOption(args) {
     const rootValue = args[rootIndex + 1];
     if (rootValue === undefined) throw new Error("--root requires a path");
     return {
-        args: args.filter(
-            (_value, index) => index !== rootIndex && index !== rootIndex + 1,
-        ),
+        args: args.filter((_value, index) => index !== rootIndex && index !== rootIndex + 1),
         root: resolve(rootValue),
     };
 }
@@ -294,11 +270,7 @@ async function main(argv) {
         }
         for (const annotation of result.annotations) {
             const state =
-                annotation.removeAt === null
-                    ? "stable"
-                    : annotation.expired
-                      ? "expired"
-                      : "active";
+                annotation.removeAt === null ? "stable" : annotation.expired ? "expired" : "active";
             process.stdout.write(
                 `${state}\t${annotation.removeAt ?? "-"}\t${annotation.compat}\t${annotation.path}:${annotation.line}\n`,
             );
@@ -311,19 +283,14 @@ async function main(argv) {
     );
 }
 
-if (
-    process.argv[1] !== undefined &&
-    resolve(process.argv[1]) === resolve(scriptPath)
-) {
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(scriptPath)) {
     main(process.argv.slice(2)).catch((error) => {
         if (error instanceof CompatibilityExpiryError) {
             for (const issue of error.issues) {
                 process.stderr.write(`${formatIssue(issue)}\n`);
             }
         } else {
-            process.stderr.write(
-                `${error instanceof Error ? error.message : String(error)}\n`,
-            );
+            process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
         }
         process.exitCode = 1;
     });

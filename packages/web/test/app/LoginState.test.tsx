@@ -19,12 +19,7 @@ describe("App session unreachable vs login state", () => {
             startOAuth: vi.fn(),
         };
 
-        render(
-            <App
-                createDomains={() => new WebTestDomains() as never}
-                session={session}
-            />,
-        );
+        render(<App createDomains={() => new WebTestDomains() as never} session={session} />);
 
         expect(
             await screen.findByRole("heading", { name: "Control server unreachable" }),

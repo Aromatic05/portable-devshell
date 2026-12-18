@@ -6,8 +6,7 @@ export function reduceTuiStoreReducerInteraction(
 ): TuiAppState | undefined {
     switch (action.type) {
         case "focus.scope.set":
-            if (state.interaction.focusScope === action.focusScope)
-                return state;
+            if (state.interaction.focusScope === action.focusScope) return state;
             return {
                 ...state,
                 interaction: {
@@ -41,17 +40,12 @@ export function reduceTuiStoreReducerInteraction(
                     messageCollapsedWorkspaces: {
                         ...state.ui.messageCollapsedWorkspaces,
                         [action.workspaceKey]:
-                            state.ui.messageCollapsedWorkspaces[
-                                action.workspaceKey
-                            ] !== true,
+                            state.ui.messageCollapsedWorkspaces[action.workspaceKey] !== true,
                     },
                 },
             };
         case "detailLine.select": {
-            if (
-                state.interaction.selectedDetailLineIds[action.key] ===
-                action.lineId
-            ) {
+            if (state.interaction.selectedDetailLineIds[action.key] === action.lineId) {
                 return state;
             }
             const selectedDetailLineIds = {
@@ -73,12 +67,7 @@ export function reduceTuiStoreReducerInteraction(
             };
         }
         case "sidebar.cursor.set":
-            if (
-                sameSidebarCursor(
-                    state.interaction.sidebarCursor,
-                    action.cursor,
-                )
-            ) {
+            if (sameSidebarCursor(state.interaction.sidebarCursor, action.cursor)) {
                 return state;
             }
             return {
@@ -151,7 +140,7 @@ export function reduceTuiStoreReducerInteraction(
                     formDraftBaselines: {
                         ...state.ui.formDraftBaselines,
                         [action.key]: action.dirty
-                            ? state.ui.formDraftBaselines[action.key] ?? {}
+                            ? (state.ui.formDraftBaselines[action.key] ?? {})
                             : action.value,
                     },
                 },
@@ -163,12 +152,10 @@ export function reduceTuiStoreReducerInteraction(
             ) {
                 return state;
             }
-            const { [action.key]: _removedDraft, ...formDrafts } =
-                state.ui.formDrafts;
+            const { [action.key]: _removedDraft, ...formDrafts } = state.ui.formDrafts;
             const { [action.key]: _removedBaseline, ...formDraftBaselines } =
                 state.ui.formDraftBaselines;
-            const { [action.key]: _removedDirty, ...dirtyForms } =
-                state.ui.dirtyForms;
+            const { [action.key]: _removedDirty, ...dirtyForms } = state.ui.dirtyForms;
             return {
                 ...state,
                 ui: {
@@ -180,10 +167,7 @@ export function reduceTuiStoreReducerInteraction(
             };
         }
         case "screen.setStatus":
-            if (
-                state.interaction.screenStatusByPage[action.page] ===
-                action.status
-            ) {
+            if (state.interaction.screenStatusByPage[action.page] === action.status) {
                 return state;
             }
             return {
@@ -221,8 +205,7 @@ export function reduceTuiStoreReducerInteraction(
                     ...state.ui,
                     expandedBoxes: {
                         ...state.ui.expandedBoxes,
-                        [action.key]:
-                            state.ui.expandedBoxes[action.key] !== true,
+                        [action.key]: state.ui.expandedBoxes[action.key] !== true,
                     },
                 },
             };

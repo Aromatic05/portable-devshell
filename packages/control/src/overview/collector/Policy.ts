@@ -16,9 +16,7 @@ export function createSnapshotAlerts(
     if (isCriticalSnapshot(snapshot)) {
         return [
             {
-                detail:
-                    summarize(snapshot.lastErrorMessage) ??
-                    describeSnapshot(snapshot),
+                detail: summarize(snapshot.lastErrorMessage) ?? describeSnapshot(snapshot),
                 id: `instance.failed:${instanceName}`,
                 instance: instanceName,
                 kind: "instance.failed",
@@ -30,9 +28,7 @@ export function createSnapshotAlerts(
     if (isAttentionSnapshot(snapshot)) {
         return [
             {
-                detail:
-                    summarize(snapshot.lastErrorMessage) ??
-                    describeSnapshot(snapshot),
+                detail: summarize(snapshot.lastErrorMessage) ?? describeSnapshot(snapshot),
                 id: `instance.attention:${instanceName}`,
                 instance: instanceName,
                 kind: "instance.attention",
@@ -65,15 +61,11 @@ export function createRecentFailureAlert(
     };
 }
 
-export function toOperationalActivity(
-    record: ToolCallRecord,
-): OperationalOverviewActivity {
+export function toOperationalActivity(record: ToolCallRecord): OperationalOverviewActivity {
     const errorSummary = summarize(record.error);
     return {
         callId: record.callId,
-        ...(record.completedAt === undefined
-            ? {}
-            : { completedAt: record.completedAt }),
+        ...(record.completedAt === undefined ? {} : { completedAt: record.completedAt }),
         ...(errorSummary === undefined ? {} : { errorSummary }),
         instance: record.instance,
         source: record.source,
@@ -131,12 +123,9 @@ export function isAttentionSnapshot(snapshot: InstanceSnapshot): boolean {
     );
 }
 
-export function sortOperationalAlerts(
-    alerts: OperationalOverviewAlert[],
-): void {
+export function sortOperationalAlerts(alerts: OperationalOverviewAlert[]): void {
     alerts.sort((left, right) => {
-        const severity =
-            severityRank(right.severity) - severityRank(left.severity);
+        const severity = severityRank(right.severity) - severityRank(left.severity);
         return severity === 0 ? left.id.localeCompare(right.id) : severity;
     });
 }
@@ -207,19 +196,11 @@ export function createOperationalOverviewSystemCollection(
 ): OperationalOverviewSystemCollection {
     const cpu = normalizeCpuTimes(sample.cpu);
     const previousCpu =
-        sample.previousCpu === undefined
-            ? undefined
-            : normalizeCpuTimes(sample.previousCpu);
+        sample.previousCpu === undefined ? undefined : normalizeCpuTimes(sample.previousCpu);
     const cpuPercent = calculateCpuPercent(previousCpu, cpu);
     const memoryTotalBytes = normalizeBytes(sample.totalMemoryBytes);
-    const memoryAvailableBytes = Math.min(
-        memoryTotalBytes,
-        normalizeBytes(sample.freeMemoryBytes),
-    );
-    const memoryPercent = usedPercent(
-        memoryTotalBytes - memoryAvailableBytes,
-        memoryTotalBytes,
-    );
+    const memoryAvailableBytes = Math.min(memoryTotalBytes, normalizeBytes(sample.freeMemoryBytes));
+    const memoryPercent = usedPercent(memoryTotalBytes - memoryAvailableBytes, memoryTotalBytes);
     const system: OperationalOverviewSystem = {
         cpuCount: Math.max(1, Math.floor(sample.cpuCount)),
         ...(cpuPercent === undefined ? {} : { cpuPercent }),
@@ -237,10 +218,7 @@ export function createOperationalOverviewSystemCollection(
             diskTotalBytes,
             normalizeBytes(sample.disk.availableBytes),
         );
-        const diskPercent = usedPercent(
-            diskTotalBytes - diskAvailableBytes,
-            diskTotalBytes,
-        );
+        const diskPercent = usedPercent(diskTotalBytes - diskAvailableBytes, diskTotalBytes);
         Object.assign(system, {
             diskAvailableBytes,
             diskPercent,
@@ -276,17 +254,13 @@ function calculateCpuPercent(
     previous: OperationalOverviewCpuTimes | undefined,
     current: OperationalOverviewCpuTimes,
 ): number | undefined {
-    const total =
-        previous === undefined ? current.total : current.total - previous.total;
-    const idle =
-        previous === undefined ? current.idle : current.idle - previous.idle;
+    const total = previous === undefined ? current.total : current.total - previous.total;
+    const idle = previous === undefined ? current.idle : current.idle - previous.idle;
     if (total <= 0 || idle < 0 || idle > total) return undefined;
     return roundPercent(((total - idle) * 100) / total);
 }
 
-function normalizeCpuTimes(
-    value: OperationalOverviewCpuTimes,
-): OperationalOverviewCpuTimes {
+function normalizeCpuTimes(value: OperationalOverviewCpuTimes): OperationalOverviewCpuTimes {
     return {
         idle: normalizeBytes(value.idle),
         total: normalizeBytes(value.total),
@@ -298,9 +272,7 @@ function normalizeBytes(value: number): number {
 }
 
 function normalizeLoad(value: number): number | undefined {
-    return Number.isFinite(value) && value >= 0
-        ? Math.round(value * 100) / 100
-        : undefined;
+    return Number.isFinite(value) && value >= 0 ? Math.round(value * 100) / 100 : undefined;
 }
 
 function usedPercent(used: number, total: number): number {
@@ -325,8 +297,7 @@ function resourceAlert(input: {
         detail: `${input.percent}% used; ${input.detail}`,
         id: input.id,
         kind: input.kind,
-        severity:
-            input.percent >= input.criticalPercent ? "critical" : "attention",
+        severity: input.percent >= input.criticalPercent ? "critical" : "attention",
         title: input.title,
     };
 }

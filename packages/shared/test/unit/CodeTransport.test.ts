@@ -11,8 +11,7 @@ import {
 
 test("code transport streams eval logs, returns result, and describes dts", async (t) => {
     const endpoint = new Endpoint({ host: "native-client" });
-    endpoint.connect = async (host, port) =>
-        endpoint.bind(`client-${port}`).connect(host, port);
+    endpoint.connect = async (host, port) => endpoint.bind(`client-${port}`).connect(host, port);
     const codePort = endpoint.bind("code", "@control");
     const payloads: unknown[] = [];
     const rpc = new Rpc(codePort, {
@@ -64,9 +63,7 @@ test("code transport streams eval logs, returns result, and describes dts", asyn
         { instance: "demo-local", source: "return { ok: true };", workspace: "/repo" },
         { onLog: (entry) => streamedLogs.push(entry) },
     );
-    assert.deepEqual(streamedLogs, [
-        { level: "log", text: "hello", timestampMs: 100 },
-    ]);
+    assert.deepEqual(streamedLogs, [{ level: "log", text: "hello", timestampMs: 100 }]);
     assert.deepEqual(result, {
         hasValue: true,
         logs: [{ level: "log", text: "hello", timestampMs: 100 }],
@@ -87,8 +84,7 @@ test("code transport streams eval logs, returns result, and describes dts", asyn
 
 test("code transport cancels open eval stream on AbortSignal", async (t) => {
     const endpoint = new Endpoint({ host: "native-client" });
-    endpoint.connect = async (host, port) =>
-        endpoint.bind(`client-${port}`).connect(host, port);
+    endpoint.connect = async (host, port) => endpoint.bind(`client-${port}`).connect(host, port);
     const codePort = endpoint.bind("code", "@control");
     let cancelled = false;
     const streams = new Stream(codePort);
@@ -108,10 +104,7 @@ test("code transport cancels open eval stream on AbortSignal", async (t) => {
 
     const controller = new AbortController();
     const transport = createCodeTransport(endpoint);
-    const pending = transport.eval(
-        { source: "while (true) {}" },
-        { signal: controller.signal },
-    );
+    const pending = transport.eval({ source: "while (true) {}" }, { signal: controller.signal });
     setTimeout(() => controller.abort(new Error("user cancelled")), 10);
     await assert.rejects(pending);
     assert.equal(cancelled, true);

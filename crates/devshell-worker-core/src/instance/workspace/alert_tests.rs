@@ -35,11 +35,9 @@ fn release_removes_workspace_state() {
 #[test]
 fn temporary_usage_over_two_gib_emits_overuse_advice() {
     let workspace = crate::testing::temp_dir();
-    let advice = super::temporary_usage_advice(
-        workspace.path(),
-        super::WORKSPACE_TEMPORARY_LIMIT_BYTES + 1,
-    )
-    .unwrap();
+    let advice =
+        super::temporary_usage_advice(workspace.path(), super::WORKSPACE_TEMPORARY_LIMIT_BYTES + 1)
+            .unwrap();
 
     assert_eq!(advice.code, "workspace.temporary.overuse");
     assert!(advice.text.contains("2 GiB"));
@@ -86,8 +84,7 @@ fn custom_script_emits_valid_advice() {
             command: vec![
                 "sh".to_string(),
                 "-c".to_string(),
-                "printf '%s' '[{\"code\":\"custom.ready\",\"text\":\"custom alert\"}]'"
-                    .to_string(),
+                "printf '%s' '[{\"code\":\"custom.ready\",\"text\":\"custom alert\"}]'".to_string(),
             ],
             id: "custom".to_string(),
             timeout_ms: Some(1_000),

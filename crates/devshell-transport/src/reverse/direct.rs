@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ring::digest;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::{
@@ -16,7 +17,6 @@ use rustls::{
 };
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use serde::Deserialize;
-use ring::digest;
 use url::Url;
 
 use super::proxy::deadline::SocketDeadline;
@@ -221,9 +221,7 @@ impl ServerCertVerifier for PinnedSpkiVerifier {
     }
 }
 
-pub(super) fn build_pinned_tls_config(
-    expected_spki_sha256: &str,
-) -> Result<ClientConfig, String> {
+pub(super) fn build_pinned_tls_config(expected_spki_sha256: &str) -> Result<ClientConfig, String> {
     let verifier = Arc::new(PinnedSpkiVerifier::new(expected_spki_sha256)?);
     #[allow(deprecated)] // Intentionally use `ring` to avoid linking `aws-lc-sys`.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -278,22 +276,28 @@ pub(super) fn probe_candidates(
     let mut results = Vec::new();
     let mut in_flight: HashMap<usize, DirectCandidate> = HashMap::new();
 
-    let spawn_one = |index: usize,
-                     candidate: DirectCandidate,
-                     tls_config: Arc<ClientConfig>,
-                     probe_token: String,
-                     stopping: Arc<dyn Fn() -> bool + Send + Sync>,
-                     cancel: Arc<AtomicBool>,
-                     external_cancel: Arc<AtomicBool>,
-                     tx: mpsc::Sender<(usize, DirectCandidate, Result<Duration, ProbeFailure>)>| {
-        thread::spawn(move || {
-            let combined_stopping: Arc<dyn Fn() -> bool + Send + Sync> =
-                Arc::new(move || stopping() || external_cancel.load(Ordering::SeqCst));
-            let result =
-                probe_single_candidate(&candidate, &tls_config, &probe_token, combined_stopping, cancel);
-            let _ = tx.send((index, candidate, result));
-        });
-    };
+    let spawn_one =
+        |index: usize,
+         candidate: DirectCandidate,
+         tls_config: Arc<ClientConfig>,
+         probe_token: String,
+         stopping: Arc<dyn Fn() -> bool + Send + Sync>,
+         cancel: Arc<AtomicBool>,
+         external_cancel: Arc<AtomicBool>,
+         tx: mpsc::Sender<(usize, DirectCandidate, Result<Duration, ProbeFailure>)>| {
+            thread::spawn(move || {
+                let combined_stopping: Arc<dyn Fn() -> bool + Send + Sync> =
+                    Arc::new(move || stopping() || external_cancel.load(Ordering::SeqCst));
+                let result = probe_single_candidate(
+                    &candidate,
+                    &tls_config,
+                    &probe_token,
+                    combined_stopping,
+                    cancel,
+                );
+                let _ = tx.send((index, candidate, result));
+            });
+        };
 
     while active < MAX_PROBE_CONCURRENCY {
         let Some((index, candidate)) = pending.next() else {
@@ -546,10 +550,7 @@ pub(super) fn probe_single_candidate(
     } else {
         Err(fail(
             "probe",
-            format!(
-                "probe rejected: {}",
-                head.lines().next().unwrap_or("")
-            ),
+            format!("probe rejected: {}", head.lines().next().unwrap_or("")),
         ))
     }
 }

@@ -6,7 +6,14 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import test from "node:test";
 
-import { CONTROL_PROTOCOL_VERSION, Endpoint, LocalChannel, Rpc, Stream, type JsonValue } from "@portable-devshell/shared";
+import {
+    CONTROL_PROTOCOL_VERSION,
+    Endpoint,
+    LocalChannel,
+    Rpc,
+    Stream,
+    type JsonValue,
+} from "@portable-devshell/shared";
 import { resolveControlSocketPath } from "@portable-devshell/shared/testing";
 
 import { createCliClients } from "../../src/transport/Client.js";
@@ -97,11 +104,7 @@ async function runRealWorkerSmoke(): Promise<void> {
     const workspacePath = await createTestTempDirectory("cli-real-workspace");
     const workspaceMarkerName = "cli-real-workspace-marker.txt";
     const workspaceMarker = "portable-devshell-cli-real-workspace";
-    await writeFile(
-        join(workspacePath, workspaceMarkerName),
-        workspaceMarker,
-        "utf8",
-    );
+    await writeFile(join(workspacePath, workspaceMarkerName), workspaceMarker, "utf8");
     await writeFile(
         join(workspacePath, "secret.env"),
         "PASSWORD = 'real-secret-value-123'\n",
@@ -115,8 +118,7 @@ async function runRealWorkerSmoke(): Promise<void> {
     const stderr = createBuffer();
     const workerEnvName = workerPathEnvironmentName();
     const previousWorkerPath = process.env[workerEnvName];
-    const restoreWindowsIdentity =
-        installUniqueWindowsTestIdentity("cli-real-worker");
+    const restoreWindowsIdentity = installUniqueWindowsTestIdentity("cli-real-worker");
     let controlStopped = false;
     const runCli = async (args: string[]) =>
         await new CliMain({
@@ -142,13 +144,7 @@ async function runRealWorkerSmoke(): Promise<void> {
             "utf8",
         );
         await writeFile(
-            join(
-                homeDirectory,
-                ".devshell",
-                "control",
-                "instances",
-                "aromatic-pc.toml",
-            ),
+            join(homeDirectory, ".devshell", "control", "instances", "aromatic-pc.toml"),
             createLocalInstanceConfig("aromatic-pc"),
             "utf8",
         );
@@ -161,9 +157,7 @@ async function runRealWorkerSmoke(): Promise<void> {
 
         const secretExitCode = await runCli(["secret", "scan", workspacePath]);
         if (secretExitCode !== 0) {
-            assert.fail(
-                `secret scan failed with exit ${secretExitCode}: ${stderr.flush()}`,
-            );
+            assert.fail(`secret scan failed with exit ${secretExitCode}: ${stderr.flush()}`);
         }
         const secretScan = JSON.parse(stdout.flush()) as {
             findings: Array<{ line: number; path: string; type: string }>;
@@ -188,14 +182,7 @@ async function runRealWorkerSmoke(): Promise<void> {
         assert.match(stdout.flush(), /ready: true/u);
 
         assert.equal(
-            await runCli([
-                "skill",
-                "get",
-                "review",
-                "aromatic-pc",
-                "--workspace",
-                workspacePath,
-            ]),
+            await runCli(["skill", "get", "review", "aromatic-pc", "--workspace", workspacePath]),
             0,
         );
         const skillGet = JSON.parse(stdout.flush()) as {
@@ -208,13 +195,7 @@ async function runRealWorkerSmoke(): Promise<void> {
             key: "review",
         });
         assert.ok(skillGet.projection.transferredBytes > 0);
-        const installedSkill = join(
-            homeDirectory,
-            ".devshell",
-            "skills",
-            "review",
-            "SKILL.md",
-        );
+        const installedSkill = join(homeDirectory, ".devshell", "skills", "review", "SKILL.md");
         assert.equal(await readFile(installedSkill, "utf8"), skillContent);
 
         assert.equal(
@@ -228,10 +209,7 @@ async function runRealWorkerSmoke(): Promise<void> {
             ]),
             0,
         );
-        assert.match(
-            stdout.flush(),
-            /Read and review the requested changes\./u,
-        );
+        assert.match(stdout.flush(), /Read and review the requested changes\./u);
 
         assert.equal(
             await runCli([
@@ -276,13 +254,7 @@ async function runRealWorkerSmoke(): Promise<void> {
         assert.equal(stderr.flush(), "");
 
         const auditDatabase = await stat(
-            join(
-                homeDirectory,
-                ".devshell",
-                "aromatic-pc",
-                "control-worker",
-                "audit.sqlite3",
-            ),
+            join(homeDirectory, ".devshell", "aromatic-pc", "control-worker", "audit.sqlite3"),
         );
         assert.equal(auditDatabase.size > 0, true);
     } finally {
@@ -304,12 +276,8 @@ async function runRealWorkerSmoke(): Promise<void> {
 }
 
 async function runStartupFailureDiagnostics(): Promise<void> {
-    const homeDirectory = await createTestTempDirectory(
-        "cli-startup-failure-home",
-    );
-    const xdgRuntimeDir = await createTestTempDirectory(
-        "cli-startup-failure-runtime",
-    );
+    const homeDirectory = await createTestTempDirectory("cli-startup-failure-home");
+    const xdgRuntimeDir = await createTestTempDirectory("cli-startup-failure-runtime");
     const stdout = createBuffer();
     const stderr = createBuffer();
     const runCli = async (args: string[]) =>
@@ -324,11 +292,7 @@ async function runStartupFailureDiagnostics(): Promise<void> {
         const controlDirectory = join(homeDirectory, ".devshell", "control");
         const logDirectory = join(controlDirectory, "logs");
         await mkdir(logDirectory, { recursive: true });
-        await writeFile(
-            join(logDirectory, "control.log"),
-            "HISTORICAL_STARTUP_MARKER\n",
-            "utf8",
-        );
+        await writeFile(join(logDirectory, "control.log"), "HISTORICAL_STARTUP_MARKER\n", "utf8");
         await writeFile(
             join(controlDirectory, "config.toml"),
             "this is not valid toml = [\n",
@@ -349,12 +313,8 @@ async function runStartupFailureDiagnostics(): Promise<void> {
 }
 
 async function runControlStartupWithLockedAudit(): Promise<void> {
-    const homeDirectory = await createTestTempDirectory(
-        "cli-locked-audit-home",
-    );
-    const xdgRuntimeDir = await createTestTempDirectory(
-        "cli-locked-audit-runtime",
-    );
+    const homeDirectory = await createTestTempDirectory("cli-locked-audit-home");
+    const xdgRuntimeDir = await createTestTempDirectory("cli-locked-audit-runtime");
     const stdout = createBuffer();
     const stderr = createBuffer();
     const workerEnvName = workerPathEnvironmentName();
@@ -366,12 +326,7 @@ async function runControlStartupWithLockedAudit(): Promise<void> {
             stdout,
             xdgRuntimeDir,
         }).run(args);
-    const auditDirectory = join(
-        homeDirectory,
-        ".devshell",
-        "aromatic-pc",
-        "control-worker",
-    );
+    const auditDirectory = join(homeDirectory, ".devshell", "aromatic-pc", "control-worker");
     const auditDatabaseFile = join(auditDirectory, "audit.sqlite3");
     let controlStarted = false;
     let database: DatabaseSync | undefined;
@@ -388,13 +343,7 @@ async function runControlStartupWithLockedAudit(): Promise<void> {
             "utf8",
         );
         await writeFile(
-            join(
-                homeDirectory,
-                ".devshell",
-                "control",
-                "instances",
-                "aromatic-pc.toml",
-            ),
+            join(homeDirectory, ".devshell", "control", "instances", "aromatic-pc.toml"),
             createLocalInstanceConfig("aromatic-pc"),
             "utf8",
         );
@@ -457,20 +406,14 @@ async function runInteractiveCreateFlow(t: {
     const workspacePath = await createTestTempDirectory("cli-create-workspace");
     const workspaceMarkerName = "cli-create-workspace-marker.txt";
     const workspaceMarker = "portable-devshell-cli-create-workspace";
-    await writeFile(
-        join(workspacePath, workspaceMarkerName),
-        workspaceMarker,
-        "utf8",
-    );
+    await writeFile(join(workspacePath, workspaceMarkerName), workspaceMarker, "utf8");
     const stdout = createBuffer();
     const stderr = createBuffer();
     const workerEnvName = workerPathEnvironmentName();
     const previousWorkerPath = process.env[workerEnvName];
-    const restoreWindowsIdentity =
-        installUniqueWindowsTestIdentity("cli-create");
+    const restoreWindowsIdentity = installUniqueWindowsTestIdentity("cli-create");
     let controlStopped = false;
-    const createInput = () =>
-        Readable.from(["aromatic-pc\n", "\n"]);
+    const createInput = () => Readable.from(["aromatic-pc\n", "\n"]);
     const runCli = async (args: string[], stdin?: NodeJS.ReadableStream) =>
         await new CliMain({
             homeDirectory,
@@ -553,30 +496,18 @@ async function runInteractiveCreateFlow(t: {
     assert.match(stdout.flush(), new RegExp(workspaceMarker, "u"));
 
     assert.doesNotMatch(
-        await readFile(
-            join(homeDirectory, ".devshell", "control", "config.toml"),
-            "utf8",
-        ),
+        await readFile(join(homeDirectory, ".devshell", "control", "config.toml"), "utf8"),
         /\[\[instances\]\]/u,
     );
     assert.match(
         await readFile(
-            join(
-                homeDirectory,
-                ".devshell",
-                "control",
-                "instances",
-                "aromatic-pc.toml",
-            ),
+            join(homeDirectory, ".devshell", "control", "instances", "aromatic-pc.toml"),
             "utf8",
         ),
         /name = "aromatic-pc"/u,
     );
     assert.doesNotMatch(
-        await readFile(
-            join(homeDirectory, ".devshell", "control", "config.toml"),
-            "utf8",
-        ),
+        await readFile(join(homeDirectory, ".devshell", "control", "config.toml"), "utf8"),
         /workerBinaryPath/u,
     );
 
@@ -595,12 +526,9 @@ test("CliInstance integration", async (t) => {
             await runInstanceCommandsThroughControlRpc(subtest);
         },
     );
-    await t.test(
-        "CliMain reports only the current daemon startup failure",
-        async () => {
-            await runStartupFailureDiagnostics();
-        },
-    );
+    await t.test("CliMain reports only the current daemon startup failure", async () => {
+        await runStartupFailureDiagnostics();
+    });
     await t.test(
         "CliMain starts Control without touching a locked instance audit database",
         realWorkerTestOptions(workerBinaryPath),
@@ -736,16 +664,12 @@ function createInstanceHarness(): { attach: (socket: Socket) => void } {
                 for (const protocol of protocols) protocol.close();
                 endpoint.close();
             });
-            void endpoint
-                .accept(LocalChannel.accept(socket))
-                .catch(() => undefined);
+            void endpoint.accept(LocalChannel.accept(socket)).catch(() => undefined);
         },
     };
 }
 
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
+function isRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -839,15 +763,10 @@ function createLocalInstanceConfig(name: string): string {
     ].join("\n");
 }
 
-async function readControlPid(
-    homeDirectory: string,
-): Promise<number | undefined> {
+async function readControlPid(homeDirectory: string): Promise<number | undefined> {
     try {
         const source = (
-            await readFile(
-                join(homeDirectory, ".devshell", "control", "control.pid"),
-                "utf8",
-            )
+            await readFile(join(homeDirectory, ".devshell", "control", "control.pid"), "utf8")
         ).trim();
         const pid = Number.parseInt(source, 10);
         return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
@@ -856,9 +775,7 @@ async function readControlPid(
     }
 }
 
-async function closeServer(
-    server: ReturnType<typeof createServer>,
-): Promise<void> {
+async function closeServer(server: ReturnType<typeof createServer>): Promise<void> {
     const origin = captureStack("closeServer");
     await new Promise<void>((resolve, reject) => {
         server.close((error) => {
@@ -872,10 +789,7 @@ async function closeServer(
     });
 }
 
-async function waitForControlShutdown(
-    xdgRuntimeDir: string,
-    timeoutMs = 3_000,
-): Promise<void> {
+async function waitForControlShutdown(xdgRuntimeDir: string, timeoutMs = 3_000): Promise<void> {
     const origin = captureStack(`waitForControlShutdown(${xdgRuntimeDir})`);
     const socketPath = resolveControlSocketPath(xdgRuntimeDir);
     const deadline = Date.now() + timeoutMs;
@@ -887,15 +801,10 @@ async function waitForControlShutdown(
         await new Promise((resolve) => setTimeout(resolve, 20));
     }
 
-    throw new Error(
-        `timed out waiting for control shutdown at ${socketPath}\n${origin}`,
-    );
+    throw new Error(`timed out waiting for control shutdown at ${socketPath}\n${origin}`);
 }
 
-async function ensureProcessExit(
-    pid: number | undefined,
-    timeoutMs = 3_000,
-): Promise<void> {
+async function ensureProcessExit(pid: number | undefined, timeoutMs = 3_000): Promise<void> {
     if (pid === undefined) {
         return;
     }
@@ -943,16 +852,11 @@ async function ensureProcessExit(
         await new Promise((resolve) => setTimeout(resolve, 20));
     }
 
-    throw new Error(
-        `timed out waiting for process ${pid} to exit after SIGKILL\n${origin}`,
-    );
+    throw new Error(`timed out waiting for process ${pid} to exit after SIGKILL\n${origin}`);
 }
 
 function captureStack(label: string): string {
-    return (
-        new Error(`Timeout origin: ${label}`).stack ??
-        `Timeout origin: ${label}`
-    );
+    return new Error(`Timeout origin: ${label}`).stack ?? `Timeout origin: ${label}`;
 }
 
 function appendTimeoutOrigin(error: unknown, origin: string): Error {
@@ -964,10 +868,7 @@ function appendTimeoutOrigin(error: unknown, origin: string): Error {
     return new Error(`${String(error)}\n${origin}`);
 }
 
-function restoreEnv(
-    name: keyof NodeJS.ProcessEnv,
-    value: string | undefined,
-): void {
+function restoreEnv(name: keyof NodeJS.ProcessEnv, value: string | undefined): void {
     if (value === undefined) {
         delete process.env[name];
         return;

@@ -58,7 +58,9 @@ export class CliMain {
         this.#clients =
             options.createCliClients?.() ??
             createCliClients({
-                ...(options.controlToken === undefined ? {} : { controlToken: options.controlToken }),
+                ...(options.controlToken === undefined
+                    ? {}
+                    : { controlToken: options.controlToken }),
                 ...(options.controlUrl === undefined ? {} : { controlUrl: options.controlUrl }),
                 xdgRuntimeDir: options.xdgRuntimeDir,
             });
@@ -97,14 +99,19 @@ export class CliMain {
                     );
                 },
                 negotiate: async () => await negotiateCliControl(this.#clients),
-                readJson: async (source, label) => await readCliJsonSource(source, label, this.#stdin),
+                readJson: async (source, label) =>
+                    await readCliJsonSource(source, label, this.#stdin),
                 requireStreamingOutput: (label) => {
                     if (outputFormat === "json")
-                        throw CliRenderError.usage(`${label} is streaming; use --output jsonl or text.`);
+                        throw CliRenderError.usage(
+                            `${label} is streaming; use --output jsonl or text.`,
+                        );
                     return this.#options.watchOutputSignal;
                 },
                 rootUsage: async () => await this.#rootUsage(resolved.controlNegotiated),
-                setExitCode: (code) => { exitCode = code; },
+                setExitCode: (code) => {
+                    exitCode = code;
+                },
                 startTui: async () => await this.#startTui(),
                 update: async (version) => await this.#update(version),
                 version: () => resolvePortableDevshellApplicationVersion(),
@@ -130,7 +137,10 @@ export class CliMain {
             this.#stderr.write(renderCliError(error, { debug, verbose }));
             return this.#exitMapper.map(error);
         } finally {
-            if (this.#localLifecycleClients !== undefined && this.#localLifecycleClients !== this.#clients)
+            if (
+                this.#localLifecycleClients !== undefined &&
+                this.#localLifecycleClients !== this.#clients
+            )
                 this.#localLifecycleClients.close?.();
             this.#clients.close?.();
         }
@@ -159,7 +169,11 @@ export class CliMain {
         argv: readonly string[],
         leadingAsSpace?: string,
     ): Promise<{ command: CliParsedCommand; controlNegotiated: boolean }> {
-        const { argv: commandArgv, asSpace: prefixAsSpace, instance } = extractCommandPrefixes(argv);
+        const {
+            argv: commandArgv,
+            asSpace: prefixAsSpace,
+            instance,
+        } = extractCommandPrefixes(argv);
         if (leadingAsSpace !== undefined && prefixAsSpace !== undefined) {
             throw CliRenderError.usage("--as may only be specified once");
         }
@@ -251,7 +265,11 @@ export class CliMain {
                 hasCwdDependentNodeLoaderArgs(process.execArgv, process.env.NODE_OPTIONS)
                     ? await manager.start(options)
                     : await withStableWorkingDirectory(
-                          () => resolveStableControlWorkingDirectory(lifecycle.ControlPathHome, homeDirectory),
+                          () =>
+                              resolveStableControlWorkingDirectory(
+                                  lifecycle.ControlPathHome,
+                                  homeDirectory,
+                              ),
                           async () => await manager.start(options),
                       ),
             status: (options) => manager.status(options),
@@ -276,11 +294,19 @@ export class CliMain {
     async #startTui(): Promise<void> {
         if (this.#options.runTui !== undefined) return await this.#options.runTui();
         const imported = (await import("@portable-devshell/tui")) as {
-            runTui(options?: { controlToken?: string; controlUrl?: string; xdgRuntimeDir?: string }): Promise<void>;
+            runTui(options?: {
+                controlToken?: string;
+                controlUrl?: string;
+                xdgRuntimeDir?: string;
+            }): Promise<void>;
         };
         await imported.runTui({
-            ...(this.#options.controlToken === undefined ? {} : { controlToken: this.#options.controlToken }),
-            ...(this.#options.controlUrl === undefined ? {} : { controlUrl: this.#options.controlUrl }),
+            ...(this.#options.controlToken === undefined
+                ? {}
+                : { controlToken: this.#options.controlToken }),
+            ...(this.#options.controlUrl === undefined
+                ? {}
+                : { controlUrl: this.#options.controlUrl }),
             xdgRuntimeDir: this.#options.xdgRuntimeDir,
         });
     }
@@ -323,16 +349,48 @@ async function readCliStdin(stdin: NodeJS.ReadableStream): Promise<string> {
 }
 
 const builtinCliCommands = new Set([
-    "approval", "auth", "code", "config", "context", "debug", "doctor", "extension",
-    "help", "init", "instance", "logs", "migrate", "mobile", "oauth", "overview",
-    "restart", "start", "status", "stop", "tool", "tui", "update", "watch",
+    "approval",
+    "auth",
+    "code",
+    "config",
+    "context",
+    "debug",
+    "doctor",
+    "extension",
+    "help",
+    "init",
+    "instance",
+    "logs",
+    "migrate",
+    "mobile",
+    "oauth",
+    "overview",
+    "restart",
+    "start",
+    "status",
+    "stop",
+    "tool",
+    "tui",
+    "update",
+    "watch",
 ]);
 
 const localCliCommands = new Set([
-    "help", "doctor", "start", "stop", "restart", "status", "logs", "migrate", "update",
+    "help",
+    "doctor",
+    "start",
+    "stop",
+    "restart",
+    "status",
+    "logs",
+    "migrate",
+    "update",
 ]);
 
-function suggestCliCommand(command: string, extensionCommands: readonly string[]): string | undefined {
+function suggestCliCommand(
+    command: string,
+    extensionCommands: readonly string[],
+): string | undefined {
     if (builtinCliCommands.has(command)) return undefined;
     let best: { command: string; distance: number } | undefined;
     for (const candidate of new Set([...builtinCliCommands, ...extensionCommands])) {
@@ -394,7 +452,8 @@ function splitGlobalFlags(argv: readonly string[]): {
         } else if (option === "--output" || option.startsWith("--output=")) {
             outputFormat = parseCliOutputFormat(takeOptionValue(option, "--output"));
         } else if (option === "--as" || option.startsWith("--as=")) {
-            if (asSpace !== undefined) throw CliRenderError.usage("--as may only be specified once");
+            if (asSpace !== undefined)
+                throw CliRenderError.usage("--as may only be specified once");
             const trimmed = takeOptionValue(option, "--as")?.trim();
             if (!trimmed || trimmed.startsWith("-"))
                 throw CliRenderError.usage("Specify a non-empty value for --as.");
@@ -403,7 +462,13 @@ function splitGlobalFlags(argv: readonly string[]): {
             break;
         }
     }
-    return { ...(asSpace === undefined ? {} : { asSpace }), commandArgs, debug, outputFormat, verbose };
+    return {
+        ...(asSpace === undefined ? {} : { asSpace }),
+        commandArgs,
+        debug,
+        outputFormat,
+        verbose,
+    };
 }
 
 function parseCliOutputFormat(value: string | undefined): CliOutputFormat {
@@ -411,7 +476,11 @@ function parseCliOutputFormat(value: string | undefined): CliOutputFormat {
     throw CliRenderError.usage("--output requires one of: text, json, jsonl");
 }
 
-function writeCliJson(output: { write(chunk: string): void }, value: unknown, compact: boolean): void {
+function writeCliJson(
+    output: { write(chunk: string): void },
+    value: unknown,
+    compact: boolean,
+): void {
     output.write(`${JSON.stringify(value, null, compact ? undefined : 2)}\n`);
 }
 
@@ -442,20 +511,30 @@ function resolvePortableDevshellApplicationVersion(startUrl = import.meta.url): 
 const defaultReleaseRepository = "Aromatic05/portable-devshell";
 const maxUpdateRedirects = 8;
 
-async function runSelfUpdate(version?: string, environment: NodeJS.ProcessEnv = process.env): Promise<void> {
+async function runSelfUpdate(
+    version?: string,
+    environment: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
     const installerName =
         process.platform === "win32"
             ? "install-release.ps1"
             : process.platform === "linux" || process.platform === "darwin"
               ? "install-release.sh"
               : undefined;
-    if (installerName === undefined) throw new Error(`Self-update is not supported on ${process.platform}.`);
+    if (installerName === undefined)
+        throw new Error(`Self-update is not supported on ${process.platform}.`);
 
     const explicitBase = nonEmpty(environment.PORTABLE_DEVSHELL_RELEASE_BASE_URL);
     const initialBase = explicitBase ?? releaseBaseForVersion(version, environment);
-    const installer = await readUpdateAsset(releaseAssetUrl(initialBase, installerName), installerName);
+    const installer = await readUpdateAsset(
+        releaseAssetUrl(initialBase, installerName),
+        installerName,
+    );
     const releaseBase =
-        explicitBase ?? (version === undefined ? installer.pinnedReleaseBase : releaseBaseForVersion(version, environment));
+        explicitBase ??
+        (version === undefined
+            ? installer.pinnedReleaseBase
+            : releaseBaseForVersion(version, environment));
     if (releaseBase === undefined) {
         throw new Error("Cannot pin the latest release before running the installer.");
     }
@@ -473,7 +552,14 @@ async function runSelfUpdate(version?: string, environment: NodeJS.ProcessEnv = 
         const command = process.platform === "win32" ? "powershell.exe" : "sh";
         const args =
             process.platform === "win32"
-                ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installerPath]
+                ? [
+                      "-NoProfile",
+                      "-NonInteractive",
+                      "-ExecutionPolicy",
+                      "Bypass",
+                      "-File",
+                      installerPath,
+                  ]
                 : [installerPath];
         const result = spawnSync(command, args, {
             cwd: resolveStableFallbackWorkingDirectory(),
@@ -482,15 +568,21 @@ async function runSelfUpdate(version?: string, environment: NodeJS.ProcessEnv = 
         });
         if (result.error !== undefined) throw result.error;
         if (result.status !== 0) {
-            throw new Error(`DevShell release installer failed with exit code ${result.status ?? "unknown"}.`);
+            throw new Error(
+                `DevShell release installer failed with exit code ${result.status ?? "unknown"}.`,
+            );
         }
     } finally {
         await rm(temporary, { force: true, recursive: true });
     }
 }
 
-function releaseBaseForVersion(version: string | undefined, environment: NodeJS.ProcessEnv): string {
-    const repository = nonEmpty(environment.PORTABLE_DEVSHELL_RELEASE_REPOSITORY) ?? defaultReleaseRepository;
+function releaseBaseForVersion(
+    version: string | undefined,
+    environment: NodeJS.ProcessEnv,
+): string {
+    const repository =
+        nonEmpty(environment.PORTABLE_DEVSHELL_RELEASE_REPOSITORY) ?? defaultReleaseRepository;
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository))
         throw new Error(`Invalid release repository: ${repository}.`);
     if (version === undefined) return `https://github.com/${repository}/releases/latest/download/`;
@@ -518,13 +610,15 @@ async function readUpdateAsset(
         const response = await fetch(current, { redirect: "manual" });
         if (response.status >= 300 && response.status < 400) {
             const location = response.headers.get("location");
-            if (location === null) throw new Error(`Update redirect from ${current.href} has no location.`);
+            if (location === null)
+                throw new Error(`Update redirect from ${current.href} has no location.`);
             await response.body?.cancel();
             current = new URL(location, current);
             pinnedReleaseBase ??= pinnedReleaseBaseFromAsset(current, assetName);
             continue;
         }
-        if (!response.ok) throw new Error(`Failed to download ${assetName}: HTTP ${response.status}.`);
+        if (!response.ok)
+            throw new Error(`Failed to download ${assetName}: HTTP ${response.status}.`);
         return wrap(Buffer.from(await response.arrayBuffer()));
     }
     throw new Error(`Too many redirects while downloading ${assetName}.`);
@@ -557,15 +651,28 @@ async function withStableWorkingDirectory<T>(
     operation: () => Promise<T>,
 ): Promise<T> {
     let previousCwd: string | undefined;
-    try { previousCwd = process.cwd(); } catch { previousCwd = undefined; }
+    try {
+        previousCwd = process.cwd();
+    } catch {
+        previousCwd = undefined;
+    }
     const stableDirectory = resolveDirectory();
     let changed = false;
-    try { process.chdir(stableDirectory); changed = true; } catch { changed = false; }
+    try {
+        process.chdir(stableDirectory);
+        changed = true;
+    } catch {
+        changed = false;
+    }
     try {
         return await operation();
     } finally {
         if (changed && previousCwd !== undefined && previousCwd !== stableDirectory) {
-            try { process.chdir(previousCwd); } catch { /* Ignore if original cwd was removed. */ }
+            try {
+                process.chdir(previousCwd);
+            } catch {
+                /* Ignore if original cwd was removed. */
+            }
         }
     }
 }
@@ -578,15 +685,23 @@ function resolveStableControlWorkingDirectory(
         const controlHomeDir = new ControlPathHomeConstructor(homeDirectory).controlHomeDir;
         mkdirSync(controlHomeDir, { recursive: true });
         if (Fs.isDirectory(controlHomeDir)) return controlHomeDir;
-    } catch { /* Fall back to an existing persistent directory below. */ }
+    } catch {
+        /* Fall back to an existing persistent directory below. */
+    }
     return resolveStableFallbackWorkingDirectory(homeDirectory);
 }
 
 function resolveStableFallbackWorkingDirectory(homeDirectory?: string): string {
     let userHome: string | undefined;
-    try { userHome = homedir() || undefined; } catch { userHome = undefined; }
+    try {
+        userHome = homedir() || undefined;
+    } catch {
+        userHome = undefined;
+    }
     const root = parse(process.execPath).root || "/";
-    return [homeDirectory, userHome, root].find((c) => c !== undefined && Fs.isDirectory(c)) ?? root;
+    return (
+        [homeDirectory, userHome, root].find((c) => c !== undefined && Fs.isDirectory(c)) ?? root
+    );
 }
 
 function hasCwdDependentNodeLoaderArgs(
@@ -600,13 +715,18 @@ function hasCwdDependentNodeLoaderArgs(
         const inline = arg.match(/^--(?:import|loader)=(.*)$/u);
         if (inline !== null) {
             if (isRelativeSpecifier(inline[1]!)) return true;
-        } else if ((arg === "--import" || arg === "--loader") && execArgv[index + 1] !== undefined) {
+        } else if (
+            (arg === "--import" || arg === "--loader") &&
+            execArgv[index + 1] !== undefined
+        ) {
             if (isRelativeSpecifier(execArgv[index + 1]!)) return true;
             index += 1;
         }
     }
     if (typeof nodeOptions === "string" && nodeOptions.length > 0) {
-        for (const match of nodeOptions.matchAll(/(?:^|\s)--(?:import|loader)(?:=|\s+)([^\s"']+)/gu)) {
+        for (const match of nodeOptions.matchAll(
+            /(?:^|\s)--(?:import|loader)(?:=|\s+)([^\s"']+)/gu,
+        )) {
             if (match[1] !== undefined && isRelativeSpecifier(match[1])) return true;
         }
     }

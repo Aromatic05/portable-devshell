@@ -1,15 +1,6 @@
-import {
-    defineExtensionPoint,
-    type ExtensionPointDeclaration,
-} from "../ExtensionCore.js";
+import { defineExtensionPoint, type ExtensionPointDeclaration } from "../ExtensionCore.js";
 
-export type TuiPageTone =
-    | "normal"
-    | "muted"
-    | "accent"
-    | "success"
-    | "warning"
-    | "danger";
+export type TuiPageTone = "normal" | "muted" | "accent" | "success" | "warning" | "danger";
 
 export interface TuiPageDeclaration extends ExtensionPointDeclaration {
     readonly id: string;
@@ -31,7 +22,8 @@ export interface TuiPageItem {
     readonly actions?: readonly TuiPageAction[];
     readonly detail?: readonly TuiPageLine[];
     readonly id: string;
-    readonly status?: "normal" | "ready" | "running" | "warning" | "failed" | "disabled" | "pending";
+    readonly status?:
+        "normal" | "ready" | "running" | "warning" | "failed" | "disabled" | "pending";
     readonly summary: readonly TuiPageLine[];
     readonly title: string;
 }
@@ -61,6 +53,4 @@ export type TuiPageBinding = (
 ) => Promise<TuiPageSnapshot> | TuiPageSnapshot;
 
 /** Host-rendered terminal page. This contract is intentionally TUI-specific. */
-export const pages = defineExtensionPoint<TuiPageDeclaration, TuiPageBinding>(
-    "tui.pages",
-);
+export const pages = defineExtensionPoint<TuiPageDeclaration, TuiPageBinding>("tui.pages");

@@ -17,11 +17,10 @@ export function createIntegrationSteps(state) {
         {
             name: "Real Worker smoke",
             run: () =>
-                runCommand(
-                    process.execPath,
-                    ["acceptance/run-real-worker-smoke.mjs"],
-                    { env: state.env, inherit: true },
-                ),
+                runCommand(process.execPath, ["acceptance/run-real-worker-smoke.mjs"], {
+                    env: state.env,
+                    inherit: true,
+                }),
         },
         {
             name: "MCP smoke",
@@ -34,51 +33,43 @@ export function createIntegrationSteps(state) {
         {
             name: "Invite enrollment smoke",
             run: () =>
-                runCommand(
-                    process.execPath,
-                    ["acceptance/run-invite-enrollment-smoke.mjs"],
-                    { env: state.env, inherit: true },
-                ),
+                runCommand(process.execPath, ["acceptance/run-invite-enrollment-smoke.mjs"], {
+                    env: state.env,
+                    inherit: true,
+                }),
         },
         {
             name: "Reverse migration smoke",
             run: () =>
-                runCommand(
-                    process.execPath,
-                    ["acceptance/run-reverse-migration-smoke.mjs"],
-                    { env: state.env, inherit: true },
-                ),
+                runCommand(process.execPath, ["acceptance/run-reverse-migration-smoke.mjs"], {
+                    env: state.env,
+                    inherit: true,
+                }),
         },
         {
             name: "Artifact share smoke",
             run: () =>
-                runCommand(
-                    process.execPath,
-                    ["acceptance/run-artifact-share-smoke.mjs"],
-                    { env: state.env, inherit: true },
-                ),
+                runCommand(process.execPath, ["acceptance/run-artifact-share-smoke.mjs"], {
+                    env: state.env,
+                    inherit: true,
+                }),
         },
         {
             name: "Long process handoff smoke",
             run: () =>
-                runCommand(
-                    process.execPath,
-                    ["acceptance/run-long-process-handoff-smoke.mjs"],
-                    {
-                        env: state.env,
-                        inherit: true,
-                        timeoutMs: 300_000,
-                    },
-                ),
+                runCommand(process.execPath, ["acceptance/run-long-process-handoff-smoke.mjs"], {
+                    env: state.env,
+                    inherit: true,
+                    timeoutMs: 300_000,
+                }),
         },
         {
             name: "Web browser smoke",
             run: () =>
-                runCommand(
-                    process.execPath,
-                    ["acceptance/run-web-browser-smoke.mjs"],
-                    { env: state.env, inherit: true },
-                ),
+                runCommand(process.execPath, ["acceptance/run-web-browser-smoke.mjs"], {
+                    env: state.env,
+                    inherit: true,
+                }),
         },
     ];
 }
@@ -133,8 +124,7 @@ export function runFinalAcceptance() {
         },
         {
             name: "Package tests",
-            run: () =>
-                runCommand("pnpm", ["test"], { env: state.env, inherit: true }),
+            run: () => runCommand("pnpm", ["test"], { env: state.env, inherit: true }),
         },
         {
             name: "Rust workspace tests",
@@ -159,10 +149,7 @@ export function runFinalAcceptance() {
     return runAcceptanceSteps(steps);
 }
 
-if (
-    process.argv[1] !== undefined &&
-    import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const result = process.argv.includes("--integration-only")
         ? runFinalIntegration()
         : runFinalAcceptance();

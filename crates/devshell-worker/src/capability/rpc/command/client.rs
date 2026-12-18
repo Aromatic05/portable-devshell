@@ -196,9 +196,7 @@ fn run_open_session(socket_file: &Path, session_id: &str) -> Result<i32, String>
             }
         }
         if let Some(terminal) = read.terminal {
-            if !wrote_stderr
-                && let Some(error) = terminal.error.filter(|value| !value.is_empty())
-            {
+            if !wrote_stderr && let Some(error) = terminal.error.filter(|value| !value.is_empty()) {
                 let mut output = stderr().lock();
                 writeln!(output, "{error}")
                     .map_err(|write_error| format!("failed to write stderr: {write_error}"))?;

@@ -4,10 +4,7 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "devshell-rootfs-fs-{tag}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("devshell-rootfs-fs-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -20,7 +17,10 @@ fn blocks_symlink_parent_directory_escape() {
     symlink(&outside, rootfs.join("etc")).unwrap();
 
     let dir = RootfsDir::open(&rootfs).unwrap();
-    assert!(dir.write_atomic("etc/resolv.conf", b"evil\n", 0o644).is_err());
+    assert!(
+        dir.write_atomic("etc/resolv.conf", b"evil\n", 0o644)
+            .is_err()
+    );
     assert!(!outside.join("resolv.conf").exists());
 
     let _ = fs::remove_dir_all(&rootfs);
@@ -44,7 +44,9 @@ fn replaces_target_symlink_without_modifying_external_target() {
     assert!(!dir.is_symlink("etc/resolv.conf").unwrap());
     assert_eq!(fs::read_to_string(&outside_file).unwrap(), "original");
     assert_eq!(
-        dir.read_regular_to_string("etc/resolv.conf").unwrap().unwrap(),
+        dir.read_regular_to_string("etc/resolv.conf")
+            .unwrap()
+            .unwrap(),
         "nameserver 1.1.1.1\n"
     );
 

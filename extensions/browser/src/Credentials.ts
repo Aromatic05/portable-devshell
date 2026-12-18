@@ -9,12 +9,17 @@ export class BrowserCredentials {
     constructor(private readonly directory: string) {}
 
     private path(target: BrowserTarget): string {
-        return join(this.directory, Buffer.from(JSON.stringify([target.instance, target.profile])).toString("base64url") + ".env");
+        return join(
+            this.directory,
+            Buffer.from(JSON.stringify([target.instance, target.profile])).toString("base64url") +
+                ".env",
+        );
     }
 
     async read(target: BrowserTarget): Promise<string> {
-        try { return await readFile(this.path(target), "utf8"); }
-        catch (error) {
+        try {
+            return await readFile(this.path(target), "utf8");
+        } catch (error) {
             if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
             throw error;
         }
@@ -32,14 +37,17 @@ export class BrowserCredentials {
         if (Buffer.byteLength(content) > 65536) throw new Error("Credential file exceeds 64 KiB.");
         const names = Object.keys(parseEnv(content)).sort();
         if (names.length === 0) throw new Error("Credential file does not contain any names.");
-        if (names.some(name => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) throw new Error("Invalid credential name.");
+        if (names.some((name) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)))
+            throw new Error("Invalid credential name.");
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         const destination = this.path(target);
         const temporary = destination + "." + randomUUID();
         try {
             await writeFile(temporary, content, { mode: 0o600, flag: "wx" });
             await rename(temporary, destination);
-        } finally { await rm(temporary, { force: true }); }
+        } finally {
+            await rm(temporary, { force: true });
+        }
         return names;
     }
 

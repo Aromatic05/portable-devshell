@@ -10,7 +10,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
 import {
-    buildTestspaceGlobalConfig, buildTestspaceInstanceConfig, TESTSPACE_INSTANCE,
+    buildTestspaceGlobalConfig,
+    buildTestspaceInstanceConfig,
+    TESTSPACE_INSTANCE,
 } from "./TestspaceConfig.mjs";
 import { assertTestspaceExecutionContext } from "./TestspaceNamespace.mjs";
 import { createTestspaceProcessEnvironment } from "./TestspaceRuntime.mjs";
@@ -24,11 +26,18 @@ const baselineTag = "v0.7.7";
 const baselineCache = join(repo, "var", "agent-work", "upgrade-testspace-assets", baselineTag);
 
 /** Reproducible real release-upgrade acceptance; no mocked CLI or Control. */
-export async function runTestspaceUpgradeSmoke({ root, baselineDirectory = baselineCache, candidateDirectory, caseName, diagnosticsOnly = false }) {
+export async function runTestspaceUpgradeSmoke({
+    root,
+    baselineDirectory = baselineCache,
+    candidateDirectory,
+    caseName,
+    diagnosticsOnly = false,
+}) {
     assertTestspaceExecutionContext(root, process.env);
     assert.equal(process.env.HOME, join(root, "home"));
     assert.equal(process.env.PORTABLE_DEVSHELL_HOME, join(root, "home", ".devshell"));
-    if (process.platform !== "linux") throw new Error("upgrade-smoke currently supports Linux only.");
+    if (process.platform !== "linux")
+        throw new Error("upgrade-smoke currently supports Linux only.");
     // Keep the installed releases outside the source tree: v0.7.7 scans
     // ancestor directories for a development Worker and would otherwise
     // pick a newer test build instead of its installed release Worker.
@@ -36,7 +45,10 @@ export async function runTestspaceUpgradeSmoke({ root, baselineDirectory = basel
     try {
         const legacy = resolve(baselineDirectory);
         await acquireLegacyRelease(legacy);
-        const current = candidateDirectory === undefined ? join(testRoot, "candidate") : resolve(candidateDirectory);
+        const current =
+            candidateDirectory === undefined
+                ? join(testRoot, "candidate")
+                : resolve(candidateDirectory);
         if (candidateDirectory === undefined) await buildCandidateRelease(current);
         await verifyRelease(legacy);
         await verifyRelease(current);
@@ -57,13 +69,17 @@ export async function runTestspaceUpgradeSmoke({ root, baselineDirectory = basel
         for (const name of caseName === undefined ? standardCases : [caseName]) {
             const result = await runCase(name, { current, legacy, testRoot });
             if (name.startsWith("incident-") && !diagnosticsOnly)
-                assert.ok(result.passed,
-                    `Context upgrade regression: ${name}: ${JSON.stringify(result)}`);
+                assert.ok(
+                    result.passed,
+                    `Context upgrade regression: ${name}: ${JSON.stringify(result)}`,
+                );
             cases.push(result);
         }
         return {
             baseline: baselineTag,
-            candidate: cases.find((entry) => entry.name === "successful-upgrade")?.version ?? "release-assets",
+            candidate:
+                cases.find((entry) => entry.name === "successful-upgrade")?.version ??
+                "release-assets",
             cases,
         };
     } finally {
@@ -73,36 +89,66 @@ export async function runTestspaceUpgradeSmoke({ root, baselineDirectory = basel
 
 async function acquireLegacyRelease(directory) {
     const files = [
-        appName, `${appName}.sha256`, workerName, `${workerName}.sha256`,
-        agentName, `${agentName}.sha256`, "install-release.sh",
+        appName,
+        `${appName}.sha256`,
+        workerName,
+        `${workerName}.sha256`,
+        agentName,
+        `${agentName}.sha256`,
+        "install-release.sh",
     ];
-    if (files.every(name => existsSync(join(directory, name)))) return;
+    if (files.every((name) => existsSync(join(directory, name)))) return;
     await mkdir(directory, { recursive: true });
-    execute("gh", [
-        "release", "download", baselineTag, "--repo", "Aromatic05/portable-devshell",
-        "--dir", directory, "--clobber",
-        ...files.flatMap(name => ["--pattern", name]),
-    ], process.env, { timeout: 180_000 });
+    execute(
+        "gh",
+        [
+            "release",
+            "download",
+            baselineTag,
+            "--repo",
+            "Aromatic05/portable-devshell",
+            "--dir",
+            directory,
+            "--clobber",
+            ...files.flatMap((name) => ["--pattern", name]),
+        ],
+        process.env,
+        { timeout: 180_000 },
+    );
 }
 
 async function buildCandidateRelease(directory) {
     await mkdir(directory, { recursive: true });
-    execute(process.execPath, [join(repo, "scripts/package-app.mjs"), "--output-dir", directory], process.env, { timeout: 180_000 });
+    execute(
+        process.execPath,
+        [join(repo, "scripts/package-app.mjs"), "--output-dir", directory],
+        process.env,
+        { timeout: 180_000 },
+    );
     const worker = join(repo, "target", "debug", "devshell-worker");
     assert.ok(existsSync(worker), "testspace requires pnpm test:prepare worker");
     await copyFile(worker, join(directory, workerName));
-    const hash = createHash("sha256").update(await readFile(worker)).digest("hex");
+    const hash = createHash("sha256")
+        .update(await readFile(worker))
+        .digest("hex");
     await writeFile(join(directory, `${workerName}.sha256`), `${hash}\n`);
-    execute(process.execPath, [
-        join(repo, "scripts", "package-agent.mjs"), "--output-dir", directory,
-    ], process.env, { timeout: 180_000 });
+    execute(
+        process.execPath,
+        [join(repo, "scripts", "package-agent.mjs"), "--output-dir", directory],
+        process.env,
+        { timeout: 180_000 },
+    );
 }
 
 async function verifyRelease(directory) {
     for (const name of [appName, workerName, agentName]) {
-        const expected = (await readFile(join(directory, `${name}.sha256`), "utf8")).trim().split(/\s+/u)[0];
+        const expected = (await readFile(join(directory, `${name}.sha256`), "utf8"))
+            .trim()
+            .split(/\s+/u)[0];
         assert.match(expected, /^[0-9a-f]{64}$/iu);
-        const actual = createHash("sha256").update(await readFile(join(directory, name))).digest("hex");
+        const actual = createHash("sha256")
+            .update(await readFile(join(directory, name)))
+            .digest("hex");
         assert.equal(actual, expected, `Corrupt release asset ${name}`);
     }
 }
@@ -133,16 +179,46 @@ async function runCase(name, { current, legacy, testRoot }) {
         // v0.7.7 prefers a nearby development Worker over its installed
         // release asset. Pin the authentic release binary, not the repository
         // being upgraded, for the old Control's complete lifetime.
-        [`PORTABLE_DEVSHELL_WORKER_${target.replaceAll("-", "_").toUpperCase()}_PATH`]:
-            join(legacy, workerName),
+        [`PORTABLE_DEVSHELL_WORKER_${target.replaceAll("-", "_").toUpperCase()}_PATH`]: join(
+            legacy,
+            workerName,
+        ),
     };
     const auditPath = join(devshellHome, TESTSPACE_INSTANCE, "control-worker", "audit.sqlite3");
-    const legacyMessagePath = join(devshellHome, TESTSPACE_INSTANCE, "control-worker", "conversation.sqlite3");
-    const newMessagePath = join(home, ".local", "share", "portable-devshell", "extension-data",
-        "comment", "instances", encodeURIComponent(TESTSPACE_INSTANCE), "message.sqlite3");
-    const legacyProvidersPath = join(devshellHome, "control", "extensions", "state", "agent", "providers.json");
-    const newProvidersPath = join(home, ".local", "share", "portable-devshell",
-        "extension-data", "agent", "providers.sqlite3");
+    const legacyMessagePath = join(
+        devshellHome,
+        TESTSPACE_INSTANCE,
+        "control-worker",
+        "conversation.sqlite3",
+    );
+    const newMessagePath = join(
+        home,
+        ".local",
+        "share",
+        "portable-devshell",
+        "extension-data",
+        "comment",
+        "instances",
+        encodeURIComponent(TESTSPACE_INSTANCE),
+        "message.sqlite3",
+    );
+    const legacyProvidersPath = join(
+        devshellHome,
+        "control",
+        "extensions",
+        "state",
+        "agent",
+        "providers.json",
+    );
+    const newProvidersPath = join(
+        home,
+        ".local",
+        "share",
+        "portable-devshell",
+        "extension-data",
+        "agent",
+        "providers.sqlite3",
+    );
     const contextsPath = join(devshellHome, "control", "contexts.json");
     let started = false;
     try {
@@ -151,15 +227,14 @@ async function runCase(name, { current, legacy, testRoot }) {
         const webPort = await freePort(new Set([mcpPort]));
         await mkdir(join(devshellHome, "control", "instances"), { recursive: true });
         const controlConfig = join(devshellHome, "control", "config.toml");
-        const instanceConfig = join(devshellHome, "control", "instances", `${TESTSPACE_INSTANCE}.toml`);
-        await writeFile(
-            controlConfig,
-            buildTestspaceGlobalConfig({ mcpPort, webPort }),
+        const instanceConfig = join(
+            devshellHome,
+            "control",
+            "instances",
+            `${TESTSPACE_INSTANCE}.toml`,
         );
-        await writeFile(
-            instanceConfig,
-            buildTestspaceInstanceConfig(),
-        );
+        await writeFile(controlConfig, buildTestspaceGlobalConfig({ mcpPort, webPort }));
+        await writeFile(instanceConfig, buildTestspaceInstanceConfig());
 
         install(baselineInstaller, legacy, env);
         const baselineVersion = queryVersion(cli, env);
@@ -183,7 +258,9 @@ async function runCase(name, { current, legacy, testRoot }) {
             "v0.7.7 Agent must read the original providers.json",
         );
         const legacyContexts = await seedLegacyContexts(
-            contextsPath, TESTSPACE_INSTANCE, name.startsWith("incident-"),
+            contextsPath,
+            TESTSPACE_INSTANCE,
+            name.startsWith("incident-"),
             name === "incident-missing-instance",
         );
         const originalControlConfig = await readFile(controlConfig, "utf8");
@@ -219,7 +296,12 @@ async function runCase(name, { current, legacy, testRoot }) {
         }
 
         if (name === "partial-audit-migration-deferred") {
-            const secondDatabase = join(devshellHome, "zz-failure", "control-worker", "audit.sqlite3");
+            const secondDatabase = join(
+                devshellHome,
+                "zz-failure",
+                "control-worker",
+                "audit.sqlite3",
+            );
             await seedConflictingAuditDatabase(secondDatabase);
             const originalDeferredAudit = await readFile(secondDatabase);
             const attempted = install(candidateInstaller, current, env);
@@ -231,79 +313,126 @@ async function runCase(name, { current, legacy, testRoot }) {
             assert.equal(migratedAudit.version, 3, "healthy audit must still migrate");
             assert.equal(migratedAudit.sentinel, before.sentinel);
             assert.ok(migratedAudit.rows >= before.rows);
-            assert.deepEqual(await readFile(secondDatabase), originalDeferredAudit,
-                "unsupported secondary audit must remain byte-for-byte unchanged");
+            assert.deepEqual(
+                await readFile(secondDatabase),
+                originalDeferredAudit,
+                "unsupported secondary audit must remain byte-for-byte unchanged",
+            );
             assert.deepEqual(readMessage(legacyMessagePath, "conversation_entries"), legacyMessage);
             assert.equal(await readFile(legacyProvidersPath, "utf8"), legacyProviders);
             const migratedContexts = await readControlContexts(devshellHome, contextsPath);
             assert.ok(migratedContexts.source === "sqlite" || migratedContexts.version === 2);
             if (migratedContexts.source === "json") {
-                assert.ok(migratedContexts.contexts.some((record) =>
-                    record.ctxId === JSON.parse(legacyContexts).contexts[0].ctxId));
+                assert.ok(
+                    migratedContexts.contexts.some(
+                        (record) => record.ctxId === JSON.parse(legacyContexts).contexts[0].ctxId,
+                    ),
+                );
             }
             assert.equal(await readFile(controlConfig, "utf8"), originalControlConfig);
             assert.equal(await readFile(instanceConfig, "utf8"), originalInstanceConfig);
-            return { name, passed: true, version, migration: "healthy-audit-migrated,damaged-audit-deferred" };
+            return {
+                name,
+                passed: true,
+                version,
+                migration: "healthy-audit-migrated,damaged-audit-deferred",
+            };
         }
 
-        const candidate = name === "failed-startup-rollback"
-            ? await makeFailingCandidate(current, root)
-            : name === "incident-disconnected-control"
-                ? await makeDisconnectedCandidate(current, root)
-                : current;
-        const attempted = install(candidateInstaller, candidate, env, name !== "successful-upgrade");
+        const candidate =
+            name === "failed-startup-rollback"
+                ? await makeFailingCandidate(current, root)
+                : name === "incident-disconnected-control"
+                  ? await makeDisconnectedCandidate(current, root)
+                  : current;
+        const attempted = install(
+            candidateInstaller,
+            candidate,
+            env,
+            name !== "successful-upgrade",
+        );
         if (name.startsWith("incident-")) {
-            const disconnectInjected = name === "incident-disconnected-control" &&
+            const disconnectInjected =
+                name === "incident-disconnected-control" &&
                 existsSync(join(root, "control-disconnect-injected"));
-            const instanceList = name === "incident-disconnected-control"
-                ? execute(cli, ["instance", "list"], env, { allowFailure: true })
-                : undefined;
-            const instanceRecovered = (instanceList?.stdout ?? "").split("\n")
+            const instanceList =
+                name === "incident-disconnected-control"
+                    ? execute(cli, ["instance", "list"], env, { allowFailure: true })
+                    : undefined;
+            const instanceRecovered = (instanceList?.stdout ?? "")
+                .split("\n")
                 .some((line) => line.startsWith(`${TESTSPACE_INSTANCE}\tready\tready=true`));
             const output = `${attempted.stdout ?? ""}\n${attempted.stderr ?? ""}`;
             const handshakeFailure = output.includes("server.hello must be the first request");
             const routeFailure = output.includes("No route for testspace-removed");
-            const errorSignatures = [...new Set(output.split("\n")
-                .map((line) => line.trim())
-                .filter((line) => /No route for|server\.hello must|Context environment cleanup was incomplete|Control startup failed|File exists|持久状态回滚失败/u.test(line))
-                .map((line) => line.slice(0, 220)))].slice(0, 12);
+            const errorSignatures = [
+                ...new Set(
+                    output
+                        .split("\n")
+                        .map((line) => line.trim())
+                        .filter((line) =>
+                            /No route for|server\.hello must|Context environment cleanup was incomplete|Control startup failed|File exists|持久状态回滚失败/u.test(
+                                line,
+                            ),
+                        )
+                        .map((line) => line.slice(0, 220)),
+                ),
+            ].slice(0, 12);
             const status = execute(cli, ["status"], env, { allowFailure: true });
             const restoredVersion = queryVersion(cli, env);
             const restoredContextInfo = await readControlContexts(devshellHome, contextsPath);
-            const restoredContexts = existsSync(contextsPath) ? await readFile(contextsPath, "utf8") : "";
+            const restoredContexts = existsSync(contextsPath)
+                ? await readFile(contextsPath, "utf8")
+                : "";
             const restoredAudit = readAudit(auditPath);
             const originalContextRecords = JSON.parse(legacyContexts).contexts;
             const restoredContextRecords = restoredContextInfo.contexts;
             const restoredIds = new Set(restoredContextRecords.map((entry) => entry.ctxId));
-            const removedRecords = originalContextRecords.filter((entry) => !restoredIds.has(entry.ctxId));
-            const sentinel = originalContextRecords.find((entry) => entry.ctxId === "ctx-upgrade-legacy-sentinel");
-            const restoredSentinel = restoredContextRecords.find((entry) => entry.ctxId === "ctx-upgrade-legacy-sentinel");
-            const unresolvedInstanceDebt = restoredContextRecords.some((entry) =>
-                entry.pendingEnvironmentCleanup?.some((cleanup) => cleanup.instance === "testspace-removed"),
+            const removedRecords = originalContextRecords.filter(
+                (entry) => !restoredIds.has(entry.ctxId),
             );
-            const healthy = attempted.status === 0 &&
+            const sentinel = originalContextRecords.find(
+                (entry) => entry.ctxId === "ctx-upgrade-legacy-sentinel",
+            );
+            const restoredSentinel = restoredContextRecords.find(
+                (entry) => entry.ctxId === "ctx-upgrade-legacy-sentinel",
+            );
+            const unresolvedInstanceDebt = restoredContextRecords.some((entry) =>
+                entry.pendingEnvironmentCleanup?.some(
+                    (cleanup) => cleanup.instance === "testspace-removed",
+                ),
+            );
+            const healthy =
+                attempted.status === 0 &&
                 restoredVersion.startsWith("1.0.0") &&
                 (status.stdout ?? "").includes("control: running") &&
                 restoredAudit.version === 3 &&
-                (restoredContextInfo.source === "sqlite" || restoredSentinel?.ctxId === sentinel?.ctxId) &&
+                (restoredContextInfo.source === "sqlite" ||
+                    restoredSentinel?.ctxId === sentinel?.ctxId) &&
                 (name !== "incident-disconnected-control" ||
                     (disconnectInjected && instanceRecovered)) &&
-                (name !== "incident-missing-instance" || restoredContextInfo.source === "sqlite" || unresolvedInstanceDebt);
+                (name !== "incident-missing-instance" ||
+                    restoredContextInfo.source === "sqlite" ||
+                    unresolvedInstanceDebt);
             return {
                 name,
                 passed: healthy,
                 diagnosticCompleted: true,
                 ...(name === "incident-disconnected-control"
-                    ? { disconnectInjected, instanceRecovered,
-                        recovered: healthy && disconnectInjected && instanceRecovered }
+                    ? {
+                          disconnectInjected,
+                          instanceRecovered,
+                          recovered: healthy && disconnectInjected && instanceRecovered,
+                      }
                     : {}),
                 candidateFailed: attempted.status !== 0,
-                reproduced: attempted.status !== 0 &&
+                reproduced:
+                    attempted.status !== 0 &&
                     (name === "incident-disconnected-control"
                         ? handshakeFailure
                         : name === "incident-missing-instance"
-                            ? handshakeFailure
-                            : true),
+                          ? handshakeFailure
+                          : true),
                 installerExitCode: attempted.status,
                 failure: {
                     contextCleanup: output.includes("Context environment cleanup was incomplete"),
@@ -314,22 +443,34 @@ async function runCase(name, { current, legacy, testRoot }) {
                 errorSignatures,
                 postInstallVersion: restoredVersion,
                 unresolvedInstanceDebt,
-                rollbackStatePreserved: attempted.status !== 0 ? {
-                    version: restoredVersion === baselineVersion,
-                    contextsRaw: restoredContexts === legacyContexts,
-                    contextsSentinel: JSON.stringify(sentinel) === JSON.stringify(restoredSentinel),
-                    contextsOriginalCount: originalContextRecords.length,
-                    contextsBeforeInstallerCount: contextsImmediatelyBeforeInstall?.length,
-                    contextsRestoredCount: restoredContextRecords.length,
-                    compactedTerminalContexts: removedRecords.filter((entry) => entry.status !== "active").length,
-                    compactedPendingContexts: removedRecords.filter((entry) => entry.cleanupPending === true).length,
-                    removedActiveContexts: removedRecords.filter((entry) => entry.status === "active").length,
-                    audit: restoredAudit.version === before.version &&
-                        restoredAudit.sentinel === before.sentinel,
-                } : undefined,
-                status: (status.stdout ?? "").split("\n").filter((line) =>
-                    line.startsWith("control:") || line.startsWith("devshell ")
-                ),
+                rollbackStatePreserved:
+                    attempted.status !== 0
+                        ? {
+                              version: restoredVersion === baselineVersion,
+                              contextsRaw: restoredContexts === legacyContexts,
+                              contextsSentinel:
+                                  JSON.stringify(sentinel) === JSON.stringify(restoredSentinel),
+                              contextsOriginalCount: originalContextRecords.length,
+                              contextsBeforeInstallerCount:
+                                  contextsImmediatelyBeforeInstall?.length,
+                              contextsRestoredCount: restoredContextRecords.length,
+                              compactedTerminalContexts: removedRecords.filter(
+                                  (entry) => entry.status !== "active",
+                              ).length,
+                              compactedPendingContexts: removedRecords.filter(
+                                  (entry) => entry.cleanupPending === true,
+                              ).length,
+                              removedActiveContexts: removedRecords.filter(
+                                  (entry) => entry.status === "active",
+                              ).length,
+                              audit:
+                                  restoredAudit.version === before.version &&
+                                  restoredAudit.sentinel === before.sentinel,
+                          }
+                        : undefined,
+                status: (status.stdout ?? "")
+                    .split("\n")
+                    .filter((line) => line.startsWith("control:") || line.startsWith("devshell ")),
                 diagnostics: output.slice(-6000),
             };
         }
@@ -364,7 +505,9 @@ async function runCase(name, { current, legacy, testRoot }) {
         assert.ok(upgradedContexts.source === "sqlite" || upgradedContexts.version === 2);
         if (upgradedContexts.source === "json") {
             const oldContext = JSON.parse(legacyContexts).contexts[0];
-            const upgradedContext = upgradedContexts.contexts.find((record) => record.ctxId === oldContext.ctxId);
+            const upgradedContext = upgradedContexts.contexts.find(
+                (record) => record.ctxId === oldContext.ctxId,
+            );
             assert.ok(upgradedContext, "Legacy Context was lost during upgrade");
             assert.deepEqual(upgradedContext.environments, oldContext.environments);
             assert.equal(upgradedContext.principal, oldContext.principal);
@@ -382,8 +525,10 @@ async function runCase(name, { current, legacy, testRoot }) {
         await activateCommentHistory(runtime, TESTSPACE_INSTANCE);
         const migratedMessage = readMessage(newMessagePath, "message_entries");
         assert.deepEqual(migratedMessage.records, legacyMessage.records);
-        assert.equal(migratedMessage.total, legacyMessage.total +
-            (name === "existing-comment-target-recovery" ? 1 : 0));
+        assert.equal(
+            migratedMessage.total,
+            legacyMessage.total + (name === "existing-comment-target-recovery" ? 1 : 0),
+        );
         if (name === "existing-comment-target-recovery") {
             assert.equal(
                 readMessageRecord(newMessagePath, "message_entries", "newer-comment").text,
@@ -401,7 +546,12 @@ async function runCase(name, { current, legacy, testRoot }) {
         assert.match(overview, new RegExp(TESTSPACE_INSTANCE, "u"));
         const instance = execute(cli, ["instance", "list"], env).stdout;
         assert.match(instance, new RegExp(TESTSPACE_INSTANCE, "u"));
-        return { name, passed: true, version: candidateVersion, migration: "audit-2-to-3,context-1-to-2,comment-1-to-3,agent-json-to-sqlite" };
+        return {
+            name,
+            passed: true,
+            version: candidateVersion,
+            migration: "audit-2-to-3,context-1-to-2,comment-1-to-3,agent-json-to-sqlite",
+        };
     } finally {
         if (started && existsSync(cli)) execute(cli, ["stop"], env, { allowFailure: true });
         await stopLeftoverTestWorker(
@@ -438,9 +588,11 @@ function seedAndReadAudit(file) {
             message: "testspace-upgrade-sentinel",
             seq: 927006,
         });
-        database.prepare(
-            "INSERT INTO audit_records(collection, occurred_at_ms, payload_bytes, payload, body, body_codec) VALUES (?, ?, ?, ?, NULL, NULL)",
-        ).run("logs", Date.now(), Buffer.byteLength(payload), payload);
+        database
+            .prepare(
+                "INSERT INTO audit_records(collection, occurred_at_ms, payload_bytes, payload, body, body_codec) VALUES (?, ?, ?, ?, NULL, NULL)",
+            )
+            .run("logs", Date.now(), Buffer.byteLength(payload), payload);
     } finally {
         database.close();
     }
@@ -453,10 +605,14 @@ function readAudit(file) {
         assert.equal(database.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
         return {
             version: Number(database.prepare("PRAGMA user_version").get().user_version),
-            rows: Number(database.prepare("SELECT COUNT(*) AS count FROM audit_records").get().count),
-            sentinel: database.prepare(
-                "SELECT payload FROM audit_records WHERE json_extract(payload, '$.seq') = 927006",
-            ).get()?.payload,
+            rows: Number(
+                database.prepare("SELECT COUNT(*) AS count FROM audit_records").get().count,
+            ),
+            sentinel: database
+                .prepare(
+                    "SELECT payload FROM audit_records WHERE json_extract(payload, '$.seq') = 927006",
+                )
+                .get()?.payload,
         };
     } finally {
         database.close();
@@ -488,13 +644,19 @@ async function seedLegacyMessage(file) {
             ) STRICT;
             PRAGMA user_version = 1;
         `);
-        database.prepare(
-            "INSERT OR REPLACE INTO conversation_entries (kind, id, ctx_id, created_at, text, status, delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ).run(
-            "comment", "upgrade-comment-1729", "ctx-upgrade-1729",
-            "2026-09-25T09:00:00.000Z", "Legacy v0.7.7 Comment preserved",
-            "delivered", "2026-09-25T09:00:01.000Z",
-        );
+        database
+            .prepare(
+                "INSERT OR REPLACE INTO conversation_entries (kind, id, ctx_id, created_at, text, status, delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .run(
+                "comment",
+                "upgrade-comment-1729",
+                "ctx-upgrade-1729",
+                "2026-09-25T09:00:00.000Z",
+                "Legacy v0.7.7 Comment preserved",
+                "delivered",
+                "2026-09-25T09:00:01.000Z",
+            );
     } finally {
         database.close();
     }
@@ -516,9 +678,11 @@ function readMessage(file, table) {
     try {
         assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
         return {
-            records: db.prepare(
-                `SELECT kind, id, ctx_id, created_at, text, status, delivered_at FROM ${table} WHERE id = ? ORDER BY seq`,
-            ).all("upgrade-comment-1729"),
+            records: db
+                .prepare(
+                    `SELECT kind, id, ctx_id, created_at, text, status, delivered_at FROM ${table} WHERE id = ? ORDER BY seq`,
+                )
+                .all("upgrade-comment-1729"),
             total: Number(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count),
         };
     } finally {
@@ -570,21 +734,28 @@ async function seedExistingMessageTarget(file) {
 
 async function seedLegacyProviders(file) {
     await mkdir(dirname(file), { recursive: true });
-    const content = JSON.stringify({
-        defaultProvider: "pi",
-        providers: { pi: { enabled: false, installedVersion: "1.2.3" } },
-        schemaVersion: 2,
-    }, null, 2) + "\n";
+    const content =
+        JSON.stringify(
+            {
+                defaultProvider: "pi",
+                providers: { pi: { enabled: false, installedVersion: "1.2.3" } },
+                schemaVersion: 2,
+            },
+            null,
+            2,
+        ) + "\n";
     await writeFile(file, content, { mode: 0o600 });
     return content;
 }
 
 async function seedLegacyContexts(file, instance, incident = false, missingInstance = false) {
     await mkdir(dirname(file), { recursive: true });
-    const existing = existsSync(file) ? JSON.parse(await readFile(file, "utf8")) : {
-        contexts: [],
-        version: 1,
-    };
+    const existing = existsSync(file)
+        ? JSON.parse(await readFile(file, "utf8"))
+        : {
+              contexts: [],
+              version: 1,
+          };
     assert.equal(existing.version, 1, "v0.7.7 Context registry must be version 1");
     const at = new Date().toISOString();
     const record = {
@@ -598,40 +769,51 @@ async function seedLegacyContexts(file, instance, incident = false, missingInsta
         status: "active",
         workspace: "/",
     };
-    const historicalContexts = incident ? Array.from({ length: 503 }, (_, index) => {
-        const disabled = index >= 465 && index < 483;
-        const needsCleanup = index < 209 || disabled;
-        const deletedInstance = missingInstance && index === 0;
-        const cleanupInstance = deletedInstance ? "testspace-removed" : instance;
-        return {
-            ...record,
-            // Match the observed 227 cleanup debts and 256 retained terminal records.
-            // Older disabled records must be included in the first 227 compaction entries.
-            createdAt: disabled ? "2026-08-31T00:00:00.000Z" : "2026-09-01T00:00:00.000Z",
-            ctxId: `ctx-testspace-incident-${String(index).padStart(4, "0")}`,
-            ...(deletedInstance ? {
-                environments: [{ instance: cleanupInstance, workspace: "/" }],
-                instance: cleanupInstance,
-            } : {}),
-            expiresAt: index < 483 ? "2026-09-02T00:00:00.000Z" : record.expiresAt,
-            lastAccessedAt: "2026-09-01T00:00:00.000Z",
-            status: index < 465 ? "expired" : index < 483 ? "disabled" : "active",
-            ...(needsCleanup ? {
-                cleanupPending: true,
-                pendingEnvironmentCleanup: deletedInstance
-                    ? [{ kind: "instance_reference", instance: cleanupInstance }]
-                    : [{ kind: "alerts", instance, workspace: "/" }],
-            } : {}),
-        };
-    }) : [];
-    const source = JSON.stringify({
-        contexts: [
-            ...existing.contexts.filter((item) => item.ctxId !== record.ctxId),
-            ...historicalContexts,
-            record,
-        ],
-        version: 1,
-    }, null, 2) + "\n";
+    const historicalContexts = incident
+        ? Array.from({ length: 503 }, (_, index) => {
+              const disabled = index >= 465 && index < 483;
+              const needsCleanup = index < 209 || disabled;
+              const deletedInstance = missingInstance && index === 0;
+              const cleanupInstance = deletedInstance ? "testspace-removed" : instance;
+              return {
+                  ...record,
+                  // Match the observed 227 cleanup debts and 256 retained terminal records.
+                  // Older disabled records must be included in the first 227 compaction entries.
+                  createdAt: disabled ? "2026-08-31T00:00:00.000Z" : "2026-09-01T00:00:00.000Z",
+                  ctxId: `ctx-testspace-incident-${String(index).padStart(4, "0")}`,
+                  ...(deletedInstance
+                      ? {
+                            environments: [{ instance: cleanupInstance, workspace: "/" }],
+                            instance: cleanupInstance,
+                        }
+                      : {}),
+                  expiresAt: index < 483 ? "2026-09-02T00:00:00.000Z" : record.expiresAt,
+                  lastAccessedAt: "2026-09-01T00:00:00.000Z",
+                  status: index < 465 ? "expired" : index < 483 ? "disabled" : "active",
+                  ...(needsCleanup
+                      ? {
+                            cleanupPending: true,
+                            pendingEnvironmentCleanup: deletedInstance
+                                ? [{ kind: "instance_reference", instance: cleanupInstance }]
+                                : [{ kind: "alerts", instance, workspace: "/" }],
+                        }
+                      : {}),
+              };
+          })
+        : [];
+    const source =
+        JSON.stringify(
+            {
+                contexts: [
+                    ...existing.contexts.filter((item) => item.ctxId !== record.ctxId),
+                    ...historicalContexts,
+                    record,
+                ],
+                version: 1,
+            },
+            null,
+            2,
+        ) + "\n";
     await writeFile(file, source, { mode: 0o600 });
     return source;
 }
@@ -642,10 +824,20 @@ async function readControlContexts(devshellHome, contextsPath) {
         const db = new DatabaseSync(dbPath, { readOnly: true });
         try {
             assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
-            const row = db.prepare("SELECT value_json FROM state_nodes WHERE path = '/contexts/state'").get();
+            const row = db
+                .prepare("SELECT value_json FROM state_nodes WHERE path = '/contexts/state'")
+                .get();
             const state = row ? JSON.parse(row.value_json) : { archived: {}, live: {} };
-            return { source: "sqlite", contexts: [...Object.values(state.live ?? {}), ...Object.values(state.archived ?? {})] };
-        } finally { db.close(); }
+            return {
+                source: "sqlite",
+                contexts: [
+                    ...Object.values(state.live ?? {}),
+                    ...Object.values(state.archived ?? {}),
+                ],
+            };
+        } finally {
+            db.close();
+        }
     }
     const parsed = JSON.parse(await readFile(contextsPath, "utf8"));
     return { source: "json", version: parsed.version, contexts: parsed.contexts ?? [] };
@@ -704,8 +896,11 @@ async function seedConflictingAuditDatabase(file) {
 
 function setAuditVersion(file, version) {
     const database = new DatabaseSync(file);
-    try { database.exec(`PRAGMA user_version = ${version}`); }
-    finally { database.close(); }
+    try {
+        database.exec(`PRAGMA user_version = ${version}`);
+    } finally {
+        database.close();
+    }
 }
 
 async function makeFailingCandidate(current, root) {
@@ -716,9 +911,14 @@ async function makeFailingCandidate(current, root) {
     execute("tar", ["--no-same-owner", "-xzf", join(current, appName), "-C", app], process.env);
     const daemon = join(app, "node_modules/@portable-devshell/control/dist/server/Daemon.js");
     const original = await readFile(daemon, "utf8");
-    await writeFile(daemon, 'throw new Error("testspace intentional candidate daemon failure");\n' + original);
+    await writeFile(
+        daemon,
+        'throw new Error("testspace intentional candidate daemon failure");\n' + original,
+    );
     execute("tar", ["-czf", join(bad, appName), "-C", app, "."], process.env);
-    const hash = createHash("sha256").update(await readFile(join(bad, appName))).digest("hex");
+    const hash = createHash("sha256")
+        .update(await readFile(join(bad, appName)))
+        .digest("hex");
     await writeFile(join(bad, `${appName}.sha256`), `${hash}  ${appName}\n`);
     for (const name of [workerName, `${workerName}.sha256`]) {
         await copyFile(join(current, name), join(bad, name));
@@ -749,7 +949,9 @@ async function makeDisconnectedCandidate(current, root) {
     assert.notEqual(patched, body, "Control disconnection was not injected");
     await writeFile(server, original.replace(body, patched));
     execute("tar", ["-czf", join(candidate, appName), "-C", app, "."], process.env);
-    const hash = createHash("sha256").update(await readFile(join(candidate, appName))).digest("hex");
+    const hash = createHash("sha256")
+        .update(await readFile(join(candidate, appName)))
+        .digest("hex");
     await writeFile(join(candidate, `${appName}.sha256`), `${hash}  ${appName}\n`);
     for (const name of [workerName, `${workerName}.sha256`]) {
         await copyFile(join(current, name), join(candidate, name));
@@ -758,9 +960,15 @@ async function makeDisconnectedCandidate(current, root) {
 }
 
 function install(installer, directory, env, allowFailure = false) {
-    return execute("sh", [installer], {
-        ...env, PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(directory).href,
-    }, { allowFailure, timeout: 180_000 });
+    return execute(
+        "sh",
+        [installer],
+        {
+            ...env,
+            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(directory).href,
+        },
+        { allowFailure, timeout: 180_000 },
+    );
 }
 
 function queryVersion(cli, env) {
@@ -784,7 +992,7 @@ function execute(command, args, env, options = {}) {
     if (!options.allowFailure && (result.error || result.status !== 0)) {
         throw new Error(
             `${command} ${args.join(" ")} failed (${result.status}):\n` +
-            `${result.error?.message ?? ""}\n${result.stdout ?? ""}\n${result.stderr ?? ""}`,
+                `${result.error?.message ?? ""}\n${result.stdout ?? ""}\n${result.stderr ?? ""}`,
         );
     }
     return result;

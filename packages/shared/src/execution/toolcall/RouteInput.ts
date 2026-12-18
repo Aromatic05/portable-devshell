@@ -2,12 +2,7 @@ import { Input } from "../../util/Input.js";
 import { createRemoteError } from "../../transport/Error.js";
 import { controlErrorCodes } from "../../types/Error.js";
 import type { JsonValue } from "../../types/Json.js";
-import type {
-    ToolCallQuery,
-    ToolCallRecord,
-    ToolCallSource,
-    ToolCallStatus,
-} from "./Model.js";
+import type { ToolCallQuery, ToolCallRecord, ToolCallSource, ToolCallStatus } from "./Model.js";
 
 const DEFAULT_TOOL_CALL_READ_LIMIT = 200;
 const MAX_TOOL_CALL_READ_LIMIT = 1_000;
@@ -30,10 +25,7 @@ export function readToolCall(payload?: JsonValue): {
     ) {
         throw invalid("tool.call requires toolName.");
     }
-    if (
-        typeof payload.workspace !== "string" ||
-        payload.workspace.trim().length === 0
-    ) {
+    if (typeof payload.workspace !== "string" || payload.workspace.trim().length === 0) {
         throw invalid("tool.call requires workspace.");
     }
     if (
@@ -44,8 +36,7 @@ export function readToolCall(payload?: JsonValue): {
     }
     if (
         payload.operationId !== undefined &&
-        (typeof payload.operationId !== "string" ||
-            payload.operationId.length === 0)
+        (typeof payload.operationId !== "string" || payload.operationId.length === 0)
     ) {
         throw invalid("tool.call operationId must be a non-empty string.");
     }
@@ -56,10 +47,7 @@ export function readToolCall(payload?: JsonValue): {
     ) {
         throw invalid("tool.call recording must be caller or host.");
     }
-    if (
-        payload.autoRemote !== undefined &&
-        typeof payload.autoRemote !== "boolean"
-    ) {
+    if (payload.autoRemote !== undefined && typeof payload.autoRemote !== "boolean") {
         throw invalid("tool.call autoRemote must be a boolean.");
     }
     if (payload.source !== undefined && payload.source !== "mcp") {
@@ -69,12 +57,8 @@ export function readToolCall(payload?: JsonValue): {
         ...(payload.autoRemote === true ? { autoRemote: true } : {}),
         ...(payload.ctxId === undefined ? {} : { ctxId: payload.ctxId }),
         input: payload.input ?? null,
-        ...(payload.operationId === undefined
-            ? {}
-            : { operationId: payload.operationId }),
-        ...(payload.recording === undefined
-            ? {}
-            : { recording: payload.recording }),
+        ...(payload.operationId === undefined ? {} : { operationId: payload.operationId }),
+        ...(payload.recording === undefined ? {} : { recording: payload.recording }),
         ...(payload.source === undefined ? {} : { source: payload.source }),
         toolName: payload.toolName,
         workspace: payload.workspace,
@@ -106,47 +90,30 @@ export function readToolCallQuery(payload?: JsonValue): ToolCallQuery {
     }
     if (
         payload.limit !== undefined &&
-        (typeof payload.limit !== "number" ||
-            !Number.isSafeInteger(payload.limit))
+        (typeof payload.limit !== "number" || !Number.isSafeInteger(payload.limit))
     ) {
         throw invalid("tool.listCalls requires integer limit.");
     }
     if (payload.ctxId !== undefined && typeof payload.ctxId !== "string") {
         throw invalid("tool.listCalls requires string ctxId.");
     }
-    if (
-        payload.workspace !== undefined &&
-        typeof payload.workspace !== "string"
-    ) {
+    if (payload.workspace !== undefined && typeof payload.workspace !== "string") {
         throw invalid("tool.listCalls requires string workspace.");
     }
-    if (
-        payload.includeInput !== undefined &&
-        typeof payload.includeInput !== "boolean"
-    ) {
+    if (payload.includeInput !== undefined && typeof payload.includeInput !== "boolean") {
         throw invalid("tool.listCalls requires boolean includeInput.");
     }
-    if (
-        payload.includeOutput !== undefined &&
-        typeof payload.includeOutput !== "boolean"
-    ) {
+    if (payload.includeOutput !== undefined && typeof payload.includeOutput !== "boolean") {
         throw invalid("tool.listCalls requires boolean includeOutput.");
     }
     if (
         payload.maxBytes !== undefined &&
-        (typeof payload.maxBytes !== "number" ||
-            !Number.isSafeInteger(payload.maxBytes))
+        (typeof payload.maxBytes !== "number" || !Number.isSafeInteger(payload.maxBytes))
     ) {
         throw invalid("tool.listCalls requires integer maxBytes.");
     }
-    const callIds =
-        payload.callIds === undefined
-            ? undefined
-            : readCallIds(payload.callIds);
-    if (
-        payload.toolName !== undefined &&
-        typeof payload.toolName !== "string"
-    ) {
+    const callIds = payload.callIds === undefined ? undefined : readCallIds(payload.callIds);
+    if (payload.toolName !== undefined && typeof payload.toolName !== "string") {
         throw invalid("tool.listCalls requires string toolName.");
     }
     return {
@@ -154,28 +121,16 @@ export function readToolCallQuery(payload?: JsonValue): ToolCallQuery {
         ...(payload.before === undefined ? {} : { before: payload.before }),
         ...(callIds === undefined ? {} : { callIds }),
         ...(payload.ctxId === undefined ? {} : { ctxId: payload.ctxId }),
-        ...(payload.includeInput === undefined
-            ? {}
-            : { includeInput: payload.includeInput }),
-        ...(payload.includeOutput === undefined
-            ? {}
-            : { includeOutput: payload.includeOutput }),
+        ...(payload.includeInput === undefined ? {} : { includeInput: payload.includeInput }),
+        ...(payload.includeOutput === undefined ? {} : { includeOutput: payload.includeOutput }),
         limit: readToolCallLimit(payload.limit),
         ...(payload.maxBytes === undefined
             ? {}
             : { maxBytes: readToolCallBytes(payload.maxBytes) }),
-        ...(payload.source === undefined
-            ? {}
-            : { source: readSource(payload.source) }),
-        ...(payload.status === undefined
-            ? {}
-            : { status: readStatus(payload.status) }),
-        ...(payload.toolName === undefined
-            ? {}
-            : { toolName: payload.toolName }),
-        ...(payload.workspace === undefined
-            ? {}
-            : { workspace: payload.workspace }),
+        ...(payload.source === undefined ? {} : { source: readSource(payload.source) }),
+        ...(payload.status === undefined ? {} : { status: readStatus(payload.status) }),
+        ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
+        ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
     };
 }
 

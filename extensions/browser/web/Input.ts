@@ -14,8 +14,8 @@ export class BrowserInput {
         private send: (value: unknown) => Promise<void>,
         private onFocusAddressBar?: () => void,
     ) {
-        screen.addEventListener("pointermove", event => this.pointerMove(event));
-        screen.addEventListener("pointerdown", event => {
+        screen.addEventListener("pointermove", (event) => this.pointerMove(event));
+        screen.addEventListener("pointerdown", (event) => {
             if (!this.width) return;
             keyboard.focus({ preventScroll: true });
             screen.setPointerCapture(event.pointerId);
@@ -24,26 +24,42 @@ export class BrowserInput {
             this.buttons.set(event.button, value);
             void this.send({ type: "down", ...value });
         });
-        screen.addEventListener("pointerup", event => {
+        screen.addEventListener("pointerup", (event) => {
             if (!this.buttons.delete(event.button)) return;
             void this.send({ type: "up", ...this.coordinates(event), button: this.button(event) });
         });
         screen.addEventListener("pointercancel", () => this.release());
         screen.addEventListener("lostpointercapture", () => this.releaseButtons());
-        screen.addEventListener("contextmenu", event => event.preventDefault());
-        screen.addEventListener("wheel", event => {
-            if (!this.width) return;
-            event.preventDefault();
-            void this.send({ type: "wheel", dx: event.deltaX, dy: event.deltaY });
-        }, { passive: false });
-        keyboard.addEventListener("keydown", event => {
-            if (!this.width || event.isComposing || this.composing || event.key === "Process" || event.key === "Dead") return;
+        screen.addEventListener("contextmenu", (event) => event.preventDefault());
+        screen.addEventListener(
+            "wheel",
+            (event) => {
+                if (!this.width) return;
+                event.preventDefault();
+                void this.send({ type: "wheel", dx: event.deltaX, dy: event.deltaY });
+            },
+            { passive: false },
+        );
+        keyboard.addEventListener("keydown", (event) => {
+            if (
+                !this.width ||
+                event.isComposing ||
+                this.composing ||
+                event.key === "Process" ||
+                event.key === "Dead"
+            )
+                return;
             if (event.shiftKey && event.key === "Escape") {
                 event.preventDefault();
                 keyboard.blur();
                 return;
             }
-            if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "l" && this.onFocusAddressBar !== undefined) {
+            if (
+                (event.ctrlKey || event.metaKey) &&
+                !event.altKey &&
+                event.key.toLowerCase() === "l" &&
+                this.onFocusAddressBar !== undefined
+            ) {
                 event.preventDefault();
                 this.release();
                 this.onFocusAddressBar();
@@ -56,15 +72,17 @@ export class BrowserInput {
             this.keys.set(event.code, key);
             void this.send({ type: "keyDown", key });
         });
-        keyboard.addEventListener("keyup", event => {
+        keyboard.addEventListener("keyup", (event) => {
             const key = this.keys.get(event.code);
             if (key === undefined) return;
             this.keys.delete(event.code);
             event.preventDefault();
             void this.send({ type: "keyUp", key });
         });
-        keyboard.addEventListener("compositionstart", () => { this.composing = true; });
-        keyboard.addEventListener("compositionend", event => {
+        keyboard.addEventListener("compositionstart", () => {
+            this.composing = true;
+        });
+        keyboard.addEventListener("compositionend", (event) => {
             this.composing = false;
             if (event.data) void this.send({ type: "text", text: event.data });
             keyboard.value = "";
@@ -75,7 +93,7 @@ export class BrowserInput {
                 keyboard.value = "";
             }
         });
-        keyboard.addEventListener("paste", event => {
+        keyboard.addEventListener("paste", (event) => {
             event.preventDefault();
             const text = event.clipboardData?.getData("text");
             if (text) void this.send({ type: "text", text });
@@ -86,7 +104,10 @@ export class BrowserInput {
         });
     }
 
-    dimensions(width: number, height: number): void { this.width = width; this.height = height; }
+    dimensions(width: number, height: number): void {
+        this.width = width;
+        this.height = height;
+    }
 
     release(): void {
         this.move = undefined;
@@ -103,12 +124,20 @@ export class BrowserInput {
     private coordinates(event: MouseEvent) {
         const rect = this.screen.getBoundingClientRect();
         return {
-            x: Math.max(0, Math.min(this.width - 1, (event.clientX - rect.left) * this.width / rect.width)),
-            y: Math.max(0, Math.min(this.height - 1, (event.clientY - rect.top) * this.height / rect.height)),
+            x: Math.max(
+                0,
+                Math.min(this.width - 1, ((event.clientX - rect.left) * this.width) / rect.width),
+            ),
+            y: Math.max(
+                0,
+                Math.min(this.height - 1, ((event.clientY - rect.top) * this.height) / rect.height),
+            ),
         };
     }
 
-    private button(event: MouseEvent) { return ["left", "middle", "right"][event.button] ?? "left"; }
+    private button(event: MouseEvent) {
+        return ["left", "middle", "right"][event.button] ?? "left";
+    }
 
     private pointerMove(event: PointerEvent) {
         if (!this.width) return;
@@ -122,7 +151,9 @@ export class BrowserInput {
                     this.move = undefined;
                     await this.send(current);
                 }
-            } finally { this.moving = false; }
+            } finally {
+                this.moving = false;
+            }
         })();
     }
 }

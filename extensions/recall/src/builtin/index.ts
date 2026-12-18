@@ -12,9 +12,5 @@ export {
 
 export function activate(context: ExtensionContext): void {
     const service = new RecallService(context);
-    context.register(
-        capabilityObjects,
-        "recall",
-        createRecallCapabilityBinding(service),
-    );
+    context.register(capabilityObjects, "recall", createRecallCapabilityBinding(service));
 }

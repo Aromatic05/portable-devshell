@@ -1,9 +1,6 @@
 import type { InstanceName } from "../../types/Instance.js";
 import type { InstanceSnapshot } from "../../execution/process/Model.js";
-import type {
-    ToolCallSource,
-    ToolCallStatus,
-} from "../../execution/toolcall/Model.js";
+import type { ToolCallSource, ToolCallStatus } from "../../execution/toolcall/Model.js";
 
 export type OperationalHealth = "healthy" | "attention" | "critical";
 export type OperationalAlertSeverity = "attention" | "critical";

@@ -100,8 +100,7 @@ export function buildAuditContextListBoxes(
                 context.latestActivityAt,
             ],
             title:
-                context.key.kind === "context" &&
-                context.key.ctxId === statelessMcpContextId
+                context.key.kind === "context" && context.key.ctxId === statelessMcpContextId
                     ? "Stateless"
                     : context.workspace === undefined
                       ? context.label
@@ -117,15 +116,9 @@ export function buildAuditPageBoxes(
 ): BoxModel[] {
     const route = currentTuiRoute(state);
     if (route.page !== "audit") return [];
-    if (route.view === "contexts")
-        return buildAuditContextListBoxes(state, reader, instanceName);
+    if (route.view === "contexts") return buildAuditContextListBoxes(state, reader, instanceName);
     if (route.view === "message") {
-        return buildAuditMessageBoxes(
-            state,
-            reader,
-            instanceName,
-            route.ctxId,
-        );
+        return buildAuditMessageBoxes(state, reader, instanceName, route.ctxId);
     }
     const key =
         route.scope === "unscoped"

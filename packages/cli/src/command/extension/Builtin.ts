@@ -36,17 +36,19 @@ export function resolveCompiledBuiltinDir(id: string, dir: string): string {
 
 export function cliBuiltinExtensionSources(): readonly CliBuiltinExtensionSource[] {
     return Object.freeze(
-        ([
-            ["access", accessExtensionDirectory()],
-            ["artifact", artifactExtensionDirectory()],
-            ["instance", instanceExtensionDirectory()],
-            ["comment", commentExtensionDirectory()],
-            ["direnv", direnvExtensionDirectory()],
-            ["recall", recallExtensionDirectory()],
-            ["skill", skillExtensionDirectory()],
-            ["secret", secretExtensionDirectory()],
-            ["storage", storageExtensionDirectory()],
-            ["mcp", mcpExtensionDirectory()],
-        ] as const).map(([id, dir]) => Object.freeze({ id, path: resolveCompiledBuiltinDir(id, dir) })),
+        (
+            [
+                ["access", accessExtensionDirectory()],
+                ["artifact", artifactExtensionDirectory()],
+                ["instance", instanceExtensionDirectory()],
+                ["comment", commentExtensionDirectory()],
+                ["direnv", direnvExtensionDirectory()],
+                ["recall", recallExtensionDirectory()],
+                ["skill", skillExtensionDirectory()],
+                ["secret", secretExtensionDirectory()],
+                ["storage", storageExtensionDirectory()],
+                ["mcp", mcpExtensionDirectory()],
+            ] as const
+        ).map(([id, dir]) => Object.freeze({ id, path: resolveCompiledBuiltinDir(id, dir) })),
     );
 }

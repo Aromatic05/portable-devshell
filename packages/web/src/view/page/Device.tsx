@@ -26,9 +26,7 @@ export function DevicePage({
     transportLink?: BrowserTransportLinkInfo;
 }) {
     const host = getAndroidHost();
-    const [deviceInfo, setDeviceInfo] = useState<AndroidDeviceInfo>(() =>
-        readAndroidDeviceInfo(),
-    );
+    const [deviceInfo, setDeviceInfo] = useState<AndroidDeviceInfo>(() => readAndroidDeviceInfo());
     const [copiedUrl, setCopiedUrl] = useState(false);
     const [refreshedNotice, setRefreshedNotice] = useState(false);
     const [confirmUnbind, setConfirmUnbind] = useState(false);
@@ -39,7 +37,8 @@ export function DevicePage({
             <section className="device-page">
                 <h2>Device</h2>
                 <p className="empty">
-                    Local connection settings are only available inside the Portable DevShell Android app.
+                    Local connection settings are only available inside the Portable DevShell
+                    Android app.
                 </p>
             </section>
         );
@@ -119,7 +118,8 @@ export function DevicePage({
                 </dl>
                 {serverStatus === "offline" ? (
                     <p className="hint" role="status">
-                        Control is currently offline. You can retry connecting, scan a new QR, or disconnect locally.
+                        Control is currently offline. You can retry connecting, scan a new QR, or
+                        disconnect locally.
                     </p>
                 ) : null}
                 <div className="device-actions">
@@ -190,7 +190,9 @@ export function DevicePage({
                 <dl className="device-meta">
                     <div>
                         <dt>ABI</dt>
-                        <dd><code>{deviceInfo.arch ?? "unknown"}</code></dd>
+                        <dd>
+                            <code>{deviceInfo.arch ?? "unknown"}</code>
+                        </dd>
                     </div>
                     <div>
                         <dt>Root Access</dt>
@@ -203,16 +205,18 @@ export function DevicePage({
                     <div>
                         <dt>Local Worker</dt>
                         <dd>
-                            {deviceInfo.workerInstance ?? "android-arch"}{" "}
-                            ({deviceInfo.workerOnline ? "Online" : deviceInfo.workerRunning ? "Starting" : "Stopped"})
+                            {deviceInfo.workerInstance ?? "android-arch"} (
+                            {deviceInfo.workerOnline
+                                ? "Online"
+                                : deviceInfo.workerRunning
+                                  ? "Starting"
+                                  : "Stopped"}
+                            )
                         </dd>
                     </div>
                 </dl>
                 <div className="device-actions">
-                    <button
-                        onClick={() => host.onOpenLocalArch?.()}
-                        type="button"
-                    >
+                    <button onClick={() => host.onOpenLocalArch?.()} type="button">
                         Open Local Runtime
                     </button>
                 </div>

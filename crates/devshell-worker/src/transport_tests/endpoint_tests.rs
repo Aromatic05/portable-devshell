@@ -63,8 +63,14 @@ fn context_with_router(path: &std::path::Path) -> (EndpointContext, Arc<RpcRoute
         Arc::clone(&receives),
         Arc::new(ExtensionResourceStore::new(path.join("resources"))),
     ));
-    (EndpointContext::new(instance.as_str(), Arc::clone(&router) as Arc<dyn devshell_worker_core::rpc::RpcDispatcher>)
-        .with_stream_factory(ArtifactStreamFactory::new(payloads, receives)), router)
+    (
+        EndpointContext::new(
+            instance.as_str(),
+            Arc::clone(&router) as Arc<dyn devshell_worker_core::rpc::RpcDispatcher>,
+        )
+        .with_stream_factory(ArtifactStreamFactory::new(payloads, receives)),
+        router,
+    )
 }
 
 fn address(port: &str) -> Address {

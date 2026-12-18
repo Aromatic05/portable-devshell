@@ -9,8 +9,6 @@ pub struct UpgradeRestartOptions {
     pub expected_generation: u64,
 }
 #[cfg(not(target_os = "android"))]
-use crate::host::lifecycle::{start, stop};
-#[cfg(not(target_os = "android"))]
 use crate::daemon::log::append_log;
 #[cfg(not(target_os = "android"))]
 use crate::daemon::process::{self, DaemonState};
@@ -18,6 +16,8 @@ use crate::daemon::process::{self, DaemonState};
 use crate::host::lifecycle::install;
 #[cfg(not(target_os = "android"))]
 use crate::host::lifecycle::service;
+#[cfg(not(target_os = "android"))]
+use crate::host::lifecycle::{start, stop};
 #[cfg(not(target_os = "android"))]
 use crate::instance::InstanceLock;
 #[cfg(not(target_os = "android"))]
@@ -42,29 +42,29 @@ pub fn restart(args: UpgradeRestartOptions) -> Result<String, String> {
     }
     #[cfg(not(target_os = "android"))]
     {
-    if self_update_disabled() {
-        return Err(
+        if self_update_disabled() {
+            return Err(
             "Worker self-update is disabled by environment policy; update the host package instead."
                 .to_string(),
         );
-    }
-    let instance = InstanceName::parse(&args.instance)?;
-    let paths = InstancePaths::resolve(&instance)?;
-    let sockets = EndpointPaths::resolve(&instance)?;
-    let _lock = InstanceLock::acquire(&paths)?;
-    let result = restart_locked(&args, &instance, &paths, &sockets);
-    if let Err(error) = &result {
-        // The shell detached this helper with stderr discarded. Keep its real
-        // failure observable locally without assigning it to a successor's state.
-        let _ = append_log(
-            &paths,
-            &format!(
-                "reverse Worker update helper failed pid={} generation={}: {error}",
-                args.expected_pid, args.expected_generation,
-            ),
-        );
-    }
-    result
+        }
+        let instance = InstanceName::parse(&args.instance)?;
+        let paths = InstancePaths::resolve(&instance)?;
+        let sockets = EndpointPaths::resolve(&instance)?;
+        let _lock = InstanceLock::acquire(&paths)?;
+        let result = restart_locked(&args, &instance, &paths, &sockets);
+        if let Err(error) = &result {
+            // The shell detached this helper with stderr discarded. Keep its real
+            // failure observable locally without assigning it to a successor's state.
+            let _ = append_log(
+                &paths,
+                &format!(
+                    "reverse Worker update helper failed pid={} generation={}: {error}",
+                    args.expected_pid, args.expected_generation,
+                ),
+            );
+        }
+        result
     }
 }
 

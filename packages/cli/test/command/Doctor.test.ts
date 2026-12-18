@@ -15,11 +15,11 @@ import {
 } from "@portable-devshell/shared";
 
 import { CliMain, cliExitCodes } from "../../src/index.js";
+import { checkNodeVersion, checkOrphanWorkerTmpDirs } from "../../src/command/doctor/ChecksHost.js";
 import {
-    checkNodeVersion,
-    checkOrphanWorkerTmpDirs,
-} from "../../src/command/doctor/ChecksHost.js";
-import { evaluateHostSandboxProbe, runSandboxChecks } from "../../src/command/doctor/ChecksSandbox.js";
+    evaluateHostSandboxProbe,
+    runSandboxChecks,
+} from "../../src/command/doctor/ChecksSandbox.js";
 import { parseDoctorCommand } from "../../src/command/doctor/Parse.js";
 import type { CliClients } from "../../src/transport/Client.js";
 
@@ -103,10 +103,7 @@ test("parseDoctorCommand parses flags, section lists, and rejects unknown sectio
         () => parseDoctorCommand(["--section", "nonexistent"]),
         /Unknown doctor section/u,
     );
-    assert.throws(
-        () => parseDoctorCommand(["--unknown-flag"]),
-        /Unexpected doctor option/u,
-    );
+    assert.throws(() => parseDoctorCommand(["--unknown-flag"]), /Unexpected doctor option/u);
 });
 
 test("checkNodeVersion enforces >= 24.12.0", () => {
@@ -253,17 +250,12 @@ test("devshell doctor works offline when Control is stopped and flags broken con
         const report1 = JSON.parse(stdout1.text) as DoctorReport;
         assert.equal(report1.controlOnline, false);
         assert.equal(
-            report1.checks.find((c) => c.id === "config.disk_validation")
-                ?.severity,
+            report1.checks.find((c) => c.id === "config.disk_validation")?.severity,
             "warn",
         );
+        assert.equal(report1.checks.find((c) => c.id === "control.daemon")?.severity, "warn");
         assert.equal(
-            report1.checks.find((c) => c.id === "control.daemon")?.severity,
-            "warn",
-        );
-        assert.equal(
-            report1.checks.find((c) => c.id === "network.control_offline")
-                ?.severity,
+            report1.checks.find((c) => c.id === "network.control_offline")?.severity,
             "skip",
         );
 
@@ -286,19 +278,12 @@ test("devshell doctor works offline when Control is stopped and flags broken con
             stdout: stdout2,
             xdgRuntimeDir: tempHome,
         });
-        const code2 = await cli2.run([
-            "--output",
-            "json",
-            "doctor",
-            "--section",
-            "config",
-        ]);
+        const code2 = await cli2.run(["--output", "json", "doctor", "--section", "config"]);
         assert.equal(code2, cliExitCodes.failure);
         assert.equal(stderr2.text, "");
         const report2 = JSON.parse(stdout2.text) as DoctorReport;
         assert.equal(
-            report2.checks.find((c) => c.id === "config.disk_validation")
-                ?.severity,
+            report2.checks.find((c) => c.id === "config.disk_validation")?.severity,
             "fail",
         );
 
@@ -313,7 +298,7 @@ test("devshell doctor works offline when Control is stopped and flags broken con
         });
         await writeFile(
             join(tempHome, ".devshell", "control", "instances", "bad-inst.toml"),
-            "version = 4\nname = \"bad-inst\"\nprovider = \"local\"\n[execution.sandbox]\nname = \"landlock\"\n[execution.sandbox.content]\nunknownField = true\n",
+            'version = 4\nname = "bad-inst"\nprovider = "local"\n[execution.sandbox]\nname = "landlock"\n[execution.sandbox.content]\nunknownField = true\n',
             "utf8",
         );
         const stdout3 = createOutputBuffer();
@@ -326,19 +311,11 @@ test("devshell doctor works offline when Control is stopped and flags broken con
             stdout: stdout3,
             xdgRuntimeDir: tempHome,
         });
-        const code3 = await cli3.run([
-            "--output",
-            "json",
-            "doctor",
-            "--section",
-            "config",
-        ]);
+        const code3 = await cli3.run(["--output", "json", "doctor", "--section", "config"]);
         assert.equal(code3, cliExitCodes.failure);
         assert.equal(stderr3.text, "");
         const report3 = JSON.parse(stdout3.text) as DoctorReport;
-        const cfgCheck3 = report3.checks.find(
-            (c) => c.id === "config.disk_validation",
-        );
+        const cfgCheck3 = report3.checks.find((c) => c.id === "config.disk_validation");
         assert.equal(cfgCheck3?.severity, "fail");
         assert.match(cfgCheck3?.summary ?? "", /bad-inst\.toml/u);
     } finally {
@@ -428,7 +405,14 @@ test("devshell doctor aggregates live Control overview, extensions, and enforces
         ],
     };
     const config = {
-        instances: [{ enabled: true, execution: { environment: [] }, name: "reverse-mac", provider: "reverse" }],
+        instances: [
+            {
+                enabled: true,
+                execution: { environment: [] },
+                name: "reverse-mac",
+                provider: "reverse",
+            },
+        ],
         mcp: {
             enabled: true,
             listenHost: "127.0.0.1",
@@ -487,20 +471,11 @@ test("devshell doctor aggregates live Control overview, extensions, and enforces
     assert.equal(code, cliExitCodes.failure);
     const report = JSON.parse(stdout.text) as DoctorReport;
     assert.equal(report.controlOnline, true);
-    assert.equal(
-        report.checks.find((c) => c.id === "instances.reverse-mac")?.severity,
-        "pass",
-    );
+    assert.equal(report.checks.find((c) => c.id === "instances.reverse-mac")?.severity, "pass");
     assert.match(
         report.checks.find((c) => c.id === "instances.reverse-mac")?.summary ?? "",
         /link=direct/u,
     );
-    assert.equal(
-        report.checks.find((c) => c.id === "network.public_tls")?.severity,
-        "warn",
-    );
-    assert.equal(
-        report.checks.find((c) => c.id === "extensions.failed.web")?.severity,
-        "fail",
-    );
+    assert.equal(report.checks.find((c) => c.id === "network.public_tls")?.severity, "warn");
+    assert.equal(report.checks.find((c) => c.id === "extensions.failed.web")?.severity, "fail");
 });

@@ -15,10 +15,7 @@ import { CliRenderError } from "../../app/Failure.js";
 import type { CliDispatchContext } from "../Dispatch.js";
 import { readCommandLine } from "../Input.js";
 import type { CliParsedCommand } from "../Parse.js";
-import {
-    prepareBrowserRuntimeStage,
-    resolveInstalledExtensionCodeDirectory,
-} from "./Download.js";
+import { prepareBrowserRuntimeStage, resolveInstalledExtensionCodeDirectory } from "./Download.js";
 import {
     buildExtensionCatalogRows,
     renderExtensionCatalog,
@@ -59,9 +56,7 @@ function parseSubcommandArgs(
     }
 }
 
-export function parseExtensionCommand(
-    argv: readonly string[],
-): CliParsedCommand {
+export function parseExtensionCommand(argv: readonly string[]): CliParsedCommand {
     if (argv.length === 0) return { kind: "extension.help" };
     if (argv[0] === "help" || argv[0] === "--help" || argv[0] === "-h")
         return CliArgs.expectNoExtra(argv, { kind: "extension.help" });
@@ -75,9 +70,7 @@ export function parseExtensionCommand(
             });
             if (parsed.values.help === true) return { kind: "extension.help" };
             if (parsed.positionals.length > 0)
-                throw CliRenderError.usage(
-                    "extension catalog accepts only [--json]",
-                );
+                throw CliRenderError.usage("extension catalog accepts only [--json]");
             return {
                 json: parsed.values.json === true,
                 kind: "extension.catalog",
@@ -122,9 +115,7 @@ export function parseExtensionCommand(
                     ...(targetInstance === undefined ? {} : { instance: targetInstance }),
                     kind: "extension.updateAll",
                     ...(parsed.values["no-runtime"] === true ? { noRuntime: true } : {}),
-                    ...(parsed.values["prepare-runtime"] === true
-                        ? { prepareRuntime: true }
-                        : {}),
+                    ...(parsed.values["prepare-runtime"] === true ? { prepareRuntime: true } : {}),
                     ...(targetVersion === undefined ? {} : { version: targetVersion }),
                 };
             }
@@ -136,9 +127,7 @@ export function parseExtensionCommand(
                 ...(targetInstance === undefined ? {} : { instance: targetInstance }),
                 kind: "extension.install",
                 ...(parsed.values["no-runtime"] === true ? { noRuntime: true } : {}),
-                ...(parsed.values["prepare-runtime"] === true
-                    ? { prepareRuntime: true }
-                    : {}),
+                ...(parsed.values["prepare-runtime"] === true ? { prepareRuntime: true } : {}),
                 source: CliArgs.required(
                     parsed.positionals[0],
                     `extension ${subcommand} source is required`,
@@ -170,9 +159,7 @@ export function parseExtensionCommand(
             });
             if (parsed.values.help === true) return { kind: "extension.help" };
             if (parsed.positionals.length !== 1)
-                throw CliRenderError.usage(
-                    "extension inspect requires <extensionId>",
-                );
+                throw CliRenderError.usage("extension inspect requires <extensionId>");
             return {
                 extensionId: extensionId(parsed.positionals[0]),
                 kind: "extension.inspect",
@@ -185,9 +172,7 @@ export function parseExtensionCommand(
             });
             if (parsed.values.help === true) return { kind: "extension.help" };
             if (parsed.positionals.length !== 1)
-                throw CliRenderError.usage(
-                    "extension disable requires <extensionId> [--cascade]",
-                );
+                throw CliRenderError.usage("extension disable requires <extensionId> [--cascade]");
             return {
                 ...(parsed.values.cascade === true ? { cascade: true } : {}),
                 extensionId: extensionId(parsed.positionals[0]),
@@ -201,24 +186,18 @@ export function parseExtensionCommand(
             });
             if (parsed.values.help === true) return { kind: "extension.help" };
             if (parsed.positionals.length !== 1)
-                throw CliRenderError.usage(
-                    `extension ${subcommand} requires <extensionId>`,
-                );
+                throw CliRenderError.usage(`extension ${subcommand} requires <extensionId>`);
             return {
                 extensionId: extensionId(parsed.positionals[0]),
                 kind: `extension.${subcommand}`,
             } as CliParsedCommand;
         }
         default:
-            throw CliRenderError.usage(
-                `Unknown extension command: ${subcommand ?? ""}`.trim(),
-            );
+            throw CliRenderError.usage(`Unknown extension command: ${subcommand ?? ""}`.trim());
     }
 }
 
-export function parseExtensionCliCommand(
-    argv: readonly string[],
-): CliParsedCommand {
+export function parseExtensionCliCommand(argv: readonly string[]): CliParsedCommand {
     return {
         args: [...argv.slice(1)],
         commandId: cliCommandId(argv[0]),
@@ -271,20 +250,14 @@ export async function executeExtensionCommand(
                           ...outcome.record,
                           runtimeInstall: outcome.runtimeInstall,
                       };
-            context.writeValue(
-                jsonPayload,
-                renderExtensionInstallOutcome(outcome, "Installed"),
-            );
+            context.writeValue(jsonPayload, renderExtensionInstallOutcome(outcome, "Installed"));
             return true;
         }
         case "extension.updateAll": {
             const installed = await context.clients.extension.list();
             const officialInstalled = installed
                 .map((record) => findOfficialExtensionById(record.id))
-                .filter(
-                    (entry): entry is OfficialExtensionCatalogEntry =>
-                        entry !== undefined,
-                );
+                .filter((entry): entry is OfficialExtensionCatalogEntry => entry !== undefined);
             if (officialInstalled.length === 0) {
                 context.writeValue(
                     [],
@@ -317,9 +290,7 @@ export async function executeExtensionCommand(
                       },
             );
             const text = outcomes
-                .map((outcome) =>
-                    renderExtensionInstallOutcome(outcome, "Updated").trimEnd(),
-                )
+                .map((outcome) => renderExtensionInstallOutcome(outcome, "Updated").trimEnd())
                 .join("\n");
             context.writeValue(jsonPayload, `${text}\n`);
             return true;
@@ -334,9 +305,7 @@ export async function executeExtensionCommand(
                 context.stderr.write(
                     `Purge all stored data, databases, and extension:${command.extensionId} secrets for "${command.extensionId}"? [y/N] `,
                 );
-                const answer = (await readCommandLine(context.stdin))
-                    .trim()
-                    .toLowerCase();
+                const answer = (await readCommandLine(context.stdin)).trim().toLowerCase();
                 if (answer !== "y" && answer !== "yes") {
                     context.stdout.write("Cancelled.\n");
                     return true;
@@ -350,20 +319,13 @@ export async function executeExtensionCommand(
             return true;
         }
         case "extension.inspect": {
-            const record = await context.clients.extension.get(
-                command.extensionId,
-            );
+            const record = await context.clients.extension.get(command.extensionId);
             context.writeValue(record, renderExtensionInspect(record));
             return true;
         }
         case "extension.enable": {
-            const record = await context.clients.extension.enable(
-                command.extensionId,
-            );
-            context.writeValue(
-                record,
-                renderExtensionLifecycleAction("enabled", record),
-            );
+            const record = await context.clients.extension.enable(command.extensionId);
+            context.writeValue(record, renderExtensionLifecycleAction("enabled", record));
             return true;
         }
         case "extension.disable": {
@@ -371,38 +333,24 @@ export async function executeExtensionCommand(
                 command.extensionId,
                 command.cascade ? { cascade: true } : undefined,
             );
-            context.writeValue(
-                record,
-                renderExtensionLifecycleAction("disabled", record),
-            );
+            context.writeValue(record, renderExtensionLifecycleAction("disabled", record));
             return true;
         }
         case "extension.reload": {
-            const record = await context.clients.extension.reload(
-                command.extensionId,
-            );
-            context.writeValue(
-                record,
-                renderExtensionLifecycleAction("reloaded", record),
-            );
+            const record = await context.clients.extension.reload(command.extensionId);
+            context.writeValue(record, renderExtensionLifecycleAction("reloaded", record));
             return true;
         }
         case "cli.command": {
             if (command.commandId === "browser") {
-                const prepareArgs = parseBrowserRuntimePrepareCommand(
-                    command.args,
-                );
+                const prepareArgs = parseBrowserRuntimePrepareCommand(command.args);
                 if (prepareArgs !== undefined) {
-                    if (
-                        command.instance !== undefined &&
-                        prepareArgs.instance !== undefined
-                    ) {
+                    if (command.instance !== undefined && prepareArgs.instance !== undefined) {
                         throw CliRenderError.usage(
                             "Cannot combine @<instance> prefix with an explicit instance argument",
                         );
                     }
-                    const targetInstance =
-                        prepareArgs.instance ?? command.instance;
+                    const targetInstance = prepareArgs.instance ?? command.instance;
                     const result = await executeBrowserRuntimePrepare(
                         targetInstance,
                         context,
@@ -427,9 +375,7 @@ export async function executeExtensionCommand(
                 command.instance !== undefined && !isHelpInvocation
                     ? ["--instance", command.instance, ...command.args]
                     : command.args;
-            const label = ["devshell", command.commandId, ...forwardedArgs]
-                .slice(0, 5)
-                .join(" ");
+            const label = ["devshell", command.commandId, ...forwardedArgs].slice(0, 5).join(" ");
             const result = await withTtySpinner(
                 context.stderr,
                 `Running ${label}`,
@@ -444,42 +390,24 @@ export async function executeExtensionCommand(
                         command.instance === undefined
                             ? process.env.DEVSHELL_INSTANCE?.trim()
                             : undefined;
-                    return await context.clients.cli.command(
-                        command.commandId,
-                        forwardedArgs,
-                        {
-                            ...(envDefaultInstance
-                                ? { defaultInstance: envDefaultInstance }
-                                : {}),
-                            relay: {
-                                input: context.stdin,
-                                stderr: wrapRelay(context.stderr),
-                                stdout: wrapRelay(
-                                    context.outputFormat === "text"
-                                        ? context.stdout
-                                        : context.stderr,
-                                ),
-                            },
-                            workingDirectory: process.cwd(),
+                    return await context.clients.cli.command(command.commandId, forwardedArgs, {
+                        ...(envDefaultInstance ? { defaultInstance: envDefaultInstance } : {}),
+                        relay: {
+                            input: context.stdin,
+                            stderr: wrapRelay(context.stderr),
+                            stdout: wrapRelay(
+                                context.outputFormat === "text" ? context.stdout : context.stderr,
+                            ),
                         },
-                    );
+                        workingDirectory: process.cwd(),
+                    });
                 },
             );
             if (result.kind === "text") {
                 const text = result.text ?? "";
-                context.writeValue(
-                    text,
-                    text.endsWith("\n") ? text : `${text}\n`,
-                );
-            } else if (
-                context.outputFormat === "text" &&
-                result.text !== undefined
-            ) {
-                context.stdout.write(
-                    result.text.endsWith("\n")
-                        ? result.text
-                        : `${result.text}\n`,
-                );
+                context.writeValue(text, text.endsWith("\n") ? text : `${text}\n`);
+            } else if (context.outputFormat === "text" && result.text !== undefined) {
+                context.stdout.write(result.text.endsWith("\n") ? result.text : `${result.text}\n`);
             } else context.writeJson(result.value ?? null);
             return true;
         }
@@ -531,9 +459,7 @@ async function performExtensionInstall(
         const localCandidate = resolve(input.source);
         const existsLocally = await Fs.exists(localCandidate);
         if (!existsLocally && !looksLikeFilesystemPath(input.source)) {
-            const names = OFFICIAL_EXTENSION_CATALOG.map((entry) => entry.id).join(
-                ", ",
-            );
+            const names = OFFICIAL_EXTENSION_CATALOG.map((entry) => entry.id).join(", ");
             throw CliRenderError.usage(
                 `Unknown official extension "${input.source}" and no local path exists at ${localCandidate}. Official extensions: ${names}. Run "devshell extension catalog" for details, or pass an explicit path such as ./${input.source}.`,
             );
@@ -544,10 +470,7 @@ async function performExtensionInstall(
         record = await withTtySpinner(
             context.stderr,
             `Installing extension from ${input.source}`,
-            async () =>
-                await context.clients.extension.install(
-                    resolvedSource.extensionSource,
-                ),
+            async () => await context.clients.extension.install(resolvedSource.extensionSource),
         );
     }
 
@@ -567,9 +490,7 @@ async function performExtensionInstall(
             return {
                 record,
                 runtimeInstall: {
-                    ...(targetInstance === undefined
-                        ? {}
-                        : { instance: targetInstance }),
+                    ...(targetInstance === undefined ? {} : { instance: targetInstance }),
                     result: prepared.result,
                     status: "installed",
                 },
@@ -580,8 +501,7 @@ async function performExtensionInstall(
                 runtimeInstall: {
                     hint: `Run "devshell browser runtime prepare${targetInstance === undefined ? "" : ` --instance ${targetInstance}`}" to download Playwright + Chromium on demand.`,
                     ...(targetInstance === undefined ? {} : { instance: targetInstance }),
-                    reason:
-                        error instanceof Error ? error.message : String(error),
+                    reason: error instanceof Error ? error.message : String(error),
                     status: "skipped",
                 },
             };
@@ -615,16 +535,12 @@ async function installRuntimeIntoControl(
             context.stderr,
             `Installing ${extensionIdValue} runtime`,
             async () =>
-                await context.clients.cli.command(
-                    extensionIdValue,
-                    runtimeArgv,
-                    {
-                        ...(targetInstance === undefined && envDefaultInstance
-                            ? { defaultInstance: envDefaultInstance }
-                            : {}),
-                        workingDirectory: process.cwd(),
-                    },
-                ),
+                await context.clients.cli.command(extensionIdValue, runtimeArgv, {
+                    ...(targetInstance === undefined && envDefaultInstance
+                        ? { defaultInstance: envDefaultInstance }
+                        : {}),
+                    workingDirectory: process.cwd(),
+                }),
         );
         return {
             directory: runtimeSource,
@@ -660,9 +576,7 @@ export function parseBrowserRuntimePrepareCommand(
         if (token === "--instance" || token === "-i") {
             const value = args[index + 1]?.trim();
             if (!value || value.startsWith("-")) {
-                throw CliRenderError.usage(
-                    "Specify a non-empty value for --instance.",
-                );
+                throw CliRenderError.usage("Specify a non-empty value for --instance.");
             }
             instance = value;
             index += 1;
@@ -671,9 +585,7 @@ export function parseBrowserRuntimePrepareCommand(
         if (token.startsWith("--instance=")) {
             const value = token.slice("--instance=".length).trim();
             if (!value) {
-                throw CliRenderError.usage(
-                    "Specify a non-empty value for --instance.",
-                );
+                throw CliRenderError.usage("Specify a non-empty value for --instance.");
             }
             instance = value;
             continue;
@@ -681,9 +593,7 @@ export function parseBrowserRuntimePrepareCommand(
         if (token.startsWith("-i") && token.length > 2) {
             const value = token.slice(2).trim();
             if (!value) {
-                throw CliRenderError.usage(
-                    "Specify a non-empty value for --instance.",
-                );
+                throw CliRenderError.usage("Specify a non-empty value for --instance.");
             }
             instance = value;
             continue;
@@ -693,18 +603,10 @@ export function parseBrowserRuntimePrepareCommand(
         }
         positionals.push(token);
     }
-    if (
-        positionals.length === 2 &&
-        positionals[0] === "runtime" &&
-        positionals[1] === "prepare"
-    ) {
+    if (positionals.length === 2 && positionals[0] === "runtime" && positionals[1] === "prepare") {
         return instance === undefined ? {} : { instance };
     }
-    if (
-        positionals.length === 3 &&
-        positionals[0] === "runtime" &&
-        positionals[1] === "prepare"
-    ) {
+    if (positionals.length === 3 && positionals[0] === "runtime" && positionals[1] === "prepare") {
         if (instance !== undefined) {
             throw CliRenderError.usage(
                 "Cannot specify both --instance and a positional instance name",
@@ -725,8 +627,7 @@ async function executeBrowserRuntimePrepare(
     readonly playwrightCliVersion: string;
     readonly result: unknown;
 }> {
-    const record =
-        existingRecord ?? (await context.clients.extension.get("browser"));
+    const record = existingRecord ?? (await context.clients.extension.get("browser"));
     if (!record.selectedGeneration) {
         throw CliRenderError.usage(
             'Browser extension is not installed. Run "devshell extension install browser" first.',
@@ -782,12 +683,8 @@ function looksLikeFilesystemPath(value: string): boolean {
     );
 }
 
-function isInteractiveTty(
-    stdin: NodeJS.ReadableStream,
-    stderr: CliTextSink,
-): boolean {
-    const stdinTty =
-        "isTTY" in stdin && (stdin as { isTTY?: boolean }).isTTY === true;
+function isInteractiveTty(stdin: NodeJS.ReadableStream, stderr: CliTextSink): boolean {
+    const stdinTty = "isTTY" in stdin && (stdin as { isTTY?: boolean }).isTTY === true;
     return stdinTty && stderr.isTTY === true;
 }
 
@@ -882,9 +779,7 @@ export async function resolveExtensionInstallSource(
     }
     if (await Fs.exists(join(resolved, "devshell-extension.json"))) {
         const siblingRuntime = join(dirname(resolved), "runtime");
-        const hasSiblingRuntime = await Fs.exists(
-            join(siblingRuntime, "runtime.json"),
-        );
+        const hasSiblingRuntime = await Fs.exists(join(siblingRuntime, "runtime.json"));
         return {
             extensionSource: resolved,
             ...(hasSiblingRuntime ? { runtimeDirectory: siblingRuntime } : {}),

@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type {
-    ConnectionTransport,
-    InstanceTransport,
-} from "@portable-devshell/shared";
+import type { ConnectionTransport, InstanceTransport } from "@portable-devshell/shared";
 import { CliCommandInstanceCreate } from "../../src/command/instance/create/Command.js";
 import { renderInstanceCreateResult } from "../../src/command/instance/create/Render.js";
 import type { CliWizardInstanceCreate } from "../../src/command/instance/create/Wizard.js";

@@ -6,9 +6,7 @@ import { Input } from "../../util/Input.js";
 import type { JsonValue } from "../../types/Json.js";
 import type { InstanceSnapshot } from "./Model.js";
 
-export function readInstanceSnapshot(
-    value: JsonValue | undefined,
-): InstanceSnapshot {
+export function readInstanceSnapshot(value: JsonValue | undefined): InstanceSnapshot {
     const snapshot = Input.asRecord(value);
     if (
         snapshot === undefined ||
@@ -30,22 +28,13 @@ export function readInstanceSnapshot(
             "stopping",
             "failed",
         ]) ||
-        !isOneOf(snapshot.status, [
-            "ready",
-            "running",
-            "stale",
-            "stopped",
-            "failed",
-        ])
+        !isOneOf(snapshot.status, ["ready", "running", "stale", "stopped", "failed"])
     ) {
         throw new Error("Invalid process snapshot.");
     }
     return snapshot as unknown as InstanceSnapshot;
 }
 
-function isOneOf<T extends string>(
-    value: JsonValue | undefined,
-    values: readonly T[],
-): value is T {
+function isOneOf<T extends string>(value: JsonValue | undefined, values: readonly T[]): value is T {
     return typeof value === "string" && values.includes(value as T);
 }

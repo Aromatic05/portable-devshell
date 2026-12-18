@@ -15,10 +15,7 @@ import { ArtifactHostBridge } from "./host/index.js";
 import { ArtifactService } from "./Service.js";
 import type { InstanceRegistry } from "../instance/Api.js";
 import type { ControlPathHome } from "@portable-devshell/shared";
-import type {
-    ArtifactRuntime,
-    ArtifactRuntimeOptions,
-} from "./Api.js";
+import type { ArtifactRuntime, ArtifactRuntimeOptions } from "./Api.js";
 
 class ArtifactRuntimeState implements ArtifactRuntime {
     readonly #controlPaths: ControlPathHome;
@@ -45,9 +42,7 @@ class ArtifactRuntimeState implements ArtifactRuntime {
                 if (name === "host") return undefined;
                 const runtime = this.#instances.get(name);
                 if (runtime?.config?.id !== undefined) return runtime.config.id;
-                const configured = options
-                    .config()
-                    ?.instances?.find((item) => item.name === name);
+                const configured = options.config()?.instances?.find((item) => item.name === name);
                 return configured === undefined
                     ? undefined
                     : resolveEffectiveInstanceId(configured);
@@ -55,9 +50,7 @@ class ArtifactRuntimeState implements ArtifactRuntime {
             resolveInstanceName: (instanceId) => {
                 const normalized = instanceId.trim().toLowerCase();
                 for (const runtime of this.#instances.list()) {
-                    if (
-                        runtime.config?.id?.trim().toLowerCase() === normalized
-                    ) {
+                    if (runtime.config?.id?.trim().toLowerCase() === normalized) {
                         return runtime.config.name;
                     }
                 }
@@ -65,9 +58,7 @@ class ArtifactRuntimeState implements ArtifactRuntime {
                     .config()
                     ?.instances?.find(
                         (item) =>
-                            resolveEffectiveInstanceId(item)
-                                .trim()
-                                .toLowerCase() === normalized,
+                            resolveEffectiveInstanceId(item).trim().toLowerCase() === normalized,
                     );
                 return configured?.name;
             },
@@ -94,8 +85,7 @@ class ArtifactRuntimeState implements ArtifactRuntime {
         if (address === null || typeof address === "string")
             throw new Error("Artifact share route requires a running TCP listener.");
         const base = new URL(
-            publicBaseUrl ??
-                `http://${normalizeArtifactHttpHost(address.address)}:${address.port}`,
+            publicBaseUrl ?? `http://${normalizeArtifactHttpHost(address.address)}:${address.port}`,
         );
         if (base.port === "0") base.port = String(address.port);
         const uninstall = new ArtifactHttpRoute(this.service, {
@@ -128,9 +118,7 @@ class ArtifactRuntimeState implements ArtifactRuntime {
                 {
                     instance: "host",
                     operation: "start",
-                    ...(overwrite === undefined
-                        ? {}
-                        : { overwrite }),
+                    ...(overwrite === undefined ? {} : { overwrite }),
                     sourcePath,
                     sourceWorkspace: sourcePath,
                     targetInstance: target.instance,
@@ -141,14 +129,11 @@ class ArtifactRuntimeState implements ArtifactRuntime {
             );
             const transferId = started.transfer.transferId;
             const abort = () => {
-                void this.service
-                    .cancelTransfer(transferId)
-                    .catch(() => undefined);
+                void this.service.cancelTransfer(transferId).catch(() => undefined);
             };
             signal?.addEventListener("abort", abort, { once: true });
             try {
-                const completed =
-                    await this.service.waitForTransfer(transferId);
+                const completed = await this.service.waitForTransfer(transferId);
                 signal?.throwIfAborted();
                 if (completed.status !== "completed") {
                     throw new Error(
@@ -167,10 +152,8 @@ class ArtifactRuntimeState implements ArtifactRuntime {
 
     #resolveEndpoint(name: string, authorityInstance?: string) {
         if (name !== "host") return this.#instances.get(name)?.artifact;
-        if (authorityInstance === undefined || this.#bridge === undefined)
-            return undefined;
-        if (!this.#hostTransferAuthorities.has(authorityInstance))
-            return undefined;
+        if (authorityInstance === undefined || this.#bridge === undefined) return undefined;
+        if (!this.#hostTransferAuthorities.has(authorityInstance)) return undefined;
         return this.#bridge.endpointFor({
             authorityInstance,
             provider: "local",
@@ -179,9 +162,7 @@ class ArtifactRuntimeState implements ArtifactRuntime {
     }
 }
 
-export function createArtifactRuntime(
-    options: ArtifactRuntimeOptions,
-): ArtifactRuntime {
+export function createArtifactRuntime(options: ArtifactRuntimeOptions): ArtifactRuntime {
     return new ArtifactRuntimeState(options);
 }
 
@@ -189,8 +170,7 @@ function artifactShareUrl(activeBase: URL | undefined, token: string): string {
     if (activeBase === undefined) {
         throw createRemoteError({
             code: controlErrorCodes.configValidationFailed,
-            message:
-                "Artifact sharing requires a running HTTP listener.",
+            message: "Artifact sharing requires a running HTTP listener.",
             retryable: false,
         });
     }

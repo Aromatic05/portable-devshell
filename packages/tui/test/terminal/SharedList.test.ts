@@ -85,9 +85,7 @@ test("shared terminal list supports observe/control modes, creating persistent s
         },
         kill: async (_instance, identity) => {
             killed.push(identity.terminalId);
-            const index = sessions.findIndex(
-                (item) => item.terminalId === identity.terminalId,
-            );
+            const index = sessions.findIndex((item) => item.terminalId === identity.terminalId);
             const [removed] = sessions.splice(index, 1);
             return { ...removed!, state: "killed" };
         },
@@ -112,9 +110,7 @@ test("shared terminal list supports observe/control modes, creating persistent s
 });
 
 test("closeSelected refreshes and retries once on stale version conflict", async () => {
-    const sessions: TerminalSessionDescriptor[] = [
-        { ...terminal("target", "alpha"), version: 1 },
-    ];
+    const sessions: TerminalSessionDescriptor[] = [{ ...terminal("target", "alpha"), version: 1 }];
     const killVersions: number[] = [];
     const list = new TuiSharedTerminalList({
         list: async () => sessions.map((session) => ({ ...session })),
@@ -287,15 +283,11 @@ test("SharedList supports inline naming lifecycle, validates names, and clamps p
     const created = await list.create(100, 30, " ops-shell ");
     assert.equal(created?.name, "ops-shell");
     assert.equal(list.getSnapshot().creating, undefined);
-    assert.deepEqual(openedInputs, [
-        { cols: 100, name: "ops-shell", persistent: true, rows: 30 },
-    ]);
+    assert.deepEqual(openedInputs, [{ cols: 100, name: "ops-shell", persistent: true, rows: 30 }]);
     list.dispose();
 });
 
-async function renderSharedView(
-    list: TuiSharedTerminalList,
-): Promise<string> {
+async function renderSharedView(list: TuiSharedTerminalList): Promise<string> {
     const output = new PassThrough();
     Object.assign(output, { columns: 120 });
     let text = "";
@@ -379,14 +371,12 @@ test("SharedView renders pipe row/header, Alt+o control hint, and inline create 
 });
 
 test("TuiTerminalController handles Alt+o release to observe, inline naming via n, and pipe t error", async () => {
-    assert.deepEqual(
-        projectTuiTerminalInputFrame({ data: "\u001Bo", type: "data" }),
-        { type: "control.release" },
-    );
-    assert.deepEqual(
-        projectTuiTerminalInputFrame({ data: "\u001BO", type: "data" }),
-        { type: "control.release" },
-    );
+    assert.deepEqual(projectTuiTerminalInputFrame({ data: "\u001Bo", type: "data" }), {
+        type: "control.release",
+    });
+    assert.deepEqual(projectTuiTerminalInputFrame({ data: "\u001BO", type: "data" }), {
+        type: "control.release",
+    });
 
     const store = new TuiAppStore();
     store.setSelectedInstance("alpha");
@@ -480,9 +470,7 @@ test("TuiTerminalController handles Alt+o release to observe, inline naming via 
 
     controller.dispatchInputActions([{ type: "control.release" }]);
     await Promise.all(pendingOps.splice(0));
-    assert.deepEqual(controlCalls, [
-        { instance: "alpha", takeover: false, terminalId: "pty-1" },
-    ]);
+    assert.deepEqual(controlCalls, [{ instance: "alpha", takeover: false, terminalId: "pty-1" }]);
     assert.equal(sharedTerminals.getSnapshot().active?.terminalId, "pty-1");
     assert.equal(sharedTerminals.getSnapshot().mode, "observe");
 
@@ -499,9 +487,7 @@ test("TuiTerminalController handles Alt+o release to observe, inline naming via 
         { data: "\r", type: "data" },
     ]);
     await Promise.all(pendingOps.splice(0));
-    assert.deepEqual(openedInputs, [
-        { cols: 1, name: "rj", persistent: true, rows: 1 },
-    ]);
+    assert.deepEqual(openedInputs, [{ cols: 1, name: "rj", persistent: true, rows: 1 }]);
     assert.equal(sharedTerminals.getSnapshot().active?.name, "rj");
 
     // Release from control to observe, leave back to list, select pipe-1, Enter clamps to observe, pressing t sets error

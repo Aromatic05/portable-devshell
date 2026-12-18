@@ -47,28 +47,18 @@ export function resolveInstanceCreateSchema(options: {
     platform?: NodeJS.Platform;
     sshHosts?: readonly string[];
 }): InstanceCreateSchema {
-    const providers = listInstanceCreateProviders(
-        options.platform ?? process.platform,
-    );
+    const providers = listInstanceCreateProviders(options.platform ?? process.platform);
     return {
         container: {
             defaultMode: "preset",
-            modes: [
-                "preset",
-                "dockerfile",
-                "compose",
-                "existingImage",
-                "existingStoppedContainer",
-            ],
+            modes: ["preset", "dockerfile", "compose", "existingImage", "existingStoppedContainer"],
             presets: containerPresets,
         },
         defaultEnabled: defaultConfigNormalizeContext.defaultEnabled,
         defaultMcpEnabled: defaultConfigNormalizeContext.defaultMcpEnabled,
-        defaultProvider:
-            options.hasLocal && providers.includes("ssh") ? "ssh" : "local",
+        defaultProvider: options.hasLocal && providers.includes("ssh") ? "ssh" : "local",
         defaultSecurityMode: defaultConfigNormalizeContext.defaultSecurityMode,
-        defaultSecurityRemote:
-            defaultConfigNormalizeContext.defaultSecurityRemote,
+        defaultSecurityRemote: defaultConfigNormalizeContext.defaultSecurityRemote,
         providers,
         sshHosts: options.sshHosts ?? [],
     };
@@ -82,13 +72,28 @@ export function normalizeInstanceCreateDraft(
     try {
         const draft = parseConfigInstanceDraft(params);
         if (draft.id !== undefined) {
-            throw configInputError("semantic", ["id"], "config.instance.internalField", "is managed by Control");
+            throw configInputError(
+                "semantic",
+                ["id"],
+                "config.instance.internalField",
+                "is managed by Control",
+            );
         }
         if (draft.createdAt !== undefined) {
-            throw configInputError("semantic", ["createdAt"], "config.instance.internalField", "is managed by Control");
+            throw configInputError(
+                "semantic",
+                ["createdAt"],
+                "config.instance.internalField",
+                "is managed by Control",
+            );
         }
         if (draft.reverseInviteReservation !== undefined) {
-            throw configInputError("semantic", ["reverseInviteReservation"], "config.instance.internalField", "is assigned by Invite enrollment");
+            throw configInputError(
+                "semantic",
+                ["reverseInviteReservation"],
+                "config.instance.internalField",
+                "is assigned by Invite enrollment",
+            );
         }
         if (!listInstanceCreateProviders(platform).includes(draft.provider)) {
             throw configInputError(
@@ -133,9 +138,7 @@ export function normalizeInstanceCreateDraft(
     }
 }
 
-export function summarizeInstanceCreate(
-    instance: ControlInstanceConfig,
-): InstanceCreateSummary {
+export function summarizeInstanceCreate(instance: ControlInstanceConfig): InstanceCreateSummary {
     return {
         ...(instance.approvalPolicy === undefined
             ? {}
@@ -143,19 +146,13 @@ export function summarizeInstanceCreate(
         ...(instance.container === undefined
             ? {}
             : { container: redactContainerSecrets(instance.container) }),
-        ...(instance.dockerBinary === undefined
-            ? {}
-            : { dockerBinary: instance.dockerBinary }),
-        ...(instance.env === undefined
-            ? {}
-            : { env: redactSecretRecord(instance.env) }),
+        ...(instance.dockerBinary === undefined ? {} : { dockerBinary: instance.dockerBinary }),
+        ...(instance.env === undefined ? {} : { env: redactSecretRecord(instance.env) }),
         ...(instance.execution === undefined
             ? {}
             : { execution: redactExecution(instance.execution) }),
         ...(instance.logs === undefined ? {} : { logs: { ...instance.logs } }),
-        ...(instance.podmanBinary === undefined
-            ? {}
-            : { podmanBinary: instance.podmanBinary }),
+        ...(instance.podmanBinary === undefined ? {} : { podmanBinary: instance.podmanBinary }),
         enabled: instance.enabled,
         mcp: {
             auth: {
@@ -177,9 +174,7 @@ export function summarizeInstanceCreate(
                           ...(instance.security.control.instances === undefined
                               ? {}
                               : {
-                                    instances: [
-                                        ...instance.security.control.instances,
-                                    ],
+                                    instances: [...instance.security.control.instances],
                                 }),
                       },
                   }),
@@ -187,9 +182,7 @@ export function summarizeInstanceCreate(
             remote: [...resolveRemoteInstanceAcl(instance.security.remote)],
         },
         ...(instance.ssh === undefined ? {} : { ssh: { ...instance.ssh } }),
-        ...(instance.tools === undefined
-            ? {}
-            : { tools: structuredClone(instance.tools) }),
+        ...(instance.tools === undefined ? {} : { tools: structuredClone(instance.tools) }),
     };
 }
 
@@ -197,8 +190,7 @@ function redactContainerSecrets(
     container: ControlInstanceConfig["container"],
 ): NonNullable<ControlInstanceConfig["container"]> {
     const copy = structuredClone(container!);
-    if ("env" in copy && copy.env !== undefined)
-        copy.env = redactSecretRecord(copy.env);
+    if ("env" in copy && copy.env !== undefined) copy.env = redactSecretRecord(copy.env);
     return copy;
 }
 
@@ -225,12 +217,8 @@ function redactExecution(
     };
 }
 
-function redactSecretRecord(
-    record: Record<string, string>,
-): Record<string, string> {
-    return Object.fromEntries(
-        Object.keys(record).map((key) => [key, "********"]),
-    );
+function redactSecretRecord(record: Record<string, string>): Record<string, string> {
+    return Object.fromEntries(Object.keys(record).map((key) => [key, "********"]));
 }
 
 export function discoverSshConfigHosts(
@@ -242,11 +230,7 @@ export function discoverSshConfigHosts(
     return [...hosts].sort((left, right) => left.localeCompare(right));
 }
 
-function readSshConfig(
-    path: string,
-    hosts: Set<string>,
-    visited: Set<string>,
-): void {
+function readSshConfig(path: string, hosts: Set<string>, visited: Set<string>): void {
     const normalized = resolve(path);
     if (visited.has(normalized)) return;
     visited.add(normalized);
@@ -270,7 +254,8 @@ function readSshConfig(
                     !host.startsWith("!") &&
                     !host.includes("*") &&
                     !host.includes("?")
-                ) hosts.add(host);
+                )
+                    hosts.add(host);
             }
             continue;
         }
@@ -287,8 +272,7 @@ function readSshConfig(
             } catch {
                 continue;
             }
-            for (const includedPath of includedPaths)
-                readSshConfig(includedPath, hosts, visited);
+            for (const includedPath of includedPaths) readSshConfig(includedPath, hosts, visited);
         }
     }
 }

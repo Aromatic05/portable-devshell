@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile, rm } from "node:fs/promises";
 import test from "node:test";
-import { ControlPathHome, createDefaultControlConfig, normalizeConfigInstanceDraft } from "@portable-devshell/shared";
+import {
+    ControlPathHome,
+    createDefaultControlConfig,
+    normalizeConfigInstanceDraft,
+} from "@portable-devshell/shared";
 import { ControlConfigStore } from "../../../../../src/config/store/index.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 import { runPersistenceProcess } from "./CrashProcess.ts";
@@ -18,7 +22,9 @@ test("partial recursive backup cleanup must never leave a mixed configuration ge
     next.web.listenPort = 17921;
     next.instances[0]!.enabled = false;
     next.instances.push(normalizeConfigInstanceDraft({ name: "new-local", provider: "local" }));
-    const evidence = JSON.parse(runPersistenceProcess(`
+    const evidence = JSON.parse(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { join } from 'node:path';
@@ -40,11 +46,34 @@ test("partial recursive backup cleanup must never leave a mixed configuration ge
         await assert.rejects(new ControlConfigStore().write(next, home), AggregateError);
         assert.equal(hits, 1);
         process.stdout.write(JSON.stringify(await new ControlConfigStore().readOrCreate(home)));
-    `, { home, next }));
-    await assert.rejects(readFile(new ControlPathHome(home).controlHomeDir + "/.config-transaction"), { code: "ENOENT" });
-    assert.deepEqual(JSON.parse(JSON.stringify(await new ControlConfigStore().readOrCreate(home))), evidence);
+    `,
+            { home, next },
+        ),
+    );
+    await assert.rejects(
+        readFile(new ControlPathHome(home).controlHomeDir + "/.config-transaction"),
+        { code: "ENOENT" },
+    );
+    assert.deepEqual(
+        JSON.parse(JSON.stringify(await new ControlConfigStore().readOrCreate(home))),
+        evidence,
+    );
     // Marker removal and directory sync precede backup garbage collection.
     // A cleanup error cannot roll back the already committed generation.
-    assert.deepEqual({ port: evidence.web.listenPort, instances: evidence.instances.map((entry: { name: string; enabled: boolean }) => [entry.name, entry.enabled]) },
-        { port: 17921, instances: [["alpha-local", false], ["new-local", true]] });
+    assert.deepEqual(
+        {
+            port: evidence.web.listenPort,
+            instances: evidence.instances.map((entry: { name: string; enabled: boolean }) => [
+                entry.name,
+                entry.enabled,
+            ]),
+        },
+        {
+            port: 17921,
+            instances: [
+                ["alpha-local", false],
+                ["new-local", true],
+            ],
+        },
+    );
 });

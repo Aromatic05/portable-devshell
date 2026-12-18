@@ -119,10 +119,15 @@ test("staged Endpoint reconnection preserves its old gateway on validation failu
     });
     await client.connect("worker", "core");
     const original = channels[0]!;
-    await assert.rejects(client.reconnect({
-        preserveExisting: true,
-        verify: async () => { throw new Error("injected handshake failure"); },
-    }), /injected handshake failure/u);
+    await assert.rejects(
+        client.reconnect({
+            preserveExisting: true,
+            verify: async () => {
+                throw new Error("injected handshake failure");
+            },
+        }),
+        /injected handshake failure/u,
+    );
     assert.equal(original.closed, false);
     const recovered = new Rpc(await client.connect("worker", "core"));
     assert.equal(await recovered.request("echo", "old"), "old");
@@ -167,9 +172,13 @@ test("unverified replacement cannot receive ordinary RPC and only verifier uses 
     t.after(() => business.close());
     assert.equal(await business.request("echo"), "old");
     let unlock!: () => void;
-    const gate = new Promise<void>((resolve) => { unlock = resolve; });
+    const gate = new Promise<void>((resolve) => {
+        unlock = resolve;
+    });
     let begin!: () => void;
-    const entered = new Promise<void>((resolve) => { begin = resolve; });
+    const entered = new Promise<void>((resolve) => {
+        begin = resolve;
+    });
     const pending = client.reconnect({
         preserveExisting: true,
         verify: async (connect) => {
@@ -210,7 +219,8 @@ test("unverified replacement cannot receive ordinary RPC and only verifier uses 
 test("Worker-originated events stay on the old peer until verified cutover", async (t) => {
     const authorized = new Set<Channel>();
     const worker = new Endpoint({
-        host: "worker", preserveAcceptedPeers: true,
+        host: "worker",
+        preserveAcceptedPeers: true,
         authorizePeerPromotion: (_host, channel) => authorized.has(channel),
     });
     const workerRpc = new Rpc(worker.bind("core"), {
@@ -242,17 +252,26 @@ test("Worker-originated events stay on the old peer until verified cutover", asy
     await rpc.request("echo");
     const notifications = new Event(client.bind("notifications"));
     const sender = new Event(worker.bind("notifications").connect("control", "notifications"));
-    t.after(() => { notifications.close(); sender.close(); });
+    t.after(() => {
+        notifications.close();
+        sender.close();
+    });
     const events: string[] = [];
-    notifications.onEvent((name) => { events.push(name); });
+    notifications.onEvent((name) => {
+        events.push(name);
+    });
     await sender.send("before");
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(events, ["before"]);
 
     let unblock!: () => void;
-    const gate = new Promise<void>((resolve) => { unblock = resolve; });
+    const gate = new Promise<void>((resolve) => {
+        unblock = resolve;
+    });
     let started!: () => void;
-    const entered = new Promise<void>((resolve) => { started = resolve; });
+    const entered = new Promise<void>((resolve) => {
+        started = resolve;
+    });
     const pending = client.reconnect({
         preserveExisting: true,
         verify: async (connect) => {
@@ -284,7 +303,8 @@ test("Worker-originated events stay on the old peer until verified cutover", asy
 test("stalled candidate verification aborts and leaves old peer available for a healthy replacement", async (t) => {
     const authorized = new Set<Channel>();
     const worker = new Endpoint({
-        host: "worker", preserveAcceptedPeers: true,
+        host: "worker",
+        preserveAcceptedPeers: true,
         authorizePeerPromotion: (_host, channel) => authorized.has(channel),
     });
     const serverRpc = new Rpc(worker.bind("core"), {
@@ -306,7 +326,9 @@ test("stalled candidate verification aborts and leaves old peer available for a 
         },
     });
     t.after(async () => {
-        client.close(); worker.close(); serverRpc.close();
+        client.close();
+        worker.close();
+        serverRpc.close();
         await Promise.allSettled(accepts);
     });
     await client.connect("worker", "core");
@@ -326,7 +348,11 @@ test("stalled candidate verification aborts and leaves old peer available for a 
         preserveExisting: true,
         verify: async (connect) => {
             const rpc = new Rpc(connect("worker", "core"));
-            try { await rpc.request("probe"); } finally { rpc.close(); }
+            try {
+                await rpc.request("probe");
+            } finally {
+                rpc.close();
+            }
             authorized.add(acceptedChannels.at(-1)!);
         },
     });
@@ -338,7 +364,8 @@ test("stalled candidate verification aborts and leaves old peer available for a 
 test("stalled peer cutover acknowledgement aborts without replacing the old gateway", async (t) => {
     const authorized = new Set<Channel>();
     const worker = new Endpoint({
-        host: "worker", preserveAcceptedPeers: true,
+        host: "worker",
+        preserveAcceptedPeers: true,
         authorizePeerPromotion: (_host, channel) => authorized.has(channel),
     });
     const serverRpc = new Rpc(worker.bind("core"), {
@@ -360,7 +387,9 @@ test("stalled peer cutover acknowledgement aborts without replacing the old gate
         },
     });
     t.after(async () => {
-        client.close(); worker.close(); serverRpc.close();
+        client.close();
+        worker.close();
+        serverRpc.close();
         await Promise.allSettled(accepts);
     });
     await client.connect("worker", "core");
@@ -371,7 +400,11 @@ test("stalled peer cutover acknowledgement aborts without replacing the old gate
             signal,
             verify: async (connect) => {
                 const rpc = new Rpc(connect("worker", "core"));
-                try { await rpc.request("probe", undefined, signal); } finally { rpc.close(); }
+                try {
+                    await rpc.request("probe", undefined, signal);
+                } finally {
+                    rpc.close();
+                }
                 authorized.add(acceptedChannels.at(-1)!);
                 // Verification succeeded; lose only the Transport promotion
                 // acknowledgement to exercise the rollback path.
@@ -402,7 +435,9 @@ test("an unverified candidate cannot promote itself over the established peer", 
         },
     });
     t.after(async () => {
-        client.close(); worker.close(); serverRpc.close();
+        client.close();
+        worker.close();
+        serverRpc.close();
         await Promise.allSettled(accepts);
     });
     const old = new Rpc(await client.connect("worker", "core"));
@@ -410,22 +445,31 @@ test("an unverified candidate cannot promote itself over the established peer", 
     assert.equal(await old.request("echo", "old"), "old");
     const notifications = new Event(client.bind("notifications"));
     const sender = new Event(worker.bind("notifications").connect("control", "notifications"));
-    t.after(() => { notifications.close(); sender.close(); });
+    t.after(() => {
+        notifications.close();
+        sender.close();
+    });
     const received: string[] = [];
-    notifications.onEvent((name) => { received.push(name); });
-    await assert.rejects(client.reconnect({
-        preserveExisting: true,
-        verify: async (connect) => {
-            const candidate = new Rpc(connect("worker", "transport"));
-            try {
-                await assert.rejects(candidate.request("transport.peer.promote"), {
-                    code: "transport.peerPromotionUnverified", retryable: false,
-                });
-            } finally {
-                candidate.close();
-            }
-        },
-    }), { code: "transport.peerPromotionUnverified" });
+    notifications.onEvent((name) => {
+        received.push(name);
+    });
+    await assert.rejects(
+        client.reconnect({
+            preserveExisting: true,
+            verify: async (connect) => {
+                const candidate = new Rpc(connect("worker", "transport"));
+                try {
+                    await assert.rejects(candidate.request("transport.peer.promote"), {
+                        code: "transport.peerPromotionUnverified",
+                        retryable: false,
+                    });
+                } finally {
+                    candidate.close();
+                }
+            },
+        }),
+        { code: "transport.peerPromotionUnverified" },
+    );
     await sender.send("from-old");
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(received, ["from-old"]);
@@ -462,7 +506,10 @@ test("Endpoint retries transient channel establishment without replaying RPC", a
         },
     });
     const handler = new Rpc(server.bind("core"), {
-        ping: () => { executions++; return "pong"; },
+        ping: () => {
+            executions++;
+            return "pong";
+        },
     });
     t.after(async () => {
         client.close();
@@ -498,8 +545,10 @@ test("Endpoint does not retry non-transient errors and cancels a caller's wait i
             throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
         },
     });
-    await assert.rejects(interrupted.connect("worker", "core", controller.signal),
-        /user cancelled/u);
+    await assert.rejects(
+        interrupted.connect("worker", "core", controller.signal),
+        /user cancelled/u,
+    );
     assert.equal(attempts, 1);
     interrupted.close();
 });
@@ -571,9 +620,7 @@ test("Endpoint wildcard host preserves the concrete Stream destination", async (
         assert.deepEqual(local, { host: "nonexistent", port: "tool" });
         await stream.close({ route: local.host });
     });
-    const clientStreams = new Stream(
-        await client.connect("nonexistent", "tool"),
-    );
+    const clientStreams = new Stream(await client.connect("nonexistent", "tool"));
     t.after(() => {
         clientStreams.close();
         serverStreams.close();
@@ -594,12 +641,13 @@ test("Rpc rejects when the remote route is unavailable", async (t) => {
     const rpc = new Rpc(await client.connect("worker", "missing"));
     const serverRpc = new Rpc(server.bind("core"), { echo: (value) => value });
     const healthyRpc = new Rpc(await client.connect("worker", "core"));
-    t.after(() => { rpc.close(); serverRpc.close(); healthyRpc.close(); });
+    t.after(() => {
+        rpc.close();
+        serverRpc.close();
+        healthyRpc.close();
+    });
 
-    await assert.rejects(
-        rpc.request("read"),
-        /No route for worker:missing/u,
-    );
+    await assert.rejects(rpc.request("read"), /No route for worker:missing/u);
     assert.equal(client.connected, true, "Missing RPC route must not disconnect the shared link");
     assert.deepEqual(await healthyRpc.request("echo", { ok: true }), { ok: true });
 });
@@ -675,14 +723,18 @@ test("Stream read rejects when the remote route is unavailable", async (t) => {
     t.after(() => protocol.close());
     const stream = await protocol.open("subscribe");
 
-    await assert.rejects(
-        stream.readMessage(),
-        /No route for worker:missing/u,
+    await assert.rejects(stream.readMessage(), /No route for worker:missing/u);
+    assert.equal(
+        client.connected,
+        true,
+        "Missing Stream route must not disconnect the shared link",
     );
-    assert.equal(client.connected, true, "Missing Stream route must not disconnect the shared link");
     const serverRpc = new Rpc(server.bind("core"), { ping: () => "pong" });
     const healthyRpc = new Rpc(await client.connect("worker", "core"));
-    t.after(() => { serverRpc.close(); healthyRpc.close(); });
+    t.after(() => {
+        serverRpc.close();
+        healthyRpc.close();
+    });
     assert.equal(await healthyRpc.request("ping"), "pong");
 });
 
@@ -695,7 +747,9 @@ test("Endpoint authenticates every new physical link before releasing concurrent
         async hello() {
             helloCount += 1;
             if (helloCount === 2)
-                await new Promise<void>((resolve) => { releaseSecondHello = resolve; });
+                await new Promise<void>((resolve) => {
+                    releaseSecondHello = resolve;
+                });
             return { ready: true };
         },
     });
@@ -712,8 +766,11 @@ test("Endpoint authenticates every new physical link before releasing concurrent
         },
         initializeConnection: async (connect) => {
             const auth = new Rpc(connect("worker", "auth"));
-            try { await auth.request("hello"); }
-            finally { auth.close(); }
+            try {
+                await auth.request("hello");
+            } finally {
+                auth.close();
+            }
         },
     });
     t.after(async () => {
@@ -732,7 +789,9 @@ test("Endpoint authenticates every new physical link before releasing concurrent
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(helloCount, 2);
     let ready = false;
-    void pending.then(() => { ready = true; });
+    void pending.then(() => {
+        ready = true;
+    });
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(ready, false, "Ordinary connection must wait for the handshake");
     releaseSecondHello?.();
@@ -834,9 +893,7 @@ test("Stream close completes locally after transport disconnect", async (t) => {
     });
     const streams = new Stream(server.bind("runtime"));
     const clientStreams = new Stream(await client.connect("worker", "runtime"));
-    const opened = new Promise<void>((resolve) =>
-        streams.onOpen(() => resolve()),
-    );
+    const opened = new Promise<void>((resolve) => streams.onOpen(() => resolve()));
     const stream = await clientStreams.open("subscribe");
     await opened;
 
@@ -881,15 +938,13 @@ test("Rpc handler does not reply after its peer disconnects", async () => {
     endpoint.close();
 });
 
-
 test("createTransportId falls back to getRandomValues when randomUUID is unavailable", () => {
     const arrays: ArrayBufferView[] = [];
     const source = {
         getRandomValues<T extends ArrayBufferView>(array: T): T {
             arrays.push(array);
             const bytes = array as unknown as Uint8Array;
-            for (let index = 0; index < bytes.length; index += 1)
-                bytes[index] = index;
+            for (let index = 0; index < bytes.length; index += 1) bytes[index] = index;
             return array;
         },
     };

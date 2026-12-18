@@ -57,21 +57,13 @@ export function readMcpProvenanceInput(input: JsonValue): {
     const hasPurpose = Object.hasOwn(input, "purpose");
     const hasExplanation = Object.hasOwn(input, "explanation");
     if (!hasPurpose && !hasExplanation) return { input, provenance: {} };
-    const purpose = optionalBoundedString(
-        input.purpose,
-        "purpose",
-        MCP_PURPOSE_MAX_LENGTH,
-    );
+    const purpose = optionalBoundedString(input.purpose, "purpose", MCP_PURPOSE_MAX_LENGTH);
     const explanation = optionalBoundedString(
         input.explanation,
         "explanation",
         MCP_EXPLANATION_MAX_LENGTH,
     );
-    const {
-        purpose: _purpose,
-        explanation: _explanation,
-        ...toolInput
-    } = input;
+    const { purpose: _purpose, explanation: _explanation, ...toolInput } = input;
     return {
         input: toolInput,
         provenance: {
@@ -92,9 +84,16 @@ export function withMcpInstanceTarget(tool: ToolDefinition): ToolDefinition {
 export const statelessCwdHint = "Required absolute working directory on the Worker.";
 
 export function withStatelessCwd(tool: ToolDefinition): ToolDefinition {
-    return withInputProperty(tool, "cwd", {
-        description: statelessCwdHint, minLength: 1, type: "string",
-    }, true);
+    return withInputProperty(
+        tool,
+        "cwd",
+        {
+            description: statelessCwdHint,
+            minLength: 1,
+            type: "string",
+        },
+        true,
+    );
 }
 
 export const statelessWorkspaceHint =
@@ -142,15 +141,7 @@ function withInputProperty(
         throw new McpToolSchemaUnavailableError(tool.name);
     }
     const inputSchema = structuredClone(tool.inputSchema);
-    if (
-        !addInputProperty(
-            inputSchema,
-            inputSchema,
-            name,
-            property,
-            requiredProperty,
-        )
-    ) {
+    if (!addInputProperty(inputSchema, inputSchema, name, property, requiredProperty)) {
         throw new McpToolSchemaUnavailableError(tool.name);
     }
     return {
@@ -171,13 +162,9 @@ function addInputProperty(
         schema.properties = { ...properties, [name]: property };
         if (requiredProperty) {
             const required = Array.isArray(schema.required)
-                ? schema.required.filter(
-                      (entry): entry is string => typeof entry === "string",
-                  )
+                ? schema.required.filter((entry): entry is string => typeof entry === "string")
                 : [];
-            schema.required = required.includes(name)
-                ? required
-                : [...required, name];
+            schema.required = required.includes(name) ? required : [...required, name];
         }
         return true;
     }
@@ -193,18 +180,9 @@ function addInputProperty(
     for (const variant of variants) {
         if (!Input.isRecord(variant)) continue;
         const target =
-            typeof variant.$ref === "string"
-                ? resolveLocalDefinition(root, variant.$ref)
-                : variant;
+            typeof variant.$ref === "string" ? resolveLocalDefinition(root, variant.$ref) : variant;
         if (target !== undefined) {
-            changed =
-                addInputProperty(
-                    root,
-                    target,
-                    name,
-                    property,
-                    requiredProperty,
-                ) || changed;
+            changed = addInputProperty(root, target, name, property, requiredProperty) || changed;
         }
     }
     return changed;
@@ -215,16 +193,12 @@ function resolveLocalDefinition(
     reference: string,
 ): Record<string, JsonValue> | undefined {
     const prefix = "#/$defs/";
-    if (!reference.startsWith(prefix) || !Input.isRecord(root.$defs))
-        return undefined;
+    if (!reference.startsWith(prefix) || !Input.isRecord(root.$defs)) return undefined;
     const definition = root.$defs[reference.slice(prefix.length)];
     return Input.isRecord(definition) ? definition : undefined;
 }
 
-function optionalString(
-    value: JsonValue | undefined,
-    field: string,
-): string | undefined {
+function optionalString(value: JsonValue | undefined, field: string): string | undefined {
     if (value === undefined || value === null) {
         return undefined;
     }
@@ -241,9 +215,7 @@ function optionalBoundedString(
 ): string | undefined {
     const normalized = optionalString(value, field);
     if (normalized !== undefined && normalized.length > maxLength) {
-        throw invalidArguments(
-            `${field} must be at most ${maxLength} characters.`,
-        );
+        throw invalidArguments(`${field} must be at most ${maxLength} characters.`);
     }
     return normalized;
 }

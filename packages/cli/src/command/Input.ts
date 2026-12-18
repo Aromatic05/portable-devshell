@@ -20,17 +20,14 @@ export function readCommandLine(input: NodeJS.ReadableStream): Promise<string> {
         const read = () => {
             let chunk: string | Buffer | null;
             while ((chunk = input.read()) !== null) {
-                const bytes = Buffer.isBuffer(chunk)
-                    ? chunk
-                    : Buffer.from(chunk);
+                const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
                 const newline = bytes.indexOf(10);
                 if (newline < 0) {
                     chunks.push(bytes);
                     continue;
                 }
                 chunks.push(bytes.subarray(0, newline));
-                if (newline + 1 < bytes.length)
-                    input.unshift(bytes.subarray(newline + 1));
+                if (newline + 1 < bytes.length) input.unshift(bytes.subarray(newline + 1));
                 end();
                 return;
             }

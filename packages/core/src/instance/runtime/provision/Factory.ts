@@ -4,17 +4,9 @@ import type { InstanceContainerConfig } from "@portable-devshell/shared";
 import { WorkerBinary } from "../Binary.js";
 import type { WorkerRuntime } from "../execution/Command.js";
 import { type SpawnFunction } from "../../transport/endpoint/channel/worker/Command.js";
-import {
-    ContainerExecution,
-} from "../execution/provider/Container.js";
-import {
-    LocalExecution,
-    type LocalExecutionOptions,
-} from "../execution/provider/Local.js";
-import {
-    SshExecution,
-    type SshExecutionOptions,
-} from "../execution/provider/Ssh.js";
+import { ContainerExecution } from "../execution/provider/Container.js";
+import { LocalExecution, type LocalExecutionOptions } from "../execution/provider/Local.js";
+import { SshExecution, type SshExecutionOptions } from "../execution/provider/Ssh.js";
 import { ContainerInstall } from "./install/provider/Container.js";
 import type { ContainerAdoptionIdentity } from "./container/Adoption.js";
 
@@ -64,7 +56,8 @@ export class WorkerRuntimeFactory {
             case "local":
                 return new LocalExecution({
                     ...options,
-                    connection: options.connection ?? TransportFactory.create(options).getConnection(),
+                    connection:
+                        options.connection ?? TransportFactory.create(options).getConnection(),
                     workerBinary,
                 });
             case "ssh":

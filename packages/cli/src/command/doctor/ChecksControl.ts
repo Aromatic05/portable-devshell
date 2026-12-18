@@ -26,9 +26,7 @@ export interface ControlCheckResult {
     onlineConfig?: ConfigView;
 }
 
-export async function runControlChecks(
-    options: ControlCheckOptions,
-): Promise<ControlCheckResult> {
+export async function runControlChecks(options: ControlCheckOptions): Promise<ControlCheckResult> {
     const checks: DoctorCheck[] = [];
     const want = new Set(options.sections);
     const needOnlineSection =
@@ -67,9 +65,7 @@ export async function runControlChecks(
             ? options.clients.overview.get().catch(() => undefined)
             : Promise.resolve(undefined),
         want.has("network") || want.has("instances") || want.has("sandbox")
-            ? (options.clients.config.get() as Promise<ConfigView>).catch(
-                  () => undefined,
-              )
+            ? (options.clients.config.get() as Promise<ConfigView>).catch(() => undefined)
             : Promise.resolve(undefined),
         want.has("extensions")
             ? options.clients.extension.list().catch(() => undefined)
@@ -110,9 +106,7 @@ export async function runControlChecks(
     };
 }
 
-function buildControlDaemonCheck(
-    overview: OperationalOverview | undefined,
-): DoctorCheck {
+function buildControlDaemonCheck(overview: OperationalOverview | undefined): DoctorCheck {
     if (overview === undefined) {
         return {
             id: "control.daemon",
@@ -123,11 +117,7 @@ function buildControlDaemonCheck(
     }
 
     const severity =
-        overview.health === "critical"
-            ? "fail"
-            : overview.health === "attention"
-              ? "warn"
-              : "pass";
+        overview.health === "critical" ? "fail" : overview.health === "attention" ? "warn" : "pass";
     return {
         detail: {
             alertCount: overview.alerts.length,
@@ -199,9 +189,7 @@ function buildNetworkChecks(
                 oauthReady: ready,
                 running: authStatus.running,
             },
-            ...(!ready
-                ? { hint: "Run `devshell oauth status` to inspect OAuth readiness." }
-                : {}),
+            ...(!ready ? { hint: "Run `devshell oauth status` to inspect OAuth readiness." } : {}),
             id: "network.oauth",
             section: "network",
             severity: ready ? "pass" : "warn",
@@ -256,9 +244,7 @@ function buildInstanceChecks(
     const inspected = quick ? targets.slice(0, 3) : targets;
     for (const item of inspected) {
         const snapshot = item.snapshot;
-        const enabled =
-            config?.instances.find((cfg) => cfg.name === item.name)?.enabled ??
-            true;
+        const enabled = config?.instances.find((cfg) => cfg.name === item.name)?.enabled ?? true;
         if (!enabled) {
             checks.push({
                 detail: { enabled: false, provider: item.provider },
@@ -276,11 +262,7 @@ function buildInstanceChecks(
                 ? ""
                 : `, link=${reverse.linkMode ?? "relay"}${reverse.directEndpoint === undefined ? "" : ` (${reverse.directEndpoint})`}`;
 
-        const severity = snapshot.ready
-            ? item.pendingApprovals > 0
-                ? "warn"
-                : "pass"
-            : "fail";
+        const severity = snapshot.ready ? (item.pendingApprovals > 0 ? "warn" : "pass") : "fail";
 
         checks.push({
             detail: {
@@ -289,9 +271,7 @@ function buildInstanceChecks(
                 pendingApprovals: item.pendingApprovals,
                 provider: item.provider,
                 ready: snapshot.ready,
-                ...(reverse?.linkMode === undefined
-                    ? {}
-                    : { reverseLinkMode: reverse.linkMode }),
+                ...(reverse?.linkMode === undefined ? {} : { reverseLinkMode: reverse.linkMode }),
             },
             ...(snapshot.ready
                 ? item.pendingApprovals > 0
@@ -351,9 +331,7 @@ function buildExtensionChecks(
 
     const failed = extensions.filter((ext) => ext.state === "failed");
     const active = extensions.filter((ext) => ext.state === "active");
-    const disabled = extensions.filter(
-        (ext) => ext.state === "disabled",
-    );
+    const disabled = extensions.filter((ext) => ext.state === "disabled");
 
     if (failed.length > 0) {
         for (const ext of failed) {
@@ -385,12 +363,9 @@ function buildExtensionChecks(
 
     const hasBrowser = active.some((ext) => ext.id === "browser");
     if (hasBrowser) {
-        const browserBin = [
-            "google-chrome",
-            "chromium",
-            "chromium-browser",
-            "microsoft-edge",
-        ].find((bin) => isCommandAvailable(bin));
+        const browserBin = ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"].find(
+            (bin) => isCommandAvailable(bin),
+        );
         checks.push({
             ...(browserBin === undefined ? {} : { detail: { binary: browserBin } }),
             ...(browserBin === undefined
@@ -410,8 +385,7 @@ function buildExtensionChecks(
 
     const hasComputer = active.some((ext) => ext.id === "computer");
     if (hasComputer && process.platform === "linux") {
-        const hasDisplay =
-            Boolean(process.env.DISPLAY) || Boolean(process.env.WAYLAND_DISPLAY);
+        const hasDisplay = Boolean(process.env.DISPLAY) || Boolean(process.env.WAYLAND_DISPLAY);
         checks.push({
             detail: {
                 display: Boolean(process.env.DISPLAY),
@@ -451,9 +425,7 @@ function isCommandAvailable(command: string): boolean {
                 if (!info.isFile()) continue;
                 accessSync(
                     candidate,
-                    process.platform === "win32"
-                        ? fsConstants.F_OK
-                        : fsConstants.X_OK,
+                    process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK,
                 );
                 return true;
             } catch {

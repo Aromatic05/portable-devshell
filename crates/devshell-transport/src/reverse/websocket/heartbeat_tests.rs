@@ -8,8 +8,7 @@ fn established_blocking_write_is_interrupted_by_deadline() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (_unread_peer, _) = listener.accept().unwrap();
-    let mut socket =
-        WebSocket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None);
+    let mut socket = WebSocket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None);
     let started = Instant::now();
     let result = super::send_with_deadline(
         &mut socket,

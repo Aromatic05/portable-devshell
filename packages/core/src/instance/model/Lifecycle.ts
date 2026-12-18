@@ -33,9 +33,7 @@ export class InstanceLifecycle {
 
     acquireLease(): InstanceLease {
         if (!this.active) {
-            throw new Error(
-                `Instance generation ${this.instance.config.name} is retired.`,
-            );
+            throw new Error(`Instance generation ${this.instance.config.name} is retired.`);
         }
         this.#admitted += 1;
         let released = false;
@@ -61,7 +59,10 @@ export class InstanceLifecycle {
             try {
                 listener();
             } catch (error) {
-                console.warn(`Instance ${this.instance.config.name} retirement listener failed.`, error);
+                console.warn(
+                    `Instance ${this.instance.config.name} retirement listener failed.`,
+                    error,
+                );
             }
         }
     }

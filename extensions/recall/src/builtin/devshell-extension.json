@@ -7,10 +7,7 @@
   "name": "portable-devshell Recall",
   "version": "0.1.0",
   "entry": "index.ts",
-  "capabilities": [
-    "context.observe",
-    "toolcall.history"
-  ],
+  "capabilities": ["context.observe", "toolcall.history"],
   "extensions": {
     "capability.objects": [
       {

@@ -14,10 +14,7 @@ const PROXY_DETECTION_HEADERS = [
     "x-forwarded-proto",
 ] as const;
 
-export function buildLocalBindOrigins(
-    listenHost: string,
-    listenPort: number,
-): string[] {
+export function buildLocalBindOrigins(listenHost: string, listenPort: number): string[] {
     if (!Number.isInteger(listenPort) || listenPort <= 0 || listenPort > 65535) {
         return [];
     }
@@ -100,16 +97,14 @@ export function selectResourceUrlForRequest(
     const forwarded = trustProxy ? readForwardedHeader(request.headers) : undefined;
     const host =
         (trustProxy
-            ? firstHeaderValue(request.headers["x-forwarded-host"]) ?? forwarded?.host
+            ? (firstHeaderValue(request.headers["x-forwarded-host"]) ?? forwarded?.host)
             : undefined) ?? firstHeaderValue(request.headers.host);
     if (host === undefined) return canonical;
 
-    const socket = request.socket as
-        | { encrypted?: boolean; remoteAddress?: string }
-        | undefined;
+    const socket = request.socket as { encrypted?: boolean; remoteAddress?: string } | undefined;
     const proto = (
         (trustProxy
-            ? firstHeaderValue(request.headers["x-forwarded-proto"]) ?? forwarded?.proto
+            ? (firstHeaderValue(request.headers["x-forwarded-proto"]) ?? forwarded?.proto)
             : undefined) ?? (socket?.encrypted === true ? "https" : "http")
     ).toLowerCase();
     if (proto !== "http" && proto !== "https") return canonical;
@@ -125,10 +120,7 @@ export function selectResourceUrlForRequest(
     if (matched === undefined) return canonical;
     if (matched.loopbackOnly) {
         if (hasProxyHeader) return canonical;
-        if (
-            socket?.remoteAddress !== undefined &&
-            !isLoopbackRemoteAddress(socket.remoteAddress)
-        ) {
+        if (socket?.remoteAddress !== undefined && !isLoopbackRemoteAddress(socket.remoteAddress)) {
             return canonical;
         }
     }
@@ -137,15 +129,14 @@ export function selectResourceUrlForRequest(
 
 export function isLoopbackHostname(hostname: string): boolean {
     const normalized = stripIpv6Brackets(hostname.trim().toLowerCase());
-    return (
-        normalized === "127.0.0.1" ||
-        normalized === "::1" ||
-        normalized === "localhost"
-    );
+    return normalized === "127.0.0.1" || normalized === "::1" || normalized === "localhost";
 }
 
 export function isLoopbackRemoteAddress(address: string): boolean {
-    const normalized = address.trim().toLowerCase().replace(/^::ffff:/u, "");
+    const normalized = address
+        .trim()
+        .toLowerCase()
+        .replace(/^::ffff:/u, "");
     if (normalized === "::1" || normalized === "127.0.0.1") return true;
     return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/u.test(
         normalized,
@@ -154,8 +145,7 @@ export function isLoopbackRemoteAddress(address: string): boolean {
 
 function buildCanonicalResourceUrl(publicBaseUrl: string, path: string): URL {
     const resourceUrl = new URL(publicBaseUrl);
-    const pathname =
-        resourceUrl.pathname === "/" ? "" : resourceUrl.pathname.replace(/\/+$/u, "");
+    const pathname = resourceUrl.pathname === "/" ? "" : resourceUrl.pathname.replace(/\/+$/u, "");
     resourceUrl.pathname = `${pathname}${path.startsWith("/") ? path : `/${path}`}`;
     resourceUrl.search = "";
     resourceUrl.hash = "";
@@ -200,7 +190,10 @@ function readForwardedHeader(
         const eq = part.indexOf("=");
         if (eq === -1) continue;
         const key = part.slice(0, eq).trim().toLowerCase();
-        const rawValue = part.slice(eq + 1).trim().replace(/^"(.*)"$/u, "$1");
+        const rawValue = part
+            .slice(eq + 1)
+            .trim()
+            .replace(/^"(.*)"$/u, "$1");
         if (rawValue.length === 0) continue;
         if (key === "host" && host === undefined) host = rawValue;
         if (key === "proto" && proto === undefined) proto = rawValue;

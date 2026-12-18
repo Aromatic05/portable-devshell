@@ -32,57 +32,34 @@ export interface TerminalAttachment {
     /** Resolves once any outbound stream-close packet has settled (never rejects). */
     readonly closing?: Promise<void>;
     next(): Promise<TerminalStreamMessage>;
-    sendControl?(
-        takeover: boolean,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void>;
-    sendInput(
-        data: string,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void>;
-    sendResize(
-        cols: number,
-        rows: number,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void>;
+    sendControl?(takeover: boolean, command: TerminalStreamCommandIdentity): Promise<void>;
+    sendInput(data: string, command: TerminalStreamCommandIdentity): Promise<void>;
+    sendResize(cols: number, rows: number, command: TerminalStreamCommandIdentity): Promise<void>;
 }
 
 export interface TerminalTransport {
     attach(input: TerminalAttachInput): Promise<TerminalAttachment>;
-    directOffer?(
-        input: TerminalDirectOfferInput,
-    ): Promise<TerminalDirectOfferResult>;
+    directOffer?(input: TerminalDirectOfferInput): Promise<TerminalDirectOfferResult>;
     get(
         identity: Pick<TerminalVersionedIdentity, "generation" | "terminalId">,
     ): Promise<TerminalSessionDescriptor>;
     inspect?(
         identity: Pick<TerminalVersionedIdentity, "generation" | "terminalId">,
     ): Promise<TerminalInspectResult>;
-    kill(
-        identity: TerminalVersionedIdentity,
-    ): Promise<TerminalSessionDescriptor>;
+    kill(identity: TerminalVersionedIdentity): Promise<TerminalSessionDescriptor>;
     list(): Promise<TerminalSessionDescriptor[]>;
     open(input: TerminalOpenInput): Promise<TerminalOpenResult>;
 }
 
-export function createTerminalTransport(
-    endpoint: Endpoint,
-    instance: string,
-): TerminalTransport {
+export function createTerminalTransport(endpoint: Endpoint, instance: string): TerminalTransport {
     const port = createPortClient(endpoint, instance, TERMINAL_PORT);
     return {
         attach: async (input) =>
-            new MessageStreamTerminalAttachment(
-                await port.open("attach", input),
-            ),
-        directOffer: (input) =>
-            port.request<TerminalDirectOfferResult>("directOffer", input),
-        get: (identity) =>
-            port.request<TerminalSessionDescriptor>("get", identity),
-        inspect: (identity) =>
-            port.request<TerminalInspectResult>("inspect", identity),
-        kill: (identity) =>
-            port.request<TerminalSessionDescriptor>("kill", identity),
+            new MessageStreamTerminalAttachment(await port.open("attach", input)),
+        directOffer: (input) => port.request<TerminalDirectOfferResult>("directOffer", input),
+        get: (identity) => port.request<TerminalSessionDescriptor>("get", identity),
+        inspect: (identity) => port.request<TerminalInspectResult>("inspect", identity),
+        kill: (identity) => port.request<TerminalSessionDescriptor>("kill", identity),
         list: () => port.request<TerminalSessionDescriptor[]>("list"),
         open: (input) => port.request<TerminalOpenResult>("open", input),
     };
@@ -98,9 +75,7 @@ class MessageStreamTerminalAttachment implements TerminalAttachment {
     constructor(stream: MessageStream) {
         this.#stream = stream;
         stream.onData((message) =>
-            this.#push(
-                readTerminalStreamMessage(message as EventStreamEnvelope),
-            ),
+            this.#push(readTerminalStreamMessage(message as EventStreamEnvelope)),
         );
         stream.onClose((message) => this.#finish(undefined, message));
         stream.onCancel((error) => {
@@ -108,15 +83,9 @@ class MessageStreamTerminalAttachment implements TerminalAttachment {
                 error === undefined
                     ? undefined
                     : Object.assign(new Error(error.message), {
-                          ...(error.code === undefined
-                              ? {}
-                              : { code: error.code }),
-                          ...(error.details === undefined
-                              ? {}
-                              : { details: error.details }),
-                          ...(error.retryable === undefined
-                              ? {}
-                              : { retryable: error.retryable }),
+                          ...(error.code === undefined ? {} : { code: error.code }),
+                          ...(error.details === undefined ? {} : { details: error.details }),
+                          ...(error.retryable === undefined ? {} : { retryable: error.retryable }),
                       });
             this.#finish();
         });
@@ -129,10 +98,7 @@ class MessageStreamTerminalAttachment implements TerminalAttachment {
         return await new Promise((resolve) => this.#waiters.push(resolve));
     }
 
-    ack(
-        identity: TerminalVersionedIdentity,
-        throughSeq: number,
-    ): Promise<void> {
+    ack(identity: TerminalVersionedIdentity, throughSeq: number): Promise<void> {
         return this.#stream.send({
             name: "ack",
             payload: {
@@ -144,31 +110,21 @@ class MessageStreamTerminalAttachment implements TerminalAttachment {
         });
     }
 
-    sendControl(
-        takeover: boolean,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    sendControl(takeover: boolean, command: TerminalStreamCommandIdentity): Promise<void> {
         return this.#stream.send({
             name: "control",
             payload: { ...command, takeover },
         });
     }
 
-    sendInput(
-        data: string,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    sendInput(data: string, command: TerminalStreamCommandIdentity): Promise<void> {
         return this.#stream.send({
             name: "input",
             payload: { ...command, data },
         });
     }
 
-    sendResize(
-        cols: number,
-        rows: number,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    sendResize(cols: number, rows: number, command: TerminalStreamCommandIdentity): Promise<void> {
         return this.#stream.send({
             name: "resize",
             payload: { ...command, cols, rows },
@@ -214,12 +170,9 @@ class MessageStreamTerminalAttachment implements TerminalAttachment {
     #session?: TerminalSessionDescriptor;
 }
 
-function readSessionMessage(
-    value: unknown,
-): TerminalSessionDescriptor | undefined {
+function readSessionMessage(value: unknown): TerminalSessionDescriptor | undefined {
     if (value === undefined) return undefined;
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-        return undefined;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
     try {
         return readTerminalSession(value);
     } catch {
@@ -233,10 +186,7 @@ function readTerminalStreamMessage(
     const payload: Record<string, JsonValue> = Input.asRecord(envelope.payload) ?? {};
     if (envelope.name === "seed") {
         const session = payload.session;
-        const snapshot =
-            payload.snapshot === undefined
-                ? undefined
-                : readRecord(payload.snapshot);
+        const snapshot = payload.snapshot === undefined ? undefined : readRecord(payload.snapshot);
         return session === undefined
             ? undefined
             : {
@@ -268,12 +218,8 @@ function readTerminalStreamMessage(
     if (envelope.name === "controlChanged") {
         const session = payload.session;
         if (session === undefined) return undefined;
-        const snapshot =
-            payload.snapshot === undefined
-                ? undefined
-                : readRecord(payload.snapshot);
-        const error =
-            typeof payload.error === "string" ? payload.error : undefined;
+        const snapshot = payload.snapshot === undefined ? undefined : readRecord(payload.snapshot);
+        const error = typeof payload.error === "string" ? payload.error : undefined;
         return {
             clientSeq: readInteger(payload, "clientSeq"),
             ...(error === undefined ? {} : { error }),
@@ -300,9 +246,7 @@ function readTerminalSession(value: unknown): TerminalSessionDescriptor {
     const payload = readRecord(value);
     return {
         cols: readInteger(payload, "cols"),
-        ...(typeof payload.command === "string"
-            ? { command: payload.command }
-            : {}),
+        ...(typeof payload.command === "string" ? { command: payload.command } : {}),
         createdAt: readString(payload, "createdAt"),
         ...(typeof payload.cwd === "string" ? { cwd: payload.cwd } : {}),
         generation: readInteger(payload, "generation"),
@@ -312,17 +256,13 @@ function readTerminalSession(value: unknown): TerminalSessionDescriptor {
         instance: readString(payload, "instance"),
         latestSeq: readInteger(payload, "latestSeq"),
         ...(typeof payload.name === "string" ? { name: payload.name } : {}),
-        ...(typeof payload.persistent === "boolean"
-            ? { persistent: payload.persistent }
-            : {}),
+        ...(typeof payload.persistent === "boolean" ? { persistent: payload.persistent } : {}),
         ...(typeof payload.pty === "boolean" ? { pty: payload.pty } : {}),
         rows: readInteger(payload, "rows"),
         state: readState(payload.state),
         terminalId: readString(payload, "terminalId"),
         version: readInteger(payload, "version"),
-        ...(typeof payload.workspace === "string"
-            ? { workspace: payload.workspace }
-            : {}),
+        ...(typeof payload.workspace === "string" ? { workspace: payload.workspace } : {}),
     };
 }
 
@@ -343,9 +283,7 @@ function readTerminalExit(value: JsonValue | undefined): TerminalExitEvent {
     };
 }
 
-function readTerminalIdentity(
-    value: Record<string, unknown>,
-): TerminalVersionedIdentity {
+function readTerminalIdentity(value: Record<string, unknown>): TerminalVersionedIdentity {
     return {
         generation: readInteger(value, "generation"),
         terminalId: readString(value, "terminalId"),
@@ -360,8 +298,7 @@ function readRecord(value: unknown): Record<string, unknown> {
 }
 
 function readString(value: Record<string, unknown>, field: string): string {
-    if (typeof value[field] !== "string")
-        throw new Error(`Terminal ${field} must be a string.`);
+    if (typeof value[field] !== "string") throw new Error(`Terminal ${field} must be a string.`);
     return value[field];
 }
 

@@ -18,25 +18,16 @@ test("structured advice uses stable codes for deduplication without exposing met
             { text: "A user-provided instruction." },
             { text: "A user-provided instruction." },
         ]),
-        [
-            "Project memory is nearing its limit.",
-            "A user-provided instruction.",
-        ],
+        ["Project memory is nearing its limit.", "A user-provided instruction."],
     );
 });
 
 test("clean success produces only user comments in order", () => {
-    assert.deepEqual(mergeComments(["first", "second"], []), [
-        "first",
-        "second",
-    ]);
+    assert.deepEqual(mergeComments(["first", "second"], []), ["first", "second"]);
 });
 
 test("user comments precede hints and keep their order", () => {
-    const hints = [
-        errorHint("bash.nonZeroExit", "x"),
-        diagnosticHint("bash.taskRunning", "y"),
-    ];
+    const hints = [errorHint("bash.nonZeroExit", "x"), diagnosticHint("bash.taskRunning", "y")];
     assert.deepEqual(mergeComments(["alpha", "beta"], hints), [
         "alpha",
         "beta",
@@ -50,17 +41,11 @@ test("empty strings are removed while non-empty whitespace comments are preserve
 });
 
 test("exact duplicate user comments are collapsed", () => {
-    assert.deepEqual(mergeComments(["same", "same", "other"], []), [
-        "same",
-        "other",
-    ]);
+    assert.deepEqual(mergeComments(["same", "same", "other"], []), ["same", "other"]);
 });
 
 test("hints with the same stable code are deduplicated", () => {
-    const hints = [
-        errorHint("bash.nonZeroExit", "first"),
-        errorHint("bash.nonZeroExit", "second"),
-    ];
+    const hints = [errorHint("bash.nonZeroExit", "first"), errorHint("bash.nonZeroExit", "second")];
     assert.deepEqual(mergeComments([], hints), ["[bash.nonZeroExit] first"]);
 });
 
@@ -74,10 +59,7 @@ test("hints with different codes are both kept even when text overlaps", () => {
 
 test("a hint colliding with a user comment by exact string is not duplicated", () => {
     const collision = "[bash.nonZeroExit] x";
-    assert.deepEqual(
-        mergeComments([collision], [errorHint("bash.nonZeroExit", "x")]),
-        [collision],
-    );
+    assert.deepEqual(mergeComments([collision], [errorHint("bash.nonZeroExit", "x")]), [collision]);
 });
 
 test("merge does not mutate the input arrays", () => {

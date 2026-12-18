@@ -1,4 +1,23 @@
-import type { ContextAutoSessionInput, ContextAutoSessionResult, ContextBinding, ContextEnvironment, ContextEnvironmentBinding, ContextEnvironmentCleanup, ContextExternalBinding, ContextInstanceReference, ContextMaskedInstance, ContextQuery, ContextRecord, ContextResolveInput, ContextSnapshot, ContextValidationBinding, EnvironmentTransport, InstanceRuntimeTransport, JsonValue, ProcessTransport, } from "@portable-devshell/shared";
+import type {
+    ContextAutoSessionInput,
+    ContextAutoSessionResult,
+    ContextBinding,
+    ContextEnvironment,
+    ContextEnvironmentBinding,
+    ContextEnvironmentCleanup,
+    ContextExternalBinding,
+    ContextInstanceReference,
+    ContextMaskedInstance,
+    ContextQuery,
+    ContextRecord,
+    ContextResolveInput,
+    ContextSnapshot,
+    ContextValidationBinding,
+    EnvironmentTransport,
+    InstanceRuntimeTransport,
+    JsonValue,
+    ProcessTransport,
+} from "@portable-devshell/shared";
 import type { ObjectRegistry } from "../object/Api.js";
 
 export interface ContextEnvironmentRetiredEvent {
@@ -7,7 +26,9 @@ export interface ContextEnvironmentRetiredEvent {
     reason: "disabled" | "expired";
 }
 
-export type ContextEnvironmentRetiredCallback = (event: ContextEnvironmentRetiredEvent) => Promise<void>;
+export type ContextEnvironmentRetiredCallback = (
+    event: ContextEnvironmentRetiredEvent,
+) => Promise<void>;
 
 export interface ContextCleanupLedgerPort {
     listRetiredEnvironmentInstances(ctxId: string): Promise<string[]>;
@@ -16,15 +37,9 @@ export interface ContextCleanupLedgerPort {
     listEnvironmentCleanup(
         ctxId?: string,
     ): Promise<Array<{ cleanup: ContextEnvironmentCleanup; ctxId: string }>>;
-    recordEnvironmentCleanup(
-        ctxId: string,
-        cleanup: ContextEnvironmentCleanup,
-    ): Promise<void>;
+    recordEnvironmentCleanup(ctxId: string, cleanup: ContextEnvironmentCleanup): Promise<void>;
     settleCleanup(ctxId: string): Promise<void>;
-    settleEnvironmentCleanup(
-        ctxId: string,
-        cleanup: ContextEnvironmentCleanup,
-    ): Promise<void>;
+    settleEnvironmentCleanup(ctxId: string, cleanup: ContextEnvironmentCleanup): Promise<void>;
 }
 
 export interface ContextRecordPort {
@@ -39,18 +54,9 @@ export interface ContextRecordPort {
         binding: ContextValidationBinding,
         instance: string,
     ): Promise<ContextRecord | undefined>;
-    lookup(
-        ctxId: string,
-        binding: ContextValidationBinding,
-    ): Promise<ContextRecord>;
-    validateAndTouch(
-        ctxId: string,
-        binding: ContextValidationBinding,
-    ): Promise<ContextRecord>;
-    validate(
-        ctxId: string,
-        binding: ContextValidationBinding,
-    ): Promise<ContextRecord>;
+    lookup(ctxId: string, binding: ContextValidationBinding): Promise<ContextRecord>;
+    validateAndTouch(ctxId: string, binding: ContextValidationBinding): Promise<ContextRecord>;
+    validate(ctxId: string, binding: ContextValidationBinding): Promise<ContextRecord>;
     validateForInstance(ctxId: string, instance: string): Promise<ContextRecord>;
     assertInstanceAvailable(ctxId: string, instance: string): Promise<void>;
     attachEnvironment(
@@ -62,44 +68,34 @@ export interface ContextRecordPort {
         },
         workspaceSwitch?: { signal?: AbortSignal },
     ): Promise<ContextRecord>;
-    resolveEnvironment(
-        ctxId: string,
-        instance: string,
-    ): Promise<ContextEnvironment | undefined>;
+    resolveEnvironment(ctxId: string, instance: string): Promise<ContextEnvironment | undefined>;
     detachEnvironment(ctxId: string, instance: string): Promise<ContextRecord>;
-    pruneWorkspaceEnv(ctxId: string, entryInstance: string, retained: ReadonlySet<string>): Promise<void>;
+    pruneWorkspaceEnv(
+        ctxId: string,
+        entryInstance: string,
+        retained: ReadonlySet<string>,
+    ): Promise<void>;
     detachInstance(instance: string): Promise<ContextRecord[]>;
     referenceInstance(
         ctxId: string,
         instance: string,
     ): Promise<ContextInstanceReference | undefined>;
     resolveRemoteInstanceHandle(ctxId: string, handle: string): Promise<string>;
-    maskRemoteInstance(
-        ctxId: string,
-        handle: string,
-    ): Promise<ContextMaskedInstance>;
+    maskRemoteInstance(ctxId: string, handle: string): Promise<ContextMaskedInstance>;
     list(query?: ContextQuery): Promise<ContextRecord[]>;
     park(ctxId: string): Promise<void>;
     disable(ctxId: string): Promise<ContextRecord>;
     discard(ctxId: string): Promise<ContextRecord>;
-    renewForPrincipal(
-        ctxId: string,
-        binding: ContextValidationBinding,
-    ): Promise<ContextRecord>;
+    renewForPrincipal(ctxId: string, binding: ContextValidationBinding): Promise<ContextRecord>;
     renew(ctxId: string): Promise<ContextRecord>;
     updateWorkerState(
         ctxId: string,
         instance: string,
-        binding: Pick<
-            ContextEnvironmentBinding,
-            "temporaryDirectory" | "workspace"
-        >,
+        binding: Pick<ContextEnvironmentBinding, "temporaryDirectory" | "workspace">,
     ): Promise<ContextRecord>;
 }
 
-export interface ContextRegistryPort extends
-    ContextRecordPort,
-    ContextCleanupLedgerPort {
+export interface ContextRegistryPort extends ContextRecordPort, ContextCleanupLedgerPort {
     visibleInstance(ctxId: string, target: { name: string } | { handle: string }): string;
     getEntryInstance?(ctxId: string): string | undefined;
     getMaskedInstances?(ctxId: string): readonly string[];
@@ -109,10 +105,7 @@ export interface ContextRegistryPort extends
 
 export interface ContextCleanupPort {
     reconcile(ctxId?: string): Promise<void>;
-    reconcileInstance(
-        instance: string,
-        target?: ContextInstanceCleanupPort,
-    ): Promise<void>;
+    reconcileInstance(instance: string, target?: ContextInstanceCleanupPort): Promise<void>;
 }
 
 export interface ContextInstanceCleanupPort {
@@ -164,20 +157,13 @@ export interface ContextEnvironmentPort {
         signal?: AbortSignal,
         options?: { skipReconcile?: boolean },
     ): Promise<ContextEnvironment>;
-    maskRemote(
-        ctxId: string,
-        handle: string,
-    ): Promise<{ instance: string; masked: true }>;
+    maskRemote(ctxId: string, handle: string): Promise<{ instance: string; masked: true }>;
     ensurePrepared(
         ctxId: string,
         instance: string,
         workspace?: string,
     ): Promise<ContextEnvironment>;
-    rollbackUndisclosed(
-        ctxId: string,
-        instance: string,
-        workspace?: string,
-    ): Promise<void>;
+    rollbackUndisclosed(ctxId: string, instance: string, workspace?: string): Promise<void>;
 }
 
 export interface ContextLifecycleCleanupPort extends ContextCleanupPort {

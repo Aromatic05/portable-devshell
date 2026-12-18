@@ -29,13 +29,9 @@ export class McpExtensionRegistry {
             ids.add(extension.id);
             const ownedResourceUris = new Set<string>();
             for (const resource of extension.resources ?? []) {
-                registerResource(
-                    this.#resources,
-                    ownedResourceUris,
-                    extension.id,
-                    resource,
-                );
-                if (resource.matchesUri) this.#variants.push({ extensionId: extension.id, resource });
+                registerResource(this.#resources, ownedResourceUris, extension.id, resource);
+                if (resource.matchesUri)
+                    this.#variants.push({ extensionId: extension.id, resource });
             }
             if (extension.presentation?.bootstrap === "environment") {
                 if (!ownedResourceUris.has(extension.presentation.resourceUri))
@@ -44,16 +40,24 @@ export class McpExtensionRegistry {
                             extension.id +
                             " environment presentation must reference one of its resources.",
                     );
-                if (extension.presentation.interactionResourceUri !== undefined &&
-                    !ownedResourceUris.has(extension.presentation.interactionResourceUri))
+                if (
+                    extension.presentation.interactionResourceUri !== undefined &&
+                    !ownedResourceUris.has(extension.presentation.interactionResourceUri)
+                )
                     throw new TypeError(
-                        "MCP Extension " + extension.id +
+                        "MCP Extension " +
+                            extension.id +
                             " interaction presentation must reference one of its resources.",
                     );
-                if (extension.presentation.toolCallResourceUri !== undefined &&
-                    !ownedResourceUris.has(extension.presentation.toolCallResourceUri))
-                    throw new TypeError("MCP Extension " + extension.id +
-                        " tool-call presentation must reference one of its resources.");
+                if (
+                    extension.presentation.toolCallResourceUri !== undefined &&
+                    !ownedResourceUris.has(extension.presentation.toolCallResourceUri)
+                )
+                    throw new TypeError(
+                        "MCP Extension " +
+                            extension.id +
+                            " tool-call presentation must reference one of its resources.",
+                    );
                 if (presentation !== undefined)
                     throw new TypeError(
                         "MCP environment presentation is registered more than once.",
@@ -77,13 +81,15 @@ export class McpExtensionRegistry {
 
     listResources(appEnabled = true): readonly McpExtensionResourceDescriptor[] {
         return this.#extensions.flatMap((extension) =>
-            (extension.resources ?? []).filter((resource) => appEnabled || resource.app !== true).map((resource) =>
-                Object.freeze({
-                    mimeType: resource.mimeType,
-                    name: resource.name,
-                    uri: resource.uri,
-                }),
-            ),
+            (extension.resources ?? [])
+                .filter((resource) => appEnabled || resource.app !== true)
+                .map((resource) =>
+                    Object.freeze({
+                        mimeType: resource.mimeType,
+                        name: resource.name,
+                        uri: resource.uri,
+                    }),
+                ),
         );
     }
 
@@ -100,7 +106,8 @@ export class McpExtensionRegistry {
                 registration = candidate;
             }
         }
-        if (registration === undefined || (!appEnabled && registration.resource.app === true)) return undefined;
+        if (registration === undefined || (!appEnabled && registration.resource.app === true))
+            return undefined;
         const content = await registration.resource.read(uri);
         if (
             typeof content !== "object" ||
@@ -152,9 +159,7 @@ function registerResource(
     for (const uri of uris) {
         if (typeof uri !== "string" || uri.length === 0)
             throw new TypeError(
-                "MCP Extension " +
-                    extensionId +
-                    " resource aliases must be non-empty strings.",
+                "MCP Extension " + extensionId + " resource aliases must be non-empty strings.",
             );
         if (resources.has(uri))
             throw new TypeError("MCP resource " + uri + " is registered more than once.");

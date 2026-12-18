@@ -40,9 +40,14 @@ export class McpServer {
     async close(): Promise<void> {
         const failures: unknown[] = [];
         await this.app.close().catch((error) => failures.push(error));
-        try { this.oauth.close(); } catch (error) { failures.push(error); }
+        try {
+            this.oauth.close();
+        } catch (error) {
+            failures.push(error);
+        }
         await this.protocol?.close().catch((error) => failures.push(error));
-        if (failures.length > 0) throw new AggregateError(failures, 'MCP Domain shutdown was incomplete');
+        if (failures.length > 0)
+            throw new AggregateError(failures, "MCP Domain shutdown was incomplete");
     }
     get oauthApprovals() {
         return this.oauth.approvals;

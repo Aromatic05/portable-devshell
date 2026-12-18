@@ -25,10 +25,7 @@ export class TuiViewport implements TuiViewportRenderSource {
 
     resize(columns: number, rows: number): boolean {
         const next = normalizeViewport({ columns, rows });
-        if (
-            next.columns === this.#snapshot.columns &&
-            next.rows === this.#snapshot.rows
-        ) {
+        if (next.columns === this.#snapshot.columns && next.rows === this.#snapshot.rows) {
             return false;
         }
         this.#snapshot = next;

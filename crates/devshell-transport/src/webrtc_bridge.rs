@@ -245,8 +245,13 @@ pub fn accept_offer_in_process(
         ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
         return Err("maximum concurrent direct WebRTC sessions reached".to_string());
     }
-    let prepared =
-        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces, None, &[]);
+    let prepared = prepare_rtc_with_candidates(
+        stun_servers,
+        include_interfaces,
+        exclude_interfaces,
+        None,
+        &[],
+    );
     let (mut rtc, bound_sockets) = match prepared {
         Ok(pair) => pair,
         Err(err) => {
@@ -298,8 +303,13 @@ pub fn dial_in_process(
         ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
         return Err("maximum concurrent direct WebRTC sessions reached".to_string());
     }
-    let prepared =
-        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces, None, &[]);
+    let prepared = prepare_rtc_with_candidates(
+        stun_servers,
+        include_interfaces,
+        exclude_interfaces,
+        None,
+        &[],
+    );
     let (mut rtc, bound_sockets) = match prepared {
         Ok(pair) => pair,
         Err(err) => {
@@ -608,7 +618,12 @@ fn prepare_rtc_with_candidates(
     {
         rtc.add_local_candidate(candidate);
     }
-    add_explicit_ice_candidates(&mut rtc, &bound_sockets, &resolved_explicit, &mut added_addrs);
+    add_explicit_ice_candidates(
+        &mut rtc,
+        &bound_sockets,
+        &resolved_explicit,
+        &mut added_addrs,
+    );
     for bound in &bound_sockets {
         let _ = bound.socket.set_read_timeout(Some(UDP_READ_TIMEOUT));
     }
@@ -1110,9 +1125,9 @@ fn select_transmit_socket<'a>(
             })
         })
         .or_else(|| {
-            bound_sockets
-                .iter()
-                .find(|entry| entry.local_addr.ip().is_ipv4() == transmit.destination.ip().is_ipv4())
+            bound_sockets.iter().find(|entry| {
+                entry.local_addr.ip().is_ipv4() == transmit.destination.ip().is_ipv4()
+            })
         })
         .or_else(|| bound_sockets.first())
 }

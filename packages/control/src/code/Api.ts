@@ -88,10 +88,7 @@ export interface CodeMethodInvocationContext {
 }
 
 export interface CodeObjectProvider {
-    describe(
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): readonly CodeObjectDescriptor[];
+    describe(principal: CodeExecutionPrincipal, instance?: string): readonly CodeObjectDescriptor[];
     describeGlobal(): readonly CodeObjectDescriptor[];
     invoke(
         objectId: string,
@@ -112,11 +109,7 @@ export interface CodeObjectProvider {
         context: CodeMethodInvocationContext,
     ): Promise<JsonValue | undefined>;
     closeHandle?(objectId: string, handleId: string): Promise<void>;
-    owns(
-        objectId: string,
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): boolean;
+    owns(objectId: string, principal: CodeExecutionPrincipal, instance?: string): boolean;
 }
 
 export interface CodeEvalOptions {
@@ -126,14 +119,8 @@ export interface CodeEvalOptions {
 }
 
 export interface CodePort {
-    describe(
-        request: CodeDescribeRequest,
-        principal: CodeExecutionPrincipal,
-    ): CodeDescribeResult;
-    eval(
-        request: CodeEvalRequest,
-        options: CodeEvalOptions,
-    ): Promise<CodeEvalResult>;
+    describe(request: CodeDescribeRequest, principal: CodeExecutionPrincipal): CodeDescribeResult;
+    eval(request: CodeEvalRequest, options: CodeEvalOptions): Promise<CodeEvalResult>;
     larkGrammar?(): string;
 }
 

@@ -6,12 +6,21 @@ import { Endpoint, Rpc, statelessMcpContextId } from "@portable-devshell/shared"
 import { ModelCommandBroker } from "../../../../src/extension/api/point/cli/command/Broker.ts";
 
 const request = {
-    argv: ["memory"], ctxId: "ctx-a", parentCallId: "parent-a",
-    sessionId: "session-a", taskId: "task-a", workspace: "/repo",
+    argv: ["memory"],
+    ctxId: "ctx-a",
+    parentCallId: "parent-a",
+    sessionId: "session-a",
+    taskId: "task-a",
+    workspace: "/repo",
 };
 const record = {
-    callId: "parent-a", ctxId: "ctx-a", source: "mcp", workspace: "/repo",
-    toolName: "bash_run", status: "completed", output: { task: { id: "task-a" } },
+    callId: "parent-a",
+    ctxId: "ctx-a",
+    source: "mcp",
+    workspace: "/repo",
+    toolName: "bash_run",
+    status: "completed",
+    output: { task: { id: "task-a" } },
 };
 
 async function exercise(parent: Record<string, unknown>) {
@@ -25,10 +34,19 @@ async function exercise(parent: Record<string, unknown>) {
     const opened: ((value: typeof request) => void)[] = [];
     const effects: string[] = [];
     const sessions = {
-        onOpen(listener: (value: typeof request) => void) { opened.push(listener); return () => {}; },
-        onClose() { return () => {}; },
-        async output() { effects.push("output"); },
-        async complete() { effects.push("complete"); },
+        onOpen(listener: (value: typeof request) => void) {
+            opened.push(listener);
+            return () => {};
+        },
+        onClose() {
+            return () => {};
+        },
+        async output() {
+            effects.push("output");
+        },
+        async complete() {
+            effects.push("complete");
+        },
     };
     const instance = {
         config: { name: "worker-a", modelExtensions: ["comment"] },
@@ -39,12 +57,21 @@ async function exercise(parent: Record<string, unknown>) {
         changes: { onChange: () => () => {} },
         commands: {
             list: () => [{ id: "memory", extensionId: "comment" }],
-            async command() { executions += 1; return { kind: "text", text: "ok" }; },
+            async command() {
+                executions += 1;
+                return { kind: "text", text: "ok" };
+            },
         } as never,
-        contexts: { registry: {
-            async validateForInstance() { return { environments: [{ instance: "worker-a", workspace: "/repo" }] }; },
-            referenceInstance() { return "worker-a"; },
-        } } as never,
+        contexts: {
+            registry: {
+                async validateForInstance() {
+                    return { environments: [{ instance: "worker-a", workspace: "/repo" }] };
+                },
+                referenceInstance() {
+                    return "worker-a";
+                },
+            },
+        } as never,
         endpoint,
         instances: { list: () => [instance] },
     });
@@ -64,8 +91,16 @@ test("Model command broker rejects forged parent provenance before command effec
         { ...record, output: { task: { id: "task-other" } } },
     ]) {
         const result = await exercise(forged);
-        assert.equal(result.executions, 0, "denied provenance must not invoke or mutate command state");
-        assert.deepEqual(result.effects, ["output", "complete"], "the rejected session must receive its error and close");
+        assert.equal(
+            result.executions,
+            0,
+            "denied provenance must not invoke or mutate command state",
+        );
+        assert.deepEqual(
+            result.effects,
+            ["output", "complete"],
+            "the rejected session must receive its error and close",
+        );
     }
 });
 
@@ -76,10 +111,7 @@ test("Model command broker accepts completed process parent only for its returne
 });
 
 test("Model command broker enforces mounted [security.control].instances, default wildcard create, target ACL/mask scope, and create ACL subset guard", async () => {
-    async function runInstanceCommand(
-        remoteAcl: readonly string[],
-        argv: readonly string[],
-    ) {
+    async function runInstanceCommand(remoteAcl: readonly string[], argv: readonly string[]) {
         const endpoint = new Endpoint({ host: "worker-a" });
         const rpc = new Rpc(endpoint.bind("tool"), {
             listCalls: async () => [record],
@@ -168,10 +200,7 @@ test("Model command broker enforces mounted [security.control].instances, defaul
         "worker-c": undefined,
     });
 
-    const deniedCreate = await runInstanceCommand(
-        ["worker-b"],
-        ["instance", "create", "{}"],
-    );
+    const deniedCreate = await runInstanceCommand(["worker-b"], ["instance", "create", "{}"]);
     assert.equal(deniedCreate.created, false);
     assert.equal(deniedCreate.completions[0]?.exitCode, 1);
     assert.match(
@@ -179,26 +208,17 @@ test("Model command broker enforces mounted [security.control].instances, defaul
         /is not mounted on worker-a/u,
     );
 
-    const deniedEmptyCreate = await runInstanceCommand(
-        [],
-        ["instance", "create", "{}"],
-    );
+    const deniedEmptyCreate = await runInstanceCommand([], ["instance", "create", "{}"]);
     assert.equal(deniedEmptyCreate.created, false);
     assert.equal(deniedEmptyCreate.completions[0]?.exitCode, 1);
 
     // Default security.remote = ["*"] projects ["create"] when security.control.instances is omitted.
-    const allowedCreate = await runInstanceCommand(
-        ["*"],
-        ["instance", "create", "{}"],
-    );
+    const allowedCreate = await runInstanceCommand(["*"], ["instance", "create", "{}"]);
     assert.equal(allowedCreate.created, true);
     assert.equal(allowedCreate.completions[0]?.exitCode, 0);
 
     // Unmounted destructive operations (delete/disable) remain denied even when security.remote = ["*"].
-    const deniedDelete = await runInstanceCommand(
-        ["*"],
-        ["instance", "delete", "worker-b"],
-    );
+    const deniedDelete = await runInstanceCommand(["*"], ["instance", "delete", "worker-b"]);
     assert.equal(deniedDelete.completions[0]?.exitCode, 1);
     assert.match(
         deniedDelete.outputs.map((entry) => entry.data).join(""),
@@ -386,20 +406,15 @@ test("Model command broker only auto-attaches remote targets in autoRemote Conte
                     },
                 ) {
                     seenRef = await invocation.context.instanceReference("worker-b");
-                    resolved = await invocation.context.resolveInstanceTarget?.(
-                        "worker-b",
-                        { autoAttach: true },
-                    );
+                    resolved = await invocation.context.resolveInstanceTarget?.("worker-b", {
+                        autoAttach: true,
+                    });
                     return { kind: "text", text: "ok" };
                 },
             } as never,
             contexts: {
                 environment: {
-                    async attachAutoRemote(
-                        _ctxId: string,
-                        _entry: string,
-                        target: string,
-                    ) {
+                    async attachAutoRemote(_ctxId: string, _entry: string, target: string) {
                         autoAttachCalls += 1;
                         return { instance: target, workspace: `/home/${target}` };
                     },
@@ -495,11 +510,10 @@ test("ModelCommandBroker enables disabled configured instances via includeDisabl
             ) {
                 assert.equal(invocation.entryInstance, "entry-a");
                 if (argv[0] === "enable") {
-                    resolvedDisabledTarget =
-                        await invocation.context.resolveInstanceTarget?.(
-                            argv[1]!,
-                            { autoAttach: false, includeDisabled: true },
-                        );
+                    resolvedDisabledTarget = await invocation.context.resolveInstanceTarget?.(
+                        argv[1]!,
+                        { autoAttach: false, includeDisabled: true },
+                    );
                 }
                 return { kind: "text", text: "ok" };
             },
@@ -556,10 +570,7 @@ test("ModelCommandBroker enables disabled configured instances via includeDisabl
     });
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
     assert.equal(completions.find((c) => c.sessionId === "sess-wide")?.exitCode, 1);
-    assert.match(
-        stderrChunks.join(""),
-        /security\.control\.instances cannot exceed entry-a/u,
-    );
+    assert.match(stderrChunks.join(""), /security\.control\.instances cannot exceed entry-a/u);
 
     broker.close();
     rpc.close();

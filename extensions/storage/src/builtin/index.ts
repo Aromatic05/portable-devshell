@@ -11,9 +11,5 @@ export {
 export { STORAGE_USAGE } from "./StorageCommandCore.js";
 
 export function activate(context: ExtensionContext): void {
-    context.register(
-        capabilityObjects,
-        "storage",
-        createStorageCapabilityBinding(),
-    );
+    context.register(capabilityObjects, "storage", createStorageCapabilityBinding());
 }

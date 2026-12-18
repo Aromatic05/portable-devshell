@@ -16,7 +16,8 @@ describe("CLI mobile command", () => {
             authMode: "token",
             code: "pair-code-123",
             expiresAt: "2026-12-07T15:10:00.000Z",
-            pairUri: "devshell://pair?v=1&url=https%3A%2F%2Fdemo.trycloudflare.com%2Fweb%2F&auth=token&code=pair-code-123",
+            pairUri:
+                "devshell://pair?v=1&url=https%3A%2F%2Fdemo.trycloudflare.com%2Fweb%2F&auth=token&code=pair-code-123",
             source: "public",
             url: "https://demo.trycloudflare.com/web/",
         });

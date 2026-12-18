@@ -1,17 +1,11 @@
 import { join } from "node:path";
 
-import {
-    createRemoteError,
-    type WorkerArtifactApi,
-} from "@portable-devshell/shared";
+import { createRemoteError, type WorkerArtifactApi } from "@portable-devshell/shared";
 
 import { artifactBlake3 } from "./Hash.js";
 import { ArtifactHostPayloadStore } from "./PayloadStore.js";
 import { ArtifactHostReceiveStore } from "./ReceiveStore.js";
-import type {
-    ArtifactHostAccessContext,
-    ArtifactHostBridgeOptions,
-} from "./Model.js";
+import type { ArtifactHostAccessContext, ArtifactHostBridgeOptions } from "./Model.js";
 
 export class ArtifactHostBridge {
     readonly #payloads: ArtifactHostPayloadStore;
@@ -63,20 +57,15 @@ export class ArtifactHostBridge {
                     retryable: false,
                 });
             },
-            abortArtifactReceive: async (receiveId) =>
-                await this.#receives.abort(receiveId),
-            beginArtifactReceive: async (input) =>
-                await this.#receives.begin(input),
-            closeArtifactPayload: async (payloadId) =>
-                await this.#payloads.close(payloadId),
-            finishArtifactReceive: async (receiveId) =>
-                await this.#receives.finish(receiveId),
+            abortArtifactReceive: async (receiveId) => await this.#receives.abort(receiveId),
+            beginArtifactReceive: async (input) => await this.#receives.begin(input),
+            closeArtifactPayload: async (payloadId) => await this.#payloads.close(payloadId),
+            finishArtifactReceive: async (receiveId) => await this.#receives.finish(receiveId),
             openArtifactPayload: async (input) => {
                 if ("handle" in input && input.handle !== undefined) {
                     throw createRemoteError({
                         code: "artifact.hostHandleUnsupported",
-                        message:
-                            "Artifact handles cannot use the host pseudo-instance.",
+                        message: "Artifact handles cannot use the host pseudo-instance.",
                         retryable: false,
                     });
                 }
@@ -95,13 +84,8 @@ export class ArtifactHostBridge {
                 );
             },
             readArtifactPayload: async (input) =>
-                await this.#payloads.read(
-                    input.payloadId,
-                    input.offsetBytes,
-                    input.maxBytes,
-                ),
-            writeArtifactReceive: async (input) =>
-                await this.#receives.write(input),
+                await this.#payloads.read(input.payloadId, input.offsetBytes, input.maxBytes),
+            writeArtifactReceive: async (input) => await this.#receives.write(input),
         };
     }
 
@@ -110,7 +94,4 @@ export class ArtifactHostBridge {
     }
 }
 
-export type {
-    ArtifactHostAccessContext,
-    ArtifactHostBridgeOptions,
-} from "./Model.js";
+export type { ArtifactHostAccessContext, ArtifactHostBridgeOptions } from "./Model.js";

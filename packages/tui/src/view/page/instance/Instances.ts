@@ -7,16 +7,8 @@ import { createDefaultInstanceDraft } from "../../../state/editor/Instance.js";
 import type { BoxModel } from "../../../layout/Box.js";
 import type { TuiDomainReader } from "../../../app/control/Reader.js";
 import type { TuiAppState } from "../../../state/store/Model.js";
-import {
-    compactSummary,
-    formatField,
-    makeBox,
-    runtimeStatus,
-} from "../Support.js";
-import {
-        editorDraft,
-    readPath,
-} from "../../../state/editor/Draft.js";
+import { compactSummary, formatField, makeBox, runtimeStatus } from "../Support.js";
+import { editorDraft, readPath } from "../../../state/editor/Draft.js";
 import {
     buttonLine,
     choiceLine,
@@ -25,10 +17,7 @@ import {
     secretRecordFieldLine,
 } from "../../component/Editor.js";
 
-export function buildInstancesPageBoxes(
-    state: TuiAppState,
-    reader: TuiDomainReader,
-): BoxModel[] {
+export function buildInstancesPageBoxes(state: TuiAppState, reader: TuiDomainReader): BoxModel[] {
     if (state.interaction.editor?.kind === "create") {
         return [buildCreateWizard(state)];
     }
@@ -58,9 +47,9 @@ export function buildInstancesPageBoxes(
         }),
         ...reader.instances.instances.map((entry) => {
             const snapshot = reader.runtime(entry.name).snapshot;
-            const approvals = (
-                reader.approval(entry.name).approvals ?? []
-            ).filter((approval) => approval.status === "pending");
+            const approvals = (reader.approval(entry.name).approvals ?? []).filter(
+                (approval) => approval.status === "pending",
+            );
             const provider = configuredProvider(reader, entry.name);
             const lifecycle = lifecycleAvailability(
                 state,
@@ -89,22 +78,10 @@ export function buildInstancesPageBoxes(
                     ...(snapshot?.reverse === undefined
                         ? []
                         : [
-                              formatField(
-                                  "management",
-                                  snapshot.reverse.managementMode,
-                              ),
-                              formatField(
-                                  "enrollment",
-                                  snapshot.reverse.enrollmentState,
-                              ),
-                              formatField(
-                                  "availability",
-                                  snapshot.reverse.availability,
-                              ),
-                              formatField(
-                                  "transport",
-                                  snapshot.reverse.transport ?? "-",
-                              ),
+                              formatField("management", snapshot.reverse.managementMode),
+                              formatField("enrollment", snapshot.reverse.enrollmentState),
+                              formatField("availability", snapshot.reverse.availability),
+                              formatField("transport", snapshot.reverse.transport ?? "-"),
                               ...(snapshot.reverse.linkMode === undefined
                                   ? []
                                   : [
@@ -117,12 +94,7 @@ export function buildInstancesPageBoxes(
                                     ]),
                               ...(snapshot.reverse.rttMs === undefined
                                   ? []
-                                  : [
-                                        formatField(
-                                            "rtt",
-                                            `${snapshot.reverse.rttMs}ms`,
-                                        ),
-                                    ]),
+                                  : [formatField("rtt", `${snapshot.reverse.rttMs}ms`)]),
                               ...(snapshot.reverse.lastProbe === undefined
                                   ? []
                                   : [
@@ -133,24 +105,24 @@ export function buildInstancesPageBoxes(
                                                 : `${snapshot.reverse.lastProbe.outcome} (${snapshot.reverse.lastProbe.reason})`,
                                         ),
                                     ]),
-                              formatField(
-                                  "generation",
-                                  String(snapshot.reverse.generation ?? "-"),
-                              ),
-                              formatField(
-                                  "last seen",
-                                  snapshot.reverse.lastSeenAt ?? "-",
-                              ),
-                              ...((snapshot.reverse.lastErrorCode ?? snapshot.lastErrorCode ?? snapshot.reverse.lastErrorMessage ?? snapshot.lastErrorMessage) === undefined
+                              formatField("generation", String(snapshot.reverse.generation ?? "-")),
+                              formatField("last seen", snapshot.reverse.lastSeenAt ?? "-"),
+                              ...((snapshot.reverse.lastErrorCode ??
+                                  snapshot.lastErrorCode ??
+                                  snapshot.reverse.lastErrorMessage ??
+                                  snapshot.lastErrorMessage) === undefined
                                   ? []
                                   : [
                                         formatField(
                                             "last error",
-                                            snapshot.reverse.lastErrorCode ?? snapshot.lastErrorCode ?? "-",
+                                            snapshot.reverse.lastErrorCode ??
+                                                snapshot.lastErrorCode ??
+                                                "-",
                                         ),
                                         formatField(
                                             "error detail",
-                                            snapshot.reverse.lastErrorMessage ?? snapshot.lastErrorMessage ??
+                                            snapshot.reverse.lastErrorMessage ??
+                                                snapshot.lastErrorMessage ??
                                                 "-",
                                         ),
                                     ]),
@@ -159,11 +131,7 @@ export function buildInstancesPageBoxes(
                     ...artifactActivity.detailLines,
                     "",
                     "Actions",
-                    buttonLine(
-                        "open-terminal",
-                        "Open Terminal",
-                        !lifecycle.attach,
-                    ),
+                    buttonLine("open-terminal", "Open Terminal", !lifecycle.attach),
                     ...(snapshot?.reverse?.managementMode === "selfManaged"
                         ? ["Lifecycle           managed on remote machine"]
                         : [
@@ -193,23 +161,16 @@ export function buildInstancesPageBoxes(
     ];
 }
 
-function configuredProvider(
-    reader: TuiDomainReader,
-    name: string,
-): string | undefined {
+function configuredProvider(reader: TuiDomainReader, name: string): string | undefined {
     const entries = reader.config.view?.instances;
     if (!Array.isArray(entries)) return undefined;
     const configured = entries
         .map((value) => Input.asRecord(value))
         .find((value) => value?.name === name);
-    return typeof configured?.provider === "string"
-        ? configured.provider
-        : undefined;
+    return typeof configured?.provider === "string" ? configured.provider : undefined;
 }
 
-function instanceRuntimeSummary(
-    snapshot: InstanceSnapshot | undefined,
-): string {
+function instanceRuntimeSummary(snapshot: InstanceSnapshot | undefined): string {
     if (snapshot?.ready === true) {
         return "ready";
     }
@@ -230,8 +191,7 @@ function lifecycleAvailability(
     stop: boolean;
 } {
     const busy = state.commandRecords.some(
-        (record) =>
-            record.targetInstance === instance && record.status === "running",
+        (record) => record.targetInstance === instance && record.status === "running",
     );
     const daemon = snapshot?.daemonState;
     const running = daemon === "running" || snapshot?.ready === true;
@@ -260,9 +220,7 @@ function buildCreateWizard(state: TuiAppState): BoxModel {
     const summary =
         editor.summary === undefined
             ? undefined
-            : JSON.stringify(
-                  redactCreateSecrets(editor.summary as unknown as JsonValue),
-              );
+            : JSON.stringify(redactCreateSecrets(editor.summary as unknown as JsonValue));
     const detailLines = [
         `Step ${step}/6 ${stepName(step)}`,
         "",
@@ -321,20 +279,10 @@ function wizardFields(
         case 3: {
             const auth = readPath(draft, "mcp.auth");
             return [
-                choiceLine(
-                    "mcp.enabled",
-                    "mcp.enabled",
-                    readPath(draft, "mcp.enabled"),
-                ),
+                choiceLine("mcp.enabled", "mcp.enabled", readPath(draft, "mcp.enabled")),
                 choiceLine("mcp.auth", "mcp.auth", auth),
                 ...(auth === "token"
-                    ? [
-                          secretFieldLine(
-                              "mcp.token",
-                              "token",
-                              readPath(draft, "mcp.token"),
-                          ),
-                      ]
+                    ? [secretFieldLine("mcp.token", "token", readPath(draft, "mcp.token"))]
                     : []),
                 ...(auth === "oauth2"
                     ? [
@@ -360,11 +308,7 @@ function wizardFields(
         }
         case 4:
             return [
-                choiceLine(
-                    "security.mode",
-                    "security mode",
-                    readPath(draft, "security.mode"),
-                ),
+                choiceLine("security.mode", "security mode", readPath(draft, "security.mode")),
                 choiceLine(
                     "approvalPolicy.mode",
                     "approval mode",
@@ -378,21 +322,13 @@ function wizardFields(
             ];
         case 5:
             return [
-                secretRecordFieldLine(
-                    "env",
-                    "environment JSON",
-                    readPath(draft, "env"),
-                ),
+                secretRecordFieldLine("env", "environment JSON", readPath(draft, "env")),
                 fieldLine(
                     "logs.retentionDays",
                     "retentionDays",
                     readPath(draft, "logs.retentionDays"),
                 ),
-                fieldLine(
-                    "logs.maxBytes",
-                    "maxBytes",
-                    readPath(draft, "logs.maxBytes"),
-                ),
+                fieldLine("logs.maxBytes", "maxBytes", readPath(draft, "logs.maxBytes")),
                 fieldLine(
                     "logs.eventBufferSize",
                     "eventBufferSize",
@@ -430,10 +366,7 @@ function wizardFields(
                 ),
             ];
         default:
-            return [
-                "Review normalized draft",
-                JSON.stringify(redactCreateSecrets(draft)),
-            ];
+            return ["Review normalized draft", JSON.stringify(redactCreateSecrets(draft))];
     }
 }
 
@@ -442,13 +375,7 @@ function providerWizardFields(
 ): Array<string | { id: string; text: string }> {
     const provider = readPath(draft, "provider");
     if (provider === "ssh") {
-        return [
-            fieldLine(
-                "ssh.command",
-                "ssh command",
-                readPath(draft, "ssh.command"),
-            ),
-        ];
+        return [fieldLine("ssh.command", "ssh command", readPath(draft, "ssh.command"))];
     }
     if (provider !== "docker" && provider !== "podman") {
         return ["No provider-specific settings."];
@@ -458,20 +385,8 @@ function providerWizardFields(
     const common = [
         choiceLine("container.mode", "container mode", mode),
         ...(provider === "docker"
-            ? [
-                  fieldLine(
-                      "dockerBinary",
-                      "docker binary",
-                      readPath(draft, "dockerBinary"),
-                  ),
-              ]
-            : [
-                  fieldLine(
-                      "podmanBinary",
-                      "podman binary",
-                      readPath(draft, "podmanBinary"),
-                  ),
-              ]),
+            ? [fieldLine("dockerBinary", "docker binary", readPath(draft, "dockerBinary"))]
+            : [fieldLine("podmanBinary", "podman binary", readPath(draft, "podmanBinary"))]),
     ];
     switch (mode) {
         case "preset":
@@ -482,11 +397,7 @@ function providerWizardFields(
                     "distro preset",
                     readPath(draft, "container.preset"),
                 ),
-                fieldLine(
-                    "container.image",
-                    "image",
-                    readPath(draft, "container.image"),
-                ),
+                fieldLine("container.image", "image", readPath(draft, "container.image")),
                 ...managedContainerFields(draft),
             ];
         case "dockerfile":
@@ -531,11 +442,7 @@ function providerWizardFields(
         case "existingImage":
             return [
                 ...common,
-                fieldLine(
-                    "container.image",
-                    "existing image",
-                    readPath(draft, "container.image"),
-                ),
+                fieldLine("container.image", "existing image", readPath(draft, "container.image")),
                 ...managedContainerFields(draft),
             ];
         case "existingStoppedContainer":
@@ -567,16 +474,8 @@ function managedContainerFields(
             readPath(draft, "container.containerName"),
         ),
         fieldLine("container.user", "user", readPath(draft, "container.user")),
-        fieldLine(
-            "container.network",
-            "network",
-            readPath(draft, "container.network"),
-        ),
-        fieldLine(
-            "container.mounts",
-            "mounts JSON",
-            readPath(draft, "container.mounts"),
-        ),
+        fieldLine("container.network", "network", readPath(draft, "container.network")),
+        fieldLine("container.mounts", "mounts JSON", readPath(draft, "container.mounts")),
         secretRecordFieldLine(
             "container.env",
             "container env JSON",
@@ -587,14 +486,8 @@ function managedContainerFields(
 
 function stepName(step: number): string {
     return (
-        [
-            "Basic",
-            "Provider",
-            "MCP",
-            "Security / Approval",
-            "Runtime",
-            "Review",
-        ][step - 1] ?? "Review"
+        ["Basic", "Provider", "MCP", "Security / Approval", "Runtime", "Review"][step - 1] ??
+        "Review"
     );
 }
 
@@ -607,15 +500,8 @@ function redactCreateSecrets(value: JsonValue): JsonValue {
             output[key] = "********";
             continue;
         }
-        if (
-            key === "env" &&
-            typeof entry === "object" &&
-            entry !== null &&
-            !Array.isArray(entry)
-        ) {
-            output[key] = Object.fromEntries(
-                Object.keys(entry).map((name) => [name, "********"]),
-            );
+        if (key === "env" && typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
+            output[key] = Object.fromEntries(Object.keys(entry).map((name) => [name, "********"]));
             continue;
         }
         output[key] = redactCreateSecrets(entry);

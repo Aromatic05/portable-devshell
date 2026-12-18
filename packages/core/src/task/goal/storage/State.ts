@@ -41,26 +41,17 @@ export class GoalState {
     }
 
     normalizeDocument(value: unknown): GoalDocument {
-        if (
-            !Input.isRecord(value) ||
-            value.version !== 1 ||
-            !Array.isArray(value.goals)
-        ) {
-            throw new Error(
-                "goal document must contain version 1 and a goals array",
-            );
+        if (!Input.isRecord(value) || value.version !== 1 || !Array.isArray(value.goals)) {
+            throw new Error("goal document must contain version 1 and a goals array");
         }
         const goals = value.goals.map((entry) => normalizeStoredGoal(entry));
         const contexts = new Set(goals.map((goal) => goal.createdByCtxId));
-        if (contexts.size !== goals.length)
-            throw new Error("goal contexts must be unique");
+        if (contexts.size !== goals.length) throw new Error("goal contexts must be unique");
         return this.compact({ goals, version: 1 });
     }
 
     read(document: GoalDocument, ctxId: string): GoalSnapshot | undefined {
-        const record = document.goals.find(
-            (goal) => goal.createdByCtxId === ctxId,
-        );
+        const record = document.goals.find((goal) => goal.createdByCtxId === ctxId);
         return record === undefined ? undefined : snapshot(record, this.#now());
     }
 
@@ -76,44 +67,26 @@ export class GoalState {
             .map((goal) => snapshot(goal, now));
     }
 
-    manage(
-        document: GoalDocument,
-        input: GoalManageInput,
-        ctxId: string,
-    ): GoalTransition {
+    manage(document: GoalDocument, input: GoalManageInput, ctxId: string): GoalTransition {
         const action = input.action;
-        if (action === "get")
-            return { document, result: this.read(document, ctxId) };
+        if (action === "get") return { document, result: this.read(document, ctxId) };
         if (action === "start") return this.#start(document, input, ctxId);
 
-        const index = document.goals.findIndex(
-            (goal) => goal.createdByCtxId === ctxId,
-        );
-        if (index === -1)
-            throw new Error(
-                "No Workspace Goal is attached to the current Context.",
-            );
+        const index = document.goals.findIndex((goal) => goal.createdByCtxId === ctxId);
+        if (index === -1) throw new Error("No Workspace Goal is attached to the current Context.");
         const current = document.goals[index]!;
-        if (
-            input.expectedGoalId !== undefined &&
-            input.expectedGoalId !== current.goalId
-        ) {
+        if (input.expectedGoalId !== undefined && input.expectedGoalId !== current.goalId) {
             throw new Error(
                 `Workspace Goal changed from ${input.expectedGoalId} to ${current.goalId}; refresh before retrying.`,
             );
         }
-        if (
-            input.expectedRevision !== undefined &&
-            input.expectedRevision !== current.revision
-        ) {
+        if (input.expectedRevision !== undefined && input.expectedRevision !== current.revision) {
             throw new Error(
                 `Workspace Goal ${current.goalId} changed from revision ${input.expectedRevision} to ${current.revision}; refresh before retrying.`,
             );
         }
         if (current.status === "completed" || current.status === "stopped") {
-            throw new Error(
-                `Workspace Goal ${current.goalId} is already ${current.status}.`,
-            );
+            throw new Error(`Workspace Goal ${current.goalId} is already ${current.status}.`);
         }
         if (
             input.workspace !== undefined &&
@@ -124,14 +97,8 @@ export class GoalState {
                 `Workspace Goal ${current.goalId} belongs to ${current.workspace}, not ${input.workspace}.`,
             );
         }
-        if (
-            current.status === "paused" &&
-            action !== "resume" &&
-            action !== "stop"
-        ) {
-            throw new Error(
-                "A paused Workspace Goal can only be resumed or stopped by the user.",
-            );
+        if (current.status === "paused" && action !== "resume" && action !== "stop") {
+            throw new Error("A paused Workspace Goal can only be resumed or stopped by the user.");
         }
 
         const now = this.#now();
@@ -142,9 +109,7 @@ export class GoalState {
                 break;
             case "block":
                 if (current.status !== "active")
-                    throw new Error(
-                        "Only an active Workspace Goal can be blocked.",
-                    );
+                    throw new Error("Only an active Workspace Goal can be blocked.");
                 next = {
                     ...clearContinuation(current),
                     continuationCount: 0,
@@ -161,13 +126,9 @@ export class GoalState {
                 break;
             case "pause":
                 if (input.userControl !== true)
-                    throw new Error(
-                        "Workspace Goal pause is a user-control action.",
-                    );
+                    throw new Error("Workspace Goal pause is a user-control action.");
                 if (current.status !== "active")
-                    throw new Error(
-                        "Only an active Workspace Goal can be paused.",
-                    );
+                    throw new Error("Only an active Workspace Goal can be paused.");
                 next = {
                     ...clearContinuation(current),
                     continuationCount: 0,
@@ -183,17 +144,10 @@ export class GoalState {
                 break;
             case "resume":
                 if (current.status === "paused" && input.userControl !== true) {
-                    throw new Error(
-                        "A paused Workspace Goal requires an explicit user resume.",
-                    );
+                    throw new Error("A paused Workspace Goal requires an explicit user resume.");
                 }
-                if (
-                    current.status !== "blocked" &&
-                    current.status !== "paused"
-                ) {
-                    throw new Error(
-                        "Only a blocked or paused Workspace Goal can be resumed.",
-                    );
+                if (current.status !== "blocked" && current.status !== "paused") {
+                    throw new Error("Only a blocked or paused Workspace Goal can be resumed.");
                 }
                 next = {
                     ...clearContinuation(current),
@@ -239,9 +193,7 @@ export class GoalState {
                 };
                 break;
             default:
-                throw new Error(
-                    `Unsupported Workspace Goal action: ${String(action)}.`,
-                );
+                throw new Error(`Unsupported Workspace Goal action: ${String(action)}.`);
         }
 
         const goals = [...document.goals];
@@ -257,9 +209,7 @@ export class GoalState {
         ctxId: string,
         kind: GoalActivityKind = "execution",
     ): GoalTransition {
-        const index = document.goals.findIndex(
-            (goal) => goal.createdByCtxId === ctxId,
-        );
+        const index = document.goals.findIndex((goal) => goal.createdByCtxId === ctxId);
         if (index === -1) return { document, result: undefined };
         const current = document.goals[index]!;
         if (current.status !== "active")
@@ -270,39 +220,30 @@ export class GoalState {
         const next = {
             ...settled,
             lastAgentActivityAt: now,
-            ...(executionEvidence
-                ? { lastExecutionAt: now, noActionStreak: 0 }
+            ...(executionEvidence ? { lastExecutionAt: now, noActionStreak: 0 } : {}),
+            ...(kind === "mutation"
+                ? {
+                      continuationCount: 0,
+                      continuationRetryAfter: undefined,
+                      lastProgressAt: now,
+                      progressEpoch: goalProgressEpoch(current) + 1,
+                      stagnationStreak: 0,
+                  }
                 : {}),
-            ...(kind === "mutation" ? {
-                continuationCount: 0,
-                continuationRetryAfter: undefined,
-                lastProgressAt: now,
-                progressEpoch: goalProgressEpoch(current) + 1,
-                stagnationStreak: 0,
-            } : {}),
         };
         const goals = [...document.goals];
         goals[index] = next;
         return { document: { goals, version: 1 }, result: snapshot(next, now) };
     }
 
-    reentry(
-        document: GoalDocument,
-        ctxId: string,
-        progressEpoch?: number,
-    ): GoalTransition {
-        const index = document.goals.findIndex(
-            (goal) => goal.createdByCtxId === ctxId,
-        );
+    reentry(document: GoalDocument, ctxId: string, progressEpoch?: number): GoalTransition {
+        const index = document.goals.findIndex((goal) => goal.createdByCtxId === ctxId);
         if (index === -1) return { document, result: undefined };
         const current = document.goals[index]!;
         if (current.status !== "active")
             return { document, result: snapshot(current, this.#now()) };
         const now = this.#now();
-        const coveredProgressEpoch = validateReentryProgressEpoch(
-            current,
-            progressEpoch,
-        );
+        const coveredProgressEpoch = validateReentryProgressEpoch(current, progressEpoch);
         if (
             current.reentryProgressEpoch !== undefined &&
             coveredProgressEpoch <= current.reentryProgressEpoch
@@ -325,9 +266,7 @@ export class GoalState {
         input: GoalContinuationInput,
         ctxId: string,
     ): GoalTransition<Record<string, unknown>> {
-        const index = document.goals.findIndex(
-            (goal) => goal.createdByCtxId === ctxId,
-        );
+        const index = document.goals.findIndex((goal) => goal.createdByCtxId === ctxId);
         if (index === -1) {
             if (input.action === "claim")
                 return { document, result: { claimed: false, goal: null } };
@@ -335,20 +274,15 @@ export class GoalState {
                 return { document, result: { goal: null, valid: false } };
             if (input.action === "retire")
                 return { document, result: { goal: null, retired: false } };
-            throw new Error(
-                "No Workspace Goal is attached to the current Context.",
-            );
+            throw new Error("No Workspace Goal is attached to the current Context.");
         }
         const now = this.#now();
         const current = expireStaleClaim(document.goals[index]!, now);
         if (input.goalId !== undefined && input.goalId !== current.goalId) {
             const goal = snapshot(current, now);
-            if (input.action === "claim")
-                return { document, result: { claimed: false, goal } };
-            if (input.action === "validate")
-                return { document, result: { goal, valid: false } };
-            if (input.action === "retire")
-                return { document, result: { goal, retired: false } };
+            if (input.action === "claim") return { document, result: { claimed: false, goal } };
+            if (input.action === "validate") return { document, result: { goal, valid: false } };
+            if (input.action === "retire") return { document, result: { goal, retired: false } };
             throw new Error(
                 `Workspace Goal changed from ${input.goalId} to ${current.goalId}; refresh before retrying.`,
             );
@@ -374,8 +308,7 @@ export class GoalState {
             const state = snapshot(current, now);
             const eligible =
                 input.userInitiated === true
-                    ? current.status === "active" &&
-                      !state.continuationPending
+                    ? current.status === "active" && !state.continuationPending
                     : state.continuationDue;
             if (input.available === false || !eligible) {
                 result = { claimed: false, goal: state };
@@ -386,8 +319,7 @@ export class GoalState {
                     continuationClaimActivityAt: evaluated.lastAgentActivityAt,
                     continuationClaimedAt: now,
                     continuationClaimId: claimId,
-                    continuationClaimProgressEpoch:
-                        goalProgressEpoch(evaluated),
+                    continuationClaimProgressEpoch: goalProgressEpoch(evaluated),
                     continuationMessageId: `goal-message-${randomUUID()}`,
                     continuationPending: true,
                 };
@@ -404,17 +336,13 @@ export class GoalState {
                 input.available !== false &&
                 claimMatches(current, claimId) &&
                 current.status === "active" &&
-                current.continuationClaimActivityAt ===
-                    current.lastAgentActivityAt;
-            if (!valid && claimMatches(current, claimId))
-                next = clearContinuation(current);
+                current.continuationClaimActivityAt === current.lastAgentActivityAt;
+            if (!valid && claimMatches(current, claimId)) next = clearContinuation(current);
             result = { goal: snapshot(next, now), valid };
         } else if (input.action === "attempt") {
             const claimId = requiredText(input.claimId, "claimId", 128);
             if (!claimMatches(current, claimId))
-                throw new Error(
-                    "Workspace Goal continuation claim is no longer active.",
-                );
+                throw new Error("Workspace Goal continuation claim is no longer active.");
             if (input.available === false) {
                 next = clearContinuation(current);
                 result = { attempted: false, goal: snapshot(next, now) };
@@ -439,32 +367,21 @@ export class GoalState {
         } else if (input.action === "report") {
             const claimId = requiredText(input.claimId, "claimId", 128);
             if (!claimMatches(current, claimId))
-                throw new Error(
-                    "Workspace Goal continuation claim is no longer active.",
-                );
+                throw new Error("Workspace Goal continuation claim is no longer active.");
             if (typeof input.accepted !== "boolean")
-                throw new Error(
-                    "accepted must be a boolean for continuation report.",
-                );
-            if (
-                input.accepted &&
-                current.continuationAttemptedAt === undefined
-            ) {
-                throw new Error(
-                    "Workspace Goal continuation was not marked attempted.",
-                );
+                throw new Error("accepted must be a boolean for continuation report.");
+            if (input.accepted && current.continuationAttemptedAt === undefined) {
+                throw new Error("Workspace Goal continuation was not marked attempted.");
             }
             next = {
                 ...clearContinuation(current),
-                continuationCount:
-                    current.continuationCount + (input.accepted ? 1 : 0),
+                continuationCount: current.continuationCount + (input.accepted ? 1 : 0),
                 ...(input.accepted
                     ? {
                           continuationRetryAfter: undefined,
                           lastReentryAt: now,
                           reentryProgressEpoch:
-                              current.continuationClaimProgressEpoch ??
-                              goalProgressEpoch(current),
+                              current.continuationClaimProgressEpoch ?? goalProgressEpoch(current),
                       }
                     : {
                           continuationRetryAfter: new Date(
@@ -476,13 +393,9 @@ export class GoalState {
         } else if (input.action === "release") {
             const claimId = requiredText(input.claimId, "claimId", 128);
             if (!claimMatches(current, claimId))
-                throw new Error(
-                    "Workspace Goal continuation claim is no longer active.",
-                );
+                throw new Error("Workspace Goal continuation claim is no longer active.");
             if (current.continuationAttemptedAt !== undefined) {
-                throw new Error(
-                    "Attempted Workspace Goal continuation cannot be released.",
-                );
+                throw new Error("Attempted Workspace Goal continuation cannot be released.");
             }
             next = clearContinuation(current);
             result = { goal: snapshot(next, now), released: true };
@@ -499,16 +412,11 @@ export class GoalState {
         return { document: { goals, version: 1 }, result };
     }
 
-    compact(
-        document: GoalDocument,
-        maxTerminalGoals = MAX_TERMINAL_GOALS,
-    ): GoalDocument {
+    compact(document: GoalDocument, maxTerminalGoals = MAX_TERMINAL_GOALS): GoalDocument {
         const live = document.goals.filter((goal) => !isTerminalGoal(goal));
         const terminal = document.goals
             .filter(isTerminalGoal)
-            .sort((left, right) =>
-                right.updatedAt.localeCompare(left.updatedAt),
-            )
+            .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
             .slice(0, Math.max(0, maxTerminalGoals));
         return {
             goals: [...live, ...terminal].sort((left, right) =>
@@ -518,14 +426,8 @@ export class GoalState {
         };
     }
 
-    #start(
-        document: GoalDocument,
-        input: GoalManageInput,
-        ctxId: string,
-    ): GoalTransition {
-        const existing = document.goals.find(
-            (goal) => goal.createdByCtxId === ctxId,
-        );
+    #start(document: GoalDocument, input: GoalManageInput, ctxId: string): GoalTransition {
+        const existing = document.goals.find((goal) => goal.createdByCtxId === ctxId);
         if (
             existing !== undefined &&
             (existing.status === "active" ||
@@ -546,11 +448,7 @@ export class GoalState {
             lastAgentActivityAt: now,
             lastProgressAt: now,
             noActionStreak: 0,
-            objective: requiredText(
-                input.objective,
-                "objective",
-                GOAL_OBJECTIVE_LIMIT,
-            ),
+            objective: requiredText(input.objective, "objective", GOAL_OBJECTIVE_LIMIT),
             progressEpoch: 0,
             revision: 1,
             stagnationStreak: 0,
@@ -559,16 +457,10 @@ export class GoalState {
             ...(input.workspace === undefined
                 ? {}
                 : {
-                      workspace: requiredText(
-                          input.workspace,
-                          "workspace",
-                          16_384,
-                      ),
+                      workspace: requiredText(input.workspace, "workspace", 16_384),
                   }),
         };
-        const goals = document.goals.filter(
-            (goal) => goal.createdByCtxId !== ctxId,
-        );
+        const goals = document.goals.filter((goal) => goal.createdByCtxId !== ctxId);
         goals.push(next);
         return {
             document: this.compact({ goals, version: 1 }),
@@ -581,11 +473,7 @@ function isTerminalGoal(goal: GoalRecord): boolean {
     return goal.status === "completed" || goal.status === "stopped";
 }
 
-function updateGoal(
-    current: GoalRecord,
-    input: GoalManageInput,
-    now: string,
-): GoalRecord {
+function updateGoal(current: GoalRecord, input: GoalManageInput, now: string): GoalRecord {
     const settled = settleAttemptedReentry(current, now);
     if (input.objective === undefined && input.note === undefined) {
         throw new Error("Workspace Goal update requires objective or note.");
@@ -594,7 +482,8 @@ function updateGoal(
         input.objective === undefined
             ? current.objective
             : requiredText(input.objective, "objective", GOAL_OBJECTIVE_LIMIT);
-    const progressed = nextObjective !== current.objective ||
+    const progressed =
+        nextObjective !== current.objective ||
         (input.note !== undefined && input.note !== current.note);
     const base = clearContinuation(settled);
     return {
@@ -629,43 +518,24 @@ function normalizeStoredGoal(value: unknown): GoalRecord {
         throw new Error("goal state contains unsupported lastContinuationAt");
     const storedStatus = normalizeGoalStatus(value.status);
     const record: GoalRecord = {
-        continuationCount: nonNegativeInteger(
-            value.continuationCount,
-            "continuationCount",
-        ),
+        continuationCount: nonNegativeInteger(value.continuationCount, "continuationCount"),
         continuationPending: value.continuationPending === true,
         createdAt: requiredStoredString(value.createdAt, "createdAt"),
-        createdByCtxId: requiredStoredString(
-            value.createdByCtxId,
-            "createdByCtxId",
-        ),
+        createdByCtxId: requiredStoredString(value.createdByCtxId, "createdByCtxId"),
         goalId: requiredStoredString(value.goalId, "goalId"),
-        lastAgentActivityAt: requiredStoredString(
-            value.lastAgentActivityAt,
-            "lastAgentActivityAt",
-        ),
-        ...(typeof value.lastControlAt === "string" &&
-        value.lastControlAt.length > 0
+        lastAgentActivityAt: requiredStoredString(value.lastAgentActivityAt, "lastAgentActivityAt"),
+        ...(typeof value.lastControlAt === "string" && value.lastControlAt.length > 0
             ? { lastControlAt: value.lastControlAt }
             : {}),
-        ...(typeof value.lastExecutionAt === "string" &&
-        value.lastExecutionAt.length > 0
+        ...(typeof value.lastExecutionAt === "string" && value.lastExecutionAt.length > 0
             ? { lastExecutionAt: value.lastExecutionAt }
             : {}),
-        ...(typeof value.lastReentryAt === "string" &&
-        value.lastReentryAt.length > 0
+        ...(typeof value.lastReentryAt === "string" && value.lastReentryAt.length > 0
             ? { lastReentryAt: value.lastReentryAt }
             : {}),
-        lastProgressAt: requiredStoredString(
-            value.lastProgressAt,
-            "lastProgressAt",
-        ),
+        lastProgressAt: requiredStoredString(value.lastProgressAt, "lastProgressAt"),
         noActionStreak: optionalNonNegativeInteger(value.noActionStreak),
-        objective: requiredText(
-            value.objective,
-            "objective",
-            GOAL_OBJECTIVE_LIMIT,
-        ),
+        objective: requiredText(value.objective, "objective", GOAL_OBJECTIVE_LIMIT),
         progressEpoch: optionalNonNegativeInteger(value.progressEpoch),
         revision: positiveInteger(value.revision, "revision"),
         stagnationStreak: optionalNonNegativeInteger(value.stagnationStreak),
@@ -727,17 +597,13 @@ function snapshot(record: GoalRecord, now: string): GoalSnapshot {
         record.lastReentryAt === undefined
             ? Number.NEGATIVE_INFINITY
             : Date.parse(record.lastReentryAt);
-    const dueAtMs =
-        Math.max(executionMs, controlMs, reentryMs) + GOAL_EXECUTION_LEASE_MS;
-    const uncertain =
-        record.continuationPending &&
-        record.continuationAttemptedAt !== undefined;
+    const dueAtMs = Math.max(executionMs, controlMs, reentryMs) + GOAL_EXECUTION_LEASE_MS;
+    const uncertain = record.continuationPending && record.continuationAttemptedAt !== undefined;
     const claimFresh =
         uncertain ||
         (record.continuationPending &&
             record.continuationClaimedAt !== undefined &&
-            nowMs - Date.parse(record.continuationClaimedAt) <
-                GOAL_CONTINUATION_CLAIM_TTL_MS);
+            nowMs - Date.parse(record.continuationClaimedAt) < GOAL_CONTINUATION_CLAIM_TTL_MS);
     const retryReady =
         record.continuationRetryAfter === undefined ||
         nowMs >= Date.parse(record.continuationRetryAfter);
@@ -746,8 +612,7 @@ function snapshot(record: GoalRecord, now: string): GoalSnapshot {
         record.reentryProgressEpoch ??
         (record.lastReentryAt === undefined ? undefined : progressEpoch);
     const progressedSinceReentry =
-        reentryProgressEpoch === undefined ||
-        progressEpoch > reentryProgressEpoch;
+        reentryProgressEpoch === undefined || progressEpoch > reentryProgressEpoch;
     return {
         autoContinueExhausted: false,
         ...(record.continuationAttemptedAt === undefined
@@ -775,9 +640,7 @@ function snapshot(record: GoalRecord, now: string): GoalSnapshot {
         ...(record.lastExecutionAt === undefined
             ? {}
             : { lastExecutionAt: record.lastExecutionAt }),
-        ...(record.lastReentryAt === undefined
-            ? {}
-            : { lastReentryAt: record.lastReentryAt }),
+        ...(record.lastReentryAt === undefined ? {} : { lastReentryAt: record.lastReentryAt }),
         lastProgressAt: record.lastProgressAt,
         noActionStreak: record.noActionStreak,
         progressEpoch,
@@ -787,26 +650,19 @@ function snapshot(record: GoalRecord, now: string): GoalSnapshot {
         revision: record.revision,
         status: record.status,
         updatedAt: record.updatedAt,
-        ...(record.workspace === undefined
-            ? {}
-            : { workspace: record.workspace }),
+        ...(record.workspace === undefined ? {} : { workspace: record.workspace }),
     };
 }
 
 function evaluatePreviousReentry(record: GoalRecord): GoalRecord {
     const reentryAt = record.lastReentryAt;
-    if (
-        reentryAt === undefined ||
-        record.lastStreakEvaluatedReentryAt === reentryAt
-    )
-        return record;
+    if (reentryAt === undefined || record.lastStreakEvaluatedReentryAt === reentryAt) return record;
     const reentryMs = Date.parse(reentryAt);
     const executionMs =
         record.lastExecutionAt === undefined
             ? Number.NEGATIVE_INFINITY
             : Date.parse(record.lastExecutionAt);
-    const reentryProgressEpoch =
-        record.reentryProgressEpoch ?? goalProgressEpoch(record);
+    const reentryProgressEpoch = record.reentryProgressEpoch ?? goalProgressEpoch(record);
     if (goalProgressEpoch(record) > reentryProgressEpoch) {
         return {
             ...record,
@@ -831,16 +687,9 @@ function evaluatePreviousReentry(record: GoalRecord): GoalRecord {
 }
 
 function expireStaleClaim(record: GoalRecord, now: string): GoalRecord {
-    if (
-        !record.continuationPending ||
-        record.continuationClaimedAt === undefined
-    )
-        return record;
+    if (!record.continuationPending || record.continuationClaimedAt === undefined) return record;
     if (record.continuationAttemptedAt !== undefined) return record;
-    if (
-        Date.parse(now) - Date.parse(record.continuationClaimedAt) <
-        GOAL_CONTINUATION_CLAIM_TTL_MS
-    )
+    if (Date.parse(now) - Date.parse(record.continuationClaimedAt) < GOAL_CONTINUATION_CLAIM_TTL_MS)
         return record;
     return clearContinuation(record);
 }
@@ -866,10 +715,7 @@ function goalProgressEpoch(record: GoalRecord): number {
     return record.progressEpoch ?? 0;
 }
 
-function validateReentryProgressEpoch(
-    record: GoalRecord,
-    value: number | undefined,
-): number {
+function validateReentryProgressEpoch(record: GoalRecord, value: number | undefined): number {
     const current = goalProgressEpoch(record);
     if (value === undefined) return current;
     if (!Number.isSafeInteger(value) || value < 0 || value > current) {
@@ -881,20 +727,15 @@ function validateReentryProgressEpoch(
 }
 
 function settleAttemptedReentry(record: GoalRecord, now: string): GoalRecord {
-    if (
-        !record.continuationPending ||
-        record.continuationAttemptedAt === undefined
-    ) {
+    if (!record.continuationPending || record.continuationAttemptedAt === undefined) {
         return clearContinuation(record);
     }
-    const coveredProgressEpoch =
-        record.continuationClaimProgressEpoch ?? goalProgressEpoch(record);
+    const coveredProgressEpoch = record.continuationClaimProgressEpoch ?? goalProgressEpoch(record);
     const previousCovered = record.reentryProgressEpoch;
     return {
         ...clearContinuation(record),
         continuationCount: record.continuationCount + 1,
-        ...(previousCovered !== undefined &&
-        previousCovered >= coveredProgressEpoch
+        ...(previousCovered !== undefined && previousCovered >= coveredProgressEpoch
             ? {}
             : {
                   lastReentryAt: now,
@@ -907,8 +748,7 @@ function requiredText(value: unknown, field: string, limit: number): string {
     if (typeof value !== "string" || value.trim().length === 0)
         throw new Error(`${field} must be a non-empty string.`);
     const normalized = value.trim();
-    if (normalized.length > limit)
-        throw new Error(`${field} exceeds ${limit} characters.`);
+    if (normalized.length > limit) throw new Error(`${field} exceeds ${limit} characters.`);
     return normalized;
 }
 
@@ -925,11 +765,7 @@ function nonNegativeInteger(value: unknown, field: string): number {
 }
 
 function optionalNonNegativeInteger(value: unknown): number {
-    return typeof value === "number" &&
-        Number.isSafeInteger(value) &&
-        value >= 0
-        ? value
-        : 0;
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
 function positiveInteger(value: unknown, field: string): number {

@@ -1,8 +1,4 @@
-import type {
-    DoctorCheck,
-    DoctorReport,
-    DoctorSection,
-} from "@portable-devshell/shared";
+import type { DoctorCheck, DoctorReport, DoctorSection } from "@portable-devshell/shared";
 
 const SECTION_LABELS: Record<DoctorSection, string> = {
     config: "Configuration",
@@ -20,9 +16,7 @@ export function renderDoctorReport(report: DoctorReport): string {
     ];
 
     for (const section of report.sections) {
-        const sectionChecks = report.checks.filter(
-            (check) => check.section === section,
-        );
+        const sectionChecks = report.checks.filter((check) => check.section === section);
         if (sectionChecks.length === 0) continue;
         lines.push("", SECTION_LABELS[section]);
         for (const check of sectionChecks) {

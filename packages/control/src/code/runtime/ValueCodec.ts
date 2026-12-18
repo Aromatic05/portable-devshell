@@ -55,10 +55,7 @@ export function serializeFinalValue(
     return { hasValue: true, truncated: true, value };
 }
 
-export function formatQuickJsError(
-    vm: QuickJSContext,
-    handle: QuickJSHandle,
-): string {
+export function formatQuickJsError(vm: QuickJSContext, handle: QuickJSHandle): string {
     const dumped = vm.dump(handle);
     if (typeof dumped === "object" && dumped !== null) {
         const record = dumped as {
@@ -67,8 +64,7 @@ export function formatQuickJsError(
             stack?: unknown;
         };
         const name = typeof record.name === "string" ? record.name : "Error";
-        const message =
-            typeof record.message === "string" ? record.message : inspect(dumped);
+        const message = typeof record.message === "string" ? record.message : inspect(dumped);
         const stack =
             typeof record.stack === "string" && record.stack.trim().length > 0
                 ? `\n${record.stack.trim()}`

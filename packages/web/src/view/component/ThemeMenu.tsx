@@ -1,11 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import {
-    getTheme,
-    setTheme,
-    subscribeTheme,
-    type ThemePalette,
-} from "../../theme/Theme.js";
+import { getTheme, setTheme, subscribeTheme, type ThemePalette } from "../../theme/Theme.js";
 import { MoonIcon, PaletteIcon, SunIcon } from "./Icons.js";
 
 const PALETTES: ReadonlyArray<{
@@ -27,10 +22,7 @@ export function ThemeMenu() {
     useEffect(() => {
         if (!open) return;
         const onPointerDown = (event: PointerEvent) => {
-            if (
-                event.target instanceof Node &&
-                rootRef.current?.contains(event.target) !== true
-            ) {
+            if (event.target instanceof Node && rootRef.current?.contains(event.target) !== true) {
                 setOpen(false);
             }
         };
@@ -63,11 +55,7 @@ export function ThemeMenu() {
                 <PaletteIcon size={18} />
             </button>
             {open ? (
-                <div
-                    aria-label="Appearance"
-                    className="theme-menu"
-                    id="theme-switcher-popover"
-                >
+                <div aria-label="Appearance" className="theme-menu" id="theme-switcher-popover">
                     <span className="theme-menu-label">Color mode</span>
                     <div className="theme-mode-segmented" role="group">
                         <button
@@ -100,9 +88,7 @@ export function ThemeMenu() {
                                 onClick={() =>
                                     setTheme({
                                         palette: item.id,
-                                        ...(item.id === "amoled"
-                                            ? { mode: "dark" }
-                                            : {}),
+                                        ...(item.id === "amoled" ? { mode: "dark" } : {}),
                                     })
                                 }
                                 type="button"

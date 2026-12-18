@@ -27,8 +27,7 @@ export class TuiCommandDispatcherViewport {
     dispatch(intent: TuiUiIntent): boolean | undefined {
         switch (intent.type) {
             case "focus.move":
-                return intent.direction === "next" ||
-                    intent.direction === "previous"
+                return intent.direction === "next" || intent.direction === "previous"
                     ? this.#moveAcrossScopes(intent.direction)
                     : this.#moveWithinScope(intent.direction);
             case "screen.pageUp":
@@ -36,17 +35,13 @@ export class TuiCommandDispatcherViewport {
                     -Math.max(1, this.#focus.boxViewportRows() - 1),
                 );
             case "screen.pageDown":
-                return this.#focus.scrollMainColumn(
-                    Math.max(1, this.#focus.boxViewportRows() - 1),
-                );
+                return this.#focus.scrollMainColumn(Math.max(1, this.#focus.boxViewportRows() - 1));
             case "screen.scroll":
                 return this.#focus.scrollMainColumn(intent.delta);
             case "screen.home":
                 return this.#focus.setMainColumnOffset(0);
             case "screen.end":
-                return this.#focus.setMainColumnOffset(
-                    this.#focus.maxMainScrollOffset(),
-                );
+                return this.#focus.setMainColumnOffset(this.#focus.maxMainScrollOffset());
             case "screen.toggle":
                 return this.#toggleCurrentBox();
             default:
@@ -108,9 +103,7 @@ export class TuiCommandDispatcherViewport {
 
     #moveAcrossScopes(direction: "next" | "previous"): boolean {
         const scope = this.#store.getState().interaction.focusScope;
-        const hasBoxes =
-            this.#projection.selectMainBoxIds(this.#store.getState()).length >
-            0;
+        const hasBoxes = this.#projection.selectMainBoxIds(this.#store.getState()).length > 0;
         if (
             scope === "confirm" ||
             scope === "approvalDetail" ||
@@ -159,8 +152,7 @@ export class TuiCommandDispatcherViewport {
         }
         if (scope === "approvalDetail" || scope === "denyConfirm") {
             return (
-                (direction === "up" || direction === "down") &&
-                this.#focusManager.move(direction)
+                (direction === "up" || direction === "down") && this.#focusManager.move(direction)
             );
         }
         if (scope === "boxDetail" || scope === "form" || scope === "wizard") {
@@ -169,25 +161,18 @@ export class TuiCommandDispatcherViewport {
                 return true;
             }
             const moved =
-                (direction === "up" || direction === "down") &&
-                this.#focusManager.move(direction);
+                (direction === "up" || direction === "down") && this.#focusManager.move(direction);
             if (moved && (scope === "form" || scope === "wizard")) {
                 this.#focus.ensureMainFocusVisible();
             }
             return moved;
         }
-        if (
-            (scope === "sidebarContext" || scope === "sidebarInstances") &&
-            direction === "right"
-        ) {
+        if ((scope === "sidebarContext" || scope === "sidebarInstances") && direction === "right") {
             if (this.#store.getState().ui.selectedPage === "terminal") {
                 this.#store.setFocusScope("terminal");
                 return true;
             }
-            if (
-                this.#projection.selectMainBoxIds(this.#store.getState())
-                    .length === 0
-            )
+            if (this.#projection.selectMainBoxIds(this.#store.getState()).length === 0)
                 return false;
             this.#store.setFocusScope("mainBoxes");
             this.#focus.syncMainFocus();

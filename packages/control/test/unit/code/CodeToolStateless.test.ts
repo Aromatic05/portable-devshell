@@ -28,9 +28,7 @@ function setupHarness(remoteAcl: readonly string[] = ["*"]) {
         describe(request, principal) {
             describeCalls.push({
                 principal,
-                ...(request.target === undefined
-                    ? {}
-                    : { target: request.target }),
+                ...(request.target === undefined ? {} : { target: request.target }),
             });
             return { dts: "declare const devshell: unknown;", namespaces: ["file"] };
         },
@@ -95,17 +93,9 @@ function setupHarness(remoteAcl: readonly string[] = ["*"]) {
         },
     } as unknown as ToolCallRegistry;
 
-    const dispose = installCodeTools(
-        code,
-        instances,
-        { onChange: () => () => {} },
-        hooks,
-    );
+    const dispose = installCodeTools(code, instances, { onChange: () => () => {} }, hooks);
 
-    const invoke = async (
-        payload: JsonValue,
-        context: ToolCallHookContext,
-    ): Promise<JsonValue> =>
+    const invoke = async (payload: JsonValue, context: ToolCallHookContext): Promise<JsonValue> =>
         await executor!("call-1", payload, { context });
 
     return { describeCalls, dispose, evalCalls, invoke };
@@ -127,10 +117,7 @@ test("installCodeTools supports stateless describe without workspace and statele
         await harness.invoke({ describe: "file" }, statelessCtx);
         assert.equal(harness.describeCalls.length, 1);
         assert.equal(harness.describeCalls[0]!.principal.ctxId, undefined);
-        assert.equal(
-            harness.describeCalls[0]!.principal.toolCtxId,
-            statelessMcpContextId,
-        );
+        assert.equal(harness.describeCalls[0]!.principal.toolCtxId, statelessMcpContextId);
         assert.equal(harness.describeCalls[0]!.principal.audience, "model");
         assert.equal(harness.describeCalls[0]!.principal.localOwner, false);
         assert.equal(harness.describeCalls[0]!.principal.autoRemote, true);
@@ -142,31 +129,18 @@ test("installCodeTools supports stateless describe without workspace and statele
         );
         for (const badWorkspace of ["relative/path", "./app", "../app", "~/app", "/srv/app\0"]) {
             await assert.rejects(
-                () =>
-                    harness.invoke(
-                        { source: "1 + 1", workspace: badWorkspace },
-                        statelessCtx,
-                    ),
+                () => harness.invoke({ source: "1 + 1", workspace: badWorkspace }, statelessCtx),
                 /must be an absolute path/u,
             );
         }
 
         // Windows absolute paths are also accepted for cross-platform Workers
-        await harness.invoke(
-            { source: "1 + 1", workspace: "C:\\Users\\dev\\repo" },
-            statelessCtx,
-        );
+        await harness.invoke({ source: "1 + 1", workspace: "C:\\Users\\dev\\repo" }, statelessCtx);
         assert.equal(harness.evalCalls.length, 1);
-        assert.equal(
-            harness.evalCalls[0]!.principal.workspace,
-            "C:\\Users\\dev\\repo",
-        );
+        assert.equal(harness.evalCalls[0]!.principal.workspace, "C:\\Users\\dev\\repo");
 
         // 3. eval with workspace passes workspace on principal
-        await harness.invoke(
-            { source: "1 + 1", workspace: "/srv/app" },
-            statelessCtx,
-        );
+        await harness.invoke({ source: "1 + 1", workspace: "/srv/app" }, statelessCtx);
         assert.equal(harness.evalCalls.length, 2);
         assert.equal(harness.evalCalls[1]!.principal.workspace, "/srv/app");
         assert.equal(harness.evalCalls[1]!.principal.ctxId, undefined);

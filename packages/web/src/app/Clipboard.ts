@@ -1,8 +1,5 @@
 export async function copyToClipboard(text: string): Promise<boolean> {
-    if (
-        typeof navigator !== "undefined" &&
-        typeof navigator.clipboard?.writeText === "function"
-    ) {
+    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
         try {
             await navigator.clipboard.writeText(text);
             return true;
@@ -10,10 +7,7 @@ export async function copyToClipboard(text: string): Promise<boolean> {
             // Fall through to execCommand fallback (e.g. non-HTTPS LAN origins)
         }
     }
-    if (
-        typeof document === "undefined" ||
-        typeof document.execCommand !== "function"
-    ) {
+    if (typeof document === "undefined" || typeof document.execCommand !== "function") {
         return false;
     }
     const textarea = document.createElement("textarea");

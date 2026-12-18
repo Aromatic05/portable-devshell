@@ -21,11 +21,7 @@ import {
 } from "@portable-devshell/shared";
 
 import type { TuiRuntimeOperationContext } from "../Operations.js";
-import {
-    refreshTuiAll,
-    refreshTuiAudit,
-    refreshTuiGoals,
-} from "../control/Refresh.js";
+import { refreshTuiAll, refreshTuiAudit, refreshTuiGoals } from "../control/Refresh.js";
 import type { TuiPageId } from "../../state/Ui.js";
 import type { TuiAppStore } from "../../state/store/App.js";
 import { currentTuiRoute } from "../../state/route/State.js";
@@ -49,11 +45,7 @@ export class TuiRuntimeControlOperations {
         });
     }
 
-    async queueContextMessage(
-        instance: string,
-        ctxId: string,
-        text: string,
-    ): Promise<void> {
+    async queueContextMessage(instance: string, ctxId: string, text: string): Promise<void> {
         const { domains } = this.options;
         await domains.messages.queue(instance, ctxId, text, domains.instanceSignal(instance));
     }
@@ -87,19 +79,14 @@ export class TuiRuntimeControlOperations {
     }
 
     async restartControl(): Promise<void> {
-        await this.#request(
-            this.options.clients.server.restart(),
-            "server.restart",
-        );
+        await this.#request(this.options.clients.server.restart(), "server.restart");
         const errorKey = `${this.#panelKey("connections")}:operationRefresh`;
         const deadline = Date.now() + this.options.operationTimeoutMs;
         let lastError: unknown;
 
         while (Date.now() < deadline) {
             if (this.options.reconnectDelayMs > 0) {
-                await new Promise((resolve) =>
-                    setTimeout(resolve, this.options.reconnectDelayMs),
-                );
+                await new Promise((resolve) => setTimeout(resolve, this.options.reconnectDelayMs));
             }
             try {
                 const remainingMs = Math.max(1, deadline - Date.now());
@@ -159,9 +146,7 @@ export class TuiRuntimeControlOperations {
         );
     }
 
-    async revokeReverseInvite(
-        inviteId: string,
-    ): Promise<{ inviteId: string; revoked: true }> {
+    async revokeReverseInvite(inviteId: string): Promise<{ inviteId: string; revoked: true }> {
         return await this.#request(
             this.options.clients.reverse.revokeInvite(inviteId),
             `reverse.revokeInvite:${inviteId}`,
@@ -194,9 +179,7 @@ export class TuiRuntimeControlOperations {
         );
     }
 
-    async createInstance(
-        draft: InstanceCreateDraft,
-    ): Promise<string | undefined> {
+    async createInstance(draft: InstanceCreateDraft): Promise<string | undefined> {
         const result = await this.#request(
             this.options.clients.instance.createInstance(draft),
             `instance.create:${draft.name}`,
@@ -208,10 +191,7 @@ export class TuiRuntimeControlOperations {
                     this.options.clients.reverse.createCode(result.name),
                     `reverse.code:${result.name}`,
                 );
-                this.options.store.setPanelError(
-                    `instances:${result.name}:enrollment`,
-                    undefined,
-                );
+                this.options.store.setPanelError(`instances:${result.name}:enrollment`, undefined);
                 status =
                     [
                         "Reverse instance created. Run:",
@@ -222,10 +202,7 @@ export class TuiRuntimeControlOperations {
                     `\nCode expires: ${code.expiresAt}\nIf pairing fails, run: devshell instance device-code ${result.name}. Do not recreate the instance.`;
             } catch (error) {
                 const failure = toRemoteError(error);
-                this.options.store.setPanelError(
-                    `instances:${result.name}:enrollment`,
-                    failure,
-                );
+                this.options.store.setPanelError(`instances:${result.name}:enrollment`, failure);
                 status = [
                     `Reverse instance ${result.name} was created, but device code generation failed:`,
                     failure.message,
@@ -265,10 +242,7 @@ export class TuiRuntimeControlOperations {
         };
     }
 
-    async updateInstanceConfig(
-        instanceName: string,
-        patch: ConfigInstancePatch,
-    ): Promise<void> {
+    async updateInstanceConfig(instanceName: string, patch: ConfigInstancePatch): Promise<void> {
         const result = await this.#request(
             this.options.clients.instance.updateInstance({
                 instanceName,
@@ -293,10 +267,7 @@ export class TuiRuntimeControlOperations {
                 "instances",
                 `${instance} deregistered; lifecycle cleanup is pending.`,
             );
-        } else if (
-            Array.isArray(result?.cleanupWarnings) &&
-            result.cleanupWarnings.length > 0
-        ) {
+        } else if (Array.isArray(result?.cleanupWarnings) && result.cleanupWarnings.length > 0) {
             this.options.store.setScreenStatus(
                 "instances",
                 `${instance} deregistered; some remote provider resources could not be removed.`,
@@ -307,10 +278,7 @@ export class TuiRuntimeControlOperations {
         });
     }
 
-    async setInstanceEnabled(
-        instance: string,
-        enabled: boolean,
-    ): Promise<void> {
+    async setInstanceEnabled(instance: string, enabled: boolean): Promise<void> {
         const result = await this.#request(
             this.options.clients.instance.updateInstance({
                 instanceName: instance,
@@ -342,42 +310,28 @@ export class TuiRuntimeControlOperations {
         );
     }
 
-    async decideOAuthApproval(
-        approvalId: string,
-        decision: "approve" | "deny",
-    ): Promise<void> {
+    async decideOAuthApproval(approvalId: string, decision: "approve" | "deny"): Promise<void> {
         await this.options.domains.mcp.decideApproval(approvalId, decision);
         // The decision is committed at this point. Refetching the entire MCP
         // panel is best-effort and may stall on a slow domain connection; it
         // must not keep the keyboard confirmation overlay busy after approval.
-        void this.#refreshBestEffort(
-            this.#panelKey("connections"),
-            async () => {
-                await this.options.domains.mcp.refresh();
-            },
-        );
+        void this.#refreshBestEffort(this.#panelKey("connections"), async () => {
+            await this.options.domains.mcp.refresh();
+        });
     }
 
     async validateConfigDraft(draft: ConfigDraft): Promise<void> {
-        await this.#request(
-            this.options.clients.config.validate(draft),
-            "config.validate",
-        );
+        await this.#request(this.options.clients.config.validate(draft), "config.validate");
     }
 
-    async validateInstanceCreateDraft(
-        draft: InstanceCreateDraft,
-    ): Promise<InstanceCreateSummary> {
+    async validateInstanceCreateDraft(draft: InstanceCreateDraft): Promise<InstanceCreateSummary> {
         return await this.#request(
             this.options.clients.instance.validateInstanceCreate(draft),
             `instance.validateCreate:${draft.name}`,
         );
     }
 
-    async reloadPage(
-        page: TuiPageId,
-        instance: string | undefined,
-    ): Promise<void> {
+    async reloadPage(page: TuiPageId, instance: string | undefined): Promise<void> {
         switch (page) {
             case "overview":
                 await this.options.domains.overview.refresh();
@@ -389,8 +343,7 @@ export class TuiRuntimeControlOperations {
             case "terminal":
                 return;
             case "goals":
-                if (instance !== undefined)
-                    await refreshTuiGoals(this.options.domains, instance);
+                if (instance !== undefined) await refreshTuiGoals(this.options.domains, instance);
                 return;
             case "config":
                 await this.options.domains.config.refresh();
@@ -412,18 +365,18 @@ export class TuiRuntimeControlOperations {
                 if (instance !== undefined) {
                     await refreshTuiAudit(this.options.domains, instance);
                     const route = currentTuiRoute(this.options.store.getState());
-                    if (route.page === "audit" && route.view === "context" &&
-                        route.scope === "context")
+                    if (
+                        route.page === "audit" &&
+                        route.view === "context" &&
+                        route.scope === "context"
+                    )
                         await this.options.domains.toolCalls.loadContext(instance, route.ctxId);
                 }
                 return;
         }
     }
 
-    async #refreshBestEffort(
-        panelKey: string,
-        refresh: () => Promise<void>,
-    ): Promise<void> {
+    async #refreshBestEffort(panelKey: string, refresh: () => Promise<void>): Promise<void> {
         const errorKey = `${panelKey}:operationRefresh`;
         try {
             await refresh();

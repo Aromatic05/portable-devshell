@@ -17,10 +17,7 @@ const supervisorPath = fileURLToPath(
 );
 const argv = process.argv.slice(2);
 const { command, prepare, runtimeArgv } = resolveTestspaceLaunchPlan(argv);
-const root = resolveTestspaceRoot(
-    repoRoot,
-    process.env.DEVSHELL_TESTSPACE_ROOT,
-);
+const root = resolveTestspaceRoot(repoRoot, process.env.DEVSHELL_TESTSPACE_ROOT);
 
 if (prepare) {
     run("pnpm", ["build"]);
@@ -34,12 +31,7 @@ if (process.platform === "linux") {
         supervisorPath,
     });
     try {
-        status = runInsideTestspaceNamespace(
-            namespace,
-            scriptPath,
-            runtimeArgv,
-            { cwd: repoRoot },
-        );
+        status = runInsideTestspaceNamespace(namespace, scriptPath, runtimeArgv, { cwd: repoRoot });
     } finally {
         const discardNamespace =
             command === "stop" ||
@@ -47,9 +39,7 @@ if (process.platform === "linux") {
             (namespace.created && command === "start" && status !== 0);
         if (discardNamespace) {
             await stopLinuxTestspaceNamespace(namespace).catch((error) => {
-                process.stderr.write(
-                    `${error instanceof Error ? error.message : String(error)}\n`,
-                );
+                process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
                 if (status === 0) status = 1;
             });
         }
@@ -71,8 +61,6 @@ function run(executable, args) {
     });
     if (result.error !== undefined) throw result.error;
     if (result.status !== 0) {
-        throw new Error(
-            `${executable} ${args.join(" ")} failed with ${String(result.status)}`,
-        );
+        throw new Error(`${executable} ${args.join(" ")} failed with ${String(result.status)}`);
     }
 }

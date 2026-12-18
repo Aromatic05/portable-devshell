@@ -50,8 +50,9 @@ export class McpOAuthOidcDatabase {
         if (this.#preparation === undefined) {
             const attempt = this.#prepare();
             this.#preparation = attempt;
-            try { await attempt; }
-            catch (error) {
+            try {
+                await attempt;
+            } catch (error) {
                 if (this.#preparation === attempt) this.#preparation = undefined;
                 throw error;
             }
@@ -61,7 +62,8 @@ export class McpOAuthOidcDatabase {
     async #prepare(): Promise<void> {
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         const directory = await lstat(this.directory);
-        if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error("OIDC storage must be a real directory, not a symbolic link.");
+        if (!directory.isDirectory() || directory.isSymbolicLink())
+            throw new Error("OIDC storage must be a real directory, not a symbolic link.");
         if (process.platform !== "win32") await chmod(this.directory, 0o700);
         await this.secureStorage(this.directory);
         const key = await realpath(this.directory);
@@ -73,21 +75,33 @@ export class McpOAuthOidcDatabase {
         this.#shared = shared;
         const release = await shared.lock.acquire();
         try {
-            for (const suffix of ["", "-journal", "-wal", "-shm"]) await assertRegularFile(this.#path + suffix);
+            for (const suffix of ["", "-journal", "-wal", "-shm"])
+                await assertRegularFile(this.#path + suffix);
             // Set permissions before SQLite can write secrets.
-            const file = await open(this.#path, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW ?? 0), 0o600);
+            const file = await open(
+                this.#path,
+                constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW ?? 0),
+                0o600,
+            );
             try {
-                if (!(await file.stat()).isFile()) throw new Error("OIDC database must be a regular file.");
+                if (!(await file.stat()).isFile())
+                    throw new Error("OIDC database must be a regular file.");
                 if (process.platform !== "win32") await file.chmod(0o600);
-            } finally { await file.close(); }
+            } finally {
+                await file.close();
+            }
             await this.secureFile(this.#path);
             await assertRegularFile(this.#path);
             const database = connect(this.#path);
             try {
                 initialize(database);
                 await migrateOidcJsonState(database, this.directory);
-            } finally { database.close(); }
-        } finally { release(); }
+            } finally {
+                database.close();
+            }
+        } finally {
+            release();
+        }
     }
 
     async run<T>(model: string, operation: (database: DatabaseSync) => T): Promise<T> {
@@ -116,8 +130,12 @@ export class McpOAuthOidcDatabase {
                     database.exec("ROLLBACK");
                     throw error;
                 }
-            } finally { database.close(); }
-        } finally { release(); }
+            } finally {
+                database.close();
+            }
+        } finally {
+            release();
+        }
     }
 
     revocationsSince(sequence: number): OidcRevocation[] {
@@ -126,9 +144,14 @@ export class McpOAuthOidcDatabase {
         // Never acquire a writer lock or wait behind a busy writer here.
         const database = new DatabaseSync(this.#path, { readOnly: true, timeout: 0 });
         try {
-            return database.prepare("SELECT rowid AS sequence, id AS grantId FROM revoked_grants WHERE rowid > ? ORDER BY rowid")
+            return database
+                .prepare(
+                    "SELECT rowid AS sequence, id AS grantId FROM revoked_grants WHERE rowid > ? ORDER BY rowid",
+                )
                 .all(sequence) as unknown as OidcRevocation[];
-        } finally { database.close(); }
+        } finally {
+            database.close();
+        }
     }
 
     async #begin(request: RequestTransaction): Promise<DatabaseSync> {
@@ -171,10 +194,15 @@ export class McpOAuthOidcDatabase {
                 try {
                     if (request.ready !== undefined) {
                         const database = await request.ready;
-                        try { database.exec(failed ? "ROLLBACK" : "COMMIT"); }
-                        finally { database.close(); }
+                        try {
+                            database.exec(failed ? "ROLLBACK" : "COMMIT");
+                        } finally {
+                            database.close();
+                        }
                     }
-                } finally { request.release?.(); }
+                } finally {
+                    request.release?.();
+                }
                 if (!failed) for (const notification of request.notifications) notification();
             }
         });
@@ -191,7 +219,9 @@ function connect(path: string): DatabaseSync {
 function initialize(database: DatabaseSync): void {
     database.exec("BEGIN IMMEDIATE");
     try {
-        const { user_version: version } = database.prepare("PRAGMA user_version").get() as { user_version: number };
+        const { user_version: version } = database.prepare("PRAGMA user_version").get() as {
+            user_version: number;
+        };
         if (version !== 0 && version !== SCHEMA_VERSION) {
             throw new Error(`Unsupported OIDC database schema version ${version}.`);
         }
@@ -219,14 +249,19 @@ function initialize(database: DatabaseSync): void {
 async function assertRegularFile(path: string): Promise<void> {
     try {
         const entry = await lstat(path);
-        if (!entry.isFile() || entry.isSymbolicLink()) throw new Error("OIDC database or journal must not be a symbolic link or special file.");
+        if (!entry.isFile() || entry.isSymbolicLink())
+            throw new Error(
+                "OIDC database or journal must not be a symbolic link or special file.",
+            );
     } catch (error) {
         if (!isMcpOAuthStorageMissing(error)) throw error;
     }
 }
 
 function assertModelAvailable(database: DatabaseSync, model: string): void {
-    const error = database.prepare("SELECT reason FROM oidc_migration_errors WHERE model = ?").get(model) as { reason: string } | undefined;
+    const error = database
+        .prepare("SELECT reason FROM oidc_migration_errors WHERE model = ?")
+        .get(model) as { reason: string } | undefined;
     if (error !== undefined) throw new McpOAuthModelMigrationError(model, error.reason);
 }
 
@@ -236,7 +271,9 @@ class AsyncMutex {
     async acquire(): Promise<() => void> {
         const previous = this.#tail;
         let release!: () => void;
-        this.#tail = new Promise<void>((resolve) => { release = resolve; });
+        this.#tail = new Promise<void>((resolve) => {
+            release = resolve;
+        });
         await previous;
         return release;
     }

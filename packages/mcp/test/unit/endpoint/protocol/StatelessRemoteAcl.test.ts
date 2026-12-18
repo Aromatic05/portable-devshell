@@ -91,15 +91,13 @@ test("stateless MCP endpoint supports ACL-governed remote instance routing", asy
             listed.map((tool) => tool.name),
             ["bash_run", "code_eval"],
         );
-        const bashProps = (
-            listed[0]!.inputSchema as { properties?: Record<string, unknown> }
-        ).properties!;
+        const bashProps = (listed[0]!.inputSchema as { properties?: Record<string, unknown> })
+            .properties!;
         assert.notEqual(bashProps.instance, undefined);
         assert.notEqual(bashProps.cwd, undefined);
 
-        const codeEvalProps = (
-            listed[1]!.inputSchema as { properties?: Record<string, unknown> }
-        ).properties!;
+        const codeEvalProps = (listed[1]!.inputSchema as { properties?: Record<string, unknown> })
+            .properties!;
         assert.notEqual(codeEvalProps.workspace, undefined);
         assert.equal(codeEvalProps.ctxId, undefined);
         assert.equal(codeEvalProps.instance, undefined);

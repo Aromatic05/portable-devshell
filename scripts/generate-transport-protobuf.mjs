@@ -3,14 +3,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 const root = new URL("../", import.meta.url);
-const protoUrl = new URL(
-    "packages/shared/src/transport/envelope/Envelope.proto",
-    root,
-);
-const outputUrl = new URL(
-    "packages/shared/src/transport/envelope/Schema.ts",
-    root,
-);
+const protoUrl = new URL("packages/shared/src/transport/envelope/Envelope.proto", root);
+const outputUrl = new URL("packages/shared/src/transport/envelope/Schema.ts", root);
 const require = createRequire(new URL("packages/shared/package.json", root));
 const protobuf = require("protobufjs");
 const source = await readFile(protoUrl, "utf8");

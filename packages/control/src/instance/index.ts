@@ -69,47 +69,40 @@ export class ControlInstances {
     async reconcile(signal?: AbortSignal): Promise<void> {
         const editor = this.#editor;
         if (editor === undefined || signal?.aborted) return;
-        const pending = (await editor.listCleanupDebts())
-            .filter((record) => record.state === "pending");
+        const pending = (await editor.listCleanupDebts()).filter(
+            (record) => record.state === "pending",
+        );
         let cursor = 0;
-        const workers = Array.from(
-            { length: Math.min(4, pending.length) },
-            async () => {
-                // Refill a completed slot immediately, independently of a
-                // sibling SSH provider that remains unreachable.
-                while (!signal?.aborted) {
-                    const record = pending[cursor++];
-                    if (record === undefined) return;
-                    const name = record.instance;
-                    if (this.#recoveringNames.has(name)) continue;
-                    const run = editor.reconcileCleanupDebt(name);
-                    this.#recoveringNames.set(name, { task: run, editor });
-                    try {
-                        await run;
-                    } catch (error) {
-                        console.warn(
-                            "Instance cleanup debt reconciliation deferred:",
-                            name,
-                            error,
-                        );
-                    } finally {
-                        if (this.#recoveringNames.get(name)?.task === run)
-                            this.#recoveringNames.delete(name);
-                        if (this.#quarantinedNames.delete(name)) {
-                            // Do not instantiate from a stale editor snapshot.
-                            // A new Control start reloads durable debt state.
-                            this.#onRecoveryFenceCleared?.();
-                        }
+        const workers = Array.from({ length: Math.min(4, pending.length) }, async () => {
+            // Refill a completed slot immediately, independently of a
+            // sibling SSH provider that remains unreachable.
+            while (!signal?.aborted) {
+                const record = pending[cursor++];
+                if (record === undefined) return;
+                const name = record.instance;
+                if (this.#recoveringNames.has(name)) continue;
+                const run = editor.reconcileCleanupDebt(name);
+                this.#recoveringNames.set(name, { task: run, editor });
+                try {
+                    await run;
+                } catch (error) {
+                    console.warn("Instance cleanup debt reconciliation deferred:", name, error);
+                } finally {
+                    if (this.#recoveringNames.get(name)?.task === run)
+                        this.#recoveringNames.delete(name);
+                    if (this.#quarantinedNames.delete(name)) {
+                        // Do not instantiate from a stale editor snapshot.
+                        // A new Control start reloads durable debt state.
+                        this.#onRecoveryFenceCleared?.();
                     }
                 }
-            },
-        );
+            }
+        });
         await Promise.allSettled(workers);
     }
 
     connectionClosed(connectionId: string): void {
-        for (const instance of this.#registry.list())
-            instance.connectionClosed(connectionId);
+        for (const instance of this.#registry.list()) instance.connectionClosed(connectionId);
     }
 
     async load(config: ControlConfig): Promise<void> {
@@ -121,23 +114,26 @@ export class ControlInstances {
                 if (this.#recoveringNames.has(definition.name)) {
                     this.#quarantinedNames.add(definition.name);
                     console.warn(
-                        "Instance " + definition.name + " is deferred: previous Control lifecycle cleanup is still running.",
+                        "Instance " +
+                            definition.name +
+                            " is deferred: previous Control lifecycle cleanup is still running.",
                     );
                     continue;
                 }
                 try {
                     created.push(this.createRuntimeInstance(definition));
                 } catch (error) {
-                    console.warn(`Instance ${definition.name} is unavailable; others remain active:`, error);
+                    console.warn(
+                        `Instance ${definition.name} is unavailable; others remain active:`,
+                        error,
+                    );
                 }
             }
             this.#registry = new InstanceRegistry(created);
         } catch (error) {
             const cleanupFailures: unknown[] = [];
             for (const instance of created)
-                await instance.close().catch((cleanupError) =>
-                    cleanupFailures.push(cleanupError),
-                );
+                await instance.close().catch((cleanupError) => cleanupFailures.push(cleanupError));
             this.reset();
             if (cleanupFailures.length > 0) {
                 throw new AggregateError(

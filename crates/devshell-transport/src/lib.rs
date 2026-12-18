@@ -2,10 +2,10 @@ use std::io::{self, Read, Write};
 use std::sync::mpsc;
 use std::thread;
 
+use crate::endpoint::channel::{EndpointPaths, LocalIpcStream};
 use devshell_worker_core::home::set_stable_working_directory;
 use devshell_worker_core::instance::InstanceName;
 use devshell_worker_core::instance::storage::InstancePaths;
-use crate::endpoint::channel::{EndpointPaths, LocalIpcStream};
 
 pub mod endpoint;
 pub mod envelope;

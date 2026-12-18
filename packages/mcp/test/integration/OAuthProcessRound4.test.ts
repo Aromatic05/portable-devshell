@@ -19,11 +19,14 @@ test("round4 isolated-runtime restart preserves usable JWKS and durable access r
     t.after(() => rm(directory, { recursive: true, force: true }));
     const child = async (phase: string, signature = ""): Promise<RestartEvidence> => {
         const worker = new Worker(new URL("./OAuthProcessRound4.ts", import.meta.url), {
-            execArgv: ["--import", "tsx"], workerData: [directory, phase, signature],
+            execArgv: ["--import", "tsx"],
+            workerData: [directory, phase, signature],
         });
         let result: RestartEvidence | undefined;
         const code = await new Promise<number>((resolve, reject) => {
-            worker.on("message", (value) => { result = value; });
+            worker.on("message", (value) => {
+                result = value;
+            });
             worker.once("error", reject);
             worker.once("exit", resolve);
         });
@@ -42,5 +45,7 @@ test("round4 isolated-runtime restart preserves usable JWKS and durable access r
     assert.equal(after.privateDigest, before.privateDigest);
     assert.deepEqual(after.verified, before.verified);
     assert.equal(after.verified.clientId, "restart-client");
-    t.diagnostic("two fresh Worker isolates with separate module caches; real OIDC GET /jwks via memory HTTP; no TCP/browser/process restart claim");
+    t.diagnostic(
+        "two fresh Worker isolates with separate module caches; real OIDC GET /jwks via memory HTTP; no TCP/browser/process restart claim",
+    );
 });

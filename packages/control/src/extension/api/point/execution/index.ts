@@ -40,14 +40,22 @@ export async function resolveExecutionDrivers(
     const usedOrders = new Set(environmentSelections.map(({ order }) => order));
     const selectedNames = new Set(environmentSelections.map(({ name }) => name));
     for (const declaration of extensions.listDeclarations(environment.id)) {
-        if (declaration.declaration.automatic !== true || selectedNames.has(declaration.id)) continue;
+        if (declaration.declaration.automatic !== true || selectedNames.has(declaration.id))
+            continue;
         const order = nextAutomaticOrder(usedOrders);
         if (order === undefined) {
-            console.warn(`Automatic execution environment ${declaration.id} skipped: no free order.`);
+            console.warn(
+                `Automatic execution environment ${declaration.id} skipped: no free order.`,
+            );
             continue;
         }
         try {
-            const driver = await resolveDriver(extensions, environment.id, declaration.id, declaration);
+            const driver = await resolveDriver(
+                extensions,
+                environment.id,
+                declaration.id,
+                declaration,
+            );
             environmentSelections.push({
                 order,
                 name: declaration.id,
@@ -67,21 +75,20 @@ export async function resolveExecutionDrivers(
         environmentSelections.sort((left, right) => left.order - right.order);
 
     const selectedSandbox = config.sandbox;
-    const sandboxSelection = selectedSandbox === undefined
-        ? undefined
-        : {
-            ...selectedSandbox,
-            driver: BUILTIN_SANDBOXES.has(selectedSandbox.name)
-                ? undefined
-                : await resolveDriver(extensions, sandbox.id, selectedSandbox.name),
-        };
+    const sandboxSelection =
+        selectedSandbox === undefined
+            ? undefined
+            : {
+                  ...selectedSandbox,
+                  driver: BUILTIN_SANDBOXES.has(selectedSandbox.name)
+                      ? undefined
+                      : await resolveDriver(extensions, sandbox.id, selectedSandbox.name),
+              };
     return {
         ...(config.environment === undefined && environmentSelections.length === 0
             ? {}
             : { environment: environmentSelections }),
-        ...(sandboxSelection === undefined
-            ? {}
-            : { sandbox: sandboxSelection }),
+        ...(sandboxSelection === undefined ? {} : { sandbox: sandboxSelection }),
     };
 }
 
@@ -104,7 +111,9 @@ async function resolveDriver(
     try {
         const binding = acquired.registration.binding as ExecutionDriverDescriptor;
         if (binding.name !== name || binding.version !== 1) {
-            throw new TypeError("Execution Provider " + pointId + "/" + name + " returned an invalid driver.");
+            throw new TypeError(
+                "Execution Provider " + pointId + "/" + name + " returned an invalid driver.",
+            );
         }
         return structuredClone(binding);
     } finally {

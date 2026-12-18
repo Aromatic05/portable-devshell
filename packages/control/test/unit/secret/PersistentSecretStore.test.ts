@@ -89,10 +89,7 @@ test("PersistentSecretStore encrypts on disk, reloads across restarts, enforces 
         extensionId: "web",
         vault: reloaded,
     });
-    assert.equal(
-        (await webCap.get("BRAVE_API_KEY"))?.utf8,
-        "brave-super-secret-token-123",
-    );
+    assert.equal((await webCap.get("BRAVE_API_KEY"))?.utf8, "brave-super-secret-token-123");
     assert.equal(await webCap.get("MASTER_PASS"), undefined);
     assert.equal(await webCap.has("MASTER_PASS"), false);
     assert.equal(await webCap.get("OTHER_KEY"), undefined);
@@ -105,7 +102,10 @@ test("PersistentSecretStore encrypts on disk, reloads across restarts, enforces 
         extensionId: "web",
         vault: reloaded,
     });
-    await assert.rejects(() => deniedCap.get("BRAVE_API_KEY"), /did not declare the secrets capability/u);
+    await assert.rejects(
+        () => deniedCap.get("BRAVE_API_KEY"),
+        /did not declare the secrets capability/u,
+    );
 
     // TTL expiration prunes expired persistent secret.
     now += 6_000;
@@ -142,21 +142,15 @@ test("dispatchSecretStoreRequest gates persistent operations to localOwner and l
 
     await assert.rejects(
         () =>
-            dispatchSecretStoreRequest(
-                service,
-                { op: "persistentList" },
-                undefined,
-                { localOwner: false },
-            ),
+            dispatchSecretStoreRequest(service, { op: "persistentList" }, undefined, {
+                localOwner: false,
+            }),
         /requires local owner authority/u,
     );
 
-    const beforeSlots = (await dispatchSecretStoreRequest(
-        service,
-        { op: "slots" },
-        undefined,
-        { localOwner: true },
-    )) as { slots: Array<{ configured: boolean; key: string }> };
+    const beforeSlots = (await dispatchSecretStoreRequest(service, { op: "slots" }, undefined, {
+        localOwner: true,
+    })) as { slots: Array<{ configured: boolean; key: string }> };
     assert.equal(beforeSlots.slots.length, 1);
     assert.equal(beforeSlots.slots[0]?.configured, false);
 

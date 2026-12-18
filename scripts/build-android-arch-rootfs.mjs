@@ -135,9 +135,7 @@ if (arch !== "arm64" && arch !== "x64") {
 }
 const source = readArg(args, "--source", "official");
 const mirror = readArg(args, "--mirror", DEFAULT_MIRRORS[arch]);
-const output = resolve(
-    readArg(args, "--output", `portable-devshell-arch-${arch}.tar.gz`),
-);
+const output = resolve(readArg(args, "--output", `portable-devshell-arch-${arch}.tar.gz`));
 
 const workDir = mkdtempSync(resolve(tmpdir(), "devshell-arch-rootfs-"));
 try {

@@ -94,9 +94,7 @@ test("MessagePreferenceStore applies incremental patches without clobbering unre
 });
 
 test("MessagePreferenceStore imports only preference fields that are still missing on the server", async () => {
-    const root = await createTestTempDirectory(
-        "message-preferences-initialize",
-    );
+    const root = await createTestTempDirectory("message-preferences-initialize");
     const store = new MessagePreferenceStore(
         join(root, "message-preferences.json"),
         databaseCapability(() => join(root, "message-preferences.sqlite3")),
@@ -133,9 +131,7 @@ test("MessagePreferenceStore imports only preference fields that are still missi
 test("MessagePreferenceStore migrates legacy JSON once without destroying the original", async () => {
     const root = await createTestTempDirectory("message-preferences-legacy");
     const legacy = join(root, "message-preferences.json");
-    const fixture = databaseCapability(() =>
-        join(root, "message-preferences.sqlite3"),
-    );
+    const fixture = databaseCapability(() => join(root, "message-preferences.sqlite3"));
     const snapshot = {
         hiddenContexts: { "ctx-legacy": true as const },
         orderByWorkspace: { "/workspace": ["alpha\u0000ctx-legacy"] },
@@ -154,9 +150,6 @@ test("MessagePreferenceStore migrates legacy JSON once without destroying the or
     assert.equal(await readFile(legacy, "utf8"), source);
     await assert.rejects(first.read(), /closed/u);
     const second = new MessagePreferenceStore(legacy, fixture);
-    assert.equal(
-        (await second.read()).titles["alpha\u0000ctx-legacy"],
-        "Updated title",
-    );
+    assert.equal((await second.read()).titles["alpha\u0000ctx-legacy"], "Updated title");
     await second.close();
 });

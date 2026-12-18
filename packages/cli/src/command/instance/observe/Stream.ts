@@ -17,10 +17,7 @@ export async function followCliCommandWatchStream(
         while (!options.signal?.aborted) {
             const fromSeq = await options.loadFromSeq();
             if (options.signal?.aborted) return;
-            if (
-                options.maxEvents !== undefined &&
-                handled >= options.maxEvents
-            ) {
+            if (options.maxEvents !== undefined && handled >= options.maxEvents) {
                 return;
             }
             try {
@@ -44,10 +41,7 @@ export async function followCliCommandWatchStream(
             ) {
                 try {
                     const active = stream;
-                    const event = await untilOutputClosed(
-                        () => active.nextEvent(),
-                        options.signal,
-                    );
+                    const event = await untilOutputClosed(() => active.nextEvent(), options.signal);
                     if (event === outputClosed) return;
                 } catch (error) {
                     stream.close();

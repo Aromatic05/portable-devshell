@@ -9,8 +9,6 @@ import { AuditEventStore } from "./event/index.js";
 import { LogStoreInstance } from "./log/index.js";
 import { AuditToolCallStore } from "./toolcall/index.js";
 
-
-
 class AuditRuntimeInstance implements AuditRuntime {
     readonly api: AuditApi;
     readonly #eventStore: AuditEventStore;
@@ -24,10 +22,7 @@ class AuditRuntimeInstance implements AuditRuntime {
             ...resolveAuditStorageLimits(options.limits),
             now: options.now,
         });
-        this.#eventStore = new AuditEventStore(
-            this.#database,
-            options.eventBufferSize,
-        );
+        this.#eventStore = new AuditEventStore(this.#database, options.eventBufferSize);
         this.#logStore = new LogStoreInstance(
             options.instanceName,
             this.#database.store<InstanceLogEntry>("logs", {
@@ -41,8 +36,7 @@ class AuditRuntimeInstance implements AuditRuntime {
             events: this.#eventStore,
             logs: this.#logStore,
             toolCalls: this.#toolCallStore,
-            state: <TValue>(namespace: string) =>
-                this.#state<TValue>(namespace),
+            state: <TValue>(namespace: string) => this.#state<TValue>(namespace),
         };
     }
 

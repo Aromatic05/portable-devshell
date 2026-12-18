@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import test from "node:test";
 
-import { ContainerAdoptionStore, containerAdoptionOwner } from "../../../../src/instance/runtime/provision/container/Adoption.ts";
+import {
+    ContainerAdoptionStore,
+    containerAdoptionOwner,
+} from "../../../../src/instance/runtime/provision/container/Adoption.ts";
 import { existingFixture, existingId, replacementId } from "./ExistingHarness.ts";
 
-const mutations = (calls: Array<{ operation: string; args: readonly string[] }>) => calls.filter(({ args }) => args[0] !== "inspect");
+const mutations = (calls: Array<{ operation: string; args: readonly string[] }>) =>
+    calls.filter(({ args }) => args[0] !== "inspect");
 
 test("Existing reconstructs durable adoption with the verified stable container ID", async (t) => {
     const f = await existingFixture(t);
@@ -14,10 +18,19 @@ test("Existing reconstructs durable adoption with the verified stable container 
     assert.equal(await resumed.isAvailable(), true);
     await resumed.ensureReady("connectChannel");
     assert.equal(f.target(), existingId);
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
     await resumed.afterWorkerStop();
     assert.equal(f.state()?.status, "stopped");
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId], ["stop", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [
+            ["start", existingId],
+            ["stop", existingId],
+        ],
+    );
 });
 
 test("Existing rejects an unproven running container for every runtime entry point", async (t) => {
@@ -40,7 +53,10 @@ test("Existing invalidates durable provenance when a same-name container is repl
     await assert.rejects(f.provision().afterWorkerStop(), /already running/u);
     f.replace(existingId);
     await assert.rejects(f.provision().isAvailable(), /already running/u);
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
 
 test("Existing refuses external restart of the same stable ID and invalidates its old start identity", async (t) => {
@@ -48,30 +64,52 @@ test("Existing refuses external restart of the same stable ID and invalidates it
     await f.provision().ensureReady("start");
     f.externalRestart();
     await assert.rejects(f.provision().isAvailable(), /already running/u);
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
 
 test("Existing config ownership and explicit generation cannot borrow another adoption", async (t) => {
     const f = await existingFixture(t);
     await f.provision({ ...f.adoption, generation: "generation-1" }).ensureReady("start");
-    await assert.rejects(f.provision({ ...f.adoption, owner: "instance-beta/config-1" }).isAvailable(), /already running/u);
-    await assert.rejects(f.provision({ ...f.adoption, generation: "generation-2" }).isAvailable(), /generation changed/u);
-    assert.equal(await f.provision({ ...f.adoption, generation: "generation-1" }).isAvailable(), true);
+    await assert.rejects(
+        f.provision({ ...f.adoption, owner: "instance-beta/config-1" }).isAvailable(),
+        /already running/u,
+    );
+    await assert.rejects(
+        f.provision({ ...f.adoption, generation: "generation-2" }).isAvailable(),
+        /generation changed/u,
+    );
+    assert.equal(
+        await f.provision({ ...f.adoption, generation: "generation-1" }).isAvailable(),
+        true,
+    );
 });
 
 test("Existing owner migration preserves generation fencing and excludes the previous controller", async (t) => {
     const f = await existingFixture(t);
     const previousOwner = "instance-alpha/previous-config";
-    const previous = f.provision({ ...f.adoption, owner: previousOwner, generation: "generation-1" });
+    const previous = f.provision({
+        ...f.adoption,
+        owner: previousOwner,
+        generation: "generation-1",
+    });
     await previous.ensureReady("start");
-    await assert.rejects(f.provision({ ...f.adoption, previousOwner, generation: "generation-2" }).isAvailable(), /generation changed/u);
+    await assert.rejects(
+        f.provision({ ...f.adoption, previousOwner, generation: "generation-2" }).isAvailable(),
+        /generation changed/u,
+    );
     assert.equal(await previous.isAvailable(), true);
     const current = f.provision({ ...f.adoption, previousOwner, generation: "generation-1" });
     assert.equal(await current.isAvailable(), true);
     await assert.rejects(previous.afterWorkerStop(), /already running/u);
     await previous.retire();
     assert.equal(await current.isAvailable(), true);
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
 
 test("Existing failed start creates no adoption and a stopped-container retry succeeds", async (t) => {
@@ -113,15 +151,24 @@ test("Existing without lifecycle adoption preserves external container and its v
     assert.equal(await f.provision().isAvailable(), true);
     await provision.retire();
     await assert.rejects(f.provision().isAvailable(), /already running/u);
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
 
 test("Existing concurrent reconstructed starts serialize into one adoption and one provider start", async (t) => {
     const f = await existingFixture(t);
     const provisions = Array.from({ length: 8 }, () => f.provision());
     await Promise.all(provisions.map((provision) => provision.ensureReady("start")));
-    assert.deepEqual(await Promise.all(provisions.map((provision) => provision.isAvailable())), Array(8).fill(true));
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        await Promise.all(provisions.map((provision) => provision.isAvailable())),
+        Array(8).fill(true),
+    );
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
 
 test("Existing concurrent different owners cannot claim the same persisted adoption", async (t) => {
@@ -130,7 +177,10 @@ test("Existing concurrent different owners cannot claim the same persisted adopt
         f.provision().ensureReady("start"),
         f.provision({ ...f.adoption, owner: "foreign-generation" }).ensureReady("start"),
     ]);
-    assert.deepEqual(outcomes.map(({ status }) => status), ["fulfilled", "rejected"]);
+    assert.deepEqual(
+        outcomes.map(({ status }) => status),
+        ["fulfilled", "rejected"],
+    );
     assert.equal(mutations(f.calls).length, 1);
 });
 
@@ -167,7 +217,14 @@ test("Existing temporary retirement start is ID pinned, restores stop and retrie
     await provision.finishRuntimeRetire();
     await provision.finishRuntimeRetire();
     assert.equal(f.state()?.status, "stopped");
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId], ["stop", existingId], ["stop", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [
+            ["start", existingId],
+            ["stop", existingId],
+            ["stop", existingId],
+        ],
+    );
 });
 
 test("Existing temporary retirement refuses to stop a replacement container", async (t) => {
@@ -177,7 +234,10 @@ test("Existing temporary retirement refuses to stop a replacement container", as
     f.replace();
     await assert.rejects(provision.finishRuntimeRetire(), /identity changed/u);
     assert.equal(f.state()?.id, replacementId);
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
 
 test("Existing missing resources clear stale provenance and never trigger provider mutation", async (t) => {
@@ -215,7 +275,10 @@ test("Existing replacement between stopped inspection and start never starts the
     await assert.rejects(f.provision().ensureReady("start"), /could not be verified/u);
     assert.equal(f.state()?.status, "stopped");
     assert.equal(f.state()?.id, replacementId);
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
 
 test("Existing provider executable and backend cannot borrow another adoption identity", async (t) => {
@@ -243,7 +306,13 @@ test("Existing invalidation cannot let a stale runtime borrow a replacement's la
     await assert.rejects(stale.afterWorkerStop(), /generation changed/u);
     assert.equal(await current.isAvailable(), true);
     assert.equal(f.state()?.status, "running");
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId], ["start", replacementId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [
+            ["start", existingId],
+            ["start", replacementId],
+        ],
+    );
 });
 
 test("Existing intentional stop keeps the old runtime fenced from another runtime's later generation", async (t) => {
@@ -255,15 +324,27 @@ test("Existing intentional stop keeps the old runtime fenced from another runtim
     await current.ensureReady("start");
     await assert.rejects(stale.afterWorkerStop(), /generation changed/u);
     assert.equal(await current.isAvailable(), true);
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId], ["stop", existingId], ["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [
+            ["start", existingId],
+            ["stop", existingId],
+            ["start", existingId],
+        ],
+    );
 });
-
 
 test("Existing separate SQLite databases cannot concurrently own one physical container start", async (t) => {
     const f = await existingFixture(t);
-    const second = { ...f.adoption, databaseFile: `${f.root}/second.sqlite3`, owner: "second-instance" };
+    const second = {
+        ...f.adoption,
+        databaseFile: `${f.root}/second.sqlite3`,
+        owner: "second-instance",
+    };
     let releaseInspections!: () => void;
-    const bothInspected = new Promise<void>((resolve) => { releaseInspections = resolve; });
+    const bothInspected = new Promise<void>((resolve) => {
+        releaseInspections = resolve;
+    });
     let inspections = 0;
     f.intercept(async (operation) => {
         if (operation !== "inspectContainerIdentity" || inspections >= 2) return;
@@ -271,10 +352,16 @@ test("Existing separate SQLite databases cannot concurrently own one physical co
         if (inspections === 2) releaseInspections();
         await bothInspected;
     });
-    const outcomes = await Promise.allSettled([f.provision().ensureReady("start"), f.provision(second).ensureReady("start")]);
+    const outcomes = await Promise.allSettled([
+        f.provision().ensureReady("start"),
+        f.provision(second).ensureReady("start"),
+    ]);
     assert.equal(outcomes.filter(({ status }) => status === "fulfilled").length, 1);
     assert.equal(outcomes.filter(({ status }) => status === "rejected").length, 1);
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
 
 test("Existing fresh uninspected retirement revokes adoption without stopping the external resource", async (t) => {
@@ -283,7 +370,10 @@ test("Existing fresh uninspected retirement revokes adoption without stopping th
     await f.provision().retire();
     await assert.rejects(f.provision().isAvailable(), /already running/u);
     assert.equal(f.state()?.status, "running");
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
 
 test("Existing temporary retirement start persists provenance so a fresh runtime can retry failed physical stop", async (t) => {
@@ -296,28 +386,51 @@ test("Existing temporary retirement start persists provenance so a fresh runtime
     assert.equal(await resumed.prepareRuntimeRetire(), true);
     await resumed.finishRuntimeRetire();
     assert.equal(f.state()?.status, "stopped");
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId], ["stop", existingId], ["stop", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [
+            ["start", existingId],
+            ["stop", existingId],
+            ["stop", existingId],
+        ],
+    );
 });
-
 
 test("Existing revocation fences a second legacy database for the same still-running physical start", async (t) => {
     const f = await existingFixture(t, false);
     const first = f.provision();
     await first.ensureReady("start");
-    const record = await new ContainerAdoptionStore(f.adoption.databaseFile).transaction(async (tx) => tx.read());
+    const record = await new ContainerAdoptionStore(f.adoption.databaseFile).transaction(
+        async (tx) => tx.read(),
+    );
     assert.ok(record);
-    const second = { ...f.adoption, databaseFile: `${f.root}/second.sqlite3`, owner: "second-instance" };
+    const second = {
+        ...f.adoption,
+        databaseFile: `${f.root}/second.sqlite3`,
+        owner: "second-instance",
+    };
     // Model the duplicated ownership records left by an older controller.
-    await new ContainerAdoptionStore(second.databaseFile).transaction(async (tx) => tx.write({
-        containerId: record.containerId, startedAt: record.startedAt, generation: "old-second-generation",
-        owner: containerAdoptionOwner([second.owner, f.operations.provider, f.operations.binary, f.config]),
-    }));
+    await new ContainerAdoptionStore(second.databaseFile).transaction(async (tx) =>
+        tx.write({
+            containerId: record.containerId,
+            startedAt: record.startedAt,
+            generation: "old-second-generation",
+            owner: containerAdoptionOwner([
+                second.owner,
+                f.operations.provider,
+                f.operations.binary,
+                f.config,
+            ]),
+        }),
+    );
     await first.retire();
     await assert.rejects(f.provision(second).isAvailable(), /already running/u);
     assert.equal(f.state()?.status, "running");
-    assert.deepEqual(mutations(f.calls).map(({ args }) => args), [["start", existingId]]);
+    assert.deepEqual(
+        mutations(f.calls).map(({ args }) => args),
+        [["start", existingId]],
+    );
 });
-
 
 test("Existing damaged stable-ID provenance cannot escape the resource lease directory during retirement", async (t) => {
     const f = await existingFixture(t);

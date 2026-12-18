@@ -15,10 +15,7 @@ test("release asset jobs install the frozen dependency graph before building", a
     const workflow = await readReleaseWorkflow();
     const buildStart = workflow.indexOf("    build-worker:\n");
     const publishStart = workflow.indexOf("    publish:\n", buildStart);
-    assert.ok(
-        buildStart >= 0 && publishStart > buildStart,
-        "release build-worker job must exist",
-    );
+    assert.ok(buildStart >= 0 && publishStart > buildStart, "release build-worker job must exist");
     const buildJob = workflow.slice(buildStart, publishStart);
     const install = buildJob.indexOf("pnpm install --frozen-lockfile");
     const build = buildJob.indexOf("pnpm build");
@@ -26,10 +23,7 @@ test("release asset jobs install the frozen dependency graph before building", a
         install >= 0,
         "release build-worker must install dependencies from the frozen lockfile",
     );
-    assert.ok(
-        build > install,
-        "release build-worker must install dependencies before pnpm build",
-    );
+    assert.ok(build > install, "release build-worker must install dependencies before pnpm build");
 });
 
 test("release matrix publishes platform-neutral official Extensions, web runtimes, and no Provider artifacts", async () => {
@@ -89,19 +83,13 @@ test("release automation writes a scoped conventional version bump commit", asyn
         workflow,
         /git add package\.json crates\/devshell-worker\/Cargo\.toml crates\/devshell-android-container\/Cargo\.toml Cargo\.lock scripts\/install-local\.test\.mjs/u,
     );
-    assert.match(
-        workflow,
-        /git commit -m "chore\(release\): bump version to \$next_version"/u,
-    );
+    assert.match(workflow, /git commit -m "chore\(release\): bump version to \$next_version"/u);
 });
 
 test("release publish hashes installer scripts using bare filenames inside release-assets", async () => {
     const workflow = await readReleaseWorkflow();
     const publishStart = workflow.indexOf("    publish:\n");
-    const bumpStart = workflow.indexOf(
-        "    bump-next-development-version:\n",
-        publishStart,
-    );
+    const bumpStart = workflow.indexOf("    bump-next-development-version:\n", publishStart);
     assert.ok(
         publishStart > 0 && bumpStart > publishStart,
         "release workflow must include publish before bump-next-development-version",
@@ -115,10 +103,7 @@ test("release publish hashes installer scripts using bare filenames inside relea
         publishJob,
         /\(cd \.\/release-assets && sha256sum install-release\.ps1 > install-release\.ps1\.sha256\)/u,
     );
-    assert.doesNotMatch(
-        publishJob,
-        /sha256sum \.\/release-assets\/install-release\.(?:sh|ps1)/u,
-    );
+    assert.doesNotMatch(publishJob, /sha256sum \.\/release-assets\/install-release\.(?:sh|ps1)/u);
 });
 
 test("release workflow builds Android workers, verifies 16KB ELF alignment, and publishes split APKs", async () => {
@@ -142,8 +127,14 @@ test("release workflow builds Android workers, verifies 16KB ELF alignment, and 
     assert.match(androidAppJob, /pnpm build:android-container android-x64 --verify-elf/u);
     assert.match(androidAppJob, /pattern: release-assets-@\(linux\|android\)-@\(arm64\|x64\)/u);
     assert.match(androidAppJob, /-PnativeAssetsDir="\$PWD\/native-assets"/u);
-    assert.match(androidAppJob, /testArm64DebugUnitTest testX64DebugUnitTest lintArm64Debug lintX64Debug assembleRelease/u);
-    assert.match(androidAppJob, /bash \.\/scripts\/package-android-apks\.sh release \.\/release-assets/u);
+    assert.match(
+        androidAppJob,
+        /testArm64DebugUnitTest testX64DebugUnitTest lintArm64Debug lintX64Debug assembleRelease/u,
+    );
+    assert.match(
+        androidAppJob,
+        /bash \.\/scripts\/package-android-apks\.sh release \.\/release-assets/u,
+    );
 
     const publishJob = workflow.slice(publishStart);
     assert.match(publishJob, /- build-android-worker/u);

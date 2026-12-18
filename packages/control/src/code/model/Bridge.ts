@@ -35,9 +35,7 @@ export function buildBootstrapCatalog(options: {
     objects: readonly CodeObjectDescriptor[];
 }): CodeBootstrapCatalog {
     return {
-        ...(options.activeInstance === undefined
-            ? {}
-            : { activeInstance: options.activeInstance }),
+        ...(options.activeInstance === undefined ? {} : { activeInstance: options.activeInstance }),
         ...(options.activeWorkspace === undefined
             ? {}
             : { activeWorkspace: options.activeWorkspace }),
@@ -53,20 +51,15 @@ export function buildBootstrapCatalog(options: {
                           handleMethods: object.handleMethods.map((method) => ({
                               name: method.name,
                               requiresWorkspace:
-                                  method.requiresWorkspace ??
-                                  objectRequiresWorkspace,
+                                  method.requiresWorkspace ?? objectRequiresWorkspace,
                               signature: formatMethodSignature(method),
                           })),
                       }),
                 id: object.id,
                 methods: object.methods.map((method) => ({
                     name: method.name,
-                    requiresWorkspace:
-                        method.requiresWorkspace ?? objectRequiresWorkspace,
-                    signature: formatMethodSignature(
-                        method,
-                        `devshell.${object.id}`,
-                    ),
+                    requiresWorkspace: method.requiresWorkspace ?? objectRequiresWorkspace,
+                    signature: formatMethodSignature(method, `devshell.${object.id}`),
                 })),
                 requiresWorkspace: objectRequiresWorkspace,
                 scopeLevel: object.scopeLevel,

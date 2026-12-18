@@ -16,13 +16,22 @@ try {
     const listContexts = () => JSON.parse(runCli(["context", "list"], fixture.env).stdout);
     const contextsBefore = listContexts();
     const statelessList = await postJson(statelessEndpoint, {
-        jsonrpc: "2.0", id: "req-stateless-list", method: "tools/list",
+        jsonrpc: "2.0",
+        id: "req-stateless-list",
+        method: "tools/list",
     });
     assert.equal(statelessList.headers.get("mcp-session-id"), null);
     const statelessTools = statelessList.body.result?.tools;
     assert.deepEqual(statelessTools?.map(({ name }) => name).sort(), [
-        "bash_run", "code_eval", "file_edit", "file_glob", "file_grep", "file_read",
-        "task_input", "task_inspect", "task_manage",
+        "bash_run",
+        "code_eval",
+        "file_edit",
+        "file_glob",
+        "file_grep",
+        "file_read",
+        "task_input",
+        "task_inspect",
+        "task_manage",
     ]);
     for (const tool of statelessTools) {
         assert.equal(Object.hasOwn(tool.inputSchema.properties, "ctxId"), false);
@@ -45,21 +54,37 @@ try {
         assert.equal(Object.hasOwn(statelessManage.inputSchema.properties, field), true, field);
     }
     for (const omitted of ["shell", "cols", "rows"]) {
-        assert.equal(Object.hasOwn(statelessManage.inputSchema.properties, omitted), false, omitted);
+        assert.equal(
+            Object.hasOwn(statelessManage.inputSchema.properties, omitted),
+            false,
+            omitted,
+        );
     }
 
-    const statelessCall = async (id, name, args) => (await postJson(statelessEndpoint, {
-        jsonrpc: "2.0", id: `req-stateless-${id}`, method: "tools/call",
-        params: { name, arguments: args },
-    })).body;
-    const missingCwd = await statelessCall("missing-cwd", "bash_run", { command: "pwd", waitMs: 30_000 });
+    const statelessCall = async (id, name, args) =>
+        (
+            await postJson(statelessEndpoint, {
+                jsonrpc: "2.0",
+                id: `req-stateless-${id}`,
+                method: "tools/call",
+                params: { name, arguments: args },
+            })
+        ).body;
+    const missingCwd = await statelessCall("missing-cwd", "bash_run", {
+        command: "pwd",
+        waitMs: 30_000,
+    });
     assert.equal(missingCwd.error?.data?.code, "bash.invalidCwd", JSON.stringify(missingCwd));
     const relativeCwd = await statelessCall("relative-cwd", "bash_run", {
-        command: "pwd", cwd: "./", waitMs: 30_000,
+        command: "pwd",
+        cwd: "./",
+        waitMs: 30_000,
     });
     assert.equal(relativeCwd.error?.data?.code, "bash.invalidCwd", JSON.stringify(relativeCwd));
     const absoluteCwd = await statelessCall("absolute-cwd", "bash_run", {
-        command: "pwd", cwd: fixture.workspace, waitMs: 30_000,
+        command: "pwd",
+        cwd: fixture.workspace,
+        waitMs: 30_000,
     });
     assert.equal(absoluteCwd.error, undefined, JSON.stringify(absoluteCwd));
     assert.equal(absoluteCwd.result?.structuredContent, undefined);
@@ -74,15 +99,25 @@ try {
         workspace: fixture.workspace,
     });
     assert.equal(statelessCodeEvalOk.error, undefined, JSON.stringify(statelessCodeEvalOk));
-    assert.match(responseText(statelessCodeEvalOk), new RegExp(escapeRegExp(fixture.workspace), "u"));
+    assert.match(
+        responseText(statelessCodeEvalOk),
+        new RegExp(escapeRegExp(fixture.workspace), "u"),
+    );
 
     const statelessFile = join(fixture.workspace, "README.md");
-    const changes = (path) => `*** Begin Patch\n*** Update File: ${path}\n@@\n-portable-devshell acceptance workspace\n+patched without a prior read\n*** End Patch`;
-    const relativeEdit = await statelessCall("relative-edit", "file_edit", { changes: changes("./README.md") });
+    const changes = (path) =>
+        `*** Begin Patch\n*** Update File: ${path}\n@@\n-portable-devshell acceptance workspace\n+patched without a prior read\n*** End Patch`;
+    const relativeEdit = await statelessCall("relative-edit", "file_edit", {
+        changes: changes("./README.md"),
+    });
     assert.equal(relativeEdit.error?.data?.code, "file.invalidPath", JSON.stringify(relativeEdit));
     const edit = await statelessCall("edit", "file_edit", { changes: changes(statelessFile) });
     assert.equal(edit.error, undefined, JSON.stringify(edit));
-    assert.equal(await readFile(statelessFile, "utf8"), "patched without a prior read\n", JSON.stringify(edit));
+    assert.equal(
+        await readFile(statelessFile, "utf8"),
+        "patched without a prior read\n",
+        JSON.stringify(edit),
+    );
 
     // Verify file_edit accepts both raw and +-prefixed bodies on Add/Rewrite in MCP.
     const dualFormatFile = join(fixture.workspace, "dual-format.md");
@@ -107,17 +142,28 @@ try {
     assert.equal(absoluteRead.result?.structuredContent, undefined);
     assert.match(responseText(absoluteRead), /^1:patched without a prior read$/mu);
 
-    const largeCommand = process.platform === "win32"
-        ? "1..2400 | ForEach-Object { [Console]::WriteLine(('line-{0:D4}' -f $_)) }"
-        : "awk 'BEGIN { for (i = 1; i <= 2400; i++) printf \"line-%04d\\n\", i }'";
+    const largeCommand =
+        process.platform === "win32"
+            ? "1..2400 | ForEach-Object { [Console]::WriteLine(('line-{0:D4}' -f $_)) }"
+            : "awk 'BEGIN { for (i = 1; i <= 2400; i++) printf \"line-%04d\\n\", i }'";
     const statelessOutput = await statelessCall("output", "bash_run", {
-        command: largeCommand, cwd: fixture.workspace, waitMs: 30_000,
+        command: largeCommand,
+        cwd: fixture.workspace,
+        waitMs: 30_000,
     });
     const statelessOutputText = responseText(statelessOutput);
     assert.equal(statelessOutput.result?.structuredContent, undefined);
     assert.match(statelessOutputText, /\bexitCode=0\b/u, statelessOutputText);
-    assert.match(statelessOutputText, /semantic preview clipped|worker-truncated/u, statelessOutputText);
-    const statelessStdoutPath = readField(statelessOutputText, /^stdoutRecovery=(\/\.devshell\/tool-results\/[^\s]+)$/mu, "stdoutRecovery");
+    assert.match(
+        statelessOutputText,
+        /semantic preview clipped|worker-truncated/u,
+        statelessOutputText,
+    );
+    const statelessStdoutPath = readField(
+        statelessOutputText,
+        /^stdoutRecovery=(\/\.devshell\/tool-results\/[^\s]+)$/mu,
+        "stdoutRecovery",
+    );
     const statelessRecovered = await statelessCall("recover", "file_read", {
         files: [{ path: statelessStdoutPath, view: "content", selector: "1200-1202:raw" }],
     });
@@ -129,10 +175,13 @@ try {
     // Search continuation tokens must work across independent MCP requests.
     const searchDir = join(fixture.workspace, "stateless-search");
     await mkdir(searchDir);
-    const searchNames = Array.from({ length: 65 }, (_, index) =>
-        `entry-${String(index).padStart(3, "0")}-${"a".repeat(40)}.txt`);
-    await Promise.all(searchNames.map((name) =>
-        writeFile(join(searchDir, name), "stateless-search-marker\n")));
+    const searchNames = Array.from(
+        { length: 65 },
+        (_, index) => `entry-${String(index).padStart(3, "0")}-${"a".repeat(40)}.txt`,
+    );
+    await Promise.all(
+        searchNames.map((name) => writeFile(join(searchDir, name), "stateless-search-marker\n")),
+    );
     for (const [tool, query] of [
         ["file_glob", { patterns: [join(searchDir, "*.txt")] }],
         ["file_grep", { paths: [join(searchDir, "*.txt")], pattern: "stateless-search-marker" }],
@@ -141,7 +190,11 @@ try {
         let pages = 0;
         const paths = new Set();
         do {
-            const result = await statelessCall(`${tool}-${pages++}`, tool, cursor ? { cursor } : query);
+            const result = await statelessCall(
+                `${tool}-${pages++}`,
+                tool,
+                cursor ? { cursor } : query,
+            );
             assert.equal(result.error, undefined, JSON.stringify(result));
             const text = responseText(result);
             const lines = text.split("\n");
@@ -171,7 +224,10 @@ try {
             assert.ok(pages < 20, "search cursor must terminate");
         } while (cursor);
         assert.ok(pages > 1);
-        assert.deepEqual([...paths].sort(), searchNames.map((name) => join(searchDir, name).replaceAll("\\", "/")).sort());
+        assert.deepEqual(
+            [...paths].sort(),
+            searchNames.map((name) => join(searchDir, name).replaceAll("\\", "/")).sort(),
+        );
     }
     for (const [tool, args] of [
         ["file_glob", { patterns: ["./*.txt"] }],
@@ -193,22 +249,36 @@ try {
         assert.equal(result.result?.structuredContent, undefined);
         return JSON.parse(responseText(result));
     };
-    const noTask = await statelessCall("input-empty", "task_input", { task: "missing", input: ["x"] });
+    const noTask = await statelessCall("input-empty", "task_input", {
+        task: "missing",
+        input: ["x"],
+    });
     assert.ok(noTask.error, JSON.stringify(noTask));
     await processToolJson("list-before", "task_manage", { command: "list", name: "ignored-extra" });
     const created = await processToolJson("create-terminal", "task_manage", {
-        command: "create", name: "stateless-smoke", cwd: fixture.workspace, task: "ignored-extra",
+        command: "create",
+        name: "stateless-smoke",
+        cwd: fixture.workspace,
+        task: "ignored-extra",
     });
     const terminal = created.task?.id;
     assert.equal(typeof terminal, "string");
     const listed = await processToolJson("list-terminals", "task_manage", { command: "list" });
-    assert.ok(listed.tasks.some((entry) => entry.id === terminal && entry.persistent === true && entry.pty === true));
+    assert.ok(
+        listed.tasks.some(
+            (entry) => entry.id === terminal && entry.persistent === true && entry.pty === true,
+        ),
+    );
     await processToolJson("inspect-terminal", "task_inspect", { task: terminal });
-    const interactive = process.platform === "win32"
-        ? '$value = Read-Host "ready"; Write-Output "received:$value"'
-        : "printf 'ready\n'; IFS= read -r value; printf 'received:%s\n' \"$value\"";
+    const interactive =
+        process.platform === "win32"
+            ? '$value = Read-Host "ready"; Write-Output "received:$value"'
+            : "printf 'ready\n'; IFS= read -r value; printf 'received:%s\n' \"$value\"";
     const startedTaskRes = await statelessCall("run-task", "bash_run", {
-        command: interactive, cwd: fixture.workspace, waitMs: 1000, pty: true,
+        command: interactive,
+        cwd: fixture.workspace,
+        waitMs: 1000,
+        pty: true,
     });
     assert.equal(startedTaskRes.error, undefined, JSON.stringify(startedTaskRes));
     const startedTaskText = responseText(startedTaskRes);
@@ -217,7 +287,11 @@ try {
     const task = readField(startedTaskText, /^task=([^\s]+)$/mu, "task");
     const startedCursor = JSON.parse(readField(startedTaskText, /^cursor=(".*")$/mu, "cursor"));
     const finishedRes = await statelessCall("input-task", "task_input", {
-        task, input: ["hello", "Enter"], cursor: startedCursor, waitMs: 3000, untilExit: true,
+        task,
+        input: ["hello", "Enter"],
+        cursor: startedCursor,
+        waitMs: 3000,
+        untilExit: true,
     });
     assert.equal(finishedRes.error, undefined, JSON.stringify(finishedRes));
     const finishedText = responseText(finishedRes);
@@ -225,14 +299,23 @@ try {
     assert.doesNotMatch(finishedText, /^task=/mu, finishedText);
     assert.match(finishedText, /received:hello/u, finishedText);
     await processToolJson("close-terminal", "task_manage", {
-        command: "close", task: terminal, name: "ignored-extra", cwd: fixture.workspace,
+        command: "close",
+        task: terminal,
+        name: "ignored-extra",
+        cwd: fixture.workspace,
     });
     const closedRes = await statelessCall("read-closed", "task_input", {
-        task: terminal, untilExit: true, waitMs: 3000,
+        task: terminal,
+        untilExit: true,
+        waitMs: 3000,
     });
     assert.equal(closedRes.error, undefined, JSON.stringify(closedRes));
     const closedText = responseText(closedRes);
-    assert.match(closedText, /(?:exitCode=-?\d+|termination=(?:exited|signaled|timeout))/u, closedText);
+    assert.match(
+        closedText,
+        /(?:exitCode=-?\d+|termination=(?:exited|signaled|timeout))/u,
+        closedText,
+    );
     assert.deepEqual(listContexts(), contextsBefore);
 
     const discover = await postJson(endpoint, {
@@ -247,33 +330,26 @@ try {
         applicationVersion,
     );
 
-    const toolsList = await postJson(
-        endpoint,
-        {
-            jsonrpc: "2.0",
-            id: "req-tools-list",
-            method: "tools/list",
-        },
-    );
-    const toolNames =
-        toolsList.body.result?.tools?.map((tool) => tool.name) ?? [];
+    const toolsList = await postJson(endpoint, {
+        jsonrpc: "2.0",
+        id: "req-tools-list",
+        method: "tools/list",
+    });
+    const toolNames = toolsList.body.result?.tools?.map((tool) => tool.name) ?? [];
     assert.equal(toolNames.includes("environ_info"), true);
     assert.equal(toolNames.includes("bash_run"), true);
     assert.equal(toolNames.includes("context_acquire"), false);
     assert.equal(toolNames.includes("context_renew"), false);
 
-    const environmentCall = await postJson(
-        endpoint,
-        {
-            jsonrpc: "2.0",
-            id: "req-environ-info",
-            method: "tools/call",
-            params: {
-                name: "environ_info",
-                arguments: { workspace: fixture.workspace },
-            },
+    const environmentCall = await postJson(endpoint, {
+        jsonrpc: "2.0",
+        id: "req-environ-info",
+        method: "tools/call",
+        params: {
+            name: "environ_info",
+            arguments: { workspace: fixture.workspace },
         },
-    );
+    });
     assert.equal(environmentCall.body.result?.structuredContent, undefined);
     const environmentText = responseText(environmentCall.body);
     const ctxId = readField(environmentText, /^ctxId=([^\s]+)$/mu, "ctxId");
@@ -282,34 +358,52 @@ try {
     // A bound workspace and the stateless endpoint must not share terminal resources.
     const explicitTerminal = async (id, args) => {
         const result = await postJson(endpoint, {
-            jsonrpc: "2.0", id, method: "tools/call",
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
             params: { name: "task_manage", arguments: { ctxId, ...args } },
         });
         assert.equal(result.body.error, undefined, JSON.stringify(result.body));
         assert.equal(result.body.result?.structuredContent, undefined);
         return JSON.parse(responseText(result.body));
     };
-    const ordinaryTerminal = (await explicitTerminal("create-workspace-terminal", {
-        command: "create", name: "workspace-smoke", cwd: fixture.workspace,
-    })).task?.id;
+    const ordinaryTerminal = (
+        await explicitTerminal("create-workspace-terminal", {
+            command: "create",
+            name: "workspace-smoke",
+            cwd: fixture.workspace,
+        })
+    ).task?.id;
     const ordinaryList = await explicitTerminal("list-workspace-terminals", { command: "list" });
-    assert.ok(ordinaryList.tasks.some((entry) => entry.id === ordinaryTerminal && entry.persistent === true && entry.pty === true));
-    assert.ok(ordinaryList.tasks.every((entry) => !listed.tasks.some((stateless) => stateless.id === entry.id)));
-    const independentList = await processToolJson("list-independent", "task_manage", { command: "list" });
-    assert.ok(independentList.tasks.every((entry) => !ordinaryList.tasks.some((ordinary) => ordinary.id === entry.id)));
-
-    const toolCall = await postJson(
-        endpoint,
-        {
-            jsonrpc: "2.0",
-            id: "req-tools-call",
-            method: "tools/call",
-            params: {
-                name: "bash_run",
-                arguments: { command: "pwd", ctxId, waitMs: 30_000 },
-            },
-        },
+    assert.ok(
+        ordinaryList.tasks.some(
+            (entry) =>
+                entry.id === ordinaryTerminal && entry.persistent === true && entry.pty === true,
+        ),
     );
+    assert.ok(
+        ordinaryList.tasks.every(
+            (entry) => !listed.tasks.some((stateless) => stateless.id === entry.id),
+        ),
+    );
+    const independentList = await processToolJson("list-independent", "task_manage", {
+        command: "list",
+    });
+    assert.ok(
+        independentList.tasks.every(
+            (entry) => !ordinaryList.tasks.some((ordinary) => ordinary.id === entry.id),
+        ),
+    );
+
+    const toolCall = await postJson(endpoint, {
+        jsonrpc: "2.0",
+        id: "req-tools-call",
+        method: "tools/call",
+        params: {
+            name: "bash_run",
+            arguments: { command: "pwd", ctxId, waitMs: 30_000 },
+        },
+    });
     assert.equal(toolCall.body.result?.structuredContent, undefined);
     const output = responseText(toolCall.body);
     assert.equal(output.includes(fixture.workspace), true, output);
@@ -330,7 +424,11 @@ try {
     const projectedText = responseText(large.body);
     assert.match(projectedText, /\bexitCode=0\b/u, projectedText);
     assert.match(projectedText, /semantic preview clipped|worker-truncated/u, projectedText);
-    const stdoutPath = readField(projectedText, /^stdoutRecovery=(\/\.devshell\/tool-results\/[^\s]+)$/mu, "stdoutRecovery");
+    const stdoutPath = readField(
+        projectedText,
+        /^stdoutRecovery=(\/\.devshell\/tool-results\/[^\s]+)$/mu,
+        "stdoutRecovery",
+    );
     assert.equal(Buffer.byteLength(projectedText, "utf8") <= 12_000, true);
     assert.match(projectedText, /line-0001/u);
     assert.match(projectedText, /line-2400/u);
@@ -342,11 +440,13 @@ try {
             name: "file_read",
             arguments: {
                 ctxId,
-                files: [{
-                    path: stdoutPath,
-                    view: "content",
-                    selector: "1200-1202:raw",
-                }],
+                files: [
+                    {
+                        path: stdoutPath,
+                        view: "content",
+                        selector: "1200-1202:raw",
+                    },
+                ],
             },
         },
     });
@@ -360,14 +460,22 @@ try {
     const agyEndpoint = new URL("./agy-session", endpoint).href;
     const session = { "antigravity.google/conversation_id": "acceptance-conversation" };
     const bootstrap = await postJson(agyEndpoint, {
-        jsonrpc: "2.0", id: "req-agy-bootstrap", method: "tools/call",
-        params: { name: "environ_info", arguments: { workspace: fixture.workspace }, _meta: session },
+        jsonrpc: "2.0",
+        id: "req-agy-bootstrap",
+        method: "tools/call",
+        params: {
+            name: "environ_info",
+            arguments: { workspace: fixture.workspace },
+            _meta: session,
+        },
     });
     assert.equal(bootstrap.body.error, undefined, JSON.stringify(bootstrap.body));
     assert.equal(bootstrap.body.result?.structuredContent, undefined);
     assert.doesNotMatch(responseText(bootstrap.body), /^ctxId=/mu);
     const agyTool = await postJson(agyEndpoint, {
-        jsonrpc: "2.0", id: "req-agy-tool", method: "tools/call",
+        jsonrpc: "2.0",
+        id: "req-agy-tool",
+        method: "tools/call",
         params: { name: "bash_run", arguments: { command: "pwd", waitMs: 30_000 }, _meta: session },
     });
     assert.equal(agyTool.body.error, undefined, JSON.stringify(agyTool.body));
@@ -405,8 +513,7 @@ async function postJson(url, body, headers = {}) {
 }
 
 function parseMcpResponseBody(response, text) {
-    const contentType =
-        response.headers.get("content-type")?.toLowerCase() ?? "";
+    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
     if (!contentType.includes("text/event-stream")) return JSON.parse(text);
 
     const payloads = [];
@@ -430,11 +537,12 @@ function parseMcpResponseBody(response, text) {
 
 async function post(url, body, headers = {}) {
     const params = body.params ?? {};
-    const name = body.method === "resources/read"
-        ? params.uri
-        : body.method === "tools/call" || body.method === "prompts/get"
-          ? params.name
-          : undefined;
+    const name =
+        body.method === "resources/read"
+            ? params.uri
+            : body.method === "tools/call" || body.method === "prompts/get"
+              ? params.name
+              : undefined;
     const request = {
         ...body,
         params: {

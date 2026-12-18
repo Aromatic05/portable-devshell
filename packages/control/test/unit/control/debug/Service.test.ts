@@ -19,9 +19,7 @@ class WorkerTarget {
 
     async callTool(request: ToolCallRequest): Promise<JsonValue> {
         if (request.signal?.aborted === true) throw request.signal.reason;
-        this.calls.push(
-            `${request.value.context.ctxId}:${request.value.toolName}`,
-        );
+        this.calls.push(`${request.value.context.ctxId}:${request.value.toolName}`);
         return {
             ctxId: request.value.context.ctxId,
             toolName: request.value.toolName,
@@ -66,26 +64,18 @@ test("DebugPatchManager holds one Context without intercepting the same tool in 
     });
     const controller = new AbortController();
 
-    const invoke = (
-        toolName: string,
-        callContext: { ctxId: string },
-        signal?: AbortSignal,
-    ) =>
+    const invoke = (toolName: string, callContext: { ctxId: string }, signal?: AbortSignal) =>
         target.callTool({
             signal,
             value: { context: callContext, toolName },
         });
-    const ownCall = invoke(
-        "file_read",
-        { ctxId: "ctx-own" },
-        controller.signal,
-    );
+    const ownCall = invoke("file_read", { ctxId: "ctx-own" }, controller.signal);
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    assert.deepEqual(
-        await invoke("file_read", { ctxId: "ctx-other" }),
-        { ctxId: "ctx-other", toolName: "file_read" },
-    );
+    assert.deepEqual(await invoke("file_read", { ctxId: "ctx-other" }), {
+        ctxId: "ctx-other",
+        toolName: "file_read",
+    });
     assert.deepEqual(target.calls, ["ctx-other:file_read"]);
     assert.equal(manager.listPatches()[0]?.invocationCount, 1);
 
@@ -93,22 +83,14 @@ test("DebugPatchManager holds one Context without intercepting the same tool in 
         ctxId: "ctx-own",
         toolName: "task_input",
     });
-    assert.deepEqual(target.calls, [
-        "ctx-other:file_read",
-        "ctx-own:task_input",
-    ]);
+    assert.deepEqual(target.calls, ["ctx-other:file_read", "ctx-own:task_input"]);
     assert.equal(manager.listPatches()[0]?.invocationCount, 1);
 
     controller.abort(new Error("host cancelled own Context"));
     await assert.rejects(ownCall, /host cancelled own Context/iu);
-    assert.deepEqual(target.calls, [
-        "ctx-other:file_read",
-        "ctx-own:task_input",
-    ]);
+    assert.deepEqual(target.calls, ["ctx-other:file_read", "ctx-own:task_input"]);
 
-    const record = manager
-        .listPatches()
-        .find((entry) => entry.patchId === patch.patchId);
+    const record = manager.listPatches().find((entry) => entry.patchId === patch.patchId);
     assert.equal(record?.lastInvocation?.outcome, "aborted");
     assert.equal(record?.lastInvocation?.label, "own-context-probe");
 
@@ -126,8 +108,7 @@ test("DebugPatchManager rejects a scoped patch when the target cannot resolve Co
     const target = new PlainTarget();
     manager.registerTarget("worker:demo-local", target, {
         callTool: {
-            project: (args) =>
-                (args[0] as ToolCallRequest).value.toolName,
+            project: (args) => (args[0] as ToolCallRequest).value.toolName,
         },
     });
 
@@ -143,7 +124,6 @@ test("DebugPatchManager rejects a scoped patch when the target cannot resolve Co
     await manager.dispose();
 });
 
-
 test("a throwing scoped debug patch retires without intercepting another Context and can be replaced", async (t) => {
     const manager = new DebugPatchManager();
     t.after(() => manager.dispose());
@@ -151,9 +131,12 @@ test("a throwing scoped debug patch retires without intercepting another Context
     const before = Object.getOwnPropertyDescriptor(target, "callTool");
     register(manager, target);
     const patch = await manager.load({
-        scope: { ctxId: "ctx-own" }, source: `() => { throw new Error("probe failed"); }`, target: "worker:demo-local",
+        scope: { ctxId: "ctx-own" },
+        source: `() => { throw new Error("probe failed"); }`,
+        target: "worker:demo-local",
     });
-    const invoke = (ctxId: string) => target.callTool({ value: { context: { ctxId }, toolName: "file_read" } });
+    const invoke = (ctxId: string) =>
+        target.callTool({ value: { context: { ctxId }, toolName: "file_read" } });
     assert.deepEqual(await invoke("ctx-other"), { ctxId: "ctx-other", toolName: "file_read" });
     assert.equal(manager.listPatches()[0]!.invocationCount, 0);
     assert.deepEqual(await invoke("ctx-own"), { ctxId: "ctx-own", toolName: "file_read" });
@@ -164,7 +147,9 @@ test("a throwing scoped debug patch retires without intercepting another Context
     assert.deepEqual(target.calls, ["ctx-other:file_read", "ctx-own:file_read"]);
 
     const replacement = await manager.load({
-        scope: { ctxId: "ctx-own" }, source: `() => ({ action: "return", value: "recovered" })`, target: "worker:demo-local",
+        scope: { ctxId: "ctx-own" },
+        source: `() => ({ action: "return", value: "recovered" })`,
+        target: "worker:demo-local",
     });
     assert.equal(await invoke("ctx-own"), "recovered");
     assert.deepEqual(await invoke("ctx-other"), { ctxId: "ctx-other", toolName: "file_read" });

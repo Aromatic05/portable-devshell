@@ -49,7 +49,11 @@ export class RemoteComputer {
 
     async request<T>(op: string, payload?: Record<string, unknown>): Promise<T> {
         await this.connect();
-        return this.port.request<T>("invoke", { path: this.viewerPath, method: "request", input: { op, ...payload } });
+        return this.port.request<T>("invoke", {
+            path: this.viewerPath,
+            method: "request",
+            input: { op, ...payload },
+        });
     }
 
     stop(): void {
@@ -111,7 +115,11 @@ export class RemoteComputer {
             onLinkChange?.("relay");
             let stream: Awaited<ReturnType<typeof this.port.open>> | undefined;
             try {
-                stream = await this.port.open("subscribe", { path: this.viewerPath, input: { instance } }, currentRelay.signal);
+                stream = await this.port.open(
+                    "subscribe",
+                    { path: this.viewerPath, input: { instance } },
+                    currentRelay.signal,
+                );
                 const decoder = new WireDecoder();
                 while (!currentRelay.signal.aborted && !controller.signal.aborted) {
                     const data = await stream.read();
@@ -194,8 +202,8 @@ export class RemoteComputer {
                     event.data instanceof ArrayBuffer
                         ? new Uint8Array(event.data)
                         : event.data instanceof Uint8Array
-                            ? event.data
-                            : undefined;
+                          ? event.data
+                          : undefined;
                 if (bytes === undefined) return;
                 try {
                     for (const record of webrtcDecoder.push(bytes)) {

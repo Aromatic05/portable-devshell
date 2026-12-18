@@ -119,9 +119,7 @@ test("instance create validation summary never returns secret values", () => {
     assert.equal(serialized.includes("mcp-secret-"), false);
     assert.deepEqual(summary.env, { API_TOKEN: "********" });
     assert.deepEqual(
-        summary.container?.mode === "existingImage"
-            ? summary.container.env
-            : undefined,
+        summary.container?.mode === "existingImage" ? summary.container.env : undefined,
         { CONTAINER_TOKEN: "********" },
     );
 });
@@ -157,7 +155,10 @@ test("disabled instance creation publishes the committed instance config", async
     });
 
     assert.equal(result.enabled, false);
-    assert.deepEqual(config.instances.map(({ name }) => name), ["demo-disabled"]);
+    assert.deepEqual(
+        config.instances.map(({ name }) => name),
+        ["demo-disabled"],
+    );
     assert.equal(configRevisions, 1);
     assert.equal(objectRegistry.revision, 1);
     const slice = objectRegistry.readChangesSince(1);
@@ -243,7 +244,9 @@ test("instance create restores configuration and registry when MCP registration 
         async (nextConfig) => {
             writes.push(structuredClone(nextConfig));
         },
-        () => { configRevisions += 1; },
+        () => {
+            configRevisions += 1;
+        },
     );
     const service = new InstanceCreateCoordinator({
         ...testRuntimeHooks(),

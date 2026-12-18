@@ -11,7 +11,11 @@ test("OAuth concurrent refresh replay rejects old and winning credentials at MCP
     const peer = await f.issue("peer");
     const connected = await f.connect(owner.token);
     assert.equal((await connected.listResources()).resources.length, 1);
-    const fields = { grant_type: "refresh_token", client_id: owner.clientId, refresh_token: owner.refresh };
+    const fields = {
+        grant_type: "refresh_token",
+        client_id: owner.clientId,
+        refresh_token: owner.refresh,
+    };
     const results = await Promise.all([f.form("/token", fields), f.form("/token", fields)]);
     assert.deepEqual(results.map(({ status }) => status).sort(), [200, 400]);
     assert.equal(results.find(({ status }) => status === 400)!.body.error, "invalid_grant");
@@ -21,7 +25,10 @@ test("OAuth concurrent refresh replay rejects old and winning credentials at MCP
     assert.equal((await f.raw(winner.body.access_token, "resources/list")).status, 401);
     assert.equal((await f.raw(owner.token, "resources/list")).status, 401);
     await assert.rejects(connected.listResources(), { status: 401 });
-    assert.equal((await f.form("/token", { ...fields, refresh_token: winner.body.refresh_token })).status, 400);
+    assert.equal(
+        (await f.form("/token", { ...fields, refresh_token: winner.body.refresh_token })).status,
+        400,
+    );
     assert.equal((await f.raw(peer.token, "resources/read", { uri: resourceUri })).status, 200);
     assert.equal(f.resourceReads(), 1);
 });

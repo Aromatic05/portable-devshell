@@ -4,14 +4,12 @@ use super::capture::{
 };
 use super::model::{BashRunOutput, BashTermination, TaskCursor, TaskDescriptor};
 use super::scope::rpc;
+use crate::ToolError;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use devshell_worker_core::artifact::{
     result_path::tool_result_path, store::ArtifactStore, types::ArtifactStream,
 };
-use devshell_worker_core::process_host::{
-    CaptureBounds, CaptureSnapshot, ProcessHostClientApi,
-};
-use crate::ToolError;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use devshell_worker_core::process_host::{CaptureBounds, CaptureSnapshot, ProcessHostClientApi};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, Read};

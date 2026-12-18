@@ -66,9 +66,7 @@ function encodeState(s: ModelState): string {
     return `${s.peerState}|${Number(s.peerInRouteTable)}|${Number(s.gatewayAlive)}|${Number(s.grantValid)}|${Number(s.grantExpired)}|${Number(s.inCooldown)}`;
 }
 
-function nextRouteDecision(
-    s: ModelState,
-): "direct" | "gateway" | "unreachable" {
+function nextRouteDecision(s: ModelState): "direct" | "gateway" | "unreachable" {
     if (s.peerInRouteTable && !s.grantExpired) {
         return "direct";
     }
@@ -83,14 +81,30 @@ function checkModelInvariants(s: ModelState, trace: readonly string[]): void {
 
     // INV-1 (Route Table Consistency): peerInRouteTable iff peerState === "active" && grantValid && !grantExpired
     if (s.peerInRouteTable) {
-        assert.equal(s.peerState, "active", `INV-1 violated: peer in route table while non-active (${ctx})`);
-        assert.equal(s.grantValid, true, `INV-1 violated: peer in route table with invalid grant (${ctx})`);
-        assert.equal(s.grantExpired, false, `INV-1 violated: expired peer remained in route table (${ctx})`);
+        assert.equal(
+            s.peerState,
+            "active",
+            `INV-1 violated: peer in route table while non-active (${ctx})`,
+        );
+        assert.equal(
+            s.grantValid,
+            true,
+            `INV-1 violated: peer in route table with invalid grant (${ctx})`,
+        );
+        assert.equal(
+            s.grantExpired,
+            false,
+            `INV-1 violated: expired peer remained in route table (${ctx})`,
+        );
     }
 
     // INV-2 (Revocation & Expiry Immediacy): revoked or expired grant can never be active in route table
     if (s.peerState === "revoked" || s.grantExpired) {
-        assert.equal(s.peerInRouteTable, false, `INV-2 violated: revoked/expired peer still routable (${ctx})`);
+        assert.equal(
+            s.peerInRouteTable,
+            false,
+            `INV-2 violated: revoked/expired peer still routable (${ctx})`,
+        );
     }
 
     // INV-3 (Direct Preference): active valid peer always wins
@@ -109,17 +123,27 @@ function checkModelInvariants(s: ModelState, trace: readonly string[]): void {
             "unreachable",
             `INV-5 violated: unreachable despite live gateway (${ctx})`,
         );
-
     }
 }
 
 function modelTransitions(s: ModelState): Array<[string, ModelState]> {
     const out: Array<[string, ModelState]> = [];
     // T1: Start upgrade (when not active and not in cooldown)
-    if (s.peerState !== "active" && s.peerState !== "verifying" && !s.inCooldown && s.gatewayAlive) {
+    if (
+        s.peerState !== "active" &&
+        s.peerState !== "verifying" &&
+        !s.inCooldown &&
+        s.gatewayAlive
+    ) {
         out.push([
             "StartUpgrade",
-            { ...s, peerState: "verifying", peerInRouteTable: false, grantValid: true, grantExpired: false },
+            {
+                ...s,
+                peerState: "verifying",
+                peerInRouteTable: false,
+                grantValid: true,
+                grantExpired: false,
+            },
         ]);
     }
     // T2: Auth succeeds -> promote to active
@@ -133,7 +157,13 @@ function modelTransitions(s: ModelState): Array<[string, ModelState]> {
     if (s.peerState === "verifying") {
         out.push([
             "AuthFail",
-            { ...s, peerState: "fallback", peerInRouteTable: false, grantValid: false, inCooldown: true },
+            {
+                ...s,
+                peerState: "fallback",
+                peerInRouteTable: false,
+                grantValid: false,
+                inCooldown: true,
+            },
         ]);
     }
     // T4: Peer channel drops -> detach + fallback
@@ -209,7 +239,10 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
         }
 
         assert.ok(visited.size >= 16, `expected rich reachable state space, got ${visited.size}`);
-        assert.ok(exploredTransitions >= 40, `expected >= 40 transitions, got ${exploredTransitions}`);
+        assert.ok(
+            exploredTransitions >= 40,
+            `expected >= 40 transitions, got ${exploredTransitions}`,
+        );
     });
 
     it("rejects weak/empty sessionSecret and self-grants fail-closed", () => {
@@ -259,13 +292,15 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
         const seen: Array<{ port: string; via: string }> = [];
         const wTerm = new Rpc(worker.bind("terminal"));
         wTerm.handle("op", (_p, ctx) => {
-            const via = ctx.incoming && worker.peerScopeForChannel(ctx.incoming) ? "direct" : "gateway";
+            const via =
+                ctx.incoming && worker.peerScopeForChannel(ctx.incoming) ? "direct" : "gateway";
             seen.push({ port: "terminal", via });
             return { via };
         });
         const wCore = new Rpc(worker.bind("core"));
         wCore.handle("op", (_p, ctx) => {
-            const via = ctx.incoming && worker.peerScopeForChannel(ctx.incoming) ? "direct" : "gateway";
+            const via =
+                ctx.incoming && worker.peerScopeForChannel(ctx.incoming) ? "direct" : "gateway";
             seen.push({ port: "core", via });
             return { via };
         });
@@ -371,7 +406,11 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
         await Promise.race([
             fellBack,
             new Promise<never>((_r, reject) =>
-                setTimeout(() => reject(new Error("Liveness ping failed to detect blackholed direct peer")), 1500),
+                setTimeout(
+                    () =>
+                        reject(new Error("Liveness ping failed to detect blackholed direct peer")),
+                    1500,
+                ),
             ),
         ]);
         assert.equal(tui.hasPeer("worker-b"), false);

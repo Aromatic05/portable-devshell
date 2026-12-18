@@ -5,13 +5,7 @@ import { snapshotJson } from "../../types/JsonSnapshot.js";
 type ToolCapability = "read" | "write" | "execute" | "manage";
 type ToolCallSource = "cli" | "tui" | "web" | "mcp" | "extension";
 type ToolCallStatus =
-    | "queued"
-    | "running"
-    | "completed"
-    | "failed"
-    | "denied"
-    | "queueTimeout"
-    | "cancelled";
+    "queued" | "running" | "completed" | "failed" | "denied" | "queueTimeout" | "cancelled";
 type ToolCallFailureStage = "postExecution" | "outboundHook";
 type ToolTermination = "exited" | "signaled" | "timeout" | "running";
 
@@ -59,8 +53,7 @@ export type ToolCallHookKind = "call" | "error" | "progress" | "result";
 export type ToolCallHookContext = ToolCallContext & { instance: InstanceName };
 
 export type ToolCallPresentationContent =
-    | { type: "text"; text: string }
-    | { type: "image"; data: string; mediaType: string };
+    { type: "text"; text: string } | { type: "image"; data: string; mediaType: string };
 
 export interface ToolCallPresentation {
     content?: readonly ToolCallPresentationContent[];
@@ -85,9 +78,7 @@ export interface ExtractedToolResultPresentation {
  * into its structured payload plus native text/image presentation blocks.
  * Non-envelope tool results pass through unchanged with `presented: false`.
  */
-export function extractToolResultPresentation(
-    value: JsonValue,
-): ExtractedToolResultPresentation {
+export function extractToolResultPresentation(value: JsonValue): ExtractedToolResultPresentation {
     if (
         typeof value !== "object" ||
         value === null ||
@@ -174,14 +165,9 @@ export interface ToolCallRecord {
 }
 
 const payloads = new WeakMap<object, JsonValue>();
-const TOOL_CALL_ERROR_PAYLOAD_SYMBOL = Symbol.for(
-    "portable-devshell.toolcall.errorPayload",
-);
+const TOOL_CALL_ERROR_PAYLOAD_SYMBOL = Symbol.for("portable-devshell.toolcall.errorPayload");
 
-export function attachToolCallErrorPayload<T extends Error>(
-    error: T,
-    payload: JsonValue,
-): T {
+export function attachToolCallErrorPayload<T extends Error>(error: T, payload: JsonValue): T {
     const snapshot = snapshotJson(payload);
     payloads.set(error, snapshot);
     if (Object.isExtensible(error)) {
@@ -195,14 +181,10 @@ export function attachToolCallErrorPayload<T extends Error>(
     return error;
 }
 
-export function readToolCallErrorPayload(
-    error: unknown,
-): JsonValue | undefined {
+export function readToolCallErrorPayload(error: unknown): JsonValue | undefined {
     if (typeof error !== "object" || error === null) return undefined;
     return (
         payloads.get(error) ??
-        (error as Record<symbol, JsonValue | undefined>)[
-            TOOL_CALL_ERROR_PAYLOAD_SYMBOL
-        ]
+        (error as Record<symbol, JsonValue | undefined>)[TOOL_CALL_ERROR_PAYLOAD_SYMBOL]
     );
 }

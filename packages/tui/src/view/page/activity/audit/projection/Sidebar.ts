@@ -13,11 +13,9 @@ export function selectTuiAuditSidebarEntries(
 ): TuiSidebarContextEntry[] {
     const route = currentTuiRoute(state);
     const instance = state.ui.selectedInstance;
-    const contexts =
-        instance === undefined ? [] : projectAuditContexts(reader, instance);
+    const contexts = instance === undefined ? [] : projectAuditContexts(reader, instance);
     const baseLabels = contexts.map((context) =>
-        context.key.kind === "context" &&
-        context.key.ctxId === statelessMcpContextId
+        context.key.kind === "context" && context.key.ctxId === statelessMcpContextId
             ? "Stateless"
             : context.workspace === undefined
               ? context.label
@@ -31,8 +29,7 @@ export function selectTuiAuditSidebarEntries(
     const entries = contexts.map((context, index): TuiSidebarContextEntry => {
         const baseLabel = baseLabels[index] ?? context.label;
         const label =
-            (labelCounts.get(baseLabel) ?? 0) > 1 &&
-            context.key.kind === "context"
+            (labelCounts.get(baseLabel) ?? 0) > 1 && context.key.kind === "context"
                 ? `${baseLabel} · ${compactContextId(context.key.ctxId)}`
                 : baseLabel;
         const id =
@@ -44,8 +41,7 @@ export function selectTuiAuditSidebarEntries(
             route.view !== "contexts" &&
             (context.key.kind === "unscoped"
                 ? route.scope === "unscoped"
-                : route.scope === "context" &&
-                  route.ctxId === context.key.ctxId);
+                : route.scope === "context" && route.ctxId === context.key.ctxId);
         return {
             focused: focused && cursor?.kind === "context" && cursor.id === id,
             id,
@@ -75,10 +71,7 @@ export function selectTuiAuditSidebarEntries(
 
     return [
         {
-            focused:
-                focused &&
-                cursor?.kind === "context" &&
-                cursor.id === "audit:back",
+            focused: focused && cursor?.kind === "context" && cursor.id === "audit:back",
             id: "audit:back",
             label: "← audit",
             selected: route.page === "audit" && route.view === "contexts",

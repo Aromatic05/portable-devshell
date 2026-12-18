@@ -21,13 +21,14 @@ test("OAuth provider restart preserves discovery, resource metadata, and signing
     };
     const publicBaseUrl = "http://mcp.example.test/";
     const resource = new URL(`${publicBaseUrl}demo/mcp`);
-    const createRuntime = () => new McpOAuthProviderRuntime({
-        accountId: "restart-test-account",
-        approvals: new McpOAuthApprovalService(storageDir),
-        config,
-        publicBaseUrl,
-        storageDir,
-    });
+    const createRuntime = () =>
+        new McpOAuthProviderRuntime({
+            accountId: "restart-test-account",
+            approvals: new McpOAuthApprovalService(storageDir),
+            config,
+            publicBaseUrl,
+            storageDir,
+        });
     let runtime = createRuntime();
     let release = runtime.registerResource(resource, config);
     const metadata = async (path: string) => {

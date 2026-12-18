@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    asInstanceName,
-    controlErrorCodes,
-    type ToolCallRecord,
-} from "@portable-devshell/shared";
+import { asInstanceName, controlErrorCodes, type ToolCallRecord } from "@portable-devshell/shared";
 
 import {
     readArtifactShareInput,
@@ -14,13 +10,8 @@ import {
     readShareId,
     readTransferId,
 } from "../../../src/artifact/route/Input.ts";
-import {
-    readMcpApprovalDecision,
-    readMcpApprovalId,
-} from "../../../src/server/auth/Input.ts";
-import {
-    readProcessSubscriptionFromSeq,
-} from "../../../../core/src/instance/Route.ts";
+import { readMcpApprovalDecision, readMcpApprovalId } from "../../../src/server/auth/Input.ts";
+import { readProcessSubscriptionFromSeq } from "../../../../core/src/instance/Route.ts";
 import { readTaskSubscriptionFromSeq } from "../../../../core/src/task/wait/Route.ts";
 import {
     readToolCall,
@@ -167,19 +158,12 @@ test("MCP route inputs accept only their closed decision and identity contracts"
 
 test("process route strictly validates subscription cursors", () => {
     for (const cursor of [0, 1, Number.MAX_SAFE_INTEGER]) {
-        assert.equal(
-            readProcessSubscriptionFromSeq({ fromSeq: cursor }),
-            cursor,
-        );
+        assert.equal(readProcessSubscriptionFromSeq({ fromSeq: cursor }), cursor);
         assert.equal(readTaskSubscriptionFromSeq({ fromSeq: cursor }), cursor);
     }
     for (const cursor of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
-        assertTargetInvalid(() =>
-            readProcessSubscriptionFromSeq({ fromSeq: cursor }),
-        );
-        assertTargetInvalid(() =>
-            readTaskSubscriptionFromSeq({ fromSeq: cursor }),
-        );
+        assertTargetInvalid(() => readProcessSubscriptionFromSeq({ fromSeq: cursor }));
+        assertTargetInvalid(() => readTaskSubscriptionFromSeq({ fromSeq: cursor }));
     }
 });
 
@@ -281,10 +265,7 @@ test("tool call responses stay bounded while preserving pagination direction", (
         newest.map((record) => record.callId),
         ["call-2", "call-3"],
     );
-    assert.equal(
-        Buffer.byteLength(JSON.stringify(newest), "utf8") <= 8 * 1024 * 1024,
-        true,
-    );
+    assert.equal(Buffer.byteLength(JSON.stringify(newest), "utf8") <= 8 * 1024 * 1024, true);
 
     const forward = limitToolCallResponse(records, {
         after: "call-0",
@@ -294,16 +275,13 @@ test("tool call responses stay bounded while preserving pagination direction", (
         forward.map((record) => record.callId),
         ["call-1", "call-2"],
     );
-    assert.equal(
-        Buffer.byteLength(JSON.stringify(forward), "utf8") <= 8 * 1024 * 1024,
-        true,
-    );
+    assert.equal(Buffer.byteLength(JSON.stringify(forward), "utf8") <= 8 * 1024 * 1024, true);
 
     assertTargetInvalid(() =>
-        limitToolCallResponse(
-            [{ ...records[0]!, output: { text: "x".repeat(9 * 1024 * 1024) } }],
-            { callIds: ["call-1"], limit: 1 },
-        ),
+        limitToolCallResponse([{ ...records[0]!, output: { text: "x".repeat(9 * 1024 * 1024) } }], {
+            callIds: ["call-1"],
+            limit: 1,
+        }),
     );
 
     assert.deepEqual(
@@ -317,10 +295,7 @@ test("tool call responses stay bounded while preserving pagination direction", (
 
 function assertTargetInvalid(action: () => unknown): void {
     assert.throws(action, (error: unknown) => {
-        assert.equal(
-            readErrorField(error, "code"),
-            controlErrorCodes.invalidTarget,
-        );
+        assert.equal(readErrorField(error, "code"), controlErrorCodes.invalidTarget);
         assert.equal(readErrorField(error, "retryable"), false);
         return true;
     });

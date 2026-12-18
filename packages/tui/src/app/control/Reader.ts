@@ -15,10 +15,7 @@ export class TuiDomainReader {
     readonly #attached = new WeakSet<object>();
     readonly #detach = new Set<() => void>();
 
-    constructor(
-        domains: TuiDomainSession,
-        attach: (source: TuiRenderSource) => () => void,
-    ) {
+    constructor(domains: TuiDomainSession, attach: (source: TuiRenderSource) => () => void) {
         this.domains = domains;
         this.#attach = attach;
         this.#attachSource(domains.server);
@@ -94,7 +91,6 @@ export class TuiDomainReader {
         this.#attachSource(viewModel);
         return viewModel.state;
     }
-
 
     dispose(): void {
         for (const detach of this.#detach) detach();

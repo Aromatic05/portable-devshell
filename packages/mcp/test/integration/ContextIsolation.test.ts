@@ -28,9 +28,12 @@ test("authorized OAuth clients with distinct principals cannot read or mutate ea
         resolveTarget: () => ({
             async dispatch(request) {
                 assert.ok(request.execute);
-                return await request.execute(
-                    request.callId, request.value.payload, request.value, request.signal,
-                ) as JsonValue;
+                return (await request.execute(
+                    request.callId,
+                    request.value.payload,
+                    request.value,
+                    request.signal,
+                )) as JsonValue;
             },
         }),
     });
@@ -54,15 +57,19 @@ test("authorized OAuth clients with distinct principals cannot read or mutate ea
         const now = Math.floor(Date.now() / 1000);
         for (const clientId of ["client-alpha", "client-beta"]) {
             // Without an account subject, the current verifier uses clientId as principal.
-            await adapter.upsert(`${clientId}-token`, {
-                aud: resource.href,
-                clientId,
-                exp: now + 3600,
-                grantId: `${clientId}-grant`,
-                iat: now,
-                kind: "AccessToken",
-                scope: "mcp",
-            }, 3600);
+            await adapter.upsert(
+                `${clientId}-token`,
+                {
+                    aud: resource.href,
+                    clientId,
+                    exp: now + 3600,
+                    grantId: `${clientId}-grant`,
+                    iat: now,
+                    kind: "AccessToken",
+                    scope: "mcp",
+                },
+                3600,
+            );
         }
         const alphaAuth = await oauth.verifyAccessToken(resource, "client-alpha-token");
         const betaAuth = await oauth.verifyAccessToken(resource, "client-beta-token");
@@ -78,8 +85,14 @@ test("authorized OAuth clients with distinct principals cannot read or mutate ea
         assert.notEqual(alpha.ctxId, beta.ctxId);
         const before = await runtime.contexts.registry.list();
         assert.equal(before.length, 2);
-        assert.equal(before.find(({ ctxId }) => ctxId === alpha.ctxId)?.principal, alphaAuth.clientId);
-        assert.equal(before.find(({ ctxId }) => ctxId === beta.ctxId)?.principal, betaAuth.clientId);
+        assert.equal(
+            before.find(({ ctxId }) => ctxId === alpha.ctxId)?.principal,
+            alphaAuth.clientId,
+        );
+        assert.equal(
+            before.find(({ ctxId }) => ctxId === beta.ctxId)?.principal,
+            betaAuth.clientId,
+        );
 
         await assert.rejects(
             call(betaAuth.clientId, { ctxId: alpha.ctxId, workspace: alphaWorkspace }),
@@ -94,7 +107,10 @@ test("authorized OAuth clients with distinct principals cannot read or mutate ea
         );
         assert.deepEqual(await runtime.contexts.registry.list(), before);
 
-        const ownRead = await call(alphaAuth.clientId, { ctxId: alpha.ctxId, workspace: alphaWorkspace });
+        const ownRead = await call(alphaAuth.clientId, {
+            ctxId: alpha.ctxId,
+            workspace: alphaWorkspace,
+        });
         const ownWrite = await call(betaAuth.clientId, {
             ctxId: beta.ctxId,
             workspace: join(storageDir, "beta-updated"),

@@ -67,11 +67,7 @@ function trimUnescapedTrailingSpaces(value: string): string {
     let end = value.length;
     while (end > 0 && value.charCodeAt(end - 1) === 32) {
         let slashes = 0;
-        for (
-            let index = end - 2;
-            index >= 0 && value.charCodeAt(index) === 92;
-            index -= 1
-        )
+        for (let index = end - 2; index >= 0 && value.charCodeAt(index) === 92; index -= 1)
             slashes += 1;
         if (slashes % 2 === 1) break;
         end -= 1;

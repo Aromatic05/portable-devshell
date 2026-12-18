@@ -1,12 +1,6 @@
-import type {
-    ToolCallHooks,
-    ToolCallRegistration,
-} from "@portable-devshell/shared";
+import type { ToolCallHooks, ToolCallRegistration } from "@portable-devshell/shared";
 import { toolNamespace, type ToolDefinition } from "@portable-devshell/shared";
-import type {
-    McpToolSource,
-    McpToolSourceEntry,
-} from "../../src/protocol/tool/Source.ts";
+import type { McpToolSource, McpToolSourceEntry } from "../../src/protocol/tool/Source.ts";
 
 export const allTestToolInstances = "*" as const;
 
@@ -24,10 +18,7 @@ interface StoredRegistration {
 export class TestToolSource implements McpToolSource {
     readonly #registrations = new Map<symbol, StoredRegistration>();
 
-    register(
-        scope: string,
-        definitions: readonly ToolDefinition[],
-    ): TestToolRegistration {
+    register(scope: string, definitions: readonly ToolDefinition[]): TestToolRegistration {
         validateScope(scope);
         const id = Symbol(scope);
         const registration: StoredRegistration = {
@@ -45,8 +36,7 @@ export class TestToolSource implements McpToolSource {
                 this.#registrations.delete(id);
             },
             replace: (next) => {
-                if (disposed)
-                    throw new Error("Test tool registration is already disposed.");
+                if (disposed) throw new Error("Test tool registration is already disposed.");
                 const replacement: StoredRegistration = {
                     definitions: normalizeDefinitions(next),
                     id,
@@ -60,10 +50,8 @@ export class TestToolSource implements McpToolSource {
 
     registration(hooks: ToolCallHooks): ToolCallRegistration {
         return {
-            registerContributor: (contributor) =>
-                hooks.registerContributor(contributor),
-            registerExecute: (toolName, execute) =>
-                hooks.registerExecute(toolName, execute),
+            registerContributor: (contributor) => hooks.registerContributor(contributor),
+            registerExecute: (toolName, execute) => hooks.registerExecute(toolName, execute),
             registerReview: (review) => hooks.registerReview(review),
             registerToolName: (toolName, handle) => {
                 const definition = handle();
@@ -71,9 +59,7 @@ export class TestToolSource implements McpToolSource {
                     throw new Error(
                         `Tool definition ${definition.name} does not match registered name ${toolName}.`,
                     );
-                const registration = this.register(allTestToolInstances, [
-                    definition,
-                ]);
+                const registration = this.register(allTestToolInstances, [definition]);
                 return () => registration.dispose();
             },
         };
@@ -83,10 +69,7 @@ export class TestToolSource implements McpToolSource {
         validateInstance(instance);
         const entries: McpToolSourceEntry[] = [];
         for (const registration of this.#registrations.values()) {
-            if (
-                registration.scope !== allTestToolInstances &&
-                registration.scope !== instance
-            )
+            if (registration.scope !== allTestToolInstances && registration.scope !== instance)
                 continue;
             for (const definition of registration.definitions.values()) {
                 entries.push({
@@ -99,20 +82,12 @@ export class TestToolSource implements McpToolSource {
     }
 
     get(instance: string, toolName: string): McpToolSourceEntry | undefined {
-        return this.list(instance).find(
-            (entry) => entry.definition.name === toolName,
-        );
+        return this.list(instance).find((entry) => entry.definition.name === toolName);
     }
 
-    #assertNoConflicts(
-        candidate: StoredRegistration,
-        replacing?: symbol,
-    ): void {
+    #assertNoConflicts(candidate: StoredRegistration, replacing?: symbol): void {
         for (const current of this.#registrations.values()) {
-            if (
-                current.id === replacing ||
-                !scopesOverlap(current.scope, candidate.scope)
-            )
+            if (current.id === replacing || !scopesOverlap(current.scope, candidate.scope))
                 continue;
             for (const toolName of candidate.definitions.keys()) {
                 if (!current.definitions.has(toolName)) continue;
@@ -124,9 +99,7 @@ export class TestToolSource implements McpToolSource {
     }
 }
 
-function normalizeDefinitions(
-    definitions: readonly ToolDefinition[],
-): Map<string, ToolDefinition> {
+function normalizeDefinitions(definitions: readonly ToolDefinition[]): Map<string, ToolDefinition> {
     const normalized = new Map<string, ToolDefinition>();
     for (const definition of definitions) {
         validateDefinition(definition);
@@ -158,9 +131,5 @@ function validateInstance(instance: string): void {
 }
 
 function scopesOverlap(left: string, right: string): boolean {
-    return (
-        left === allTestToolInstances ||
-        right === allTestToolInstances ||
-        left === right
-    );
+    return left === allTestToolInstances || right === allTestToolInstances || left === right;
 }

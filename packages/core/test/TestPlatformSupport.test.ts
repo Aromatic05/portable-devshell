@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    chromiumTestOptions,
-    realWorkerTestOptions,
-} from "../../../test/TestPlatformSupport.ts";
+import { chromiumTestOptions, realWorkerTestOptions } from "../../../test/TestPlatformSupport.ts";
 
 test("real Worker test gate fails closed in CI when the Worker is unavailable", () => {
-    assert.throws(() =>
-        realWorkerTestOptions(undefined, { CI: "true" } as NodeJS.ProcessEnv),
-    );
+    assert.throws(() => realWorkerTestOptions(undefined, { CI: "true" } as NodeJS.ProcessEnv));
 });
 
 test("real Worker test gate may skip a missing local Worker", () => {

@@ -56,8 +56,7 @@ export class FrameProtocol implements FrameStreamHost {
     constructor(channel: Channel, options: FrameProtocolOptions) {
         this.#channel = channel;
         this.#role = options.role;
-        this.#defaultReceiveWindow =
-            options.receiveWindow ?? DEFAULT_RECEIVE_WINDOW;
+        this.#defaultReceiveWindow = options.receiveWindow ?? DEFAULT_RECEIVE_WINDOW;
         assertPositiveU32(this.#defaultReceiveWindow, "receiveWindow");
 
         channel.onData((data) => this.#acceptData(data));
@@ -66,9 +65,7 @@ export class FrameProtocol implements FrameStreamHost {
                 error ??
                     (this.#frames.empty
                         ? undefined
-                        : protocolError(
-                              "Channel closed with an incomplete Frame.",
-                          )),
+                        : protocolError("Channel closed with an incomplete Frame.")),
             ),
         );
     }
@@ -86,10 +83,8 @@ export class FrameProtocol implements FrameStreamHost {
         if (this.#role !== "opener") {
             throw new Error("Only the Frame opener can open a Service stream.");
         }
-        if (this.#opened)
-            throw new Error("Frame Service stream is already open.");
-        const receiveWindow =
-            options.receiveWindow ?? this.#defaultReceiveWindow;
+        if (this.#opened) throw new Error("Frame Service stream is already open.");
+        const receiveWindow = options.receiveWindow ?? this.#defaultReceiveWindow;
         assertPositiveU32(receiveWindow, "receiveWindow");
         const streamId = 1;
         this.#opened = true;
@@ -121,9 +116,7 @@ export class FrameProtocol implements FrameStreamHost {
 
     async nextOpen(): Promise<FrameOpenRequest | undefined> {
         if (this.#role !== "acceptor") {
-            throw new Error(
-                "Only the Frame acceptor can receive Service opens.",
-            );
+            throw new Error("Only the Frame acceptor can receive Service opens.");
         }
         const request = this.#pendingOpen.shift();
         if (request !== undefined) return request;
@@ -143,10 +136,7 @@ export class FrameProtocol implements FrameStreamHost {
         this.#finish(error);
     }
 
-    async writeStream(
-        stream: FrameStreamState,
-        data: Uint8Array,
-    ): Promise<void> {
+    async writeStream(stream: FrameStreamState, data: Uint8Array): Promise<void> {
         this.#assertCurrent(stream);
         let offset = 0;
         while (offset < data.byteLength) {
@@ -177,11 +167,7 @@ export class FrameProtocol implements FrameStreamHost {
         this.#cleanupIfClosed(stream);
     }
 
-    async resetStream(
-        stream: FrameStreamState,
-        code: number,
-        message: string,
-    ): Promise<void> {
+    async resetStream(stream: FrameStreamState, code: number, message: string): Promise<void> {
         this.#assertCurrent(stream);
         const error = new FrameResetError(code, message);
         if (this.#stream === stream) this.#stream = undefined;
@@ -195,10 +181,7 @@ export class FrameProtocol implements FrameStreamHost {
         });
     }
 
-    async consumeStream(
-        stream: FrameStreamState,
-        byteLength: number,
-    ): Promise<void> {
+    async consumeStream(stream: FrameStreamState, byteLength: number): Promise<void> {
         this.#assertCurrent(stream);
         if (byteLength <= 0) return;
         if (!stream.remoteFinished) {
@@ -232,11 +215,7 @@ export class FrameProtocol implements FrameStreamHost {
         return stream;
     }
 
-    async #rejectOpen(
-        request: FrameOpenRequestImpl,
-        code: number,
-        message: string,
-    ): Promise<void> {
+    async #rejectOpen(request: FrameOpenRequestImpl, code: number, message: string): Promise<void> {
         const stream = request.stream;
         if (this.#stream !== stream) return;
         this.#stream = undefined;
@@ -254,8 +233,7 @@ export class FrameProtocol implements FrameStreamHost {
     #acceptData(data: Uint8Array): void {
         if (this.#closed) return;
         try {
-            for (const frame of this.#frames.push(data))
-                this.#acceptFrame(frame);
+            for (const frame of this.#frames.push(data)) this.#acceptFrame(frame);
         } catch (error) {
             this.#connectionError(Errors.toError(error).message);
         }
@@ -269,14 +247,10 @@ export class FrameProtocol implements FrameStreamHost {
         const stream = this.#stream;
         if (stream === undefined) {
             if (this.#retiredStreamId === frame.streamId) return;
-            throw this.#connectionError(
-                `Frame references unknown stream ${frame.streamId}.`,
-            );
+            throw this.#connectionError(`Frame references unknown stream ${frame.streamId}.`);
         }
         if (stream.id !== frame.streamId)
-            throw this.#connectionError(
-                `Frame references unknown stream ${frame.streamId}.`,
-            );
+            throw this.#connectionError(`Frame references unknown stream ${frame.streamId}.`);
         if (!stream.accepted) {
             if (frame.type === "fin") {
                 try {
@@ -293,9 +267,7 @@ export class FrameProtocol implements FrameStreamHost {
                 stream.fail(error);
                 return;
             }
-            throw this.#connectionError(
-                `Frame stream ${frame.streamId} is not accepted yet.`,
-            );
+            throw this.#connectionError(`Frame stream ${frame.streamId} is not accepted yet.`);
         }
         switch (frame.type) {
             case "data":
@@ -339,10 +311,7 @@ export class FrameProtocol implements FrameStreamHost {
         if (this.#role !== "acceptor") {
             throw this.#connectionError("Frame opener received an OPEN frame.");
         }
-        if (this.#opened)
-            throw this.#connectionError(
-                "Frame Service stream is already open.",
-            );
+        if (this.#opened) throw this.#connectionError("Frame Service stream is already open.");
         this.#opened = true;
         const stream = new FrameStreamState({
             host: this,
@@ -454,23 +423,17 @@ class FrameOpenRequestImpl implements FrameOpenRequest {
     async accept(options: FrameOpenOptions = {}): Promise<FrameStream> {
         this.#assertUnsettled();
         this.#settled = true;
-        return await this.#accept(
-            options.receiveWindow ?? this.#defaultReceiveWindow,
-        );
+        return await this.#accept(options.receiveWindow ?? this.#defaultReceiveWindow);
     }
 
-    async reset(
-        code: number = frameResetCodes.unsupportedService,
-        message = "",
-    ): Promise<void> {
+    async reset(code: number = frameResetCodes.unsupportedService, message = ""): Promise<void> {
         this.#assertUnsettled();
         this.#settled = true;
         await this.#reset(code, message);
     }
 
     #assertUnsettled(): void {
-        if (this.#settled)
-            throw new Error("Frame open request is already settled.");
+        if (this.#settled) throw new Error("Frame open request is already settled.");
     }
 }
 

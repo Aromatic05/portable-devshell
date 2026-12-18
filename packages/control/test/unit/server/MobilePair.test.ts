@@ -4,17 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import {
-    createDefaultControlConfig,
-    parseMobilePairUri,
-} from "@portable-devshell/shared";
+import { createDefaultControlConfig, parseMobilePairUri } from "@portable-devshell/shared";
 
 import { ControlHttpServer } from "../../../src/server/http/index.js";
 import { ControlWebSessionService } from "../../../src/server/web/auth/Session.js";
-import {
-    ControlWebRuntime,
-    resolveMobilePairWebUrl,
-} from "../../../src/server/web/Runtime.js";
+import { ControlWebRuntime, resolveMobilePairWebUrl } from "../../../src/server/web/Runtime.js";
 
 describe("Control mobile pairing", () => {
     it("issues single-use expiring pairing codes and sets session cookies on redeem", async () => {

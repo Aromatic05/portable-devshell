@@ -73,8 +73,7 @@ export class AgentHost {
     constructor(options: AgentHostOptions) {
         this.#idFactory = options.idFactory ?? (() => `ag-${randomUUID()}`);
         this.#processes = options.processes;
-        this.#registry =
-            options.registry ?? new AgentProviderRegistry(options.providers);
+        this.#registry = options.registry ?? new AgentProviderRegistry(options.providers);
         this.#runtimeRootDirectory = options.runtimeRootDirectory;
         this.#webBasePath = normalizeBasePath(options.webBasePath ?? "/agent");
     }
@@ -84,9 +83,7 @@ export class AgentHost {
     }
 
     list(): AgentHostRecord[] {
-        return [...this.#runtimes.values()].map((runtime) =>
-            cloneRecord(runtime.record),
-        );
+        return [...this.#runtimes.values()].map((runtime) => cloneRecord(runtime.record));
     }
 
     get(agentId: string): AgentHostRecord | undefined {
@@ -97,9 +94,7 @@ export class AgentHost {
     isProviderInUse(providerId: string): boolean {
         return (
             [...this.#startingProviders.values()].includes(providerId) ||
-            [...this.#runtimes.values()].some(
-                (runtime) => runtime.record.provider === providerId,
-            )
+            [...this.#runtimes.values()].some((runtime) => runtime.record.provider === providerId)
         );
     }
 
@@ -120,9 +115,7 @@ export class AgentHost {
         return this.#formatWebEndpoint(new URL(upstream));
     }
 
-    async ensureWebEndpoint(
-        providerId: string,
-    ): Promise<AgentHostWebEndpoint | undefined> {
+    async ensureWebEndpoint(providerId: string): Promise<AgentHostWebEndpoint | undefined> {
         if (this.#web !== undefined) {
             if (this.#web.provider !== providerId) {
                 throw new Error(
@@ -181,9 +174,7 @@ export class AgentHost {
     async steer(agentId: string, message: string): Promise<void> {
         const runtime = this.#requireRuntime(agentId);
         if (runtime.handle.steer === undefined) {
-            throw new Error(
-                `Agent provider ${runtime.record.provider} does not support steering.`,
-            );
+            throw new Error(`Agent provider ${runtime.record.provider} does not support steering.`);
         }
         await runtime.handle.steer(message);
     }
@@ -211,9 +202,7 @@ export class AgentHost {
     async reload(agentId: string): Promise<void> {
         const runtime = this.#requireRuntime(agentId);
         if (runtime.handle.reload === undefined) {
-            throw new Error(
-                `Agent provider ${runtime.record.provider} does not support reload.`,
-            );
+            throw new Error(`Agent provider ${runtime.record.provider} does not support reload.`);
         }
         await runtime.handle.reload();
     }
@@ -221,19 +210,14 @@ export class AgentHost {
     async abort(agentId: string): Promise<void> {
         const runtime = this.#requireRuntime(agentId);
         if (runtime.handle.abort === undefined) {
-            throw new Error(
-                `Agent provider ${runtime.record.provider} does not support abort.`,
-            );
+            throw new Error(`Agent provider ${runtime.record.provider} does not support abort.`);
         }
         await runtime.handle.abort();
     }
 
     async start(options: AgentHostStartOptions): Promise<AgentHostRecord> {
         const agentId = this.#idFactory();
-        if (
-            this.#runtimes.has(agentId) ||
-            this.#startingProviders.has(agentId)
-        ) {
+        if (this.#runtimes.has(agentId) || this.#startingProviders.has(agentId)) {
             throw new Error(`Agent id already exists: ${agentId}`);
         }
 
@@ -329,10 +313,7 @@ export class AgentHost {
         }
     }
 
-    async #stopRuntime(
-        agentId: string,
-        runtime: AgentHostRuntime,
-    ): Promise<AgentHostRecord> {
+    async #stopRuntime(agentId: string, runtime: AgentHostRuntime): Promise<AgentHostRecord> {
         if (runtime.cleanup !== undefined) return await runtime.cleanup;
         const cleanup = (async () => {
             runtime.record.state = "stopping";
@@ -355,10 +336,7 @@ export class AgentHost {
             }
             if (failures.length === 1) throw failures[0];
             if (failures.length > 1) {
-                throw new AggregateError(
-                    failures,
-                    `Agent ${agentId} failed to stop cleanly.`,
-                );
+                throw new AggregateError(failures, `Agent ${agentId} failed to stop cleanly.`);
             }
             runtime.record.state = "stopped";
             const stopped = cloneRecord(runtime.record);
@@ -406,9 +384,7 @@ function cloneRecord(record: AgentHostRecord): AgentHostRecord {
     };
 }
 
-async function settleCleanup(
-    session: AgentToolSession,
-): Promise<unknown | undefined> {
+async function settleCleanup(session: AgentToolSession): Promise<unknown | undefined> {
     try {
         await session.close();
         return undefined;

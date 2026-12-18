@@ -47,13 +47,8 @@ const COMMON_MODEL_INPUT_HINTS: Readonly<Record<string, string>> = {
     purpose: "Intended outcome.",
 };
 
-export function withMcpCommentOutputSchema(
-    tool: ToolDefinition,
-): ToolDefinition {
-    if (
-        !Input.isRecord(tool.outputSchema) ||
-        !isObjectSchemaType(tool.outputSchema.type)
-    ) {
+export function withMcpCommentOutputSchema(tool: ToolDefinition): ToolDefinition {
+    if (!Input.isRecord(tool.outputSchema) || !isObjectSchemaType(tool.outputSchema.type)) {
         throw new McpToolSchemaUnavailableError(tool.name);
     }
     return {
@@ -83,9 +78,7 @@ export class McpToolSchemaAdapter {
         const modelFacing = options.modelFacing === true;
 
         return {
-            ...(options.omitMeta === true || tool._meta === undefined
-                ? {}
-                : { _meta: tool._meta }),
+            ...(options.omitMeta === true || tool._meta === undefined ? {} : { _meta: tool._meta }),
             description,
             inputSchema: modelFacing
                 ? compactModelInputSchema(tool.inputSchema, {
@@ -93,16 +86,14 @@ export class McpToolSchemaAdapter {
                       ...(options.hiddenInputProperties === undefined
                           ? {}
                           : {
-                                hiddenInputProperties:
-                                    options.hiddenInputProperties,
+                                hiddenInputProperties: options.hiddenInputProperties,
                             }),
                       inlineSingleUseObjectDefs: true,
                       inputHints: {
                           ...COMMON_MODEL_INPUT_HINTS,
                           ...(options.inputHints ?? {}),
                       },
-                      preserveInputDescriptions:
-                          options.preserveInputDescriptions === true,
+                      preserveInputDescriptions: options.preserveInputDescriptions === true,
                       stripUnlistedDescriptions: true,
                   })
                 : normalizeModelInputSchema(tool.inputSchema),
@@ -127,8 +118,6 @@ export class McpToolSchemaAdapter {
 
 function isObjectSchemaType(type: JsonValue | undefined): boolean {
     return (
-        type === undefined ||
-        type === "object" ||
-        (Array.isArray(type) && type.includes("object"))
+        type === undefined || type === "object" || (Array.isArray(type) && type.includes("object"))
     );
 }

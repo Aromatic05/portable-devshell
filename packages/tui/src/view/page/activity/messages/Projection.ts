@@ -12,7 +12,6 @@ import { tuiMessagesHistoryRows } from "../../../../terminal/Public.js";
 
 export { tuiMessagesHistoryRows } from "../../../../terminal/Layout.js";
 
-
 import type { TuiAppState } from "../../../../state/store/Model.js";
 import { currentTuiRoute } from "../../../../state/route/State.js";
 import {
@@ -48,9 +47,7 @@ export interface TuiMessageComposerSegment {
 }
 
 const activeSessionWindowMs = 30 * 60 * 1_000;
-const emptyMessageEntries = Object.freeze(
-    [],
-) as readonly MessageEntry[];
+const emptyMessageEntries = Object.freeze([]) as readonly MessageEntry[];
 const messageHistoryCache = new WeakMap<
     readonly MessageEntry[],
     Map<string, Array<{ kind: "meta" | "text"; text: string }>>
@@ -71,8 +68,8 @@ export function selectTuiMessageSessions(
 ): TuiMessageSession[] {
     return projectTuiMessageSessions(reader).filter(
         (session) =>
-            reader.messagePreferences.preferences.hiddenContexts[session.ctxId] !==
-                true && isActiveMessageSession(session, now),
+            reader.messagePreferences.preferences.hiddenContexts[session.ctxId] !== true &&
+            isActiveMessageSession(session, now),
     );
 }
 
@@ -82,24 +79,18 @@ export function selectTuiMessageHistorySessions(
 ): TuiMessageSession[] {
     return projectTuiMessageSessions(reader).filter(
         (session) =>
-            reader.messagePreferences.preferences.hiddenContexts[session.ctxId] !==
-                true && !isActiveMessageSession(session, now),
+            reader.messagePreferences.preferences.hiddenContexts[session.ctxId] !== true &&
+            !isActiveMessageSession(session, now),
     );
 }
 
-export function selectTuiMessageHiddenSessions(
-    reader: TuiDomainReader,
-): TuiMessageSession[] {
+export function selectTuiMessageHiddenSessions(reader: TuiDomainReader): TuiMessageSession[] {
     return projectTuiMessageSessions(reader).filter(
-        (session) =>
-            reader.messagePreferences.preferences.hiddenContexts[session.ctxId] ===
-            true,
+        (session) => reader.messagePreferences.preferences.hiddenContexts[session.ctxId] === true,
     );
 }
 
-function projectTuiMessageSessions(
-    reader: TuiDomainReader,
-): TuiMessageSession[] {
+function projectTuiMessageSessions(reader: TuiDomainReader): TuiMessageSession[] {
     const contexts = reader.context.contexts;
     const messagesInstances = reader.messages.instances;
     const instances = reader.instances.instances;
@@ -154,10 +145,7 @@ function projectTuiMessageSessions(
             if (text === undefined) continue;
             const key = messageKey(name, entry.ctxId);
             const current = summaries.get(key);
-            if (
-                current === undefined ||
-                entry.createdAt.localeCompare(current.at) < 0
-            ) {
+            if (current === undefined || entry.createdAt.localeCompare(current.at) < 0) {
                 summaries.set(key, { at: entry.createdAt, text });
             }
         }
@@ -173,8 +161,7 @@ function projectTuiMessageSessions(
     const baseTitles = values.map(
         (session) =>
             preferences.titles[messageKey(session.instance, session.ctxId)] ??
-            summaries.get(messageKey(session.instance, session.ctxId))
-                ?.text ??
+            summaries.get(messageKey(session.instance, session.ctxId))?.text ??
             humanMessageTitle(session),
     );
     const titleCounts = new Map<string, number>();
@@ -183,8 +170,7 @@ function projectTuiMessageSessions(
     }
     const projected = values
         .map((session, index): TuiMessageSession => {
-            const baseTitle =
-                baseTitles[index] ?? humanMessageTitle(session);
+            const baseTitle = baseTitles[index] ?? humanMessageTitle(session);
             return {
                 ...session,
                 title:
@@ -228,36 +214,23 @@ export function selectTuiMessagesSidebarEntries(
                         hiddenContexts[session.ctxId] !== true &&
                         !isActiveMessageSession(session, now),
                 )
-              : allSessions.filter(
-                    (session) => hiddenContexts[session.ctxId] === true,
-                );
-    const sessions = filterMessageSessions(
-        scopedSessions,
-        state.ui.searchQueries.messages ?? "",
-    );
+              : allSessions.filter((session) => hiddenContexts[session.ctxId] === true);
+    const sessions = filterMessageSessions(scopedSessions, state.ui.searchQueries.messages ?? "");
     const allByWorkspace = groupMessageSessions(allSessions);
     const visibleGroups = groupMessageSessions(sessions);
     const sessionEntries = visibleGroups.flatMap((group) => {
         const projectId = `messages:project:${encodeURIComponent(group.key)}`;
-        const collapsed =
-            state.ui.messageCollapsedWorkspaces[group.key] === true;
+        const collapsed = state.ui.messageCollapsedWorkspaces[group.key] === true;
         const allProjectSessions =
-            allByWorkspace.find((candidate) => candidate.key === group.key)
-                ?.sessions ?? group.sessions;
+            allByWorkspace.find((candidate) => candidate.key === group.key)?.sessions ??
+            group.sessions;
         const project: TuiSidebarContextEntry = {
-            focused:
-                focused &&
-                cursor?.kind === "context" &&
-                cursor.id === projectId,
+            focused: focused && cursor?.kind === "context" && cursor.id === projectId,
             id: projectId,
             label: `${collapsed ? "▸" : "▾"} ${group.label}`,
             selected: false,
             target: {
-                ctxIds: [
-                    ...new Set(
-                        allProjectSessions.map((session) => session.ctxId),
-                    ),
-                ],
+                ctxIds: [...new Set(allProjectSessions.map((session) => session.ctxId))],
                 kind: "messageProject",
                 workspaceKey: group.key,
             },
@@ -268,10 +241,7 @@ export function selectTuiMessagesSidebarEntries(
             ...group.sessions.map((session): TuiSidebarContextEntry => {
                 const id = sidebarSessionId(session);
                 return {
-                    focused:
-                        focused &&
-                        cursor?.kind === "context" &&
-                        cursor.id === id,
+                    focused: focused && cursor?.kind === "context" && cursor.id === id,
                     id,
                     label: `  ${session.title}`,
                     selected:
@@ -296,32 +266,23 @@ export function selectTuiMessagesSidebarEntries(
 
     return [
         {
-            focused:
-                focused &&
-                cursor?.kind === "context" &&
-                cursor.id === "messages:back",
+            focused: focused && cursor?.kind === "context" && cursor.id === "messages:back",
             id: "messages:back",
             label: "← messages",
             selected: route.page === "messages" && route.view === "contexts",
             target: { kind: "root" },
         },
-        ...(["active", "history", "hidden"] as const).map(
-            (candidate): TuiSidebarContextEntry => ({
-                focused:
-                    focused &&
-                    cursor?.kind === "context" &&
-                    cursor.id === `messages:scope:${candidate}`,
-                id: `messages:scope:${candidate}`,
-                label:
-                    candidate === "active"
-                        ? "Current"
-                        : candidate === "history"
-                          ? "History"
-                          : "Hidden",
-                selected: scope === candidate,
-                target: { kind: "messageScope", scope: candidate },
-            }),
-        ),
+        ...(["active", "history", "hidden"] as const).map((candidate): TuiSidebarContextEntry => ({
+            focused:
+                focused &&
+                cursor?.kind === "context" &&
+                cursor.id === `messages:scope:${candidate}`,
+            id: `messages:scope:${candidate}`,
+            label:
+                candidate === "active" ? "Current" : candidate === "history" ? "History" : "Hidden",
+            selected: scope === candidate,
+            target: { kind: "messageScope", scope: candidate },
+        })),
         ...sessionEntries,
     ];
 }
@@ -333,13 +294,9 @@ function filterMessageSessions(
     const needle = query.trim().toLowerCase();
     if (needle.length === 0) return [...sessions];
     return sessions.filter((session) =>
-        [
-            session.title,
-            session.ctxId,
-            session.instance,
-            session.workspace,
-            session.status,
-        ].some((value) => value?.toLowerCase().includes(needle) === true),
+        [session.title, session.ctxId, session.instance, session.workspace, session.status].some(
+            (value) => value?.toLowerCase().includes(needle) === true,
+        ),
     );
 }
 
@@ -348,10 +305,7 @@ function groupMessageSessions(sessions: readonly TuiMessageSession[]): Array<{
     label: string;
     sessions: TuiMessageSession[];
 }> {
-    const groups = new Map<
-        string,
-        { key: string; label: string; sessions: TuiMessageSession[] }
-    >();
+    const groups = new Map<string, { key: string; label: string; sessions: TuiMessageSession[] }>();
     for (const session of sessions) {
         const key = workspacePreferenceKey(session);
         const current = groups.get(key) ?? {
@@ -375,9 +329,7 @@ function compareMessageSessions(
 ): number {
     const leftWorkspace = workspacePreferenceKey(left);
     const rightWorkspace = workspacePreferenceKey(right);
-    const workspaceRank = new Map(
-        preferences.workspaceOrder.map((key, index) => [key, index]),
-    );
+    const workspaceRank = new Map(preferences.workspaceOrder.map((key, index) => [key, index]));
     const leftWorkspaceRank = workspaceRank.get(leftWorkspace);
     const rightWorkspaceRank = workspaceRank.get(rightWorkspace);
     if (leftWorkspaceRank !== rightWorkspaceRank) {
@@ -390,18 +342,13 @@ function compareMessageSessions(
     }
     const order = preferences.orderByWorkspace[leftWorkspace] ?? [];
     const leftRank = order.indexOf(messageKey(left.instance, left.ctxId));
-    const rightRank = order.indexOf(
-        messageKey(right.instance, right.ctxId),
-    );
+    const rightRank = order.indexOf(messageKey(right.instance, right.ctxId));
     if (leftRank !== rightRank) {
         if (leftRank < 0) return 1;
         if (rightRank < 0) return -1;
         return leftRank - rightRank;
     }
-    return (
-        right.startedAt.localeCompare(left.startedAt) ||
-        left.ctxId.localeCompare(right.ctxId)
-    );
+    return right.startedAt.localeCompare(left.startedAt) || left.ctxId.localeCompare(right.ctxId);
 }
 
 function messageKey(instance: string, ctxId: string): string {
@@ -416,10 +363,7 @@ function sidebarSessionId(session: TuiMessageSession): string {
     return `messages:context:${encodeURIComponent(session.instance)}:${encodeURIComponent(session.ctxId)}`;
 }
 
-function isActiveMessageSession(
-    session: TuiMessageSession,
-    now: number,
-): boolean {
+function isActiveMessageSession(session: TuiMessageSession, now: number): boolean {
     return Date.parse(session.latestAt) >= now - activeSessionWindowMs;
 }
 
@@ -432,7 +376,7 @@ export function selectTuiMessageEntries(
     return selectTuiMessageEntriesFromSource(
         context?.instance === instance && context.ctxId === ctxId
             ? context.entries
-            : reader.messages.instances[instance]?.entries ?? emptyMessageEntries,
+            : (reader.messages.instances[instance]?.entries ?? emptyMessageEntries),
         ctxId,
     );
 }
@@ -451,11 +395,7 @@ function selectTuiMessageEntriesFromSource(
             ...(entry.status === undefined ? {} : { status: entry.status }),
             text: entry.text,
         }))
-        .sort(
-            (left, right) =>
-                left.at.localeCompare(right.at) ||
-                left.id.localeCompare(right.id),
-        );
+        .sort((left, right) => left.at.localeCompare(right.at) || left.id.localeCompare(right.id));
 }
 
 export function tuiMessageHistoryNotice(
@@ -464,9 +404,12 @@ export function tuiMessageHistoryNotice(
     ctxId: string,
 ): string | undefined {
     const context = reader.messages.context;
-    const selected = context?.instance === instance && context.ctxId === ctxId ? context : undefined;
-    const failure = selected !== undefined ? selected.failure
-        : reader.messages.failures[`message-history:${instance}`];
+    const selected =
+        context?.instance === instance && context.ctxId === ctxId ? context : undefined;
+    const failure =
+        selected !== undefined
+            ? selected.failure
+            : reader.messages.failures[`message-history:${instance}`];
     if (failure !== undefined)
         return `Message history could not be loaded: ${failure.message} · Ctrl+R retry`;
     if (selected?.loading === true) return "Loading message history…";
@@ -481,15 +424,16 @@ export function renderTuiMessageHistoryLines(
 ): Array<{ kind: "meta" | "text"; text: string }> {
     const innerWidth = Math.max(1, width - 2);
     const context = reader.messages.context;
-    const selectedContext = context?.instance === instance && context.ctxId === ctxId
-        ? context : undefined;
-    const source = selectedContext !== undefined
-        ? selectedContext.entries
-        : reader.messages.instances[instance]?.entries ?? emptyMessageEntries;
-    const olderHint = selectedContext?.historyBefore !== undefined &&
-        selectedContext.historyExhausted !== true
-        ? { kind: "meta" as const, text: "Ctrl+O load older Comments and Reports" }
-        : undefined;
+    const selectedContext =
+        context?.instance === instance && context.ctxId === ctxId ? context : undefined;
+    const source =
+        selectedContext !== undefined
+            ? selectedContext.entries
+            : (reader.messages.instances[instance]?.entries ?? emptyMessageEntries);
+    const olderHint =
+        selectedContext?.historyBefore !== undefined && selectedContext.historyExhausted !== true
+            ? { kind: "meta" as const, text: "Ctrl+O load older Comments and Reports" }
+            : undefined;
     let byContextAndWidth = messageHistoryCache.get(source);
     if (byContextAndWidth === undefined) {
         byContextAndWidth = new Map();
@@ -498,22 +442,23 @@ export function renderTuiMessageHistoryLines(
     const cacheKey = `${ctxId}\u0000${innerWidth}`;
     const cached = byContextAndWidth.get(cacheKey);
     if (cached !== undefined) return olderHint === undefined ? cached : [olderHint, ...cached];
-    const rendered = selectTuiMessageEntriesFromSource(source, ctxId).flatMap(
-        (entry) => [
-            {
-                kind: "meta" as const,
-                text: `${entry.kind === "comment" ? "You" : "Agent"}  ${formatMessageTime(entry.at)}${entry.kind === "comment" && entry.status !== "delivered" ? `  ${entry.status ?? ""}` : ""}`,
-            },
-            ...(entry.error === undefined ? [] : wrapTerminalText(
-                `Delivery failed: ${entry.error}. Check Context status before retrying.`, innerWidth,
-            ).map((text) => ({ kind: "meta" as const, text }))),
-            ...wrapTerminalText(entry.text, innerWidth).map((line) => ({
-                kind: "text" as const,
-                text: `  ${line}`,
-            })),
-            { kind: "text" as const, text: " " },
-        ],
-    );
+    const rendered = selectTuiMessageEntriesFromSource(source, ctxId).flatMap((entry) => [
+        {
+            kind: "meta" as const,
+            text: `${entry.kind === "comment" ? "You" : "Agent"}  ${formatMessageTime(entry.at)}${entry.kind === "comment" && entry.status !== "delivered" ? `  ${entry.status ?? ""}` : ""}`,
+        },
+        ...(entry.error === undefined
+            ? []
+            : wrapTerminalText(
+                  `Delivery failed: ${entry.error}. Check Context status before retrying.`,
+                  innerWidth,
+              ).map((text) => ({ kind: "meta" as const, text }))),
+        ...wrapTerminalText(entry.text, innerWidth).map((line) => ({
+            kind: "text" as const,
+            text: `  ${line}`,
+        })),
+        { kind: "text" as const, text: " " },
+    ]);
     byContextAndWidth.set(cacheKey, rendered);
     return olderHint === undefined ? rendered : [olderHint, ...rendered];
 }
@@ -571,21 +516,19 @@ export function renderTuiMessageComposerLines(
     }
     const count = Math.max(1, rows);
     const first = Math.max(0, Math.min(cursorRow - count + 1, lines.length - count));
-    return lines.slice(first, first + count).map((line, index) =>
-        first + index === cursorRow
-            ? renderTuiMessageComposerSegments(line.text, cursor - line.start, visible)
-            : [{ text: line.text || " " }],
-    );
+    return lines
+        .slice(first, first + count)
+        .map((line, index) =>
+            first + index === cursorRow
+                ? renderTuiMessageComposerSegments(line.text, cursor - line.start, visible)
+                : [{ text: line.text || " " }],
+        );
 }
 
 function messageSummary(text: string): string | undefined {
-    const compact = parseContextMessageDirective(text)
-        .body.replace(/\s+/gu, " ")
-        .trim();
+    const compact = parseContextMessageDirective(text).body.replace(/\s+/gu, " ").trim();
     if (compact.length === 0) return undefined;
-    return compact.length <= 64
-        ? compact
-        : `${compact.slice(0, 61).trimEnd()}…`;
+    return compact.length <= 64 ? compact : `${compact.slice(0, 61).trimEnd()}…`;
 }
 
 function formatMessageTime(value: string): string {

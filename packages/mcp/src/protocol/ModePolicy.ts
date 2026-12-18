@@ -32,9 +32,7 @@ export interface McpModePolicy {
     readonly instructions: string;
 }
 
-export const MCP_MODE_POLICIES: Readonly<
-    Record<ControlMcpContextMode, McpModePolicy>
-> = {
+export const MCP_MODE_POLICIES: Readonly<Record<ControlMcpContextMode, McpModePolicy>> = {
     "openai-session": {
         mode: "openai-session",
         requiresExplicitContextId: false,

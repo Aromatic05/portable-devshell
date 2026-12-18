@@ -9,4 +9,3 @@ export function toEventData(
         Object.entries(record).filter(([, value]) => value !== undefined),
     ) as Record<string, JsonValue>;
 }
-

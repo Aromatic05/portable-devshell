@@ -57,8 +57,7 @@ export class ExtensionHostModuleResolver {
                 const requestedPackage = packageRoot(specifier);
                 if (
                     registeredRoot !== undefined &&
-                    requestedPackage?.startsWith("@portable-devshell/") ===
-                        true &&
+                    requestedPackage?.startsWith("@portable-devshell/") === true &&
                     requestedPackage !== PUBLIC_EXTENSION_SDK_PACKAGE
                 ) {
                     throw new Error(
@@ -78,9 +77,7 @@ export class ExtensionHostModuleResolver {
                         try {
                             return {
                                 shortCircuit: true,
-                                url: pathToFileURL(
-                                    this.#hostRequire.resolve(specifier),
-                                ).href,
+                                url: pathToFileURL(this.#hostRequire.resolve(specifier)).href,
                             };
                         } catch {
                             throw error;
@@ -106,9 +103,7 @@ export class ExtensionHostModuleResolver {
                         try {
                             return {
                                 shortCircuit: true,
-                                url: pathToFileURL(
-                                    this.#hostRequire.resolve(specifier),
-                                ).href,
+                                url: pathToFileURL(this.#hostRequire.resolve(specifier)).href,
                             };
                         } catch {
                             throw error;
@@ -140,15 +135,9 @@ export class ExtensionHostModuleResolver {
                 hostDependencies: new Map(Object.entries(hostDependencies)),
             });
         } else {
-            for (const [dependency, range] of Object.entries(
-                hostDependencies,
-            )) {
-                const registeredRange =
-                    existing.hostDependencies.get(dependency);
-                if (
-                    registeredRange !== undefined &&
-                    registeredRange !== range
-                ) {
+            for (const [dependency, range] of Object.entries(hostDependencies)) {
+                const registeredRange = existing.hostDependencies.get(dependency);
+                if (registeredRange !== undefined && registeredRange !== range) {
                     throw new Error(
                         `Extension generation registered conflicting host dependency ranges for ${dependency}: ${registeredRange} and ${range}.`,
                     );
@@ -164,8 +153,7 @@ export class ExtensionHostModuleResolver {
                 if (released) return;
                 released = true;
                 const registration = this.#roots.get(root);
-                if (registration === undefined || registration.count <= 1)
-                    this.#roots.delete(root);
+                if (registration === undefined || registration.count <= 1) this.#roots.delete(root);
                 else registration.count -= 1;
             },
         };
@@ -176,11 +164,8 @@ export class ExtensionHostModuleResolver {
         this.#hooks.deregister();
     }
 
-    #rootForParent(
-        parentUrl: string | undefined,
-    ): ExtensionHostModuleRoot | undefined {
-        if (parentUrl === undefined || !parentUrl.startsWith("file:"))
-            return undefined;
+    #rootForParent(parentUrl: string | undefined): ExtensionHostModuleRoot | undefined {
+        if (parentUrl === undefined || !parentUrl.startsWith("file:")) return undefined;
         let parentPath: string;
         try {
             parentPath = fileURLToPath(parentUrl);
@@ -189,10 +174,7 @@ export class ExtensionHostModuleResolver {
         }
         for (const [root, registration] of this.#roots) {
             const candidate = relative(root, parentPath);
-            if (
-                candidate === "" ||
-                (!candidate.startsWith("..") && !isAbsolute(candidate))
-            ) {
+            if (candidate === "" || (!candidate.startsWith("..") && !isAbsolute(candidate))) {
                 return registration;
             }
         }
@@ -211,13 +193,11 @@ export class ExtensionHostModuleResolver {
         for (;;) {
             const packageJsonPath = join(current, "package.json");
             try {
-                const manifest = JSON.parse(
-                    readFileSync(packageJsonPath, "utf8"),
-                ) as { name?: unknown; version?: unknown };
-                if (
-                    manifest.name === packageName &&
-                    typeof manifest.version === "string"
-                ) {
+                const manifest = JSON.parse(readFileSync(packageJsonPath, "utf8")) as {
+                    name?: unknown;
+                    version?: unknown;
+                };
+                if (manifest.name === packageName && typeof manifest.version === "string") {
                     return manifest.version;
                 }
             } catch {
@@ -253,9 +233,7 @@ function packageRoot(specifier: string): string | undefined {
     if (!isBareSpecifier(specifier)) return undefined;
     const segments = specifier.split("/");
     if (specifier.startsWith("@")) {
-        return segments.length >= 2 &&
-            segments[0]!.length > 1 &&
-            segments[1]!.length > 0
+        return segments.length >= 2 && segments[0]!.length > 1 && segments[1]!.length > 0
             ? `${segments[0]}/${segments[1]}`
             : undefined;
     }

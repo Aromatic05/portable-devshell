@@ -2,7 +2,7 @@ import { Errors } from "../../util/Errors.js";
 import type { AuthStatus, OAuthApprovalDecision, OAuthApprovalRequest } from "./Model.js";
 import type { AuthTransport } from "./Transport.js";
 import { withRequestTimeout } from "../../client/Request.js";
-import { PollingProjection} from "../../client/Snapshot.js";
+import { PollingProjection } from "../../client/Snapshot.js";
 
 export interface AuthViewModelState {
     approvalFailure?: Error;
@@ -32,11 +32,18 @@ export class AuthViewModel {
             async ({ generation, signal }) => {
                 if (!(await this.#refreshStatus(generation, signal))) return;
                 const status = this.#projection.state.status;
-                if (status?.authMode === "oauth2" && status.oauthReady === true && status.running === true) {
+                if (
+                    status?.authMode === "oauth2" &&
+                    status.oauthReady === true &&
+                    status.running === true
+                ) {
                     await this.#refreshApprovals(generation, signal);
                 } else {
                     this.#approvalVersion += 1;
-                    if (this.#projection.state.approvals.length > 0 || this.#projection.state.approvalFailure !== undefined) {
+                    if (
+                        this.#projection.state.approvals.length > 0 ||
+                        this.#projection.state.approvalFailure !== undefined
+                    ) {
                         this.#projection.patch({ approvalFailure: undefined, approvals: [] });
                     }
                 }
@@ -45,18 +52,35 @@ export class AuthViewModel {
         );
     }
 
-    get state(): Readonly<AuthViewModelState> { return this.#projection.state; }
-    subscribe(listener: () => void): () => void { return this.#projection.subscribe(listener); }
-    load(): Promise<void> { return this.#projection.load(); }
-    refresh(): Promise<void> { return this.#projection.refresh(); }
-    start(): void { this.#projection.start(); }
-    stop(): void { this.#projection.stop(); }
+    get state(): Readonly<AuthViewModelState> {
+        return this.#projection.state;
+    }
+    subscribe(listener: () => void): () => void {
+        return this.#projection.subscribe(listener);
+    }
+    load(): Promise<void> {
+        return this.#projection.load();
+    }
+    refresh(): Promise<void> {
+        return this.#projection.refresh();
+    }
+    start(): void {
+        this.#projection.start();
+    }
+    stop(): void {
+        this.#projection.stop();
+    }
 
-    async decideApproval(approvalId: string, decision: OAuthApprovalDecision): Promise<OAuthApprovalRequest> {
+    async decideApproval(
+        approvalId: string,
+        decision: OAuthApprovalDecision,
+    ): Promise<OAuthApprovalRequest> {
         const generation = this.#projection.generation;
         this.#decidedApprovals.add(approvalId);
         if (this.#projection.state.approvals.some((a) => a.approvalId === approvalId)) {
-            this.#projection.patch((s) => ({ approvals: s.approvals.filter((a) => a.approvalId !== approvalId) }));
+            this.#projection.patch((s) => ({
+                approvals: s.approvals.filter((a) => a.approvalId !== approvalId),
+            }));
         }
         try {
             const decided = await this.#transport.decideApproval(approvalId, decision);
@@ -79,9 +103,14 @@ export class AuthViewModel {
 
     async #refreshStatus(generation: number, signal: AbortSignal): Promise<boolean> {
         const version = ++this.#statusVersion;
-        const current = () => generation === this.#projection.generation && version === this.#statusVersion;
+        const current = () =>
+            generation === this.#projection.generation && version === this.#statusVersion;
         try {
-            const status = await withRequestTimeout(this.#transport.status(signal), this.#requestTimeoutMs, "Auth status");
+            const status = await withRequestTimeout(
+                this.#transport.status(signal),
+                this.#requestTimeoutMs,
+                "Auth status",
+            );
             if (!current()) return false;
             this.#projection.patch({ failure: undefined, status });
             return true;
@@ -94,17 +123,25 @@ export class AuthViewModel {
 
     async #refreshApprovals(generation: number, signal: AbortSignal): Promise<void> {
         const version = ++this.#approvalVersion;
-        const current = () => generation === this.#projection.generation && version === this.#approvalVersion;
+        const current = () =>
+            generation === this.#projection.generation && version === this.#approvalVersion;
         try {
-            const approvals = await withRequestTimeout(this.#transport.listApprovals(signal), this.#requestTimeoutMs, "Auth approvals");
+            const approvals = await withRequestTimeout(
+                this.#transport.listApprovals(signal),
+                this.#requestTimeoutMs,
+                "Auth approvals",
+            );
             if (!current()) return;
             for (const id of [...this.#decidedApprovals]) {
                 const match = approvals.find((a) => a.approvalId === id);
-                if (match === undefined || match.status !== "pending") this.#decidedApprovals.delete(id);
+                if (match === undefined || match.status !== "pending")
+                    this.#decidedApprovals.delete(id);
             }
             this.#projection.patch({
                 approvalFailure: undefined,
-                approvals: approvals.filter((a) => a.status !== "pending" || !this.#decidedApprovals.has(a.approvalId)),
+                approvals: approvals.filter(
+                    (a) => a.status !== "pending" || !this.#decidedApprovals.has(a.approvalId),
+                ),
             });
         } catch (error) {
             if (current()) this.#projection.patch({ approvalFailure: Errors.toError(error) });

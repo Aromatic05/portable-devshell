@@ -1,14 +1,5 @@
 import assert from "node:assert/strict";
-import {
-    link,
-    lstat,
-    mkdir,
-    readFile,
-    realpath,
-    rm,
-    symlink,
-    writeFile,
-} from "node:fs/promises";
+import { link, lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 
@@ -56,10 +47,7 @@ test("application materialization breaks deploy hardlinks and dereferences symli
         const deployed = resolve(deploy, "node_modules", "pkg", "index.js");
         await link(external, deployed);
         if (process.platform !== "win32") {
-            await symlink(
-                "index.js",
-                resolve(deploy, "node_modules", "pkg", "alias.js"),
-            );
+            await symlink("index.js", resolve(deploy, "node_modules", "pkg", "alias.js"));
         }
 
         await materializeApplicationTree(deploy, target);
@@ -135,12 +123,7 @@ test("package bin resolver rejects missing, absolute, and escaping entries", () 
         /escapes package root/u,
     );
     assert.throws(
-        () =>
-            resolvePackageBinPath(
-                "/app",
-                { name: "cli", bin: { devshell: "" } },
-                "devshell",
-            ),
+        () => resolvePackageBinPath("/app", { name: "cli", bin: { devshell: "" } }, "devshell"),
         /non-empty string/u,
     );
 });
@@ -149,11 +132,7 @@ test("package bin file assertion accepts a regular file and rejects directories 
     const root = await createTestTempDirectory("layout-test");
     try {
         await mkdir(resolve(root, "dist"), { recursive: true });
-        await writeFile(
-            resolve(root, "dist", "CliMain.js"),
-            "#!/usr/bin/env node\n",
-            "utf8",
-        );
+        await writeFile(resolve(root, "dist", "CliMain.js"), "#!/usr/bin/env node\n", "utf8");
         await assertPackageBinFile({
             absolutePath: resolve(root, "dist", "CliMain.js"),
             command: "devshell",
@@ -171,10 +150,7 @@ test("package bin file assertion accepts a regular file and rejects directories 
         );
 
         if (process.platform !== "win32") {
-            await symlink(
-                resolve(root, "dist", "CliMain.js"),
-                resolve(root, "dist", "linked.js"),
-            );
+            await symlink(resolve(root, "dist", "CliMain.js"), resolve(root, "dist", "linked.js"));
             await assert.rejects(
                 () =>
                     assertPackageBinFile({
@@ -194,11 +170,7 @@ test("portable application manifest removes workspace paths and publishes the re
     const root = await createTestTempDirectory("manifest-test");
     try {
         await mkdir(resolve(root, "dist"), { recursive: true });
-        await writeFile(
-            resolve(root, "dist", "CliMain.js"),
-            "#!/usr/bin/env node\n",
-            "utf8",
-        );
+        await writeFile(resolve(root, "dist", "CliMain.js"), "#!/usr/bin/env node\n", "utf8");
         await writeFile(
             resolve(root, "package.json"),
             JSON.stringify({

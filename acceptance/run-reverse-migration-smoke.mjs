@@ -7,11 +7,7 @@ import { connect } from "node:net";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import {
-    createAcceptanceFixture,
-    runCli,
-    workerEnvironmentName,
-} from "./AcceptanceSupport.mjs";
+import { createAcceptanceFixture, runCli, workerEnvironmentName } from "./AcceptanceSupport.mjs";
 import { withTestspaceControlConnection } from "../scripts/testspace/TestspaceReverse.mjs";
 
 const fixture = await createAcceptanceFixture();
@@ -66,31 +62,27 @@ async function entrance({
         });
         req.pipe(upstream);
     };
-    const server = pem === undefined
-        ? createServer(handleRequest)
-        : createHttpsServer({ key: pem, cert: pem }, handleRequest);
+    const server =
+        pem === undefined
+            ? createServer(handleRequest)
+            : createHttpsServer({ key: pem, cert: pem }, handleRequest);
     server.on("connection", (socket) => {
         sockets.add(socket);
         socket.on("close", () => sockets.delete(socket));
     });
     server.on("upgrade", (req, socket, head) => {
         if (reject()) {
-            socket.end(
-                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
-            );
+            socket.end("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
             return;
         }
-        const upstream = connect(
-            { host: "127.0.0.1", port: fixture.port },
-            () => {
-                let header = `${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`;
-                for (let index = 0; index < req.rawHeaders.length; index += 2)
-                    header += `${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}\r\n`;
-                upstream.write(header + "\r\n");
-                if (head.length) upstream.write(head);
-                socket.pipe(upstream).pipe(socket);
-            },
-        );
+        const upstream = connect({ host: "127.0.0.1", port: fixture.port }, () => {
+            let header = `${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`;
+            for (let index = 0; index < req.rawHeaders.length; index += 2)
+                header += `${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}\r\n`;
+            upstream.write(header + "\r\n");
+            if (head.length) upstream.write(head);
+            socket.pipe(upstream).pipe(socket);
+        });
         upstream.on("error", () => socket.destroy());
         socket.on("error", () => upstream.destroy());
         socket.on("close", () => upstream.destroy());
@@ -110,7 +102,9 @@ async function entrance({
 }
 async function tlsFixture(name) {
     // Deliberately self-signed test-only keys; Worker trust must come from SPKI.
-    const pem = await readFile(new URL(`./fixtures/reverse-migration-${name}.pem`, import.meta.url));
+    const pem = await readFile(
+        new URL(`./fixtures/reverse-migration-${name}.pem`, import.meta.url),
+    );
     const key = new X509Certificate(pem).publicKey.export({ type: "spki", format: "der" });
     const spkiSha256 = createHash("sha256").update(key).digest("base64url");
     return { pem, spkiSha256 };
@@ -123,7 +117,8 @@ let redirectTargetAck = false;
 const target = await entrance({
     pem: targetTls.pem,
     reject: () => rejectTarget,
-    redirectAck: () => redirectTargetAck ? `${redirected.url}/reverse/v1/migration-ack` : undefined,
+    redirectAck: () =>
+        redirectTargetAck ? `${redirected.url}/reverse/v1/migration-ack` : undefined,
 });
 const next = await entrance({ pem: nextTls.pem, rejectAck: () => true });
 const targetMigration = { controllerUrl: target.url, spkiSha256: targetTls.spkiSha256 };
@@ -139,10 +134,7 @@ const devices = await Promise.all(
     ["online", "offline"].map(async (label) => {
         const home = join(fixture.root, `migration-${label}-home`);
         const runtime = join(fixture.root, `migration-${label}-runtime`);
-        await Promise.all([
-            mkdir(home, { recursive: true }),
-            mkdir(runtime, { recursive: true }),
-        ]);
+        await Promise.all([mkdir(home, { recursive: true }), mkdir(runtime, { recursive: true })]);
         const devshellHome = join(home, ".devshell");
         const env = {
             ...fixture.env,
@@ -160,14 +152,10 @@ const devices = await Promise.all(
     }),
 );
 const [online, offline] = devices;
-const withControl = (operation) =>
-    withTestspaceControlConnection(fixture.runtime, operation);
+const withControl = (operation) => withTestspaceControlConnection(fixture.runtime, operation);
 const migration = (operation) =>
-    withControl((shared, endpoint) =>
-        operation(shared.createConnectionTransport(endpoint)),
-    );
-const current = async () =>
-    (await migration((client) => client.getMigrationStatus())).migration;
+    withControl((shared, endpoint) => operation(shared.createConnectionTransport(endpoint)));
+const current = async () => (await migration((client) => client.getMigrationStatus())).migration;
 const worker = (device, args) =>
     exec(fixture.worker, [...args, "--instance", device.name], {
         env: device.env,
@@ -175,21 +163,14 @@ const worker = (device, args) =>
         timeout: 90_000,
         windowsHide: true,
     });
-const config = (device) =>
-    readFile(join(device.devshellHome, device.name, "config.toml"), "utf8");
-const field = (contents, key) =>
-    contents.split("\n").find((line) => line.startsWith(key + " = "));
+const config = (device) => readFile(join(device.devshellHome, device.name, "config.toml"), "utf8");
+const field = (contents, key) => contents.split("\n").find((line) => line.startsWith(key + " = "));
 const identity = async (device) => field(await config(device), "deviceToken");
-const controller = async (device) =>
-    field(await config(device), "controllerUrl");
+const controller = async (device) => field(await config(device), "controllerUrl");
 const snapshot = async (device) =>
     withControl(
         async (shared, endpoint) =>
-            (
-                await shared
-                    .createProcessTransport(endpoint, device.name)
-                    .snapshot()
-            ).snapshot,
+            (await shared.createProcessTransport(endpoint, device.name).snapshot()).snapshot,
     );
 const ready = async (device) => (await snapshot(device)).ready;
 async function until(label, predicate, timeout = 45_000) {
@@ -207,9 +188,7 @@ async function until(label, predicate, timeout = 45_000) {
 
 try {
     runCli(["start"], fixture.env);
-    const invite = await migration((client) =>
-        client.createInvite({ maxUses: 2 }),
-    );
+    const invite = await migration((client) => client.createInvite({ maxUses: 2 }));
     for (const device of devices) {
         await worker(device, [
             "enroll",
@@ -228,8 +207,7 @@ try {
     await worker(offline, ["stop"]);
     await until(
         "offline device observed",
-        async () =>
-            (await snapshot(offline)).reverse?.availability === "offline",
+        async () => (await snapshot(offline)).reverse?.availability === "offline",
     );
     const offlineHistory = (await snapshot(offline)).reverse;
     assert.equal(offlineHistory.enrollmentState, "enrolled");
@@ -238,10 +216,7 @@ try {
     const failure = await migration((client) =>
         client.startMigration({ controllerUrl: target.url }),
     );
-    assert.deepEqual(
-        failure.targetInstances,
-        devices.map((device) => device.name).sort(),
-    );
+    assert.deepEqual(failure.targetInstances, devices.map((device) => device.name).sort());
     await until("unpinned self-signed entrance rejected", async () =>
         Boolean((await current()).failedInstances[online.name]),
     );
@@ -249,10 +224,12 @@ try {
     assert.deepEqual((await current()).completedInstances, []);
     assert.equal(await ready(online), true);
     await migration((client) => client.cancelMigration());
-    await migration((client) => client.startMigration({
-        ...targetMigration,
-        spkiSha256: nextTls.spkiSha256,
-    }));
+    await migration((client) =>
+        client.startMigration({
+            ...targetMigration,
+            spkiSha256: nextTls.spkiSha256,
+        }),
+    );
     await until("wrong pin rejected", async () =>
         Boolean((await current()).failedInstances[online.name]),
     );
@@ -266,17 +243,12 @@ try {
         const root = join(online.devshellHome, online.name);
         await chmod(root, 0o500);
         try {
-            await migration((client) =>
-                client.startMigration(targetMigration),
-            );
+            await migration((client) => client.startMigration(targetMigration));
             await until("local configuration replacement failed", async () =>
                 Boolean((await current()).failedInstances[online.name]),
             );
             assert.deepEqual((await current()).completedInstances, []);
-            assert.equal(
-                await controller(online),
-                `controllerUrl = "${old.url}"`,
-            );
+            assert.equal(await controller(online), `controllerUrl = "${old.url}"`);
             await migration((client) => client.cancelMigration());
             console.log(
                 "PASS actual configuration replacement failure does not complete the migration or replace the original address",
@@ -284,14 +256,10 @@ try {
         } finally {
             await chmod(root, 0o700);
         }
-        await until("old entrance recovered after failed persistence", () =>
-            ready(online),
-        );
+        await until("old entrance recovered after failed persistence", () => ready(online));
     }
     blockAck = true;
-    const started = await migration((client) =>
-        client.startMigration(targetMigration),
-    );
+    const started = await migration((client) => client.startMigration(targetMigration));
     await until(
         "new address persisted with receipt",
         async () =>
@@ -299,10 +267,7 @@ try {
             (await config(online)).includes("pendingMigrationReceipts"),
     );
     assert.deepEqual((await current()).completedInstances, []);
-    assert.equal(
-        JSON.parse((await worker(online, ["status"])).stdout).pid,
-        firstPid,
-    );
+    assert.equal(JSON.parse((await worker(online, ["status"])).stdout).pid, firstPid);
     assert.equal((await identity(online)) === tokens[0], true);
     assert.equal(await controller(offline), `controllerUrl = "${old.url}"`);
     console.log(
@@ -315,24 +280,15 @@ try {
     runCli(["stop"], fixture.env);
     runCli(["start"], fixture.env);
     assert.equal((await current()).migrationId, started.migrationId);
-    assert.deepEqual(
-        (await current()).targetInstances,
-        started.targetInstances,
-    );
+    assert.deepEqual((await current()).targetInstances, started.targetInstances);
     assert.deepEqual((await current()).completedInstances, []);
     const restoredOffline = await snapshot(offline);
     assert.equal(restoredOffline.ready, false);
     assert.equal(restoredOffline.reverse.availability, "offline");
     assert.equal(restoredOffline.reverse.enrollmentState, "enrolled");
     assert.equal(restoredOffline.reverse.lastSeenAt, offlineHistory.lastSeenAt);
-    assert.equal(
-        restoredOffline.reverse.lastErrorCode,
-        offlineHistory.lastErrorCode,
-    );
-    assert.equal(
-        restoredOffline.reverse.lastErrorMessage,
-        offlineHistory.lastErrorMessage,
-    );
+    assert.equal(restoredOffline.reverse.lastErrorCode, offlineHistory.lastErrorCode);
+    assert.equal(restoredOffline.reverse.lastErrorMessage, offlineHistory.lastErrorMessage);
     console.log(
         "PASS Control restart restores registered offline identity, last seen and failure reason without restoring live readiness",
     );
@@ -342,11 +298,11 @@ try {
         return status.ready && status.reverse.transport === "wss";
     });
     assert.equal(await controller(online), `controllerUrl = "${target.url}"`);
-    assert.equal(field(await config(online), "spkiSha256"), `spkiSha256 = "${targetTls.spkiSha256}"`);
     assert.equal(
-        (await config(online)).includes("pendingMigrationReceipts"),
-        true,
+        field(await config(online), "spkiSha256"),
+        `spkiSha256 = "${targetTls.spkiSha256}"`,
     );
+    assert.equal((await config(online)).includes("pendingMigrationReceipts"), true);
     // The administrator may retire the old entrance once the new one is
     // available. Only the new entrance can accept success receipts now.
     blockOldAck = true;
@@ -363,8 +319,7 @@ try {
     );
     await until(
         "persisted receipt retired",
-        async () =>
-            !(await config(online)).includes("pendingMigrationReceipts"),
+        async () => !(await config(online)).includes("pendingMigrationReceipts"),
     );
     console.log(
         "PASS pinned WSS reconnects after restart; durable ACK stays at the new entrance even when redirected to a host with the same key",
@@ -377,14 +332,10 @@ try {
             (await current()).completedInstances.includes(offline.name) &&
             (await controller(offline)) === `controllerUrl = "${target.url}"`,
     );
-    assert.deepEqual(
-        (await current()).completedInstances,
-        started.targetInstances,
-    );
+    assert.deepEqual((await current()).completedInstances, started.targetInstances);
     assert.deepEqual((await current()).failedInstances, {});
     assert.ok(
-        (await identity(online)) === tokens[0] &&
-            (await identity(offline)) === tokens[1],
+        (await identity(online)) === tokens[0] && (await identity(offline)) === tokens[1],
         "migration preserves both credentials",
     );
     await migration((client) => client.cancelMigration());
@@ -403,7 +354,9 @@ try {
     await worker(online, ["start"]);
     await until("pinned SSE Ready with accepted upstream frames", async () => {
         const status = await snapshot(online);
-        return status.ready && status.reverse.transport === "sse" && target.requests.acceptedFrames > 0;
+        return (
+            status.ready && status.reverse.transport === "sse" && target.requests.acceptedFrames > 0
+        );
     });
     console.log("PASS pinned SSE receives events and uploads frames after a Worker restart");
 
@@ -412,12 +365,15 @@ try {
     blockAck = true;
     const oldCommits = target.requests.commits;
     const oldAcks = target.requests.acks;
-    await migration((client) => client.startMigration({
-        controllerUrl: next.url,
-        spkiSha256: nextTls.spkiSha256,
-    }));
-    await until("second pinned migration persisted", async () =>
-        (await controller(online)) === `controllerUrl = "${next.url}"`,
+    await migration((client) =>
+        client.startMigration({
+            controllerUrl: next.url,
+            spkiSha256: nextTls.spkiSha256,
+        }),
+    );
+    await until(
+        "second pinned migration persisted",
+        async () => (await controller(online)) === `controllerUrl = "${next.url}"`,
     );
     const persisted = await config(online);
     assert.equal(field(persisted, "spkiSha256"), `spkiSha256 = "${nextTls.spkiSha256}"`);
@@ -432,10 +388,13 @@ try {
         (await current()).completedInstances.includes(online.name),
     );
     assert.ok(target.requests.acks > oldAcks);
-    await until("old pinned receipt retired", async () =>
-        !(await config(online)).includes("pendingMigrationReceipts"),
+    await until(
+        "old pinned receipt retired",
+        async () => !(await config(online)).includes("pendingMigrationReceipts"),
     );
-    console.log("PASS second migration commits and delivers its persisted receipt with the previous entrance's pin");
+    console.log(
+        "PASS second migration commits and delivers its persisted receipt with the previous entrance's pin",
+    );
 } finally {
     for (const device of devices) {
         await worker(device, ["stop"]).catch(() => undefined);

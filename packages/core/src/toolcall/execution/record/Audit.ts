@@ -13,22 +13,12 @@ import {
 import type { ToolCallHistory } from "./History.js";
 import { getErrorCode } from "../Error.js";
 import { toEventData } from "./Event.js";
-import {
-    createToolCallScope,
-    type ToolCallScope,
-} from "../Context.js";
+import { createToolCallScope, type ToolCallScope } from "../Context.js";
 import type { WorkerInstanceBashToolResult } from "./Result.js";
-import {
-    commandResultOutput,
-    readByteLength,
-    stripCommandStreams,
-} from "./Result.js";
+import { commandResultOutput, readByteLength, stripCommandStreams } from "./Result.js";
 
 interface WorkerInstanceToolAuditOptions {
-    appendEvent(
-        type: ToolCallRecordEventType,
-        data?: JsonValue,
-    ): Promise<unknown>;
+    appendEvent(type: ToolCallRecordEventType, data?: JsonValue): Promise<unknown>;
     toolCallHistory: ToolCallHistory;
 }
 
@@ -79,18 +69,20 @@ export class WorkerInstanceToolAudit {
     async denied(scope: ToolCallScope, errorCode: string): Promise<void> {
         const completedAt = new Date().toISOString();
         await this.#toolCallHistory.denied(scope.callId, errorCode, completedAt);
-        await this.#appendEvent("toolCall.denied", toEventData({
-            ...scope.eventContext,
-            completedAt,
-            errorCode,
-            startedAt: scope.startedAt,
-            status: "denied",
-        }));
+        await this.#appendEvent(
+            "toolCall.denied",
+            toEventData({
+                ...scope.eventContext,
+                completedAt,
+                errorCode,
+                startedAt: scope.startedAt,
+                status: "denied",
+            }),
+        );
     }
 
     async queued(scope: ToolCallScope): Promise<void> {
-        if (!this.#toolCallHistory.hasActive(scope.callId))
-            await this.requested(scope);
+        if (!this.#toolCallHistory.hasActive(scope.callId)) await this.requested(scope);
         await this.#appendEvent(
             "toolCall.queued",
             toEventData({
@@ -104,10 +96,7 @@ export class WorkerInstanceToolAudit {
         });
     }
 
-    async running(
-        scope: ToolCallScope,
-        runningContext: ToolCallRunningContext,
-    ): Promise<void> {
+    async running(scope: ToolCallScope, runningContext: ToolCallRunningContext): Promise<void> {
         await this.#toolCallHistory.running(scope.callId);
         await this.#appendEvent(
             "toolCall.running",
@@ -130,8 +119,7 @@ export class WorkerInstanceToolAudit {
     ): Promise<void> {
         const completedAt = new Date().toISOString();
         await this.#toolCallHistory.completed(scope.callId, completedAt, {
-            output:
-                bashResult === undefined ? result : stripCommandStreams(result),
+            output: bashResult === undefined ? result : stripCommandStreams(result),
             ...(bashResult === undefined
                 ? {}
                 : {
@@ -167,22 +155,12 @@ export class WorkerInstanceToolAudit {
     ): Promise<void> {
         const completedAt = new Date().toISOString();
         if (status === "queueTimeout") {
-            await this.#toolCallHistory.queueTimeout(
-                scope.callId,
-                errorCode,
-                completedAt,
-            );
+            await this.#toolCallHistory.queueTimeout(scope.callId, errorCode, completedAt);
         } else {
-            await this.#toolCallHistory.cancelled(
-                scope.callId,
-                errorCode,
-                completedAt,
-            );
+            await this.#toolCallHistory.cancelled(scope.callId, errorCode, completedAt);
         }
         await this.#appendEvent(
-            status === "queueTimeout"
-                ? "toolCall.queueTimeout"
-                : "toolCall.cancelled",
+            status === "queueTimeout" ? "toolCall.queueTimeout" : "toolCall.cancelled",
             toEventData({
                 ...runningContext,
                 completedAt,
@@ -215,19 +193,12 @@ export class WorkerInstanceToolAudit {
                           ? {}
                           : {
                                 exitCode: result.exitCode,
-                                output: stripCommandStreams(
-                                    commandResultOutput(result),
-                                ),
+                                output: stripCommandStreams(commandResultOutput(result)),
                                 stderrBytes: readByteLength(result.stderr),
                                 stdoutBytes: readByteLength(result.stdout),
                             }),
                   };
-        await this.#toolCallHistory.failed(
-            scope.callId,
-            errorCode,
-            completedAt,
-            completion,
-        );
+        await this.#toolCallHistory.failed(scope.callId, errorCode, completedAt, completion);
         await this.#appendEvent(
             "toolCall.failed",
             toEventData({
@@ -239,14 +210,8 @@ export class WorkerInstanceToolAudit {
                 failureStage: failure?.failureStage,
                 startedAt: scope.startedAt,
                 status: "failed",
-                stderrBytes:
-                    result === undefined
-                        ? undefined
-                        : readByteLength(result.stderr),
-                stdoutBytes:
-                    result === undefined
-                        ? undefined
-                        : readByteLength(result.stdout),
+                stderrBytes: result === undefined ? undefined : readByteLength(result.stderr),
+                stdoutBytes: result === undefined ? undefined : readByteLength(result.stdout),
             }),
         );
     }
@@ -268,15 +233,10 @@ export class WorkerInstanceToolAudit {
             });
     }
 
-    trackEphemeralRunning(
-        instance: InstanceName,
-        scope: ToolCallScope,
-    ): void {
+    trackEphemeralRunning(instance: InstanceName, scope: ToolCallScope): void {
         this.#ephemeral.set(scope.callId, {
             callId: scope.callId,
-            ...(scope.context.ctxId === undefined
-                ? {}
-                : { ctxId: scope.context.ctxId }),
+            ...(scope.context.ctxId === undefined ? {} : { ctxId: scope.context.ctxId }),
             inputSummary: scope.inputSummary,
             instance,
             ...(scope.context.requestId === undefined
@@ -306,10 +266,7 @@ export class WorkerInstanceToolAudit {
             status: "completed",
         });
         this.#ephemeralCompletedOrder.push(callId);
-        while (
-            this.#ephemeralCompletedOrder.length >
-            MAX_EPHEMERAL_COMPLETED_PROVENANCE
-        ) {
+        while (this.#ephemeralCompletedOrder.length > MAX_EPHEMERAL_COMPLETED_PROVENANCE) {
             const evicted = this.#ephemeralCompletedOrder.shift();
             if (evicted !== undefined) {
                 const candidate = this.#ephemeral.get(evicted);

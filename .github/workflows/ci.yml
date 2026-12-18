@@ -40,6 +40,7 @@ jobs:
               run: |
                   rustup toolchain install stable --profile minimal
                   rustup default stable
+                  rustup component add rustfmt
             - uses: Swatinem/rust-cache@v2
               with:
                   prefix-key: ci-common-linux-x64-${{ matrix.shard }}

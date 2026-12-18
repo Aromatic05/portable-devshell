@@ -1,7 +1,10 @@
 import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
 import type {
-    CodeExecutionPrincipal, CodeMethodInvocationContext, CodeObjectDescriptor, CodeObjectProvider,
+    CodeExecutionPrincipal,
+    CodeMethodInvocationContext,
+    CodeObjectDescriptor,
+    CodeObjectProvider,
 } from "./Api.js";
 import { validateMethodInput } from "./schema/Validate.js";
 
@@ -47,25 +50,40 @@ export class HandleSession {
         readonly signal: AbortSignal;
         readonly workspace?: string;
     }): CodeMethodInvocationContext {
-        const { deadlineMs, parentCallId, principal, remoteAccess, resolveModelInstanceTarget, workingDirectory } = this.#options;
-        return Object.freeze(Input.compact({
-            allowedExtensions: principal.allowedExtensions === undefined ? undefined : [...principal.allowedExtensions],
-            audience: principal.audience,
-            autoRemote: principal.autoRemote === true ? true : undefined,
-            ctxId: principal.ctxId,
+        const {
             deadlineMs,
-            entryInstance: principal.instance,
-            instance: options.instance,
-            localOwner: principal.localOwner,
             parentCallId,
+            principal,
             remoteAccess,
-            requestId: principal.requestId,
-            resolveInstanceTarget: principal.audience === "model" ? resolveModelInstanceTarget?.(options.signal) : undefined,
-            signal: options.signal,
-            toolCtxId: principal.toolCtxId,
+            resolveModelInstanceTarget,
             workingDirectory,
-            workspace: options.workspace,
-        })) as unknown as CodeMethodInvocationContext;
+        } = this.#options;
+        return Object.freeze(
+            Input.compact({
+                allowedExtensions:
+                    principal.allowedExtensions === undefined
+                        ? undefined
+                        : [...principal.allowedExtensions],
+                audience: principal.audience,
+                autoRemote: principal.autoRemote === true ? true : undefined,
+                ctxId: principal.ctxId,
+                deadlineMs,
+                entryInstance: principal.instance,
+                instance: options.instance,
+                localOwner: principal.localOwner,
+                parentCallId,
+                remoteAccess,
+                requestId: principal.requestId,
+                resolveInstanceTarget:
+                    principal.audience === "model"
+                        ? resolveModelInstanceTarget?.(options.signal)
+                        : undefined,
+                signal: options.signal,
+                toolCtxId: principal.toolCtxId,
+                workingDirectory,
+                workspace: options.workspace,
+            }),
+        ) as unknown as CodeMethodInvocationContext;
     }
 
     async openHandle(options: {
@@ -111,9 +129,13 @@ export class HandleSession {
         readonly signal: AbortSignal;
     }): Promise<JsonValue | undefined> {
         const entry = this.#requireHandle(options.objectId, options.handleId);
-        const live = this.#options.revalidateHandle === undefined
-            ? entry.descriptor
-            : await this.#options.revalidateHandle({ ...Input.compact({ instance: entry.instance }), objectId: entry.objectId });
+        const live =
+            this.#options.revalidateHandle === undefined
+                ? entry.descriptor
+                : await this.#options.revalidateHandle({
+                      ...Input.compact({ instance: entry.instance }),
+                      objectId: entry.objectId,
+                  });
         if (entry.provider.invokeHandle === undefined) {
             throw new TypeError(`devshell.${options.objectId} does not support handle methods.`);
         }
@@ -121,18 +143,39 @@ export class HandleSession {
         if (handleMethods !== undefined) {
             const method = handleMethods.find((c) => c.name === options.method);
             if (method === undefined) {
-                throw new TypeError(`Unknown handle method devshell.${options.objectId}(...).${options.method}.`);
+                throw new TypeError(
+                    `Unknown handle method devshell.${options.objectId}(...).${options.method}.`,
+                );
             }
             const validated = validateMethodInput(options.objectId, method, options.input);
-            if ((method.requiresWorkspace ?? live.requiresWorkspace) === true && entry.workspace === undefined && !hasStringWorkspace(validated)) {
-                throw new TypeError(`Handle method devshell.${options.objectId}(...).${options.method} requires an active workspace.`);
+            if (
+                (method.requiresWorkspace ?? live.requiresWorkspace) === true &&
+                entry.workspace === undefined &&
+                !hasStringWorkspace(validated)
+            ) {
+                throw new TypeError(
+                    `Handle method devshell.${options.objectId}(...).${options.method} requires an active workspace.`,
+                );
             }
         }
-        const ctx = this.buildInvocationContext({ ...Input.compact({ instance: entry.instance, workspace: entry.workspace }), signal: options.signal });
+        const ctx = this.buildInvocationContext({
+            ...Input.compact({ instance: entry.instance, workspace: entry.workspace }),
+            signal: options.signal,
+        });
         options.signal.throwIfAborted();
-        const pending = entry.provider.invokeHandle(options.objectId, options.handleId, options.method, options.input, ctx);
+        const pending = entry.provider.invokeHandle(
+            options.objectId,
+            options.handleId,
+            options.method,
+            options.input,
+            ctx,
+        );
         entry.pending.add(pending);
-        try { return await pending; } finally { entry.pending.delete(pending); }
+        try {
+            return await pending;
+        } finally {
+            entry.pending.delete(pending);
+        }
     }
 
     async closeAll(): Promise<void> {
@@ -147,8 +190,11 @@ export class HandleSession {
     }
 
     #requireHandle(objectId: string, handleId: string): OpenedHandleEntry {
-        const entry = this.#openedHandles.find((c) => c.objectId === objectId && c.handleId === handleId);
-        if (entry === undefined) throw new Error(`Handle ${handleId} on devshell.${objectId} is not active.`);
+        const entry = this.#openedHandles.find(
+            (c) => c.objectId === objectId && c.handleId === handleId,
+        );
+        if (entry === undefined)
+            throw new Error(`Handle ${handleId} on devshell.${objectId} is not active.`);
         return entry;
     }
 }

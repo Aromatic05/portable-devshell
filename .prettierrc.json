@@ -1,5 +1,14 @@
 {
+    "printWidth": 100,
     "tabWidth": 4,
     "singleQuote": false,
-    "trailingComma": "all"
+    "trailingComma": "all",
+    "overrides": [
+        {
+            "files": ["**/devshell-extension.json"],
+            "options": {
+                "tabWidth": 2
+            }
+        }
+    ]
 }

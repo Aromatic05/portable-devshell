@@ -101,12 +101,7 @@ async function openPair(
 
 test("FrameProtocol opens one Service stream and moves opaque bytes in both directions", async () => {
     const { opener, acceptor } = pair();
-    const { local, remote } = await openPair(
-        opener,
-        acceptor,
-        "network.tcp",
-        8,
-    );
+    const { local, remote } = await openPair(opener, acceptor, "network.tcp", 8);
 
     assert.equal(local.id, 1);
     assert.equal(remote.id, 1);
@@ -162,9 +157,7 @@ test("late frames for the retired stream are ignored", async () => {
             type: "data",
         }),
     );
-    await acceptorChannel.write(
-        encodeFrame({ streamId: first.local.id, type: "fin" }),
-    );
+    await acceptorChannel.write(encodeFrame({ streamId: first.local.id, type: "fin" }));
     await acceptorChannel.write(
         encodeFrame({
             code: 4,
@@ -213,10 +206,7 @@ test("FrameProtocol allows RESET while a remote OPEN is still pending acceptance
     assert.equal(opener.closed, false);
     assert.equal(acceptor.closed, false);
     assert.equal(local.closed, true);
-    await assert.rejects(
-        pending!.accept({ receiveWindow: 8 }),
-        /closed|reset|unknown/iu,
-    );
+    await assert.rejects(pending!.accept({ receiveWindow: 8 }), /closed|reset|unknown/iu);
 });
 
 test("FrameProtocol preserves FIN that arrives while a remote OPEN is still pending acceptance", async () => {

@@ -40,9 +40,7 @@ test("Extension sandbox codec registry delegates descriptor and invocation seman
     const registry = new ExtensionSandboxPointCodecRegistry([
         {
             describeBinding(binding, owner) {
-                events.push(
-                    `describe:${owner.extensionId}:${owner.id}:${String(binding)}`,
-                );
+                events.push(`describe:${owner.extensionId}:${owner.id}:${String(binding)}`);
                 return { kind: "test" };
             },
             id: "test.point",
@@ -56,10 +54,7 @@ test("Extension sandbox codec registry delegates descriptor and invocation seman
         },
     ]);
 
-    assert.deepEqual(
-        registry.describeBinding("test.point", "handler", context),
-        { kind: "test" },
-    );
+    assert.deepEqual(registry.describeBinding("test.point", "handler", context), { kind: "test" });
     assert.deepEqual(
         await registry.invokeBinding(
             "test.point",

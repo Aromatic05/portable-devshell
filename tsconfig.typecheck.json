@@ -7,61 +7,35 @@
         "jsx": "react-jsx",
         "noEmit": true,
         "paths": {
-            "@portable-devshell/extension": [
-                "./packages/extension/src/index.ts"
-            ],
-            "@portable-devshell/extension/context": [
-                "./packages/extension/src/domain/context.ts"
-            ],
-            "@portable-devshell/extension/worker": [
-                "./packages/extension/src/domain/worker.ts"
-            ],
-            "@portable-devshell/extension/cli": [
-                "./packages/extension/src/domain/cli.ts"
-            ],
-            "@portable-devshell/extension/code": [
-                "./packages/extension/src/domain/code.ts"
-            ],
+            "@portable-devshell/extension": ["./packages/extension/src/index.ts"],
+            "@portable-devshell/extension/context": ["./packages/extension/src/domain/context.ts"],
+            "@portable-devshell/extension/worker": ["./packages/extension/src/domain/worker.ts"],
+            "@portable-devshell/extension/cli": ["./packages/extension/src/domain/cli.ts"],
+            "@portable-devshell/extension/code": ["./packages/extension/src/domain/code.ts"],
             "@portable-devshell/extension/artifact": [
                 "./packages/extension/src/domain/artifact.ts"
             ],
             "@portable-devshell/extension/instance": [
                 "./packages/extension/src/domain/instance.ts"
             ],
-            "@portable-devshell/extension/mcp": [
-                "./packages/extension/src/domain/mcp.ts"
-            ],
-            "@portable-devshell/extension/object": [
-                "./packages/extension/src/domain/object.ts"
-            ],
-            "@portable-devshell/extension/web": [
-                "./packages/extension/src/domain/web.ts"
-            ],
-            "@portable-devshell/extension/tui": [
-                "./packages/extension/src/domain/tui.ts"
-            ],
+            "@portable-devshell/extension/mcp": ["./packages/extension/src/domain/mcp.ts"],
+            "@portable-devshell/extension/object": ["./packages/extension/src/domain/object.ts"],
+            "@portable-devshell/extension/web": ["./packages/extension/src/domain/web.ts"],
+            "@portable-devshell/extension/tui": ["./packages/extension/src/domain/tui.ts"],
             "@portable-devshell/extension/toolcall": [
                 "./packages/extension/src/domain/toolcall.ts"
             ],
-            "@portable-devshell/extension/secret": [
-                "./packages/extension/src/domain/secret.ts"
-            ],
+            "@portable-devshell/extension/secret": ["./packages/extension/src/domain/secret.ts"],
             "@portable-devshell/shared": ["./packages/shared/src/index.ts"],
-            "@portable-devshell/shared/browser": [
-                "./packages/shared/src/browser.ts"
-            ],
-            "@portable-devshell/shared/testing": [
-                "./packages/shared/src/testing.ts"
-            ],
+            "@portable-devshell/shared/browser": ["./packages/shared/src/browser.ts"],
+            "@portable-devshell/shared/testing": ["./packages/shared/src/testing.ts"],
             "@portable-devshell/shared/transport/frame": [
                 "./packages/shared/src/transport/frame/Protocol.ts"
             ],
             "@portable-devshell/shared/transport/error": [
                 "./packages/shared/src/transport/Error.ts"
             ],
-            "@portable-devshell/shared/config": [
-                "./packages/shared/src/control/config/Type.ts"
-            ],
+            "@portable-devshell/shared/config": ["./packages/shared/src/control/config/Type.ts"],
             "@portable-devshell/shared/toolcall": [
                 "./packages/shared/src/execution/toolcall/Type.ts"
             ],
@@ -69,42 +43,22 @@
             "@portable-devshell/core/instance/transport": [
                 "./packages/core/src/instance/transport/Public.ts"
             ],
-            "@portable-devshell/agent-extension": [
-                "./extensions/agent/src/index.ts"
-            ],
-            "@portable-devshell/access-extension": [
-                "./extensions/access/src/index.ts"
-            ],
-            "@portable-devshell/artifact-extension": [
-                "./extensions/artifact/src/index.ts"
-            ],
-            "@portable-devshell/instance-extension": [
-                "./extensions/instance/src/index.ts"
-            ],
-            "@portable-devshell/skill-extension": [
-                "./extensions/skill/src/index.ts"
-            ],
-            "@portable-devshell/secret-extension": [
-                "./extensions/secret/src/index.ts"
-            ],
-            "@portable-devshell/storage-extension": [
-                "./extensions/storage/src/index.ts"
-            ],
-            "@portable-devshell/comment-extension": [
-                "./extensions/comment/src/index.ts"
-            ],
+            "@portable-devshell/agent-extension": ["./extensions/agent/src/index.ts"],
+            "@portable-devshell/access-extension": ["./extensions/access/src/index.ts"],
+            "@portable-devshell/artifact-extension": ["./extensions/artifact/src/index.ts"],
+            "@portable-devshell/instance-extension": ["./extensions/instance/src/index.ts"],
+            "@portable-devshell/skill-extension": ["./extensions/skill/src/index.ts"],
+            "@portable-devshell/secret-extension": ["./extensions/secret/src/index.ts"],
+            "@portable-devshell/storage-extension": ["./extensions/storage/src/index.ts"],
+            "@portable-devshell/comment-extension": ["./extensions/comment/src/index.ts"],
             "@portable-devshell/control": ["./packages/control/src/index.ts"],
             "@portable-devshell/mcp": ["./packages/mcp/src/index.ts"],
-            "@portable-devshell/mcp/tool": [
-                "./packages/mcp/src/endpoint/tool/Public.ts"
-            ],
+            "@portable-devshell/mcp/tool": ["./packages/mcp/src/endpoint/tool/Public.ts"],
             "@portable-devshell/mcp/testing": ["./packages/mcp/src/testing.ts"],
             "@portable-devshell/cli": ["./packages/cli/src/index.ts"],
             "@portable-devshell/tui": ["./packages/tui/src/index.ts"],
             "@portable-devshell/tui/testing": ["./packages/tui/src/testing.ts"],
-            "@portable-devshell/mcp-extension": [
-                "./extensions/mcp/src/index.ts"
-            ]
+            "@portable-devshell/mcp-extension": ["./extensions/mcp/src/index.ts"]
         },
         "rootDir": "."
     },

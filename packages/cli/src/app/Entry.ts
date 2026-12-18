@@ -4,15 +4,10 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CliMain } from "./Main.js";
 
-export function isCliEntrypoint(
-    moduleUrl: string,
-    argvPath: string | undefined,
-): boolean {
+export function isCliEntrypoint(moduleUrl: string, argvPath: string | undefined): boolean {
     if (argvPath === undefined) return false;
     try {
-        return (
-            realpathSync(fileURLToPath(moduleUrl)) === realpathSync(argvPath)
-        );
+        return realpathSync(fileURLToPath(moduleUrl)) === realpathSync(argvPath);
     } catch {
         return false;
     }
@@ -60,8 +55,5 @@ export function flushWritableStream(stream: {
 }
 
 async function flushStandardStreams(): Promise<void> {
-    await Promise.all([
-        flushWritableStream(process.stdout),
-        flushWritableStream(process.stderr),
-    ]);
+    await Promise.all([flushWritableStream(process.stdout), flushWritableStream(process.stderr)]);
 }

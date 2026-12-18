@@ -11,10 +11,7 @@ import { cliExitCodes } from "../../app/Failure.js";
 import type { CliDispatchContext } from "../Dispatch.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { runControlChecks } from "./ChecksControl.js";
-import {
-    resolveWorkerBinaryPath,
-    runHostAndConfigChecks,
-} from "./ChecksHost.js";
+import { resolveWorkerBinaryPath, runHostAndConfigChecks } from "./ChecksHost.js";
 import { runSandboxChecks } from "./ChecksSandbox.js";
 import { renderDoctorReport } from "./Render.js";
 
@@ -60,9 +57,7 @@ export async function runDoctorReport(
     }
     const workerBinaryPath =
         hostResult.workerBinaryPath ??
-        (want.has("sandbox")
-            ? await resolveWorkerBinaryPath(context.homeDirectory)
-            : undefined);
+        (want.has("sandbox") ? await resolveWorkerBinaryPath(context.homeDirectory) : undefined);
 
     let controlOnline = context.controlNegotiated;
     const needsControl =
@@ -92,8 +87,7 @@ export async function runDoctorReport(
     if (want.has("sandbox")) {
         checks.push(
             ...runSandboxChecks({
-                config:
-                    controlResult.onlineConfig ?? hostResult.diskConfig?.config,
+                config: controlResult.onlineConfig ?? hostResult.diskConfig?.config,
                 instanceFilter: options.instance,
                 workerBinaryPath,
             }),
@@ -120,13 +114,9 @@ export async function executeDoctorCommand(
     const report = await runDoctorReport(
         {
             fix: command.fix,
-            ...(command.instance === undefined
-                ? {}
-                : { instance: command.instance }),
+            ...(command.instance === undefined ? {} : { instance: command.instance }),
             quick: command.quick,
-            ...(command.sections === undefined
-                ? {}
-                : { sections: command.sections }),
+            ...(command.sections === undefined ? {} : { sections: command.sections }),
         },
         context,
     );

@@ -39,10 +39,7 @@ export function buildHelpPageBoxes(state: TuiAppState): BoxModel[] {
             ],
             id: "help-readonly",
             status: "normal",
-            summaryLines: [
-                "explicit actions and confirmations",
-                "create and save are available",
-            ],
+            summaryLines: ["explicit actions and confirmations", "create and save are available"],
             title: "Actions & Safety",
         }),
         makeBox(state, "help", undefined, {

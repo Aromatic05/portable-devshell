@@ -39,11 +39,13 @@ test("ControlInstances loads only enabled instance generations without starting 
 
 test("Worker metadata changes invalidate Instance lists without a new wire event kind", async (t) => {
     const config = createDefaultControlConfig();
-    config.instances = [normalizeConfigInstanceDraft({
-        enabled: true,
-        name: "metadata-local",
-        provider: "local",
-    })];
+    config.instances = [
+        normalizeConfigInstanceDraft({
+            enabled: true,
+            name: "metadata-local",
+            provider: "local",
+        }),
+    ];
     const objectRegistry = new ObjectRegistry();
     t.after(() => objectRegistry.dispose());
     const instances = new ControlInstances();
@@ -53,14 +55,18 @@ test("Worker metadata changes invalidate Instance lists without a new wire event
     const instance = instances.registry.get("metadata-local")!;
     const changes: string[] = [];
     objectRegistry.onChange((change) => {
-        if (change.kind === "instance" && typeof change.detail === "string") changes.push(change.detail);
+        if (change.kind === "instance" && typeof change.detail === "string")
+            changes.push(change.detail);
     });
     instance.supervision.state.metadataChanged();
     assert.deepEqual(changes, ["registry"]);
     await instances.registry.remove("metadata-local", instance);
     instance.supervision.state.metadataChanged();
-    assert.deepEqual(changes, ["registry"],
-        "retired generation must not invalidate a replacement's view");
+    assert.deepEqual(
+        changes,
+        ["registry"],
+        "retired generation must not invalidate a replacement's view",
+    );
 });
 
 test("ControlInstances closes only owned workers and preserves failed ownership for retry", async () => {
@@ -103,10 +109,12 @@ test("ControlInstances closes only owned workers and preserves failed ownership 
 });
 
 test("Instance removal publishes the committed snapshot before waiting for leases", async () => {
-    const instance = createTestInstance(normalizeConfigInstanceDraft({
-        name: "demo-registry",
-        provider: "local",
-    }));
+    const instance = createTestInstance(
+        normalizeConfigInstanceDraft({
+            name: "demo-registry",
+            provider: "local",
+        }),
+    );
     const registry = new InstanceRegistry([instance]);
     const objectRegistry = new ObjectRegistry();
     const snapshots: Array<{ revision: number; names: string[] }> = [];
@@ -128,7 +136,9 @@ test("Instance removal publishes the committed snapshot before waiting for lease
     assert.equal(objectRegistry.revision, 1);
     assert.deepEqual(snapshots, [{ revision: 1, names: [] }]);
     let completed = false;
-    void retiring.then(() => { completed = true; });
+    void retiring.then(() => {
+        completed = true;
+    });
     await Promise.resolve();
     assert.equal(completed, false, "retirement must still drain the held lease");
 
@@ -137,7 +147,9 @@ test("Instance removal publishes the committed snapshot before waiting for lease
     assert.equal(completed, true);
     assert.equal(objectRegistry.revision, 1, "cleanup does not republish a committed removal");
     assert.equal(
-        await registry.remove("demo-registry", instance, () => objectRegistry.notify("instance", "registry")),
+        await registry.remove("demo-registry", instance, () =>
+            objectRegistry.notify("instance", "registry"),
+        ),
         undefined,
     );
     assert.equal(objectRegistry.revision, 1);
@@ -161,10 +173,7 @@ test("InstanceRegistry indexes by stable id, rejects duplicate ids, and cleans i
         }),
     );
 
-    assert.throws(
-        () => new InstanceRegistry([first, duplicate]),
-        /Duplicate instance id/u,
-    );
+    assert.throws(() => new InstanceRegistry([first, duplicate]), /Duplicate instance id/u);
 
     const registry = new InstanceRegistry([first]);
     assert.equal(registry.getById(uuidA), first);

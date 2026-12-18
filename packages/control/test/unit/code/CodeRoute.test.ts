@@ -12,9 +12,7 @@ import type { CodeObjectProvider } from "../../../src/code/Api.js";
 import { createCodeRouteModule } from "../../../src/code/Route.js";
 import { CodeService } from "../../../src/code/Service.js";
 
-function createContext(
-    overrides: Partial<ControlPortContext> = {},
-): ControlPortContext {
+function createContext(overrides: Partial<ControlPortContext> = {}): ControlPortContext {
     return {
         afterReply: () => undefined,
         connectionId: "conn-1",
@@ -37,7 +35,11 @@ test("code route enforces CLI peer and local-owner workingDirectory, streams log
                 methods: [
                     {
                         audiences: ["native", "model"],
-                        inputSchema: { additionalProperties: false, properties: {}, type: "object" },
+                        inputSchema: {
+                            additionalProperties: false,
+                            properties: {},
+                            type: "object",
+                        },
                         name: "list",
                         summary: "List instances.",
                     },
@@ -46,7 +48,8 @@ test("code route enforces CLI peer and local-owner workingDirectory, streams log
                 summary: "Instances.",
             },
         ],
-        describeGlobal: () => provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
+        describeGlobal: () =>
+            provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "instance",
         invoke: async () => [{ name: "demo-local" }],
     };
@@ -109,9 +112,7 @@ test("code route enforces CLI peer and local-owner workingDirectory, streams log
     assert.equal(cancelledError, undefined);
     assert.equal(logs.length, 1);
     assert.equal(logs[0]?.text, "hi");
-    assert.deepEqual((closedValue as { value: unknown }).value, [
-        { name: "demo-local" },
-    ]);
+    assert.deepEqual((closedValue as { value: unknown }).value, [{ name: "demo-local" }]);
 
     // Unified timeoutMs validation rejects non-integer, <= 0, and > 600000
     for (const badTimeout of [0, -10, 1.5, 600_001, "100"]) {

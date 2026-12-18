@@ -1,7 +1,6 @@
 import type { ExtensionJsonValue } from "../ExtensionCore.js";
 
-export type ExtensionInstanceProvider =
-    "docker" | "local" | "podman" | "reverse" | "ssh";
+export type ExtensionInstanceProvider = "docker" | "local" | "podman" | "reverse" | "ssh";
 export type ExtensionInstanceRuntimeStatus =
     "failed" | "ready" | "running" | "stale" | "stopped" | "offline";
 export type ExtensionInstanceDaemonState =
@@ -80,7 +79,10 @@ export interface ExtensionInstanceEventWatch {
     eventTypes?: readonly string[];
     fromSeq: number;
     /** Buffered events and cursor, delivered once before live events; an initial gap rejects. */
-    onSeed?(seed: { events: readonly ExtensionInstanceEvent[]; lastSeq: number }): Promise<void> | void;
+    onSeed?(seed: {
+        events: readonly ExtensionInstanceEvent[];
+        lastSeq: number;
+    }): Promise<void> | void;
     onEvent(event: ExtensionInstanceEvent): Promise<void> | void;
     onGap?(gap: ExtensionInstanceEventGap): Promise<void> | void;
     signal: AbortSignal;
@@ -116,10 +118,7 @@ export interface ExtensionInstanceObserveCapability {
         name: string,
         query?: ExtensionInstanceLogQuery,
     ): Promise<readonly ExtensionInstanceLogEntry[]>;
-    watchEvents(
-        name: string,
-        watch: ExtensionInstanceEventWatch,
-    ): Promise<void>;
+    watchEvents(name: string, watch: ExtensionInstanceEventWatch): Promise<void>;
 }
 
 /** Host-owned Instance lifecycle operations without observation authority. */
@@ -136,9 +135,5 @@ export interface ExtensionInstanceManageCapability {
 
 /** Publication of host-owned Instance events by an Extension generation. */
 export interface ExtensionInstanceEventPublishCapability {
-    appendEvent(
-        name: string,
-        type: string,
-        data?: ExtensionJsonValue,
-    ): Promise<void>;
+    appendEvent(name: string, type: string, data?: ExtensionJsonValue): Promise<void>;
 }

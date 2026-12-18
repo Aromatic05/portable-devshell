@@ -124,10 +124,7 @@ test("renderReverseInviteCreate formats required and optional fields and OS comm
     assert.match(fullText, /^expiresAt: 2026-06-02T10:00:00\.000Z$/mu);
     assert.match(fullText, /^maxUses: 10$/mu);
     assert.match(fullText, /^label: Build Fleet$/mu);
-    assert.match(
-        fullText,
-        /^shareUrl: https:\/\/ctl\.example\/enroll\/inv_secret_full_code$/mu,
-    );
+    assert.match(fullText, /^shareUrl: https:\/\/ctl\.example\/enroll\/inv_secret_full_code$/mu);
     assert.match(fullText, /^\s+linux: curl -fsSL/mu);
     assert.match(fullText, /^\s+macos: curl -fsSL/mu);
     assert.match(fullText, /^\s+windows: irm https:\/\//mu);
@@ -153,10 +150,7 @@ test("renderReverseInviteRevoke formats inviteId and revoked flag", () => {
 });
 
 test("renderReverseMigrationStatus and Start and Cancel cover null, active, pending, failed, and cancel states", () => {
-    assert.equal(
-        renderReverseMigrationStatus(null),
-        "No active reverse migration.\n",
-    );
+    assert.equal(renderReverseMigrationStatus(null), "No active reverse migration.\n");
 
     const directive: ReverseMigrationDirective = {
         completedInstances: ["host-a"],
@@ -324,10 +318,7 @@ test("CliMain executes all reverse invite and migration commands in text and jso
     // 1. invite list (text & json)
     assert.equal(await runCli(["instance", "invite", "list"]), 0);
     assert.match(stdout.flush(), /inv-1\tactive\tprefix=inv_prefix01\tuses=1\/5/u);
-    assert.equal(
-        await runCli(["--output", "json", "instance", "invite", "list"]),
-        0,
-    );
+    assert.equal(await runCli(["--output", "json", "instance", "invite", "list"]), 0);
     assert.deepEqual(JSON.parse(stdout.flush()), { invites: [inviteRecord] });
 
     // 2. invite create (text & json)
@@ -349,15 +340,7 @@ test("CliMain executes all reverse invite and migration commands in text and jso
     assert.match(createText, /inviteCode: inv_full_code_1/u);
     assert.match(createText, /windows: devshell-worker enroll --windows/u);
     assert.equal(
-        await runCli([
-            "--output",
-            "json",
-            "instance",
-            "invite",
-            "create",
-            "--ttl",
-            "1800",
-        ]),
+        await runCli(["--output", "json", "instance", "invite", "create", "--ttl", "1800"]),
         0,
     );
     assert.deepEqual(JSON.parse(stdout.flush()), createResult);
@@ -365,17 +348,7 @@ test("CliMain executes all reverse invite and migration commands in text and jso
     // 3. invite revoke (text & json)
     assert.equal(await runCli(["instance", "invite", "revoke", "inv-1"]), 0);
     assert.equal(stdout.flush(), "inviteId: inv-1\nrevoked: true\n");
-    assert.equal(
-        await runCli([
-            "--output",
-            "json",
-            "instance",
-            "invite",
-            "revoke",
-            "inv-1",
-        ]),
-        0,
-    );
+    assert.equal(await runCli(["--output", "json", "instance", "invite", "revoke", "inv-1"]), 0);
     assert.deepEqual(JSON.parse(stdout.flush()), {
         inviteId: "inv-1",
         revoked: true,
@@ -384,10 +357,7 @@ test("CliMain executes all reverse invite and migration commands in text and jso
     // 4. migration status when inactive (text & json)
     assert.equal(await runCli(["instance", "migration", "status"]), 0);
     assert.equal(stdout.flush(), "No active reverse migration.\n");
-    assert.equal(
-        await runCli(["--output", "json", "instance", "migration", "status"]),
-        0,
-    );
+    assert.equal(await runCli(["--output", "json", "instance", "migration", "status"]), 0);
     assert.deepEqual(JSON.parse(stdout.flush()), { migration: null });
 
     // 5. migration cancel when inactive
@@ -428,10 +398,7 @@ test("CliMain executes all reverse invite and migration commands in text and jso
     const activeStatusText = stdout.flush();
     assert.match(activeStatusText, /migrationId: mig-99/u);
     assert.match(activeStatusText, /pendingInstances: worker-2/u);
-    assert.equal(
-        await runCli(["--output", "json", "instance", "migration", "status"]),
-        0,
-    );
+    assert.equal(await runCli(["--output", "json", "instance", "migration", "status"]), 0);
     assert.deepEqual(JSON.parse(stdout.flush()), {
         migration: migrationDirective,
     });
@@ -440,10 +407,7 @@ test("CliMain executes all reverse invite and migration commands in text and jso
     assert.equal(await runCli(["instance", "migration", "cancel"]), 0);
     assert.equal(stdout.flush(), "Reverse migration cancelled.\n");
     currentMigration = migrationDirective;
-    assert.equal(
-        await runCli(["--output", "json", "instance", "migration", "cancel"]),
-        0,
-    );
+    assert.equal(await runCli(["--output", "json", "instance", "migration", "cancel"]), 0);
     assert.deepEqual(JSON.parse(stdout.flush()), { cancelled: true });
 
     // 9. --help output works cleanly
@@ -487,21 +451,18 @@ test("executeInstanceLifecycle propagates reverse invite/migration errors withou
     const written: unknown[] = [];
     const failure = new Error("reverse connection unavailable");
     await assert.rejects(
-        executeInstanceLifecycle(
-            { inviteId: "inv-missing", kind: "instance.invite.revoke" },
-            {
-                clients: {
-                    reverse: {
-                        async revokeInvite() {
-                            throw failure;
-                        },
+        executeInstanceLifecycle({ inviteId: "inv-missing", kind: "instance.invite.revoke" }, {
+            clients: {
+                reverse: {
+                    async revokeInvite() {
+                        throw failure;
                     },
                 },
-                writeValue(value: unknown) {
-                    written.push(value);
-                },
-            } as never,
-        ),
+            },
+            writeValue(value: unknown) {
+                written.push(value);
+            },
+        } as never),
         (error) => error === failure,
     );
     await assert.rejects(

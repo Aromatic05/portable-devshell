@@ -14,7 +14,8 @@
     }
 
     /* Extend only the background beyond the reading column. */
-    .home-intro::before, .home-intro::after {
+    .home-intro::before,
+    .home-intro::after {
         content: "";
         position: absolute;
         inset: 0;
@@ -28,7 +29,12 @@
 
     .home-intro::after {
         background:
-            radial-gradient(circle, color-mix(in srgb, var(--md-primary) 22%, transparent) 1px, transparent 1.2px) center / 18px 18px,
+            radial-gradient(
+                    circle,
+                    color-mix(in srgb, var(--md-primary) 22%, transparent) 1px,
+                    transparent 1.2px
+                )
+                center / 18px 18px,
             radial-gradient(ellipse at 74% 55%, var(--md-primary-container), var(--hero-bg) 64%);
         mask-image: linear-gradient(90deg, transparent 20%, black 80%, transparent);
     }
@@ -41,7 +47,8 @@
         background: transparent;
     }
 
-    .layout-docs .hero-tonal::after, .home-intro .profile-banner {
+    .layout-docs .hero-tonal::after,
+    .home-intro .profile-banner {
         display: none;
     }
 
@@ -51,7 +58,7 @@
 
     .layout-docs .hero h1 {
         font: 700 clamp(2rem, 4.5cqi, 3.65rem)/1.2 var(--font-mono);
-        letter-spacing: -.045em;
+        letter-spacing: -0.045em;
         margin-bottom: 0;
     }
 
@@ -70,17 +77,17 @@
     /* The first line of the hero description names the control and worker stacks. */
     .hero-desc::first-line {
         color: var(--md-primary);
-        font: 500 clamp(.75rem, 1.3cqi, .88rem)/3.3 var(--font-mono);
+        font: 500 clamp(0.75rem, 1.3cqi, 0.88rem)/3.3 var(--font-mono);
     }
 
     .hero.hero-tonal .hero-cta {
-        margin-top: .5rem;
+        margin-top: 0.5rem;
         color: light-dark(var(--md-on-primary), #0e2319);
         background: light-dark(var(--md-primary), var(--prompt));
         box-shadow: 0 3px 0 light-dark(var(--md-on-primary-container), #56773a);
         min-height: 44px;
-        gap: .9rem;
-        font-size: .93rem;
+        gap: 0.9rem;
+        font-size: 0.93rem;
     }
 
     .layout-docs .hero-tonal .hero-cta:hover {
@@ -99,7 +106,8 @@
         background: var(--terminal);
         color: #e3e7f0;
         border-color: var(--terminal-edge);
-        box-shadow: 0 4px 0 light-dark(#344767, #25334a),
+        box-shadow:
+            0 4px 0 light-dark(#344767, #25334a),
             0 16px 36px light-dark(#2946792e, #080a1140);
     }
 
@@ -107,8 +115,8 @@
         display: grid;
         grid-template-columns: auto minmax(0, 1fr);
         align-items: center;
-        column-gap: .85rem;
-        padding: .95rem 0 0;
+        column-gap: 0.85rem;
+        padding: 0.95rem 0 0;
         text-align: left;
     }
 
@@ -124,26 +132,28 @@
         display: flex;
         align-items: center;
         font-size: clamp(1rem, 1.55cqi, 1.05rem);
-        letter-spacing: .04em;
+        letter-spacing: 0.04em;
     }
 
     .profile h2::after {
         content: "";
         margin: 0 1.35rem 0 auto;
-        width: .5rem;
-        height: .5rem;
+        width: 0.5rem;
+        height: 0.5rem;
         border-radius: 50%;
         background: var(--prompt);
-        box-shadow: -.9rem 0 #8692ac, -1.8rem 0 #7aa2f7;
+        box-shadow:
+            -0.9rem 0 #8692ac,
+            -1.8rem 0 #7aa2f7;
     }
 
     .home-intro .profile nav {
         grid-column: 1 / -1;
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: .15rem .65rem;
-        margin-top: .95rem;
-        padding: .55rem 1.25rem .9rem;
+        gap: 0.15rem 0.65rem;
+        margin-top: 0.95rem;
+        padding: 0.55rem 1.25rem 0.9rem;
         background: #0e1117;
     }
 
@@ -152,24 +162,24 @@
         min-height: 40px;
         background: var(--terminal);
         color: #c5d7fb;
-        font-size: .86rem;
+        font-size: 0.86rem;
         outline-color: #9dc0f9;
     }
 
     .home-intro .profile nav a[href*="/docs/"] {
         grid-column: 1 / -1;
         justify-content: start;
-        padding: .4rem .55rem;
-        margin-inline: -.55rem;
+        padding: 0.4rem 0.55rem;
+        margin-inline: -0.55rem;
         color: #e3e7f0;
-        font: clamp(.82rem, 1.6cqi, .95rem)/1.5 var(--font-mono);
+        font: clamp(0.82rem, 1.6cqi, 0.95rem)/1.5 var(--font-mono);
         white-space: pre-wrap;
         background: transparent;
     }
 
     .profile nav a[href*="/docs/"]::before {
         content: "❯" / "";
-        margin-right: .7em;
+        margin-right: 0.7em;
         color: var(--prompt);
     }
 
@@ -184,7 +194,7 @@
     }
 
     .profile nav a:not([href*="/docs/"]) {
-        margin-top: .65rem;
+        margin-top: 0.65rem;
         border: 1px solid #35435e;
     }
 
@@ -216,7 +226,7 @@
         content: "./" / "";
         color: var(--md-primary);
         font-family: var(--font-mono);
-        margin-right: .35em;
+        margin-right: 0.35em;
     }
 
     .home-feed :is(.tertiary, .meta) {
@@ -232,7 +242,7 @@
     }
 
     .article-list .post-card-top {
-        margin-bottom: .6rem;
+        margin-bottom: 0.6rem;
     }
 
     .article-list .article-description {
@@ -255,14 +265,14 @@
     }
 
     .side-cat-chips a {
-        gap: .45rem;
+        gap: 0.45rem;
         min-height: 32px;
-        padding-inline: .55rem .3rem;
+        padding-inline: 0.55rem 0.3rem;
     }
 
     .side-cat-chips .count {
         min-width: 1.35rem;
-        padding: .1rem .3rem;
+        padding: 0.1rem 0.3rem;
         text-align: center;
         background: var(--md-surface-lowest);
         border-radius: var(--shape-xs);
@@ -275,7 +285,9 @@
 
     /* Bring the sidebar up only when two full guide cards still fit. */
     @container home (width < 62rem) {
-        .home-grid { grid-template-columns: minmax(0, 1fr); }
+        .home-grid {
+            grid-template-columns: minmax(0, 1fr);
+        }
         .home-sidebar {
             position: static;
             grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
@@ -283,39 +295,63 @@
     }
 
     @container home (width < 45rem) {
-        .home-intro { grid-template-columns: minmax(0, 1fr); }
+        .home-intro {
+            grid-template-columns: minmax(0, 1fr);
+        }
         .layout-docs .hero-tonal {
-            padding: 2.25rem 0 .5rem;
+            padding: 2.25rem 0 0.5rem;
             min-height: 0;
         }
-        .layout-docs .hero h1 { font-size: clamp(1.42rem, 8.8cqi, 3.2rem); }
-        .layout-docs .hero-desc { font-size: clamp(.825rem, 4.45cqi, .95rem); }
-        .home-intro .profile { margin: 0 0 2.25rem; }
-        .home-intro .profile img { width: 44px; height: 44px; margin-left: 1rem; }
-        .home-intro .profile nav { padding-inline: 1rem; }
-        .home-intro .profile nav a[href*="/docs/"] { font-size: clamp(.73rem, 3.8cqi, .95rem); }
-        .section-heading { column-gap: .5rem; }
-        .section-heading h2 { font-size: 1.05rem; }
+        .layout-docs .hero h1 {
+            font-size: clamp(1.42rem, 8.8cqi, 3.2rem);
+        }
+        .layout-docs .hero-desc {
+            font-size: clamp(0.825rem, 4.45cqi, 0.95rem);
+        }
+        .home-intro .profile {
+            margin: 0 0 2.25rem;
+        }
+        .home-intro .profile img {
+            width: 44px;
+            height: 44px;
+            margin-left: 1rem;
+        }
+        .home-intro .profile nav {
+            padding-inline: 1rem;
+        }
+        .home-intro .profile nav a[href*="/docs/"] {
+            font-size: clamp(0.73rem, 3.8cqi, 0.95rem);
+        }
+        .section-heading {
+            column-gap: 0.5rem;
+        }
+        .section-heading h2 {
+            font-size: 1.05rem;
+        }
     }
 }
 
 @media screen and (height < 39rem) {
-    .home-sidebar { position: static; }
+    .home-sidebar {
+        position: static;
+    }
 }
 
 @media screen and (prefers-reduced-motion: no-preference) {
     html:not(.motion-off) :is(.profile nav a, .hero-cta)::after,
     html:not(.motion-off) .profile nav a::before,
     html:not(.motion-off) :is(.command-comment, .side-cat-chips .count) {
-        transition: transform var(--duration-open) var(--ease-md),
-            color var(--duration-open), background-color var(--duration-open);
+        transition:
+            transform var(--duration-open) var(--ease-md),
+            color var(--duration-open),
+            background-color var(--duration-open);
     }
 
     html:not(.motion-off) :is(.profile nav a, .hero-cta):is(:hover, :focus-visible)::after {
-        transform: translateX(.2rem);
+        transform: translateX(0.2rem);
     }
 
     html:not(.motion-off) .profile nav a:is(:hover, :focus-visible)::before {
-        transform: translateX(.1rem);
+        transform: translateX(0.1rem);
     }
 }

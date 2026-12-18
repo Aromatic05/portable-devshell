@@ -8,10 +8,7 @@ import type {
     ConfigBatchInstancePlan,
     ConfigBatchInstancePort,
 } from "../../config/editor/Batch.js";
-import {
-    InstanceReconfigurationCoordinator,
-    type PreparedInstanceDescriptor,
-} from "./Update.js";
+import { InstanceReconfigurationCoordinator, type PreparedInstanceDescriptor } from "./Update.js";
 import { InstanceCleanupDebt } from "./retirement/Debt.js";
 import { InstanceRetirementCoordinator } from "./retirement/index.js";
 import type { InstanceEditorCoordinatorOptions } from "./Options.js";
@@ -28,8 +25,7 @@ export class InstanceEditorCoordinator implements ConfigBatchInstancePort {
         this.#cleanup = new InstanceCleanupDebt(
             options,
             this.#retirement.hooks,
-            (instance, descriptor) =>
-                this.#retirement.prepareContextCleanup(instance, descriptor),
+            (instance, descriptor) => this.#retirement.prepareContextCleanup(instance, descriptor),
             (instance) => this.#updates.syncMcpEndpoint(instance),
         );
         this.#updates = new InstanceReconfigurationCoordinator(
@@ -49,17 +45,14 @@ export class InstanceEditorCoordinator implements ConfigBatchInstancePort {
             authChanged: plan.authChanged,
             instance: plan.instance,
             target: plan.target,
-            apply: async () =>
-                await this.#updates.applyPreparedInstance(plan, prepared),
+            apply: async () => await this.#updates.applyPreparedInstance(plan, prepared),
             assertReady: () => this.#updates.assertUpdateReady(plan),
-            cleanup: async () =>
-                await this.#updates.cleanupPreparedUpdate(plan, prepared),
+            cleanup: async () => await this.#updates.cleanupPreparedUpdate(plan, prepared),
             prepare: () => {
                 prepared = this.#updates.prepareUpdate(plan);
             },
             reserve: async () => await this.#updates.reservePreparedUpdate(plan),
-            rollback: async () =>
-                await this.#updates.rollbackPreparedInstance(plan, prepared),
+            rollback: async () => await this.#updates.rollbackPreparedInstance(plan, prepared),
         };
     }
 
@@ -81,10 +74,7 @@ export class InstanceEditorCoordinator implements ConfigBatchInstancePort {
         return this.#retirement.hooks.registerInstanceGenerationRetirement(retire);
     }
 
-    async assertInstanceCleanupSettled(
-        instance: string,
-        reconcile = true,
-    ): Promise<void> {
+    async assertInstanceCleanupSettled(instance: string, reconcile = true): Promise<void> {
         await this.#cleanup.assertInstanceCleanupSettled(instance, reconcile);
     }
 
@@ -100,8 +90,15 @@ export class InstanceEditorCoordinator implements ConfigBatchInstancePort {
         return await this.#updates.updateInstanceConfig(params);
     }
 
-    async deleteInstance(params?: JsonValue, expectedInviteReservation?: string): Promise<JsonValue> {
-        return await this.#retirement.deleteInstance(params, this.#cleanup, expectedInviteReservation);
+    async deleteInstance(
+        params?: JsonValue,
+        expectedInviteReservation?: string,
+    ): Promise<JsonValue> {
+        return await this.#retirement.deleteInstance(
+            params,
+            this.#cleanup,
+            expectedInviteReservation,
+        );
     }
 
     async enableInstance(params?: JsonValue): Promise<JsonValue> {

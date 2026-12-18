@@ -17,17 +17,12 @@ export class NodeWebSocketChannel implements Channel {
             this.#finish(
                 code === 1000
                     ? undefined
-                    : new Error(
-                          `WebSocket closed: ${code} ${reason.toString()}`,
-                      ),
+                    : new Error(`WebSocket closed: ${code} ${reason.toString()}`),
             );
         });
     }
 
-    static async connect(
-        url: string,
-        cookie: string,
-    ): Promise<NodeWebSocketChannel> {
+    static async connect(url: string, cookie: string): Promise<NodeWebSocketChannel> {
         const socket = new WebSocket(url, CONTROL_REMOTE_RPC_SUBPROTOCOL, {
             headers: { cookie },
         });
@@ -38,10 +33,7 @@ export class NodeWebSocketChannel implements Channel {
         return new NodeWebSocketChannel(socket);
     }
 
-    static async connectWithToken(
-        url: string,
-        token: string,
-    ): Promise<NodeWebSocketChannel> {
+    static async connectWithToken(url: string, token: string): Promise<NodeWebSocketChannel> {
         const socket = new WebSocket(url, controlWebSocketProtocols(token));
         await new Promise<void>((resolve, reject) => {
             socket.once("open", resolve);

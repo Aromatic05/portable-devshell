@@ -113,7 +113,10 @@ impl ResolvedDirectory {
     pub fn open_authorized_absolute(path: &Path) -> io::Result<Self> {
         Ok(Self {
             path: path.to_path_buf(),
-            capability: Some(Arc::new(CapabilityDir::open_ambient_dir(path, ambient_authority())?)),
+            capability: Some(Arc::new(CapabilityDir::open_ambient_dir(
+                path,
+                ambient_authority(),
+            )?)),
         })
     }
 

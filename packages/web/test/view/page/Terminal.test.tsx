@@ -1,10 +1,4 @@
-import {
-    act,
-    fireEvent,
-    render,
-    screen,
-    waitFor,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
     type TerminalAttachment,
     type TerminalAttachInput,
@@ -23,10 +17,7 @@ import {
     type WebTerminalConnectionState,
 } from "../../../src/view/page/terminal/Connection.js";
 import { TerminalPage } from "../../../src/view/page/terminal/Page.js";
-import {
-    WebTestDomains,
-    withWebDomains,
-} from "../../support/DomainHarness.js";
+import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
 
 function makeSession(
     overrides: Partial<TerminalSessionDescriptor> = {},
@@ -74,22 +65,14 @@ class FakeTerminalStream implements TerminalAttachment {
     async next(): Promise<TerminalStreamMessage> {
         const next = this.#queue.shift();
         if (next !== undefined) return next;
-        return await new Promise<TerminalStreamMessage>((resolve) =>
-            this.#waiters.push(resolve),
-        );
+        return await new Promise<TerminalStreamMessage>((resolve) => this.#waiters.push(resolve));
     }
 
-    async ack(
-        _identity: TerminalVersionedIdentity,
-        throughSeq: number,
-    ): Promise<void> {
+    async ack(_identity: TerminalVersionedIdentity, throughSeq: number): Promise<void> {
         this.acks.push(throughSeq);
     }
 
-    async sendControl(
-        takeover: boolean,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    async sendControl(takeover: boolean, command: TerminalStreamCommandIdentity): Promise<void> {
         this.controls.push({ command, takeover });
         this.push({
             clientSeq: command.clientSeq,
@@ -104,10 +87,7 @@ class FakeTerminalStream implements TerminalAttachment {
         });
     }
 
-    async sendInput(
-        data: string,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    async sendInput(data: string, command: TerminalStreamCommandIdentity): Promise<void> {
         this.inputs.push({ command, data });
         this.push({
             clientSeq: command.clientSeq,
@@ -177,9 +157,7 @@ describe("WebTerminalConnection", () => {
             transport,
         });
 
-        await vi.waitFor(() =>
-            expect(connection.state.status).toBe("connected"),
-        );
+        await vi.waitFor(() => expect(connection.state.status).toBe("connected"));
         expect(attachInputs[0]?.takeover).toBeUndefined();
         expect(chunks.join("")).toContain("prompt$ ");
 
@@ -243,9 +221,7 @@ describe("WebTerminalConnection", () => {
             transport,
         });
 
-        await vi.waitFor(() =>
-            expect(connection.state.status).toBe("connected"),
-        );
+        await vi.waitFor(() => expect(connection.state.status).toBe("connected"));
         expect(connection.state.mode).toBe("observe");
         expect(chunks.join("")).toBe("line1\r\nline2\r\n");
 
@@ -253,20 +229,25 @@ describe("WebTerminalConnection", () => {
         await vi.waitFor(() => expect(stream.acks).toContain(2));
         expect(chunks.join("")).toBe("line1\r\nline2\r\nline3\r\n");
 
-        await expect(connection.setControl(true)).rejects.toThrow(
-            /Pipe tasks are read-only/u,
-        );
+        await expect(connection.setControl(true)).rejects.toThrow(/Pipe tasks are read-only/u);
         connection.close();
     });
 
     function reconnectFixture(attach: TerminalTransport["attach"]) {
         const session = makeSession();
         return new WebTerminalConnection({
-            cols: 80, rows: 24, mode: "control", terminalId: session.terminalId,
-            onData: vi.fn(), onStateChange: vi.fn(),
+            cols: 80,
+            rows: 24,
+            mode: "control",
+            terminalId: session.terminalId,
+            onData: vi.fn(),
+            onStateChange: vi.fn(),
             transport: {
-                attach, list: async () => [session], get: async () => session,
-                open: async () => session, kill: async () => ({ ...session, state: "killed" }),
+                attach,
+                list: async () => [session],
+                get: async () => session,
+                open: async () => session,
+                kill: async () => ({ ...session, state: "killed" }),
             },
         });
     }
@@ -278,12 +259,18 @@ describe("WebTerminalConnection", () => {
         return stream;
     }
 
-    it("closes a reconnect attachment immediately while awaiting its seed", async ({ onTestFinished }) => {
+    it("closes a reconnect attachment immediately while awaiting its seed", async ({
+        onTestFinished,
+    }) => {
         vi.useFakeTimers();
-        onTestFinished(() => { vi.useRealTimers(); });
+        onTestFinished(() => {
+            vi.useRealTimers();
+        });
         const waiting = new FakeTerminalStream();
-        const attach = vi.fn<TerminalTransport["attach"]>()
-            .mockResolvedValueOnce(flappingStream()).mockResolvedValueOnce(waiting);
+        const attach = vi
+            .fn<TerminalTransport["attach"]>()
+            .mockResolvedValueOnce(flappingStream())
+            .mockResolvedValueOnce(waiting);
         const connection = reconnectFixture(attach);
         await vi.advanceTimersByTimeAsync(500);
         expect(attach).toHaveBeenCalledTimes(2);
@@ -296,21 +283,34 @@ describe("WebTerminalConnection", () => {
 
     it("times out silent seeds within the existing retry budget", async ({ onTestFinished }) => {
         vi.useFakeTimers();
-        onTestFinished(() => { vi.useRealTimers(); });
-        const waiting = [new FakeTerminalStream(), new FakeTerminalStream(), new FakeTerminalStream()];
+        onTestFinished(() => {
+            vi.useRealTimers();
+        });
+        const waiting = [
+            new FakeTerminalStream(),
+            new FakeTerminalStream(),
+            new FakeTerminalStream(),
+        ];
         const attach = vi.fn<TerminalTransport["attach"]>().mockResolvedValueOnce(flappingStream());
         for (const stream of waiting) attach.mockResolvedValueOnce(stream);
         const connection = reconnectFixture(attach);
         await vi.advanceTimersByTimeAsync(100_000);
         expect(attach).toHaveBeenCalledTimes(4);
-        expect(waiting.map(stream => stream.closed)).toEqual([true, true, true]);
-        expect(connection.state).toMatchObject({ status: "error", error: "Terminal stream seed timeout." });
+        expect(waiting.map((stream) => stream.closed)).toEqual([true, true, true]);
+        expect(connection.state).toMatchObject({
+            status: "error",
+            error: "Terminal stream seed timeout.",
+        });
         connection.close();
     });
 
-    it("bounds repeated seed/disconnect cycles and backs off between attempts", async ({ onTestFinished }) => {
+    it("bounds repeated seed/disconnect cycles and backs off between attempts", async ({
+        onTestFinished,
+    }) => {
         vi.useFakeTimers({ now: 0 });
-        onTestFinished(() => { vi.useRealTimers(); });
+        onTestFinished(() => {
+            vi.useRealTimers();
+        });
         const times: number[] = [];
         const connection = reconnectFixture(async () => {
             times.push(Date.now());
@@ -322,14 +322,19 @@ describe("WebTerminalConnection", () => {
         connection.close();
     });
 
-    it("shares retries across attach and seed failures and recovers the budget after stability", async ({ onTestFinished }) => {
+    it("shares retries across attach and seed failures and recovers the budget after stability", async ({
+        onTestFinished,
+    }) => {
         vi.useFakeTimers({ now: 0 });
-        onTestFinished(() => { vi.useRealTimers(); });
+        onTestFinished(() => {
+            vi.useRealTimers();
+        });
         const broken = new FakeTerminalStream();
         broken.push({ kind: "closed", error: new Error("socket reset") });
         const stable = new FakeTerminalStream();
         stable.push({ kind: "seed", session: makeSession() });
-        const attach = vi.fn<TerminalTransport["attach"]>()
+        const attach = vi
+            .fn<TerminalTransport["attach"]>()
             .mockResolvedValueOnce(flappingStream())
             .mockRejectedValueOnce(new Error("network timeout"))
             .mockResolvedValueOnce(broken)
@@ -381,9 +386,7 @@ describe("WebTerminalConnection", () => {
             transport,
         });
 
-        await vi.waitFor(() =>
-            expect(connection.state.status).toBe("connected"),
-        );
+        await vi.waitFor(() => expect(connection.state.status).toBe("connected"));
         expect(streams).toHaveLength(1);
 
         streams[0]!.push({
@@ -432,9 +435,8 @@ describe("TerminalPage", () => {
                 const stream = new FakeTerminalStream();
                 activeStreams.push(stream);
                 const found =
-                    currentSessions.find(
-                        (item) => item.terminalId === input.terminalId,
-                    ) ?? makeSession({ terminalId: input.terminalId });
+                    currentSessions.find((item) => item.terminalId === input.terminalId) ??
+                    makeSession({ terminalId: input.terminalId });
                 stream.push({
                     kind: "seed",
                     session: { ...found, humanControl: input.takeover === true },
@@ -443,9 +445,8 @@ describe("TerminalPage", () => {
                 return stream;
             },
             get: async (identity) =>
-                currentSessions.find(
-                    (item) => item.terminalId === identity.terminalId,
-                ) ?? makeSession({ terminalId: identity.terminalId }),
+                currentSessions.find((item) => item.terminalId === identity.terminalId) ??
+                makeSession({ terminalId: identity.terminalId }),
             kill: async (identity) => {
                 killCalls.push(identity);
                 const index = currentSessions.findIndex(
@@ -513,61 +514,36 @@ describe("TerminalPage", () => {
             tab: "sessions",
         };
 
-        render(
-            withWebDomains(
-                harness.domains,
-                <TerminalPage navigate={navigate} route={route} />,
-            ),
-        );
+        render(withWebDomains(harness.domains, <TerminalPage navigate={navigate} route={route} />));
 
-        await waitFor(() =>
-            expect(screen.getByText(/agent-pty/u)).toBeInTheDocument(),
-        );
+        await waitFor(() => expect(screen.getByText(/agent-pty/u)).toBeInTheDocument());
         expect(screen.getByText(/test-pipe/u)).toBeInTheDocument();
         expect(screen.getByText("PIPE")).toBeInTheDocument();
         expect(screen.getByText("PTY")).toBeInTheDocument();
 
         // Observe PTY session, then take control and release.
         fireEvent.click(screen.getByRole("button", { name: "Observe" }));
-        await waitFor(() =>
-            expect(screen.getByText("OBSERVE")).toBeInTheDocument(),
-        );
-        expect(
-            screen.getByText(/Read-only observe mode/u),
-        ).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByText("OBSERVE")).toBeInTheDocument());
+        expect(screen.getByText(/Read-only observe mode/u)).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole("button", { name: "Take control" }));
-        await waitFor(() =>
-            expect(screen.getByText("CONTROL")).toBeInTheDocument(),
-        );
+        await waitFor(() => expect(screen.getByText("CONTROL")).toBeInTheDocument());
         expect(harness.activeStreams[0]?.controls[0]?.takeover).toBe(true);
 
-        fireEvent.click(
-            screen.getByRole("button", { name: "Release to observe" }),
-        );
-        await waitFor(() =>
-            expect(screen.getByText("OBSERVE")).toBeInTheDocument(),
-        );
+        fireEvent.click(screen.getByRole("button", { name: "Release to observe" }));
+        await waitFor(() => expect(screen.getByText("OBSERVE")).toBeInTheDocument());
 
         // Return to list and open pipe log view.
-        fireEvent.click(
-            screen.getByRole("button", { name: "Back to sessions" }),
-        );
+        fireEvent.click(screen.getByRole("button", { name: "Back to sessions" }));
         await waitFor(() =>
-            expect(
-                screen.getByRole("button", { name: "View log" }),
-            ).toBeInTheDocument(),
+            expect(screen.getByRole("button", { name: "View log" })).toBeInTheDocument(),
         );
 
         fireEvent.click(screen.getByRole("button", { name: "View log" }));
         await waitFor(() =>
-            expect(
-                screen.getByText(/Read-only pipe output stream/u),
-            ).toBeInTheDocument(),
+            expect(screen.getByText(/Read-only pipe output stream/u)).toBeInTheDocument(),
         );
-        expect(
-            screen.queryByRole("button", { name: "Take control" }),
-        ).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Take control" })).not.toBeInTheDocument();
     });
 
     it("creates a named persistent shell, validates invalid names, and opens an interactive instance Shell", async () => {
@@ -589,34 +565,26 @@ describe("TerminalPage", () => {
         );
 
         await waitFor(() =>
-            expect(
-                screen.getByText(/No running terminal or task sessions/u),
-            ).toBeInTheDocument(),
+            expect(screen.getByText(/No running terminal or task sessions/u)).toBeInTheDocument(),
         );
 
         const nameInput = screen.getByLabelText("New persistent shell name");
         fireEvent.change(nameInput, { target: { value: "bad name!" } });
-        fireEvent.click(
-            screen.getByRole("button", { name: "New persistent shell" }),
-        );
+        fireEvent.click(screen.getByRole("button", { name: "New persistent shell" }));
         expect(screen.getByRole("alert")).toHaveTextContent(
             /Session name must start with a letter or digit/u,
         );
         expect(harness.openCalls).toHaveLength(0);
 
         fireEvent.change(nameInput, { target: { value: "ops-shell" } });
-        fireEvent.click(
-            screen.getByRole("button", { name: "New persistent shell" }),
-        );
+        fireEvent.click(screen.getByRole("button", { name: "New persistent shell" }));
         await waitFor(() => expect(harness.openCalls).toHaveLength(1));
         expect(harness.openCalls[0]).toMatchObject({
             name: "ops-shell",
             persistent: true,
             workspace: "/home/dev",
         });
-        await waitFor(() =>
-            expect(screen.getByText("CONTROL")).toBeInTheDocument(),
-        );
+        await waitFor(() => expect(screen.getByText("CONTROL")).toBeInTheDocument());
 
         // Switch to Shell tab.
         await act(async () => {
@@ -635,9 +603,7 @@ describe("TerminalPage", () => {
             );
         });
 
-        await waitFor(() =>
-            expect(screen.getByText("Shell · alpha")).toBeInTheDocument(),
-        );
+        await waitFor(() => expect(screen.getByText("Shell · alpha")).toBeInTheDocument());
         await waitFor(() => expect(harness.openCalls).toHaveLength(2));
         expect(harness.openCalls[1]?.persistent).toBeUndefined();
         expect(harness.openCalls[1]?.workspace).toBe("/home/dev");
@@ -668,15 +634,11 @@ describe("TerminalPage", () => {
         const closeButton = await screen.findByRole("button", { name: "Close" });
         fireEvent.click(closeButton);
         expect(harness.killCalls).toHaveLength(0);
-        expect(
-            screen.getByRole("button", { name: "Confirm close" }),
-        ).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Confirm close" })).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
         expect(harness.killCalls).toHaveLength(0);
-        expect(
-            screen.getByRole("button", { name: "Close" }),
-        ).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole("button", { name: "Close" }));
         fireEvent.click(screen.getByRole("button", { name: "Confirm close" }));

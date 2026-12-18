@@ -2,11 +2,7 @@ import type { ControlConfig, Endpoint } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../context/Api.js";
 import type { ExtensionControlPort } from "../extension/Api.js";
-import type {
-    InstanceCreatePort,
-    InstanceEditorPort,
-    InstanceRegistry,
-} from "../instance/Api.js";
+import type { InstanceCreatePort, InstanceEditorPort, InstanceRegistry } from "../instance/Api.js";
 import type { ObjectCoreRuntime } from "../object/Api.js";
 import type { ToolCallRegistry } from "../toolcall/Api.js";
 import type { CodeObjectProvider, CodeRuntime, QuickJsEngineLimits } from "./Api.js";
@@ -28,9 +24,7 @@ export interface CreateCodeRuntimeOptions {
     readonly toolRegistry: ToolCallRegistry;
 }
 
-export function createCodeRuntime(
-    options: CreateCodeRuntimeOptions,
-): CodeRuntime {
+export function createCodeRuntime(options: CreateCodeRuntimeOptions): CodeRuntime {
     const providers: CodeObjectProvider[] = [
         new ToolCallCodeObjectProvider({
             endpoint: options.endpoint,
@@ -44,9 +38,7 @@ export function createCodeRuntime(
             instanceCreate: options.instanceCreate,
             instanceEditor: options.instanceEditor,
             instances: options.instances,
-            ...(options.objectCore === undefined
-                ? {}
-                : { objectCore: options.objectCore }),
+            ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
         }),
         ...(options.providers ?? []),
     ];
@@ -56,9 +48,7 @@ export function createCodeRuntime(
         endpoint: options.endpoint,
         instances: options.instances,
         ...(options.limits === undefined ? {} : { limits: options.limits }),
-        ...(options.objectCore === undefined
-            ? {}
-            : { objectCore: options.objectCore }),
+        ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
         providers,
     });
 }

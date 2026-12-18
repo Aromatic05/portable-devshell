@@ -11,10 +11,7 @@ import type { McpOAuthProtectedResource } from "../oauth/Route.js";
 import { McpEndpointBinding } from "./Binding.js";
 import type { McpEndpointOptions } from "./Endpoint.js";
 import { McpEndpoint } from "./Endpoint.js";
-import {
-    resolveResourceOriginCandidates,
-    selectResourceUrlForRequest,
-} from "./ResourceOrigin.js";
+import { resolveResourceOriginCandidates, selectResourceUrlForRequest } from "./ResourceOrigin.js";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const MCP_DRAIN_TIMEOUT_MS = 5_000;
@@ -90,9 +87,13 @@ export class McpProtocolRoute {
         }
         if (entries.length === 0) throw new Error("MCP instance requires at least one route.");
         for (const { binding, path } of entries) {
-            if (binding.instanceName !== instance) throw new Error("MCP route belongs to a different instance.");
-            if (!path.startsWith("/") || path.startsWith("//") ||
-                new URL(path, "http://localhost").pathname !== path)
+            if (binding.instanceName !== instance)
+                throw new Error("MCP route belongs to a different instance.");
+            if (
+                !path.startsWith("/") ||
+                path.startsWith("//") ||
+                new URL(path, "http://localhost").pathname !== path
+            )
                 throw new Error(`Invalid MCP route path: ${path}`);
             if (paths.has(path)) throw new Error(`Duplicate MCP route path: ${path}`);
             paths.add(path);
@@ -115,7 +116,8 @@ export class McpProtocolRoute {
     start(): void {
         if (this.#active) return;
         try {
-            for (const group of this.#instances.values()) group.release = this.#mountGroup(group.entries);
+            for (const group of this.#instances.values())
+                group.release = this.#mountGroup(group.entries);
             this.#active = true;
         } catch (error) {
             rollbackRoutes(error, [() => this.stop()]);
@@ -155,7 +157,9 @@ export class McpProtocolRoute {
         if (timer !== undefined) clearTimeout(timer);
         if (!timedOut) return;
         if (!options.force) {
-            throw new Error(`MCP generation still has ${this.#inFlight.size} in-flight response(s).`);
+            throw new Error(
+                `MCP generation still has ${this.#inFlight.size} in-flight response(s).`,
+            );
         }
         for (const entry of accepted) {
             if (this.#inFlight.has(entry)) {
@@ -167,7 +171,9 @@ export class McpProtocolRoute {
 
     #accept(response: ServerResponse): void {
         let finish!: () => void;
-        const done = new Promise<void>((resolve) => { finish = resolve; });
+        const done = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
         const accepted: AcceptedMcpRequest = { done, response };
         const complete = () => {
             if (!this.#inFlight.delete(accepted)) return;
@@ -221,7 +227,11 @@ export class McpProtocolRoute {
             releaseRoutes(releases);
         };
         try {
-            if (auth?.provider === "oauth2" && this.#oauth !== undefined && resourceUrl !== undefined) {
+            if (
+                auth?.provider === "oauth2" &&
+                this.#oauth !== undefined &&
+                resourceUrl !== undefined
+            ) {
                 for (const candidate of resourceCandidates) {
                     releases.push(this.#oauth.registerResource(candidate.url, auth.oauth2));
                 }
@@ -240,7 +250,9 @@ export class McpProtocolRoute {
                 );
             }
             const oauthApps =
-                auth?.provider === "oauth2" && this.#oauth !== undefined && resourceCandidates.length > 0
+                auth?.provider === "oauth2" &&
+                this.#oauth !== undefined &&
+                resourceCandidates.length > 0
                     ? new Map(
                           resourceCandidates.map((candidate) => {
                               const app = express();
@@ -254,8 +266,10 @@ export class McpProtocolRoute {
                     // An Express-based test listener strips the mounted prefix from
                     // request.url; the Control HTTP owner preserves the original URL.
                     const original = request as IncomingMessage & { originalUrl?: string };
-                    const pathname = new URL(original.originalUrl ?? request.url ?? "/", "http://localhost")
-                        .pathname;
+                    const pathname = new URL(
+                        original.originalUrl ?? request.url ?? "/",
+                        "http://localhost",
+                    ).pathname;
                     if (pathname !== requestPath) {
                         next();
                         return;
@@ -270,22 +284,33 @@ export class McpProtocolRoute {
                     let finished = false;
                     const report = (event: "received" | "finished") => {
                         try {
-                            this.#requestLogger?.(JSON.stringify({
-                                event,
-                                requestId,
-                                instance: binding.instanceName,
-                                httpMethod,
-                                path: requestPath,
-                                protocolVersion: version,
-                                ...(event === "finished" ? {
-                                    rpcMethod,
-                                    auth: authenticated ? "accepted" : response.statusCode === 401 || response.statusCode === 403 ? "rejected" : "not_completed",
-                                    status: response.statusCode,
-                                    durationMs: Math.round(performance.now() - startedAt),
-                                    ...(inputError === undefined ? {} : { error: inputError }),
-                                    completed: response.writableFinished,
-                                } : {}),
-                            }));
+                            this.#requestLogger?.(
+                                JSON.stringify({
+                                    event,
+                                    requestId,
+                                    instance: binding.instanceName,
+                                    httpMethod,
+                                    path: requestPath,
+                                    protocolVersion: version,
+                                    ...(event === "finished"
+                                        ? {
+                                              rpcMethod,
+                                              auth: authenticated
+                                                  ? "accepted"
+                                                  : response.statusCode === 401 ||
+                                                      response.statusCode === 403
+                                                    ? "rejected"
+                                                    : "not_completed",
+                                              status: response.statusCode,
+                                              durationMs: Math.round(performance.now() - startedAt),
+                                              ...(inputError === undefined
+                                                  ? {}
+                                                  : { error: inputError }),
+                                              completed: response.writableFinished,
+                                          }
+                                        : {}),
+                                }),
+                            );
                         } catch {
                             // Diagnostics must not affect MCP requests.
                         }
@@ -301,7 +326,9 @@ export class McpProtocolRoute {
                     response.once("finish", finishReport);
                     response.once("close", finishReport);
                     if (released) {
-                        respond(response, 503, { error: "MCP generation no longer accepts requests" });
+                        respond(response, 503, {
+                            error: "MCP generation no longer accepts requests",
+                        });
                         return;
                     }
                     // Count from admission through HTTP response completion,
@@ -309,19 +336,28 @@ export class McpProtocolRoute {
                     this.#accept(response);
                     const dispatch = () => {
                         authenticated = true;
-                        void this.#dispatch(binding, request, response, (method) => { rpcMethod = method; }).catch((error: unknown) => {
-                            inputError = error instanceof McpHttpInputError ? "invalid_input" : "internal_error";
+                        void this.#dispatch(binding, request, response, (method) => {
+                            rpcMethod = method;
+                        }).catch((error: unknown) => {
+                            inputError =
+                                error instanceof McpHttpInputError
+                                    ? "invalid_input"
+                                    : "internal_error";
                             if (response.destroyed) return;
                             if (response.headersSent) {
                                 response.end();
                                 return;
                             }
-                            respond(response, error instanceof McpHttpInputError ? error.statusCode : 500, {
-                                error:
-                                    error instanceof McpHttpInputError
-                                        ? error.message
-                                        : "Internal server error",
-                            });
+                            respond(
+                                response,
+                                error instanceof McpHttpInputError ? error.statusCode : 500,
+                                {
+                                    error:
+                                        error instanceof McpHttpInputError
+                                            ? error.message
+                                            : "Internal server error",
+                                },
+                            );
                         });
                     };
                     if (auth?.provider === "oauth2") {
@@ -330,7 +366,9 @@ export class McpProtocolRoute {
                             oauthApps === undefined ||
                             resourceCandidates.length === 0
                         ) {
-                            respond(response, 503, { error: "OAuth authentication is unavailable" });
+                            respond(response, 503, {
+                                error: "OAuth authentication is unavailable",
+                            });
                             return;
                         }
                         const matchedResourceUrl = resolveRequestResourceUrl(request);
@@ -374,7 +412,13 @@ export class McpProtocolRoute {
         recordMethod: (method: string) => void,
     ): Promise<void> {
         const body = await readJsonBody(request);
-        recordMethod(traceField(body !== null && typeof body === "object" && !Array.isArray(body) ? body.method : undefined));
+        recordMethod(
+            traceField(
+                body !== null && typeof body === "object" && !Array.isArray(body)
+                    ? body.method
+                    : undefined,
+            ),
+        );
         await binding.handleRequest(request, response, body);
     }
 }
@@ -382,14 +426,20 @@ export class McpProtocolRoute {
 function releaseRoutes(releases: readonly (() => void)[]): void {
     const errors: unknown[] = [];
     for (const release of [...releases].reverse()) {
-        try { release(); } catch (error) { errors.push(error); }
+        try {
+            release();
+        } catch (error) {
+            errors.push(error);
+        }
     }
-    if (errors.length > 0) throw new AggregateError(errors, "Failed to release MCP Protocol routes.");
+    if (errors.length > 0)
+        throw new AggregateError(errors, "Failed to release MCP Protocol routes.");
 }
 
 function rollbackRoutes(error: unknown, releases: readonly (() => void)[]): never {
-    try { releaseRoutes(releases); }
-    catch (cleanupError) {
+    try {
+        releaseRoutes(releases);
+    } catch (cleanupError) {
         throw new AggregateError([error, cleanupError], "MCP Protocol mount and rollback failed.");
     }
     throw error;
@@ -443,7 +493,9 @@ async function readJsonBody(request: IncomingMessage): Promise<JsonValue> {
     if (chunks.length === 0) return {};
     try {
         const body: unknown = JSON.parse(Buffer.concat(chunks, length).toString("utf8"));
-        return body !== null && typeof body === "object" && !Array.isArray(body) ? (body as JsonValue) : {};
+        return body !== null && typeof body === "object" && !Array.isArray(body)
+            ? (body as JsonValue)
+            : {};
     } catch {
         throw new McpHttpInputError(400, "Request body must contain valid JSON.");
     }

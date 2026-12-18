@@ -1,7 +1,6 @@
 import type { JsonValue } from "../../types/Json.js";
 
-export type ExtensionRuntimeState =
-    "active" | "disabled" | "failed" | "installed";
+export type ExtensionRuntimeState = "active" | "disabled" | "failed" | "installed";
 export type ExtensionGenerationRuntimeState =
     "active" | "disposed" | "dispose-failed" | "draining" | "faulted" | "ready";
 
@@ -84,8 +83,7 @@ export interface CliCommandWireResult {
     value?: JsonValue;
 }
 
-export type TuiPageTone =
-    "normal" | "muted" | "accent" | "success" | "warning" | "danger";
+export type TuiPageTone = "normal" | "muted" | "accent" | "success" | "warning" | "danger";
 
 export interface TuiPageDescriptor {
     readonly extensionId: string;
@@ -109,13 +107,7 @@ export interface TuiPageItem {
     readonly detail?: readonly TuiPageLine[];
     readonly id: string;
     readonly status?:
-        | "normal"
-        | "ready"
-        | "running"
-        | "warning"
-        | "failed"
-        | "disabled"
-        | "pending";
+        "normal" | "ready" | "running" | "warning" | "failed" | "disabled" | "pending";
     readonly summary: readonly TuiPageLine[];
     readonly title: string;
 }

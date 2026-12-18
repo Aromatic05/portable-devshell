@@ -1,12 +1,5 @@
 import assert from "node:assert/strict";
-import {
-    existsSync,
-    mkdirSync,
-    mkdtempSync,
-    readFileSync,
-    rmSync,
-    writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -52,19 +45,16 @@ test("development CI runs every step before reporting aggregate failure", () => 
 
 test("development CI continues after an executor throws", () => {
     const invoked = [];
-    const result = runCiSteps(
-        [{ name: "first" }, { name: "second" }, { name: "third" }],
-        {
-            execute(step) {
-                invoked.push(step.name);
-                if (step.name === "second") {
-                    throw new Error("boom");
-                }
-                return { status: 0 };
-            },
-            log() {},
+    const result = runCiSteps([{ name: "first" }, { name: "second" }, { name: "third" }], {
+        execute(step) {
+            invoked.push(step.name);
+            if (step.name === "second") {
+                throw new Error("boom");
+            }
+            return { status: 0 };
         },
-    );
+        log() {},
+    });
 
     assert.deepEqual(invoked, ["first", "second", "third"]);
     assert.deepEqual(result.failures, [{ name: "second", status: 1 }]);
@@ -76,6 +66,7 @@ test("common CI owns source correctness without rebuilding release assets", () =
     assert.deepEqual(names, [
         "Compatibility expiry",
         "Script tests",
+        "Format check",
         "Lint",
         "Build",
         "Typecheck",
@@ -86,10 +77,7 @@ test("common CI owns source correctness without rebuilding release assets", () =
     ]);
     assert.equal(names.includes("Build native Worker"), false);
     assert.equal(names.includes("Package native application"), false);
-    assert.equal(
-        steps.find((step) => step.name === "Package tests")?.env?.CI,
-        "false",
-    );
+    assert.equal(steps.find((step) => step.name === "Package tests")?.env?.CI, "false");
 });
 
 test("Windows common CI keeps source correctness and excludes only native process contracts", () => {
@@ -103,6 +91,7 @@ test("Windows common CI keeps source correctness and excludes only native proces
         assert.deepEqual(names, [
             "Compatibility expiry",
             "Script tests",
+            "Format check",
             "Lint",
             "Build",
             "Typecheck",
@@ -122,9 +111,7 @@ test("Windows common CI keeps source correctness and excludes only native proces
 });
 
 test("Unix target CI proves the native deliverable without rerunning common correctness", () => {
-    const names = createTargetCiSteps("darwin-x64", "darwin").map(
-        (step) => step.name,
-    );
+    const names = createTargetCiSteps("darwin-x64", "darwin").map((step) => step.name);
     assert.deepEqual(names, [
         "Build",
         "Build native Worker",
@@ -135,12 +122,7 @@ test("Unix target CI proves the native deliverable without rerunning common corr
         "Application package smoke",
         "Unix release installer smoke",
     ]);
-    for (const commonOnly of [
-        "Lint",
-        "Typecheck",
-        "Rust workspace tests",
-        "Package tests",
-    ]) {
+    for (const commonOnly of ["Lint", "Typecheck", "Rust workspace tests", "Package tests"]) {
         assert.equal(names.includes(commonOnly), false);
     }
 });
@@ -151,6 +133,7 @@ test("common CI shards partition static/rust, non-control packages, and control 
         [
             "Compatibility expiry",
             "Script tests",
+            "Format check",
             "Lint",
             "Build",
             "Typecheck",
@@ -170,10 +153,7 @@ test("common CI shards partition static/rust, non-control packages, and control 
         ["Build", "Prepare test Worker", "Control package tests"],
     );
     assert.equal(control.at(-1)?.env?.CI, "false");
-    assert.throws(
-        () => createCommonCiShardSteps("unknown", "linux"),
-        /Unknown common CI shard/u,
-    );
+    assert.throws(() => createCommonCiShardSteps("unknown", "linux"), /Unknown common CI shard/u);
 });
 
 test("macOS platform contract shards partition rust, non-control packages, and control tests", () => {
@@ -184,15 +164,11 @@ test("macOS platform contract shards partition rust, non-control packages, and c
     );
     assert.equal(rust[1]?.env?.RUST_TEST_NOCAPTURE, "1");
     assert.deepEqual(
-        createPlatformContractCiShardSteps("packages", "darwin").map(
-            (step) => step.name,
-        ),
+        createPlatformContractCiShardSteps("packages", "darwin").map((step) => step.name),
         ["Build", "Prepare test Worker", "Package tests (non-control)"],
     );
     assert.deepEqual(
-        createPlatformContractCiShardSteps("control", "darwin").map(
-            (step) => step.name,
-        ),
+        createPlatformContractCiShardSteps("control", "darwin").map((step) => step.name),
         ["Build", "Prepare test Worker", "Control package tests"],
     );
     assert.throws(
@@ -215,10 +191,7 @@ test("macOS platform contract retains OS-sensitive package Rust and Process Host
         "Prepare test Worker",
         "Package tests",
     ]);
-    assert.equal(
-        steps.find((step) => step.name === "Package tests")?.env?.CI,
-        "false",
-    );
+    assert.equal(steps.find((step) => step.name === "Package tests")?.env?.CI, "false");
 });
 
 test("Linux x64 target CI runs final integration without repeating unit gates", () => {
@@ -232,10 +205,7 @@ test("Linux x64 target CI runs final integration without repeating unit gates", 
     const integration = steps.at(-1);
     assert.equal(integration.command, "bash");
     assert.deepEqual(integration.args.slice(0, 1), ["-lc"]);
-    assert.match(
-        integration.args[1],
-        /run-final-acceptance\.mjs --integration-only/u,
-    );
+    assert.match(integration.args[1], /run-final-acceptance\.mjs --integration-only/u);
     assert.equal(
         integration.env.PORTABLE_DEVSHELL_TEST_WORKER_PATH,
         "ci-artifacts/devshell-worker-linux-x64",
@@ -249,9 +219,7 @@ test("Windows x64 target CI includes installer contract and real release smoke",
     const previous = process.env.PORTABLE_DEVSHELL_PNPM_CLI;
     process.env.PORTABLE_DEVSHELL_PNPM_CLI = pnpmCli;
     try {
-        const names = createTargetCiSteps("windows-x64", "win32").map(
-            (step) => step.name,
-        );
+        const names = createTargetCiSteps("windows-x64", "win32").map((step) => step.name);
         assert.deepEqual(names, [
             "Build",
             "Build native Worker",
@@ -345,10 +313,7 @@ test("dev tag gate owns an absent or empty artifact directory without deleting e
         mkdirSync(directory);
         const sentinel = join(directory, "keep.txt");
         writeFileSync(sentinel, "keep\n");
-        assert.throws(
-            () => prepareDevTagGateArtifactDirectory(directory),
-            /absent or empty/u,
-        );
+        assert.throws(() => prepareDevTagGateArtifactDirectory(directory), /absent or empty/u);
         assert.equal(readFileSync(sentinel, "utf8"), "keep\n");
     } finally {
         rmSync(root, { force: true, recursive: true });
@@ -362,10 +327,7 @@ test("dev tag gate proof is bound to the exact full commit SHA", () => {
     try {
         assert.equal(hasDevTagGateProof(first, directory), false);
         writeDevTagGateProof(first, directory);
-        assert.equal(
-            readFileSync(join(directory, first), "utf8"),
-            `${first}\n`,
-        );
+        assert.equal(readFileSync(join(directory, first), "utf8"), `${first}\n`);
         assert.equal(hasDevTagGateProof(first, directory), true);
         assert.equal(hasDevTagGateProof(second, directory), false);
     } finally {

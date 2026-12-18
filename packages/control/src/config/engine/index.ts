@@ -40,9 +40,7 @@ export class ConfigEngine {
     readonly #mutationRunner: ControlConfigMutationRunner;
     readonly #registry: ConfigRegistry;
     readonly #runtimeApply?: ConfigEngineOptions["runtimeApply"];
-    readonly #runtimePreflight: NonNullable<
-        ConfigEngineOptions["runtimePreflight"]
-    >;
+    readonly #runtimePreflight: NonNullable<ConfigEngineOptions["runtimePreflight"]>;
     readonly #setConfig: (config: ControlConfig) => void;
     readonly #validator: ControlConfigValidator;
     #pendingReconciliation?: ControlConfigCommitUncertainError;
@@ -53,19 +51,16 @@ export class ConfigEngine {
         this.#onConfigChange = options.onConfigChange;
         this.#configStore = options.configStore;
         this.#getConfig = options.getConfig;
-        this.#getRestartControlRequired =
-            options.getRestartControlRequired ?? (() => false);
+        this.#getRestartControlRequired = options.getRestartControlRequired ?? (() => false);
         this.#homeDirectory = options.homeDirectory;
-        this.#markRestartControlRequired =
-            options.markRestartControlRequired ?? (() => undefined);
+        this.#markRestartControlRequired = options.markRestartControlRequired ?? (() => undefined);
         const fallbackLock = options.mutationRunner ? undefined : new KeyedMutex();
         this.#mutationRunner = options.mutationRunner ?? {
             runExclusive: (operation) => fallbackLock!.run("config.toml", operation),
         };
         this.#registry = options.registry ?? createCoreConfigRegistry();
         this.#runtimeApply = options.runtimeApply;
-        this.#runtimePreflight =
-            options.runtimePreflight ?? noopRuntimePreflight;
+        this.#runtimePreflight = options.runtimePreflight ?? noopRuntimePreflight;
         this.#setConfig = options.setConfig;
         this.#validator = options.validator ?? new ControlConfigValidator();
     }
@@ -104,10 +99,7 @@ export class ConfigEngine {
         });
     }
 
-    async preflight(
-        previous: ControlConfig,
-        next: ControlConfig,
-    ): Promise<void> {
+    async preflight(previous: ControlConfig, next: ControlConfig): Promise<void> {
         await this.#runtimePreflight.assertAvailable(previous, next);
     }
 
@@ -119,7 +111,10 @@ export class ConfigEngine {
             if (error instanceof ControlConfigCommittedDurabilityError) {
                 // Marker removal already made this generation visible. Keep
                 // memory and runtime consistent without claiming durability.
-                console.warn("Control configuration committed; crash durability unconfirmed:", error);
+                console.warn(
+                    "Control configuration committed; crash durability unconfirmed:",
+                    error,
+                );
             } else if (error instanceof ControlConfigCommittedCleanupError) {
                 console.warn("Control configuration committed; backup cleanup deferred:", error);
             } else {
@@ -134,7 +129,8 @@ export class ConfigEngine {
     }
 
     #scheduleReconciliation(): void {
-        if (this.#pendingReconciliation === undefined || this.#reconciliationTimer !== undefined) return;
+        if (this.#pendingReconciliation === undefined || this.#reconciliationTimer !== undefined)
+            return;
         this.#reconciliationTimer = setTimeout(() => {
             this.#reconciliationTimer = undefined;
             void this.runExclusive(async () => undefined).catch((error) => {
@@ -159,11 +155,16 @@ export class ConfigEngine {
             this.#reconciliationTimer = undefined;
             if (JSON.stringify(previous) === JSON.stringify(next)) return;
             this.#setConfig(next);
-            const hotApplied = await this.applyRuntimeOrRestore(previous, next, coupledRuntimeChanges(previous, next, {
-                instanceAuth: JSON.stringify(previous.instances) !== JSON.stringify(next.instances),
-                mcp: JSON.stringify(previous.mcp) !== JSON.stringify(next.mcp),
-                web: JSON.stringify(previous.web) !== JSON.stringify(next.web),
-            }));
+            const hotApplied = await this.applyRuntimeOrRestore(
+                previous,
+                next,
+                coupledRuntimeChanges(previous, next, {
+                    instanceAuth:
+                        JSON.stringify(previous.instances) !== JSON.stringify(next.instances),
+                    mcp: JSON.stringify(previous.mcp) !== JSON.stringify(next.mcp),
+                    web: JSON.stringify(previous.web) !== JSON.stringify(next.web),
+                }),
+            );
             // Instance lifecycle plans already unwound when the original
             // request failed. Listener/auth apply cannot rebuild those workers.
             if (JSON.stringify(previous.instances) !== JSON.stringify(next.instances))
@@ -187,11 +188,7 @@ export class ConfigEngine {
         const validated = this.validateConfig(next);
         if (preflight) await this.preflight(previous, validated);
         await this.persist(validated);
-        const hotApplied = await this.applyRuntimeOrRestore(
-            previous,
-            validated,
-            runtimeChanges,
-        );
+        const hotApplied = await this.applyRuntimeOrRestore(previous, validated, runtimeChanges);
         return this.finalizeApplyResult(previous, validated, changes, hotApplied);
     }
 
@@ -231,27 +228,21 @@ export class ConfigEngine {
         changes: readonly ConfigApplyChange[],
         hotApplied = false,
     ): JsonValue {
-        const result = buildApplyResult(
-            previous,
-            next,
-            [...changes],
-            hotApplied,
-        );
+        const result = buildApplyResult(previous, next, [...changes], hotApplied);
         if (result.restartControlRequired) this.#markRestartControlRequired();
         this.publishCommittedChange(previous, next);
         return result as unknown as JsonValue;
     }
 
-    publishCommittedChange(
-        previous: ControlConfig,
-        next: ControlConfig,
-    ): void {
-        const unique = [...new Set([
-            ...diffConfigPaths(previous.control, next.control, "control"),
-            ...diffConfigPaths(previous.instances, next.instances, "instances"),
-            ...diffConfigPaths(previous.mcp, next.mcp, "mcp"),
-            ...diffConfigPaths(previous.web, next.web, "web"),
-        ])].sort();
+    publishCommittedChange(previous: ControlConfig, next: ControlConfig): void {
+        const unique = [
+            ...new Set([
+                ...diffConfigPaths(previous.control, next.control, "control"),
+                ...diffConfigPaths(previous.instances, next.instances, "instances"),
+                ...diffConfigPaths(previous.mcp, next.mcp, "mcp"),
+                ...diffConfigPaths(previous.web, next.web, "web"),
+            ]),
+        ].sort();
         if (unique.length > 0) this.#onConfigChange?.(unique);
     }
 

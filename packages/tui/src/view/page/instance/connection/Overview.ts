@@ -13,13 +13,10 @@ export function buildConnectionsOverviewBoxes(
     reader: TuiDomainReader,
     instance: string | undefined,
 ): BoxModel[] {
-    const entry = reader.instances.instances.find(
-        (candidate) => candidate.name === instance,
-    );
+    const entry = reader.instances.instances.find((candidate) => candidate.name === instance);
     const mcp = Input.asRecord(reader.config.view?.mcp);
     const instanceConfig =
-        instance !== undefined &&
-        Array.isArray(reader.config.view?.instances)
+        instance !== undefined && Array.isArray(reader.config.view?.instances)
             ? reader.config.view.instances.find(
                   (candidate) => Input.asRecord(candidate)?.name === instance,
               )
@@ -27,25 +24,18 @@ export function buildConnectionsOverviewBoxes(
     const instanceRecord = Input.asRecord(instanceConfig);
     const instanceMcp = Input.asRecord(instanceRecord?.mcp);
     const provider =
-        typeof instanceRecord?.provider === "string"
-            ? instanceRecord.provider
-            : undefined;
-    const authMode =
-        typeof instanceMcp?.auth === "string" ? instanceMcp.auth : "none";
-    const oauthMode =
-        reader.mcp.status?.authMode === "oauth2" ? "oauth2" : authMode;
+        typeof instanceRecord?.provider === "string" ? instanceRecord.provider : undefined;
+    const authMode = typeof instanceMcp?.auth === "string" ? instanceMcp.auth : "none";
+    const oauthMode = reader.mcp.status?.authMode === "oauth2" ? "oauth2" : authMode;
     const running = reader.mcp.status?.running === true;
-    const pendingOAuth = reader.mcp.approvalFailure !== undefined ? "unknown" : String(reader.mcp.approvals.filter(
-        (approval) => approval.status === "pending",
-    ).length);
-    const snapshot =
-        instance === undefined
-            ? undefined
-            : reader.runtime(instance).snapshot;
-    const enabled =
-        instance === undefined
-            ? mcp?.enabled === true
-            : entry?.mcpEnabled === true;
+    const pendingOAuth =
+        reader.mcp.approvalFailure !== undefined
+            ? "unknown"
+            : String(
+                  reader.mcp.approvals.filter((approval) => approval.status === "pending").length,
+              );
+    const snapshot = instance === undefined ? undefined : reader.runtime(instance).snapshot;
+    const enabled = instance === undefined ? mcp?.enabled === true : entry?.mcpEnabled === true;
     const restartPending = state.ui.controlRestartRequired;
     const runtime = restartPending
         ? "restart required"
@@ -57,12 +47,10 @@ export function buildConnectionsOverviewBoxes(
     const path =
         instance === undefined
             ? undefined
-            : typeof instanceMcp?.path === "string" &&
-                instanceMcp.path.length > 0
+            : typeof instanceMcp?.path === "string" && instanceMcp.path.length > 0
               ? instanceMcp.path
               : `/${instance}/mcp`;
-    const oauthBlocked =
-        authMode === "oauth2" && reader.mcp.status?.oauthReady !== true;
+    const oauthBlocked = authMode === "oauth2" && reader.mcp.status?.oauthReady !== true;
     const usable = !restartPending && running && enabled && !oauthBlocked;
     const publicEndpoint = restartPending
         ? "pending Control restart"
@@ -75,9 +63,7 @@ export function buildConnectionsOverviewBoxes(
     return [
         makeBox(state, "connections", instance, {
             detailLines: [
-                ...(instance === undefined
-                    ? [formatField("Scope", "global")]
-                    : []),
+                ...(instance === undefined ? [formatField("Scope", "global")] : []),
                 formatField("Enabled", String(enabled)),
                 ...(path === undefined ? [] : [formatField("Path", path)]),
                 formatField("Runtime", runtime),
@@ -92,18 +78,11 @@ export function buildConnectionsOverviewBoxes(
                 page: "connections",
                 view: "connector",
             },
-            status: usable
-                ? "ready"
-                : !restartPending && !enabled
-                  ? "disabled"
-                  : "warning",
+            status: usable ? "ready" : !restartPending && !enabled ? "disabled" : "warning",
             summaryLines: [
                 compactSummary(
                     ["runtime", runtime],
-                    [
-                        "scope",
-                        instance === undefined ? "global" : (path ?? "-"),
-                    ],
+                    ["scope", instance === undefined ? "global" : (path ?? "-")],
                 ),
             ],
             title: instance === undefined ? "Global Connector" : "Connector",
@@ -117,9 +96,7 @@ export function buildConnectionsOverviewBoxes(
                               "Ready",
                               restartPending
                                   ? "pending Control restart"
-                                  : String(
-                                        reader.mcp.status?.oauthReady === true,
-                                    ),
+                                  : String(reader.mcp.status?.oauthReady === true),
                           ),
                           formatField("Pending", String(pendingOAuth)),
                       ],
@@ -149,14 +126,8 @@ export function buildConnectionsOverviewBoxes(
                   makeBox(state, "connections", instance, {
                       detailLines: [
                           formatField("Provider", provider),
-                          formatField(
-                              "Connection",
-                              snapshot?.connectionState ?? "unknown",
-                          ),
-                          formatField(
-                              "Daemon",
-                              snapshot?.daemonState ?? "unknown",
-                          ),
+                          formatField("Connection", snapshot?.connectionState ?? "unknown"),
+                          formatField("Daemon", snapshot?.daemonState ?? "unknown"),
                       ],
                       id: `connections:reverse:${instance}`,
                       primaryRoute: {
@@ -164,16 +135,10 @@ export function buildConnectionsOverviewBoxes(
                           page: "connections",
                           view: "reverse",
                       },
-                      status:
-                          snapshot?.connectionState === "connected"
-                              ? "ready"
-                              : "warning",
+                      status: snapshot?.connectionState === "connected" ? "ready" : "warning",
                       summaryLines: [
                           compactSummary(
-                              [
-                                  "connection",
-                                  snapshot?.connectionState ?? "unknown",
-                              ],
+                              ["connection", snapshot?.connectionState ?? "unknown"],
                               ["provider", provider],
                           ),
                       ],
@@ -184,20 +149,11 @@ export function buildConnectionsOverviewBoxes(
     ];
 }
 
-function publicMcpEndpoint(
-    publicBaseUrl: JsonValue | undefined,
-    path: string,
-): string {
-    if (typeof publicBaseUrl !== "string" || publicBaseUrl.length === 0)
-        return "unavailable";
+function publicMcpEndpoint(publicBaseUrl: JsonValue | undefined, path: string): string {
+    if (typeof publicBaseUrl !== "string" || publicBaseUrl.length === 0) return "unavailable";
     try {
-        const base = publicBaseUrl.endsWith("/")
-            ? publicBaseUrl
-            : `${publicBaseUrl}/`;
-        return new URL(
-            path.startsWith("/") ? path.slice(1) : path,
-            base,
-        ).toString();
+        const base = publicBaseUrl.endsWith("/") ? publicBaseUrl : `${publicBaseUrl}/`;
+        return new URL(path.startsWith("/") ? path.slice(1) : path, base).toString();
     } catch {
         return "unavailable";
     }

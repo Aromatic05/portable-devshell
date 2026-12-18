@@ -60,22 +60,19 @@ pub fn apply_http_client_proxy(
         return Ok(builder);
     };
     parse_proxy_url(proxy_url)?;
-    let proxy = Proxy::new(proxy_url)
-        .map_err(|error| format!("invalid reverse proxy URL: {error}"))?;
+    let proxy =
+        Proxy::new(proxy_url).map_err(|error| format!("invalid reverse proxy URL: {error}"))?;
     Ok(builder.proxy(Some(proxy)))
 }
 
-pub(crate) fn build_pinned_agent(
-    config: ureq::config::Config,
-    tls_config: ClientConfig,
-) -> Agent {
-    let connector = ()
-        .chain(SocksConnector::default())
-        .chain(ConnectProxyConnector::default())
-        .chain(TcpConnector::default())
-        .chain(PinnedRustlsConnector {
-            config: Arc::new(tls_config),
-        });
+pub(crate) fn build_pinned_agent(config: ureq::config::Config, tls_config: ClientConfig) -> Agent {
+    let connector =
+        ().chain(SocksConnector::default())
+            .chain(ConnectProxyConnector::default())
+            .chain(TcpConnector::default())
+            .chain(PinnedRustlsConnector {
+                config: Arc::new(tls_config),
+            });
     Agent::with_parts(config, connector, DefaultResolver::default())
 }
 

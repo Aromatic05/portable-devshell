@@ -37,7 +37,11 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
         targetInstance: string,
         signal?: AbortSignal,
     ) => Promise<string>;
-    readonly #validateContext?: (ctxId: string, instance: string, workspace: string) => Promise<void>;
+    readonly #validateContext?: (
+        ctxId: string,
+        instance: string,
+        workspace: string,
+    ) => Promise<void>;
     readonly #sessions = new Set<ExtensionWorkerSessionControl>();
     readonly #opening = new Set<{ instance: string; promise: Promise<ExtensionWorkerSession> }>();
     readonly #retiring = new Map<string, Promise<void>>();
@@ -71,7 +75,9 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
 
     async openSession(input: ExtensionWorkerOpenInput): Promise<ExtensionWorkerSession> {
         if (!this.#allowed)
-            throw new Error(`Extension ${this.#extensionId} did not declare this Worker capability.`);
+            throw new Error(
+                `Extension ${this.#extensionId} did not declare this Worker capability.`,
+            );
         if (this.#closed)
             throw new Error(`Extension ${this.#extensionId} Worker capability is closed.`);
         const instance = this.#resolve(input.instance);
@@ -88,9 +94,11 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
     retireInstance(instance: string): Promise<void> {
         const retiring = this.#retiring.get(instance);
         if (retiring !== undefined) return retiring;
-        const promise = Promise.resolve().then(() => this.#drain(instance)).finally(() => {
-            this.#retiring.delete(instance);
-        });
+        const promise = Promise.resolve()
+            .then(() => this.#drain(instance))
+            .finally(() => {
+                this.#retiring.delete(instance);
+            });
         this.#retiring.set(instance, promise);
         for (const session of this.#sessions) {
             if (session.instance === instance) session.abort();
@@ -101,28 +109,42 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
     closeAll(): Promise<void> {
         if (this.#closePromise !== undefined) return this.#closePromise;
         this.#closed = true;
-        this.#closePromise = Promise.resolve().then(() => this.#drain()).catch((error: unknown) => {
-            this.#closePromise = undefined;
-            throw error;
-        });
+        this.#closePromise = Promise.resolve()
+            .then(() => this.#drain())
+            .catch((error: unknown) => {
+                this.#closePromise = undefined;
+                throw error;
+            });
         for (const session of this.#sessions) session.abort();
         return this.#closePromise;
     }
 
     async #drain(instance?: string): Promise<void> {
-        const sessions = new Set([...this.#sessions].filter(
-            (session) => instance === undefined || session.instance === instance,
-        ));
+        const sessions = new Set(
+            [...this.#sessions].filter(
+                (session) => instance === undefined || session.instance === instance,
+            ),
+        );
         // Abort existing calls before waiting for opens; keep every failed release owned.
         const closing = Promise.allSettled([...sessions].map((session) => session.close()));
-        await Promise.allSettled([...this.#opening].filter(
-            (entry) => instance === undefined || entry.instance === instance,
-        ).map((entry) => entry.promise));
-        const late = await Promise.allSettled([...this.#sessions].filter(
-            (session) => !sessions.has(session) && (instance === undefined || session.instance === instance),
-        ).map((session) => session.close()));
-        const results = [...await closing, ...late];
-        const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+        await Promise.allSettled(
+            [...this.#opening]
+                .filter((entry) => instance === undefined || entry.instance === instance)
+                .map((entry) => entry.promise),
+        );
+        const late = await Promise.allSettled(
+            [...this.#sessions]
+                .filter(
+                    (session) =>
+                        !sessions.has(session) &&
+                        (instance === undefined || session.instance === instance),
+                )
+                .map((session) => session.close()),
+        );
+        const results = [...(await closing), ...late];
+        const failures = results.flatMap((result) =>
+            result.status === "rejected" ? [result.reason] : [],
+        );
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1)
             throw new AggregateError(failures, "Extension Worker sessions failed to close.");
@@ -135,29 +157,36 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
                 throw new Error(`Worker Instance ${name} is unavailable.`);
             return instance;
         }
-        const available = this.#instances.list().filter(
-            (instance) => instance.lifecycle.active && !this.#retiring.has(instance.config.name),
-        );
+        const available = this.#instances
+            .list()
+            .filter(
+                (instance) =>
+                    instance.lifecycle.active && !this.#retiring.has(instance.config.name),
+            );
         if (available.length !== 1)
-            throw new Error("Worker session requires an explicit Instance unless exactly one is active.");
+            throw new Error(
+                "Worker session requires an explicit Instance unless exactly one is active.",
+            );
         return available[0]!;
     }
 
-    async #open(instance: Instance, input: ExtensionWorkerOpenInput): Promise<ExtensionWorkerSession> {
+    async #open(
+        instance: Instance,
+        input: ExtensionWorkerOpenInput,
+    ): Promise<ExtensionWorkerSession> {
         const sessionId = randomUUID();
         const autoManaged = input.ctxId === undefined && this.#ensureAutoContext !== undefined;
         let effectiveCtxId = input.ctxId;
         if (autoManaged) {
-            effectiveCtxId = await this.#ensureAutoContext!(
-                instance.config.name,
-                input.workspace,
-            );
+            effectiveCtxId = await this.#ensureAutoContext!(instance.config.name, input.workspace);
         }
         const opened = await openToolSessionTransport(this.#endpoint, instance.config.name, {
             generation: instance.lifecycle.generation,
             sessionId,
             context: {
-                source: "extension", extensionId: this.#extensionId, workspace: input.workspace,
+                source: "extension",
+                extensionId: this.#extensionId,
+                workspace: input.workspace,
                 ...(effectiveCtxId === undefined ? {} : { ctxId: effectiveCtxId }),
             },
             recording: this.#recording,
@@ -184,11 +213,23 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
                     throw new Error("Worker Context binding cannot be validated.");
                 await this.#validateContext(input.ctxId, instance.config.name, opened.workspace);
             }
-            if (this.#closed || this.#retiring.has(instance.config.name) || !instance.lifecycle.active)
-                throw new Error(`Worker Instance ${instance.config.name} retired while opening a session.`);
+            if (
+                this.#closed ||
+                this.#retiring.has(instance.config.name) ||
+                !instance.lifecycle.active
+            )
+                throw new Error(
+                    `Worker Instance ${instance.config.name} retired while opening a session.`,
+                );
             await opened.activate();
-            if (this.#closed || this.#retiring.has(instance.config.name) || !instance.lifecycle.active)
-                throw new Error(`Worker Instance ${instance.config.name} retired while opening a session.`);
+            if (
+                this.#closed ||
+                this.#retiring.has(instance.config.name) ||
+                !instance.lifecycle.active
+            )
+                throw new Error(
+                    `Worker Instance ${instance.config.name} retired while opening a session.`,
+                );
         } catch (error) {
             await session.close();
             throw error;
@@ -238,13 +279,13 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
         recording: "host" | "caller";
     }) {
         let resolveClosed: () => void = () => undefined;
-        this.#closedSignal = new Promise<void>((resolve) => { resolveClosed = resolve; });
+        this.#closedSignal = new Promise<void>((resolve) => {
+            resolveClosed = resolve;
+        });
         this.#resolveClosed = () => resolveClosed();
         this.#instance = options.instance;
         this.instance = options.instance.config.name;
-        this.remoteAccess = hasRemoteInstanceAccess(
-            options.instance.config.remoteAcl,
-        );
+        this.remoteAccess = hasRemoteInstanceAccess(options.instance.config.remoteAcl);
         this.environment = options.opened.environment;
         this.workspace = options.opened.workspace;
         this.#tools = options.opened.tools;
@@ -259,17 +300,13 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
                 ? {}
                 : {
                       ensureContext: async () =>
-                          await options.ensureAutoContext!(
-                              this.instance,
-                              this.workspace,
-                          ),
+                          await options.ensureAutoContext!(this.instance, this.workspace),
                   }),
             ...(options.ctxId === undefined ? {} : { initialCtxId: options.ctxId }),
             primaryInstance: this.instance,
             primaryWorkspace: this.workspace,
             remoteEnabled:
-                options.resolveAutoRemote !== undefined &&
-                options.remoteIngress !== undefined,
+                options.resolveAutoRemote !== undefined && options.remoteIngress !== undefined,
             ...(options.resolveAutoRemote === undefined
                 ? {}
                 : { resolveRemoteWorkspace: options.resolveAutoRemote }),
@@ -298,9 +335,10 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
         options: ExtensionWorkerCallOptions = {},
     ): Promise<ExtensionJsonValue> {
         this.#controller.signal.throwIfAborted();
-        const signal = options.signal === undefined
-            ? this.#controller.signal
-            : AbortSignal.any([this.#controller.signal, options.signal]);
+        const signal =
+            options.signal === undefined
+                ? this.#controller.signal
+                : AbortSignal.any([this.#controller.signal, options.signal]);
         signal.throwIfAborted();
         const running = this.#session.execute(
             toolName,
@@ -331,7 +369,7 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
         );
         this.#calls.add(running);
         try {
-            return await running as ExtensionJsonValue;
+            return (await running) as ExtensionJsonValue;
         } finally {
             this.#calls.delete(running);
         }
@@ -345,17 +383,19 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
 
     close(): Promise<void> {
         if (this.#closePromise !== undefined) return this.#closePromise;
-        this.#closePromise = Promise.resolve().then(async () => {
-            await Promise.allSettled([...this.#calls]);
-            // Retirement completes only after this exact generation releases all sessions.
-            // Its acknowledgement remains authoritative if the owning Channel was lost.
-            if (!this.#instance.lifecycle.retired) await this.#release();
-            this.#onClosed(this);
-            this.#resolveClosed();
-        }).catch((error: unknown) => {
-            this.#closePromise = undefined;
-            throw error;
-        });
+        this.#closePromise = Promise.resolve()
+            .then(async () => {
+                await Promise.allSettled([...this.#calls]);
+                // Retirement completes only after this exact generation releases all sessions.
+                // Its acknowledgement remains authoritative if the owning Channel was lost.
+                if (!this.#instance.lifecycle.retired) await this.#release();
+                this.#onClosed(this);
+                this.#resolveClosed();
+            })
+            .catch((error: unknown) => {
+                this.#closePromise = undefined;
+                throw error;
+            });
         this.abort();
         return this.#closePromise;
     }

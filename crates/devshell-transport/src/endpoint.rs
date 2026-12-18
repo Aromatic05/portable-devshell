@@ -17,13 +17,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use devshell_worker_core::rpc::error::RpcError as WorkerRpcError;
 use crate::envelope::{Address, Envelope, EnvelopeDecoder, encode as encode_envelope};
 use crate::frame::{
     FRAME_MAX_DATA_SIZE, Frame, FrameDecoder, FrameEvent, FrameProtocol, FrameRole,
     RESET_UNSUPPORTED_SERVICE, encode_frame,
 };
 use crate::packet::{EventPacket, Packet, StreamError, StreamPacket};
+use devshell_worker_core::rpc::error::RpcError as WorkerRpcError;
 
 use channel::LocalIpcStream;
 use output_budget::OutputCredit;
@@ -83,7 +83,6 @@ impl From<WorkerRpcError> for EndpointError {
         Self::Structured(error)
     }
 }
-
 
 impl From<String> for EndpointError {
     fn from(message: String) -> Self {
@@ -315,11 +314,13 @@ where
     let wake_pending = Arc::new(AtomicBool::new(false));
     let wake_flag = Arc::clone(&wake_pending);
     let wake_tx = events_tx.clone();
-    let _wake_guard = context.router.register_notification_waker(Arc::new(move || {
-        if !wake_flag.swap(true, Ordering::AcqRel) {
-            let _ = wake_tx.send(EndpointEvent::WakeNotifications);
-        }
-    }));
+    let _wake_guard = context
+        .router
+        .register_notification_waker(Arc::new(move || {
+            if !wake_flag.swap(true, Ordering::AcqRel) {
+                let _ = wake_tx.send(EndpointEvent::WakeNotifications);
+            }
+        }));
 
     let mut frame_decoder = FrameDecoder::default();
     struct GatewayGuard {

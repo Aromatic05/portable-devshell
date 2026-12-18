@@ -5,10 +5,7 @@ import { ControlHttpServer } from "../../../control/src/server/http/index.ts";
 import { McpHost } from "../../src/server/Host.ts";
 import { mcpAppAssetDirectory } from "../../src/mcpapp/app/Resource.ts";
 import { createTestMcpRuntimeState } from "../ContextRuntime.ts";
-import {
-    modernRpcHeaders,
-    modernRpcRequest,
-} from "./ModernProtocol.ts";
+import { modernRpcHeaders, modernRpcRequest } from "./ModernProtocol.ts";
 
 function port(address: { port: number } | string | null): number {
     assert.ok(address !== null && typeof address !== "string");
@@ -18,13 +15,20 @@ function port(address: { port: number } | string | null): number {
 test("MCP App assets and Live HTTP endpoints honor the public URL path prefix", async () => {
     const { Endpoint } = await import("@portable-devshell/shared");
     const http = new ControlHttpServer();
-    const runtime = createTestMcpRuntimeState({ endpoint: new Endpoint({ host: "mcp-app-prefix-test" }) });
-    const host = new McpHost({
-        instances: [{ name: "demo" }],
-        listenHost: "127.0.0.1", listenPort: 0,
-        publicBaseUrl: "http://127.0.0.1/prefix",
-        toolSource: runtime.toolSource,
-    }, runtime.state, http);
+    const runtime = createTestMcpRuntimeState({
+        endpoint: new Endpoint({ host: "mcp-app-prefix-test" }),
+    });
+    const host = new McpHost(
+        {
+            instances: [{ name: "demo" }],
+            listenHost: "127.0.0.1",
+            listenPort: 0,
+            publicBaseUrl: "http://127.0.0.1/prefix",
+            toolSource: runtime.toolSource,
+        },
+        runtime.state,
+        http,
+    );
     try {
         await runtime.contexts.initialize();
         await host.start();
@@ -35,10 +39,16 @@ test("MCP App assets and Live HTTP endpoints honor the public URL path prefix", 
         assert.equal(prefixAsset.status, 200);
         assert.equal(prefixAsset.headers.get("access-control-allow-origin"), "*");
         assert.equal((await fetch(`${origin}/mcpapp/assets/${asset}`)).status, 404);
-        assert.equal((await fetch(`${origin}/prefix/api/live/demo/workspace/snapshot`)).status, 401);
+        assert.equal(
+            (await fetch(`${origin}/prefix/api/live/demo/workspace/snapshot`)).status,
+            401,
+        );
         assert.equal((await fetch(`${origin}/api/live/demo/workspace/snapshot`)).status, 404);
-        const request = { method: 'POST', headers: modernRpcHeaders('tools/list'),
-            body: JSON.stringify(modernRpcRequest(1, 'tools/list')) };
+        const request = {
+            method: "POST",
+            headers: modernRpcHeaders("tools/list"),
+            body: JSON.stringify(modernRpcRequest(1, "tools/list")),
+        };
         const prefixed = await fetch(`${origin}/prefix/demo/mcp`, request);
         assert.equal(prefixed.status, 200);
         assert.match(await prefixed.text(), /tools/u);

@@ -19,14 +19,20 @@ interface ProcessLease {
 export class ExtensionWorkerProcessControl implements ExtensionWorkerProcessCapability {
     readonly #active = new Set<ProcessLease>();
     #closed = false;
-    constructor(private readonly options: {
-        allowed: boolean;
-        extensionId: string;
-        instances: InstanceRegistry;
-    }) {}
+    constructor(
+        private readonly options: {
+            allowed: boolean;
+            extensionId: string;
+            instances: InstanceRegistry;
+        },
+    ) {}
 
-    async start(input: ExtensionWorkerProcessStartInput, signal?: AbortSignal): Promise<ExtensionWorkerProcess> {
-        if (!this.options.allowed || this.#closed) throw new Error("Worker process capability is unavailable.");
+    async start(
+        input: ExtensionWorkerProcessStartInput,
+        signal?: AbortSignal,
+    ): Promise<ExtensionWorkerProcess> {
+        if (!this.options.allowed || this.#closed)
+            throw new Error("Worker process capability is unavailable.");
         signal?.throwIfAborted();
         const instance = this.options.instances.get(input.instance);
         if (!instance?.lifecycle.active || !instance.supervision.snapshot().ready)
@@ -37,12 +43,16 @@ export class ExtensionWorkerProcessControl implements ExtensionWorkerProcessCapa
         const entry: ProcessLease = {
             instance: input.instance,
             controller,
-            done: new Promise<void>((resolve) => { resolveDone = resolve; }),
+            done: new Promise<void>((resolve) => {
+                resolveDone = resolve;
+            }),
         };
         this.#active.add(entry);
         const abort = () => controller.abort(signal?.reason);
         signal?.addEventListener("abort", abort, { once: true });
-        const offRetirement = instance.lifecycle.onRetiring(() => controller.abort(new Error("Worker Instance retired.")));
+        const offRetirement = instance.lifecycle.onRetiring(() =>
+            controller.abort(new Error("Worker Instance retired.")),
+        );
         let settled = false;
         const release = () => {
             if (settled) return;
@@ -55,11 +65,18 @@ export class ExtensionWorkerProcessControl implements ExtensionWorkerProcessCapa
         };
         try {
             const executable = await this.#resource(instance, input.executable);
-            const args = await Promise.all((input.args ?? []).map((arg) =>
-                typeof arg === "string" ? arg : this.#resource(instance, arg)));
-            const cwd = input.cwd === undefined ? undefined : await this.#resource(instance, input.cwd);
+            const args = await Promise.all(
+                (input.args ?? []).map((arg) =>
+                    typeof arg === "string" ? arg : this.#resource(instance, arg),
+                ),
+            );
+            const cwd =
+                input.cwd === undefined ? undefined : await this.#resource(instance, input.cwd);
             controller.signal.throwIfAborted();
-            const stream = await instance.openWorkerProcess({ executable, args, cwd, owned: true }, controller.signal);
+            const stream = await instance.openWorkerProcess(
+                { executable, args, cwd, owned: true },
+                controller.signal,
+            );
             stream.onClose(release);
             stream.onCancel(release);
             if (controller.signal.aborted) {
@@ -84,22 +101,40 @@ export class ExtensionWorkerProcessControl implements ExtensionWorkerProcessCapa
     }
 
     async #stop(entries: ProcessLease[]): Promise<void> {
-        for (const entry of entries) entry.controller.abort(new Error("Extension Worker process retired."));
+        for (const entry of entries)
+            entry.controller.abort(new Error("Extension Worker process retired."));
         await Promise.all(entries.map((entry) => entry.done));
     }
 
     async #resource(instance: Instance, resource: ExtensionWorkerResourcePath): Promise<string> {
         if (!/^[a-z][a-z0-9-]*$/.test(resource.collection))
             throw new TypeError("Invalid Worker resource collection.");
-        const segments = [...(resource.key === undefined ? [] : [resource.key]),
-            ...(resource.path === undefined ? [] : resource.path.split("/"))];
-        if (segments.some((segment) => !segment || segment === "." || segment === ".." || segment.includes("\\") || segment.includes("/") || segment.includes(":") || segment.includes("\0")))
+        const segments = [
+            ...(resource.key === undefined ? [] : [resource.key]),
+            ...(resource.path === undefined ? [] : resource.path.split("/")),
+        ];
+        if (
+            segments.some(
+                (segment) =>
+                    !segment ||
+                    segment === "." ||
+                    segment === ".." ||
+                    segment.includes("\\") ||
+                    segment.includes("/") ||
+                    segment.includes(":") ||
+                    segment.includes("\0"),
+            )
+        )
             throw new TypeError("Worker resource path must be relative to its collection.");
         const root = await instance.environment.prepareExtensionResource({
-            extensionId: this.options.extensionId, collection: resource.collection,
+            extensionId: this.options.extensionId,
+            collection: resource.collection,
         });
         const platform = instance.supervision.handshake?.platform.os;
-        return (platform === "windows" || platform === "win32" ? win32 : posix).join(root.directory, ...segments);
+        return (platform === "windows" || platform === "win32" ? win32 : posix).join(
+            root.directory,
+            ...segments,
+        );
     }
 }
 
@@ -109,8 +144,11 @@ function processHandle(stream: MessageStream, release: () => void): ExtensionWor
         write: (bytes) => stream.write(bytes),
         finish: () => stream.finish(),
         close: async () => {
-            try { await stream.cancel({ message: "Extension Worker process closed." }); }
-            finally { release(); }
+            try {
+                await stream.cancel({ message: "Extension Worker process closed." });
+            } finally {
+                release();
+            }
         },
     };
 }

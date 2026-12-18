@@ -2,16 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 
-import {
-    Endpoint,
-    Stream,
-    type Channel,
-    type MessageStream,
-} from "@portable-devshell/shared";
-import {
-    FrameProtocol,
-    type FrameStream,
-} from "@portable-devshell/shared/transport/frame";
+import { Endpoint, Stream, type Channel, type MessageStream } from "@portable-devshell/shared";
+import { FrameProtocol, type FrameStream } from "@portable-devshell/shared/transport/frame";
 
 const PACKET_STREAM_SATURATION = 256;
 
@@ -37,9 +29,8 @@ class FragmentingChannel implements Channel {
         if (peer === undefined || peer.#closed) throw new Error("stress peer is closed");
         let offset = 0;
         while (offset < data.byteLength) {
-            const fragmentSize = this.#fragmentSizes[
-                this.#fragmentIndex++ % this.#fragmentSizes.length
-            ]!;
+            const fragmentSize =
+                this.#fragmentSizes[this.#fragmentIndex++ % this.#fragmentSizes.length]!;
             const end = Math.min(data.byteLength, offset + fragmentSize);
             const copy = Uint8Array.from(data.subarray(offset, end));
             queueMicrotask(() => peer.#accept(copy));

@@ -173,8 +173,12 @@ fn launchd_plist_renders_supervisor_home_and_reports_uninstall_error() {
     let status = launchd::install(&runner, dir.path(), &spec, 501).unwrap();
     let path = launchd::plist_path(dir.path(), &spec.instance);
     assert_eq!(
-        launchd::ownership(&path, &spec.instance, spec.devshell_home_override.as_deref())
-            .unwrap(),
+        launchd::ownership(
+            &path,
+            &spec.instance,
+            spec.devshell_home_override.as_deref()
+        )
+        .unwrap(),
         Ownership::Owned,
     );
     assert_eq!(
@@ -208,8 +212,7 @@ fn launchd_plist_renders_supervisor_home_and_reports_uninstall_error() {
         ("launchctl", ["unload", ..]) => err_out("Unload failed: 5: Input/output error"),
         _ => ok_out(""),
     });
-    let err =
-        launchd::uninstall(&io_err_still_loaded, dir.path(), "mac-studio", 501).unwrap_err();
+    let err = launchd::uninstall(&io_err_still_loaded, dir.path(), "mac-studio", 501).unwrap_err();
     assert!(err.contains("Input/output error"));
     assert!(launchd::plist_path(dir.path(), "mac-studio").exists());
 
@@ -288,18 +291,32 @@ fn windows_task_uses_registered_arguments_even_when_local_xml_matches() {
     let runner = MockRunner::new(move |program, args| match (program, args) {
         (
             "schtasks",
-            ["/Query", "/TN", r"\PortableDevshell\Worker-mac-studio", "/XML", "/HRESULT"],
+            [
+                "/Query",
+                "/TN",
+                r"\PortableDevshell\Worker-mac-studio",
+                "/XML",
+                "/HRESULT",
+            ],
         ) => ok_out(&registered),
         _ => panic!("foreign task must not be mutated: {program} {args:?}"),
     });
     assert_eq!(
-        windows_task::ownership(&runner, &owner.instance, owner.devshell_home_override.as_deref())
-            .unwrap(),
+        windows_task::ownership(
+            &runner,
+            &owner.instance,
+            owner.devshell_home_override.as_deref()
+        )
+        .unwrap(),
         Ownership::Owned,
     );
     assert_eq!(
-        windows_task::ownership(&runner, &other.instance, other.devshell_home_override.as_deref())
-            .unwrap(),
+        windows_task::ownership(
+            &runner,
+            &other.instance,
+            other.devshell_home_override.as_deref()
+        )
+        .unwrap(),
         Ownership::Foreign,
     );
     assert!(
@@ -324,7 +341,10 @@ fn windows_task_uses_registered_arguments_even_when_local_xml_matches() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), local_xml);
 
     let legacy_xml = registered_xml
-        .replace("<Command>conhost.exe</Command>", r"<Command>C:\devshell-worker.exe</Command>")
+        .replace(
+            "<Command>conhost.exe</Command>",
+            r"<Command>C:\devshell-worker.exe</Command>",
+        )
         .replace(
             &format!(
                 "<Arguments>--headless {} ",
@@ -339,11 +359,20 @@ fn windows_task_uses_registered_arguments_even_when_local_xml_matches() {
             ),
             "<Arguments>",
         );
-    assert!(!legacy_xml.contains("--headless"), "legacy XML must omit --headless: {legacy_xml}");
+    assert!(
+        !legacy_xml.contains("--headless"),
+        "legacy XML must omit --headless: {legacy_xml}"
+    );
     let legacy_runner = MockRunner::new(move |program, args| match (program, args) {
         (
             "schtasks",
-            ["/Query", "/TN", r"\PortableDevshell\Worker-mac-studio", "/XML", "/HRESULT"],
+            [
+                "/Query",
+                "/TN",
+                r"\PortableDevshell\Worker-mac-studio",
+                "/XML",
+                "/HRESULT",
+            ],
         ) => ok_out(&legacy_xml),
         _ => panic!("unexpected command: {program} {args:?}"),
     });

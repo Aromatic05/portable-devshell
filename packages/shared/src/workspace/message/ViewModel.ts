@@ -1,9 +1,6 @@
 import { Errors } from "../../util/Errors.js";
 import { readHistoryPage } from "./HistoryRequest.js";
-import {
-    InstanceEventProjection,
-    ObservableState,
-    } from "../../client/Snapshot.js";
+import { InstanceEventProjection, ObservableState } from "../../client/Snapshot.js";
 import type { InstanceEventSubscriptionStatus } from "../../client/Stream.js";
 import {
     type ContextMessageRecord,
@@ -15,7 +12,11 @@ import {
     mergeMessageEntryList,
 } from "./Model.js";
 import type { MessagePreferenceTransport, MessageTransport } from "./Transport.js";
-import { createEmptyMessagePreferences, type MessagePreferencesPatch, type MessagePreferencesSnapshot } from "./Preference.js";
+import {
+    createEmptyMessagePreferences,
+    type MessagePreferencesPatch,
+    type MessagePreferencesSnapshot,
+} from "./Preference.js";
 
 export interface MessageHistoryContextState {
     ctxId: string;
@@ -45,7 +46,11 @@ interface MessageViewModelOptions {
 const PAGE = { limit: 400, maxBytes: 1024 * 1024 };
 
 export class MessageViewModel {
-    readonly #proj: InstanceEventProjection<MessageViewModelState, MessageInstanceState, MessageEvent>;
+    readonly #proj: InstanceEventProjection<
+        MessageViewModelState,
+        MessageInstanceState,
+        MessageEvent
+    >;
     readonly #transport: MessageTransport;
     #contextRefreshVersion = 0;
     #contextSelection = 0;
@@ -63,8 +68,12 @@ export class MessageViewModel {
         );
     }
 
-    get state(): Readonly<MessageViewModelState> { return this.#proj.state; }
-    subscribe(listener: () => void): () => void { return this.#proj.subscribe(listener); }
+    get state(): Readonly<MessageViewModelState> {
+        return this.#proj.state;
+    }
+    subscribe(listener: () => void): () => void {
+        return this.#proj.subscribe(listener);
+    }
 
     async load(instances: readonly string[]): Promise<void> {
         const names = new Set(instances);
@@ -91,10 +100,19 @@ export class MessageViewModel {
         if (comments.status === "fulfilled" || history.status === "fulfilled") {
             this.#proj.updateInstance(instance, (state) => ({
                 ...state,
-                messages: comments.status === "fulfilled" ? mergeContextMessageList(state.messages, comments.value.messages) : state.messages,
-                entries: history.status === "fulfilled" ? mergeMessageEntryList(state.entries, history.value.entries) : state.entries,
-                lastSeq: Math.max(state.lastSeq, comments.status === "fulfilled" ? comments.value.lastSeq : 0,
-                    history.status === "fulfilled" ? history.value.lastSeq : 0),
+                messages:
+                    comments.status === "fulfilled"
+                        ? mergeContextMessageList(state.messages, comments.value.messages)
+                        : state.messages,
+                entries:
+                    history.status === "fulfilled"
+                        ? mergeMessageEntryList(state.entries, history.value.entries)
+                        : state.entries,
+                lastSeq: Math.max(
+                    state.lastSeq,
+                    comments.status === "fulfilled" ? comments.value.lastSeq : 0,
+                    history.status === "fulfilled" ? history.value.lastSeq : 0,
+                ),
             }));
         }
         this.#proj.emit();
@@ -105,7 +123,12 @@ export class MessageViewModel {
             return Math.min(comments.value.lastSeq, history.value.lastSeq);
     }
 
-    async queue(instance: string, ctxId: string, text: string, signal?: AbortSignal): Promise<ContextMessageRecord> {
+    async queue(
+        instance: string,
+        ctxId: string,
+        text: string,
+        signal?: AbortSignal,
+    ): Promise<ContextMessageRecord> {
         const current = this.#proj.lifetime(instance);
         const queued = await this.#transport.queueContextMessage(instance, { ctxId, text }, signal);
         if (current()) this.mergeMessage(instance, queued);
@@ -113,7 +136,10 @@ export class MessageViewModel {
     }
 
     mergeMessage(instance: string, message: ContextMessageRecord): void {
-        this.#proj.updateInstance(instance, (state) => ({ ...state, messages: mergeContextMessage(state.messages, message) }));
+        this.#proj.updateInstance(instance, (state) => ({
+            ...state,
+            messages: mergeContextMessage(state.messages, message),
+        }));
         this.#proj.emit();
     }
 
@@ -128,7 +154,11 @@ export class MessageViewModel {
     }
 
     clearContext(instance: string, ctxId: string): void {
-        if (this.#proj.draft.context?.instance !== instance || this.#proj.draft.context.ctxId !== ctxId) return;
+        if (
+            this.#proj.draft.context?.instance !== instance ||
+            this.#proj.draft.context.ctxId !== ctxId
+        )
+            return;
         this.#contextSelection++;
         this.#proj.draft.context = undefined;
         this.#proj.emit();
@@ -136,21 +166,42 @@ export class MessageViewModel {
 
     async loadOlderContext(instance: string, ctxId: string, signal?: AbortSignal): Promise<number> {
         const initial = this.#proj.draft.context;
-        if (initial?.instance !== instance || initial.ctxId !== ctxId ||
-            initial.historyBefore === undefined || initial.historyExhausted) return 0;
+        if (
+            initial?.instance !== instance ||
+            initial.ctxId !== ctxId ||
+            initial.historyBefore === undefined ||
+            initial.historyExhausted
+        )
+            return 0;
         const before = initial.historyBefore;
         const selection = this.#contextSelection;
-        const result = await readHistoryPage((pageSignal) => this.#transport.listMessageEntries(instance, {
-            ctxId, before, ...PAGE,
-        }, pageSignal), signal);
+        const result = await readHistoryPage(
+            (pageSignal) =>
+                this.#transport.listMessageEntries(
+                    instance,
+                    {
+                        ctxId,
+                        before,
+                        ...PAGE,
+                    },
+                    pageSignal,
+                ),
+            signal,
+        );
         const current = this.#proj.draft.context;
-        if (selection !== this.#contextSelection ||
-            current?.instance !== instance || current.ctxId !== ctxId ||
-            current.historyBefore !== before) return 0;
+        if (
+            selection !== this.#contextSelection ||
+            current?.instance !== instance ||
+            current.ctxId !== ctxId ||
+            current.historyBefore !== before
+        )
+            return 0;
         let entries = current.entries;
         for (const entry of result.entries) entries = mergeMessageEntry(entries, entry);
         this.#proj.draft.context = {
-            ...current, entries, failure: undefined,
+            ...current,
+            entries,
+            failure: undefined,
             historyBefore: result.entries[0]?.id ?? before,
             historyExhausted: result.entries.length === 0,
             historyLoaded: true,
@@ -167,43 +218,85 @@ export class MessageViewModel {
         this.#proj.draft.context = { ...context, loading: true };
         this.#proj.emit();
         try {
-            const result = await readHistoryPage((pageSignal) => this.#transport.listMessageEntries(instance, {
-                ctxId, ...PAGE,
-            }, pageSignal), signal);
+            const result = await readHistoryPage(
+                (pageSignal) =>
+                    this.#transport.listMessageEntries(
+                        instance,
+                        {
+                            ctxId,
+                            ...PAGE,
+                        },
+                        pageSignal,
+                    ),
+                signal,
+            );
             const cursors = new Set<string>();
-            const known = new Set(context.historyLoaded ? context.entries.map((entry) => entry.id) : []);
+            const known = new Set(
+                context.historyLoaded ? context.entries.map((entry) => entry.id) : [],
+            );
             let page = result.entries;
-            while (known.size > 0 && page.length > 0 && !page.some((entry) => known.has(entry.id))) {
-                if (selection !== this.#contextSelection || version !== this.#contextRefreshVersion) return;
+            while (
+                known.size > 0 &&
+                page.length > 0 &&
+                !page.some((entry) => known.has(entry.id))
+            ) {
+                if (selection !== this.#contextSelection || version !== this.#contextRefreshVersion)
+                    return;
                 const before = page[0]!.id;
-                if (cursors.has(before)) throw new Error("History could not advance. Retry the operation.");
+                if (cursors.has(before))
+                    throw new Error("History could not advance. Retry the operation.");
                 cursors.add(before);
-                const older = await readHistoryPage((pageSignal) => this.#transport.listMessageEntries(instance, {
-                    ctxId, before: page[0]!.id, ...PAGE,
-                }, pageSignal), signal);
+                const older = await readHistoryPage(
+                    (pageSignal) =>
+                        this.#transport.listMessageEntries(
+                            instance,
+                            {
+                                ctxId,
+                                before: page[0]!.id,
+                                ...PAGE,
+                            },
+                            pageSignal,
+                        ),
+                    signal,
+                );
                 page = older.entries;
                 result.entries.unshift(...page);
             }
             const current = this.#proj.draft.context;
-            if (selection !== this.#contextSelection ||
+            if (
+                selection !== this.#contextSelection ||
                 version !== this.#contextRefreshVersion ||
-                current?.instance !== instance || current.ctxId !== ctxId) return;
+                current?.instance !== instance ||
+                current.ctxId !== ctxId
+            )
+                return;
             let entries = current.historyLoaded ? current.entries : [];
             for (const entry of result.entries) entries = mergeMessageEntry(entries, entry);
             this.#proj.draft.context = {
-                ...current, entries, failure: undefined,
-                historyBefore: current.historyLoaded ? current.historyBefore : result.entries[0]?.id,
-                historyExhausted: current.historyLoaded ? current.historyExhausted : result.entries.length === 0,
+                ...current,
+                entries,
+                failure: undefined,
+                historyBefore: current.historyLoaded
+                    ? current.historyBefore
+                    : result.entries[0]?.id,
+                historyExhausted: current.historyLoaded
+                    ? current.historyExhausted
+                    : result.entries.length === 0,
                 loading: false,
             };
             this.#proj.emit();
         } catch (error) {
             const current = this.#proj.draft.context;
-            if (selection !== this.#contextSelection ||
+            if (
+                selection !== this.#contextSelection ||
                 version !== this.#contextRefreshVersion ||
-                current?.instance !== instance || current.ctxId !== ctxId) return;
+                current?.instance !== instance ||
+                current.ctxId !== ctxId
+            )
+                return;
             this.#proj.draft.context = {
-                ...current, loading: false,
+                ...current,
+                loading: false,
                 failure: signal?.aborted ? current.failure : Errors.toError(error),
             };
             this.#proj.emit();
@@ -247,10 +340,16 @@ export class MessagePreferenceViewModel {
     readonly #transport: MessagePreferenceTransport;
     #generation = 0;
 
-    constructor(transport: MessagePreferenceTransport) { this.#transport = transport; }
+    constructor(transport: MessagePreferenceTransport) {
+        this.#transport = transport;
+    }
 
-    get state(): Readonly<MessagePreferenceViewModelState> { return this.#store.state; }
-    subscribe(listener: () => void): () => void { return this.#store.subscribe(listener); }
+    get state(): Readonly<MessagePreferenceViewModelState> {
+        return this.#store.state;
+    }
+    subscribe(listener: () => void): () => void {
+        return this.#store.subscribe(listener);
+    }
 
     async refresh(): Promise<MessagePreferencesSnapshot | undefined> {
         const generation = ++this.#generation;
@@ -267,10 +366,14 @@ export class MessagePreferenceViewModel {
         }
     }
 
-    async update(patch: MessagePreferencesPatch, signal?: AbortSignal): Promise<MessagePreferencesSnapshot> {
+    async update(
+        patch: MessagePreferencesPatch,
+        signal?: AbortSignal,
+    ): Promise<MessagePreferencesSnapshot> {
         const generation = ++this.#generation;
         const preferences = await this.#transport.updateMessagePreferences(patch, signal);
-        if (generation === this.#generation) this.#store.patch({ failure: undefined, loading: false, preferences });
+        if (generation === this.#generation)
+            this.#store.patch({ failure: undefined, loading: false, preferences });
         return preferences;
     }
 

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { EXTENSION_API_VERSION, EXTENSION_MANIFEST_SCHEMA_VERSION } from "@portable-devshell/extension";
+import {
+    EXTENSION_API_VERSION,
+    EXTENSION_MANIFEST_SCHEMA_VERSION,
+} from "@portable-devshell/extension";
 
 import { ExtensionGeneration } from "../../../../../src/extension/registration/Generation.ts";
 import { ExtensionRegistrationSet } from "../../../../../src/extension/registration/Registration.ts";
@@ -9,17 +12,28 @@ import { ExtensionRetirementTracker } from "../../../../../src/extension/registr
 
 function deferred() {
     let resolve!: () => void;
-    const promise = new Promise<void>((done) => { resolve = done; });
+    const promise = new Promise<void>((done) => {
+        resolve = done;
+    });
     return { promise, resolve };
 }
 
 function generation(id: string, dispose: () => Promise<void>) {
     return new ExtensionGeneration({
-        generation: "same-hash", dispose, registrations: new ExtensionRegistrationSet([]),
+        generation: "same-hash",
+        dispose,
+        registrations: new ExtensionRegistrationSet([]),
         manifest: {
-            id, name: id, version: "1.0.0", activation: "lazy", entry: "extension.mjs",
-            apiVersion: EXTENSION_API_VERSION, schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
-            capabilities: [], extensions: {}, hostDependencies: {},
+            id,
+            name: id,
+            version: "1.0.0",
+            activation: "lazy",
+            entry: "extension.mjs",
+            apiVersion: EXTENSION_API_VERSION,
+            schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
+            capabilities: [],
+            extensions: {},
+            hostDependencies: {},
         },
     });
 }
@@ -37,8 +51,13 @@ test("retirement keeps actionable failures across drains without blocking unrela
     tracker.track("broken", broken);
     await failed.promise;
     assert.equal(tracker.has("broken"), true);
-    assert.deepEqual(tracker.list("broken"), [{ generation: "same-hash", inFlight: 0, state: "dispose-failed" }]);
-    tracker.track("healthy", generation("healthy", async () => {}));
+    assert.deepEqual(tracker.list("broken"), [
+        { generation: "same-hash", inFlight: 0, state: "dispose-failed" },
+    ]);
+    tracker.track(
+        "healthy",
+        generation("healthy", async () => {}),
+    );
     await tracker.waitForDrain("healthy");
     assert.equal(tracker.has("healthy"), false);
     await assert.rejects(tracker.waitForDrain("broken"), { errors: [failure] });
@@ -60,15 +79,23 @@ test("retirement tracks concrete runtimes with the same hash and coalesces concu
     const started = deferred();
     const tracker = new ExtensionRetirementTracker(() => failed.resolve());
     let attempts = 0;
-    tracker.track("probe", generation("probe", async () => {
-        attempts++;
-        if (attempts === 1) throw new Error("fail once");
-        started.resolve();
-        await retry.promise;
-    }));
+    tracker.track(
+        "probe",
+        generation("probe", async () => {
+            attempts++;
+            if (attempts === 1) throw new Error("fail once");
+            started.resolve();
+            await retry.promise;
+        }),
+    );
     await failed.promise;
     let healthyDisposals = 0;
-    tracker.track("probe", generation("probe", async () => { healthyDisposals++; }));
+    tracker.track(
+        "probe",
+        generation("probe", async () => {
+            healthyDisposals++;
+        }),
+    );
     const first = tracker.waitForDrain("probe");
     await started.promise;
     const second = tracker.drainAll();

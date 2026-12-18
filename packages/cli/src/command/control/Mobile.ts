@@ -1,7 +1,4 @@
-import {
-    renderQrTerminal,
-    type ControlMobilePairResult,
-} from "@portable-devshell/shared";
+import { renderQrTerminal, type ControlMobilePairResult } from "@portable-devshell/shared";
 
 import type { CliDispatchContext } from "../Dispatch.js";
 import type { CliParsedCommand } from "../Parse.js";

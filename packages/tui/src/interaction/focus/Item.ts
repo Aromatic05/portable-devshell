@@ -24,8 +24,6 @@ export function isSameTuiFocusItem(
     return (
         left.kind === right.kind &&
         left.id === right.id &&
-        (left.kind !== "line" ||
-            right.kind !== "line" ||
-            left.boxId === right.boxId)
+        (left.kind !== "line" || right.kind !== "line" || left.boxId === right.boxId)
     );
 }

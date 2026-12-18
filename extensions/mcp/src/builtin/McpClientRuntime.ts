@@ -23,21 +23,17 @@ export class McpHttpClientFactory implements McpClientFactory {
         this.#version = version;
     }
 
-    async connect(
-        profile: McpProfile,
-        signal: AbortSignal,
-    ): Promise<McpClientPort> {
+    async connect(profile: McpProfile, signal: AbortSignal): Promise<McpClientPort> {
         signal.throwIfAborted();
         // Profile management and static Code declarations do not need the SDK.
-        const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+        const { Client, StreamableHTTPClientTransport } =
+            await import("@modelcontextprotocol/client");
         signal.throwIfAborted();
         const client = new Client({
             name: "portable-devshell",
             version: this.#version,
         });
-        const transport = new StreamableHTTPClientTransport(
-            new URL(profile.url),
-        );
+        const transport = new StreamableHTTPClientTransport(new URL(profile.url));
         try {
             await client.connect(transport, { signal });
         } catch (error) {
@@ -47,10 +43,7 @@ export class McpHttpClientFactory implements McpClientFactory {
         return {
             callTool: async (name, input, requestSignal) =>
                 toJson(
-                    await client.callTool(
-                        { arguments: input, name },
-                        { signal: requestSignal },
-                    ),
+                    await client.callTool({ arguments: input, name }, { signal: requestSignal }),
                 ),
             close: async () => await client.close(),
             listTools: async (requestSignal) =>

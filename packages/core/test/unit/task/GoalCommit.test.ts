@@ -31,36 +31,48 @@ function restoreAfterTest(t: TestContext) {
     });
 }
 
-test("Goal directory sync failure preserves the committed Goal and subsequent writes", {
-    skip: process.platform === "win32",
-}, async (t) => {
-    restoreAfterTest(t);
-    const f = await fixture();
-    const realOpen = fs.promises.open;
-    t.mock.method(fs.promises, "open", async (...args: Parameters<typeof fs.promises.open>) => {
-        if (args[0] === f.root && args[1] === "r") throw eio();
-        return await realOpen(...args);
-    });
-    syncBuiltinESMExports();
-    await assert.rejects(f.service.manage("ctx-b", { action: "start", objective: "Second" }), {
-        code: "goal.commitDurabilityUnconfirmed",
-        retryable: false,
-        details: { committed: true, filePath: f.filePath, phase: "directory-sync" },
-    });
-    assert.equal((await f.service.read("ctx-b"))?.objective, "Second");
-    assert.equal((await new GoalService({
-        filePath: f.filePath, instanceName: "alpha", appendEvent: async () => undefined,
-    }).read("ctx-b"))?.objective, "Second");
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-    await f.service.manage("ctx-c", { action: "start", objective: "Third" });
-    assert.deepEqual(
-        JSON.parse(await fs.promises.readFile(f.filePath, "utf8")).goals
-            .map((goal: { createdByCtxId: string }) => goal.createdByCtxId),
-        ["ctx-a", "ctx-b", "ctx-c"],
-    );
-    assert.deepEqual(f.events, ["ctx-a", "ctx-b", "ctx-c"]);
-});
+test(
+    "Goal directory sync failure preserves the committed Goal and subsequent writes",
+    {
+        skip: process.platform === "win32",
+    },
+    async (t) => {
+        restoreAfterTest(t);
+        const f = await fixture();
+        const realOpen = fs.promises.open;
+        t.mock.method(fs.promises, "open", async (...args: Parameters<typeof fs.promises.open>) => {
+            if (args[0] === f.root && args[1] === "r") throw eio();
+            return await realOpen(...args);
+        });
+        syncBuiltinESMExports();
+        await assert.rejects(f.service.manage("ctx-b", { action: "start", objective: "Second" }), {
+            code: "goal.commitDurabilityUnconfirmed",
+            retryable: false,
+            details: { committed: true, filePath: f.filePath, phase: "directory-sync" },
+        });
+        assert.equal((await f.service.read("ctx-b"))?.objective, "Second");
+        assert.equal(
+            (
+                await new GoalService({
+                    filePath: f.filePath,
+                    instanceName: "alpha",
+                    appendEvent: async () => undefined,
+                }).read("ctx-b")
+            )?.objective,
+            "Second",
+        );
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        await f.service.manage("ctx-c", { action: "start", objective: "Third" });
+        assert.deepEqual(
+            JSON.parse(await fs.promises.readFile(f.filePath, "utf8")).goals.map(
+                (goal: { createdByCtxId: string }) => goal.createdByCtxId,
+            ),
+            ["ctx-a", "ctx-b", "ctx-c"],
+        );
+        assert.deepEqual(f.events, ["ctx-a", "ctx-b", "ctx-c"]);
+    },
+);
 
 test("Goal rename that commits and then reports failure is visible once", async (t) => {
     restoreAfterTest(t);
@@ -83,7 +95,9 @@ test("Goal rename that commits and then reports failure is visible once", async 
 test("Goal rename with no effect preserves the old state", async (t) => {
     restoreAfterTest(t);
     const f = await fixture();
-    t.mock.method(fs.promises, "rename", async () => { throw eio(); });
+    t.mock.method(fs.promises, "rename", async () => {
+        throw eio();
+    });
     syncBuiltinESMExports();
     await assert.rejects(f.service.manage("ctx-b", { action: "start", objective: "Second" }), {
         code: "EIO",

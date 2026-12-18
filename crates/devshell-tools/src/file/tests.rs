@@ -20,11 +20,13 @@ fn write_lock_registry_reuses_live_locks_and_prunes_released_paths() {
 
 #[test]
 fn workspace_security_policy_allows_readonly_artifact_bundle_reads_only() {
+    use crate::{ToolCall, ToolCancellation, ToolProgressEmitter};
     use devshell_worker_core::artifact::bundle::{
         ArtifactBundleStore, ArtifactDirectoryCommitInput, ArtifactDirectoryEntryInput,
     };
-    use devshell_worker_core::instance::sandbox::{SecurityMode, build_security_policy_with_read_only_roots};
-    use crate::{ToolCall, ToolCancellation, ToolProgressEmitter};
+    use devshell_worker_core::instance::sandbox::{
+        SecurityMode, build_security_policy_with_read_only_roots,
+    };
 
     let root = tempfile::TempDir::new().unwrap();
     let workspace = root.path().join("workspace");

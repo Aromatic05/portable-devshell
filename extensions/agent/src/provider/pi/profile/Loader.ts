@@ -4,10 +4,7 @@ import { basename, join } from "node:path";
 import type { JsonValue } from "@portable-devshell/shared";
 
 import type { DevshellPiToolSession } from "../adapt/Bridge.js";
-import {
-    parsePiAgentProfile,
-    type PiAgentProfile,
-} from "./Profile.js";
+import { parsePiAgentProfile, type PiAgentProfile } from "./Profile.js";
 
 const BUILTIN_PROFILES: readonly PiAgentProfile[] = Object.freeze([
     Object.freeze({
@@ -43,9 +40,7 @@ export class PiAgentProfileCatalog {
         for (const profile of BUILTIN_PROFILES) profiles.set(profile.name, profile);
         for (const profile of user) profiles.set(profile.name, profile);
         for (const profile of project) profiles.set(profile.name, profile);
-        return [...profiles.values()].sort((left, right) =>
-            left.name.localeCompare(right.name),
-        );
+        return [...profiles.values()].sort((left, right) => left.name.localeCompare(right.name));
     }
 
     async get(name: string): Promise<PiAgentProfile | undefined> {
@@ -54,9 +49,7 @@ export class PiAgentProfileCatalog {
 }
 
 async function loadLocalProfiles(directory: string): Promise<PiAgentProfile[]> {
-    const entries = await readdir(directory, { withFileTypes: true }).catch(
-        () => [],
-    );
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
     const profiles: PiAgentProfile[] = [];
     for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
@@ -73,9 +66,7 @@ async function loadLocalProfiles(directory: string): Promise<PiAgentProfile[]> {
     return profiles;
 }
 
-async function loadProjectProfiles(
-    tools: DevshellPiToolSession,
-): Promise<PiAgentProfile[]> {
+async function loadProjectProfiles(tools: DevshellPiToolSession): Promise<PiAgentProfile[]> {
     const names = new Set(tools.tools.map((tool) => tool.name));
     if (!names.has("file_glob") || !names.has("file_read")) return [];
     try {
@@ -94,9 +85,7 @@ async function loadProjectProfiles(
         const entries = Array.isArray(result?.entries) ? result.entries : [];
         const paths = entries.flatMap((value) => {
             const entry = asRecord(value);
-            return entry?.type === "file" && typeof entry.path === "string"
-                ? [entry.path]
-                : [];
+            return entry?.type === "file" && typeof entry.path === "string" ? [entry.path] : [];
         });
         const profiles: PiAgentProfile[] = [];
         for (const path of paths) {
@@ -114,10 +103,7 @@ async function loadProjectProfiles(
     }
 }
 
-async function readRemoteText(
-    tools: DevshellPiToolSession,
-    path: string,
-): Promise<string> {
+async function readRemoteText(tools: DevshellPiToolSession, path: string): Promise<string> {
     const lines = new Map<number, string>();
     let selector: string | undefined;
     let page = 0;
@@ -137,23 +123,16 @@ async function readRemoteText(
                 `pi-agent-profile-read-${++page}`,
             ),
         );
-        const file = Array.isArray(result?.files)
-            ? asRecord(result.files[0])
-            : undefined;
+        const file = Array.isArray(result?.files) ? asRecord(result.files[0]) : undefined;
         const content = typeof file?.content === "string" ? file.content : "";
         for (const line of content.split("\n")) {
             if (line.length === 0) continue;
             const match = /^(\d+):(.*)$/u.exec(line);
-            if (match === null)
-                throw new Error(`Malformed profile content for ${path}.`);
+            if (match === null) throw new Error(`Malformed profile content for ${path}.`);
             lines.set(Number(match[1]), match[2] ?? "");
         }
-        const next =
-            typeof file?.nextSelector === "string"
-                ? file.nextSelector
-                : undefined;
-        selector =
-            next !== undefined && /^\d+$/u.test(next) ? `${next}:raw` : next;
+        const next = typeof file?.nextSelector === "string" ? file.nextSelector : undefined;
+        selector = next !== undefined && /^\d+$/u.test(next) ? `${next}:raw` : next;
     } while (selector !== undefined);
     return [...lines.entries()]
         .sort(([left], [right]) => left - right)

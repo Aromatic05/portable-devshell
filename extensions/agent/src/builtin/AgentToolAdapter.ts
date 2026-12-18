@@ -1,7 +1,4 @@
-import type {
-    ExtensionContext,
-    ExtensionJsonValue,
-} from "@portable-devshell/extension";
+import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
 import type { ExtensionWorkerSession } from "@portable-devshell/extension/worker";
 
 import type { AgentToolSession } from "./provider/AgentToolSession.js";
@@ -10,10 +7,7 @@ import {
     isAgentRemoteEnabled,
     projectAgentModelTools,
 } from "./provider/AgentToolProjection.js";
-import {
-    parseAgentWorkerTarget,
-    type AgentWorkerTarget,
-} from "./worker/AgentWorkerTarget.js";
+import { parseAgentWorkerTarget, type AgentWorkerTarget } from "./worker/AgentWorkerTarget.js";
 
 export async function openAgentToolSession(
     context: ExtensionContext,
@@ -22,9 +16,7 @@ export async function openAgentToolSession(
 ): Promise<AgentToolSession> {
     const workers = context.capabilities.workerDelegate;
     if (workers === undefined)
-        throw new Error(
-            "Agent Extension requires the workerDelegate capability.",
-        );
+        throw new Error("Agent Extension requires the workerDelegate capability.");
     const worker = await workers.openSession({
         ...(ctxId === undefined ? {} : { ctxId }),
         instance: target.instance,
@@ -43,13 +35,10 @@ function adaptWorkerSession(worker: ExtensionWorkerSession): AgentToolSession {
             name: tool.name,
         };
     });
-    const parsedTarget = parseAgentWorkerTarget(
-        `${worker.instance}:${worker.workspace}`,
-    );
+    const parsedTarget = parseAgentWorkerTarget(`${worker.instance}:${worker.workspace}`);
     const homeDirectory = worker.environment?.homeDirectory;
     const codeMode = isAgentCodeModeEnabled();
-    const remoteManagement =
-        isAgentRemoteEnabled() && worker.remoteAccess !== false;
+    const remoteManagement = isAgentRemoteEnabled() && worker.remoteAccess !== false;
     return {
         capabilities: {
             codeMode,

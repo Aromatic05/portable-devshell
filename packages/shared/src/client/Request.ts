@@ -24,9 +24,7 @@ export function attachRequestCanceller<T>(
     return request;
 }
 
-function getRequestCanceller(
-    request: Promise<unknown>,
-): RequestCanceller | undefined {
+function getRequestCanceller(request: Promise<unknown>): RequestCanceller | undefined {
     return requestCancellers.get(request);
 }
 
@@ -43,11 +41,7 @@ export async function withRequestTimeout<T>(
             request,
             new Promise<never>((_resolve, reject) => {
                 timer = setTimeout(() => {
-                    const error = new RequestTimeoutError(
-                        label,
-                        timeoutMs,
-                        outcome,
-                    );
+                    const error = new RequestTimeoutError(label, timeoutMs, outcome);
                     getRequestCanceller(request)?.(error);
                     reject(error);
                 }, timeoutMs);

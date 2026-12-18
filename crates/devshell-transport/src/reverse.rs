@@ -16,11 +16,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ureq::Agent;
 use url::Url;
 
-use devshell_worker_core::log::append_log;
+use bridge::ReverseBridge;
 use devshell_worker_core::instance::storage::InstancePaths;
 use devshell_worker_core::instance::storage::ensure_file_mode;
-use devshell_worker_core::instance::{InstanceLock, InstanceName, WorkerReverseConfig, read_config};
-use bridge::ReverseBridge;
+use devshell_worker_core::instance::{
+    InstanceLock, InstanceName, WorkerReverseConfig, read_config,
+};
+use devshell_worker_core::log::append_log;
 use direct::{DirectUpgradePolicy, build_pinned_tls_config};
 use websocket::{
     DirectUpgradeChannel, MigrationCommitOutcome, MigrationController, PromotedDirectWss,
@@ -111,8 +113,7 @@ impl ReverseConnector {
                 // Server-arbitrated commit boundary: confirm with old Control's
                 // serialized migration store that this migration was not cancelled
                 // or superseded before committing locally.
-                let commit_outcome =
-                    self.commit_migration_on_control(&migrated.migration_id);
+                let commit_outcome = self.commit_migration_on_control(&migrated.migration_id);
                 if commit_outcome == MigrationCommitOutcome::Rejected {
                     let _ = append_log(
                         &self.paths,
@@ -138,11 +139,7 @@ impl ReverseConnector {
                             migrated.migration_id
                         ),
                     );
-                    self.post_migration_ack(
-                        &migrated.migration_id,
-                        false,
-                        Some(&error),
-                    );
+                    self.post_migration_ack(&migrated.migration_id, false, Some(&error));
                     migrated.bridge.close();
                     let _ = migrated.socket.close(None);
                     continue;
@@ -299,8 +296,7 @@ impl ReverseConnector {
                         continue;
                     }
                     Ok(_) => {
-                        if let Some(migrated) =
-                            migration_controller.wait_for_promoted(&self.bridge)
+                        if let Some(migrated) = migration_controller.wait_for_promoted(&self.bridge)
                         {
                             pending_migrated = Some(migrated);
                             wss_failures = 0;
@@ -313,8 +309,7 @@ impl ReverseConnector {
                         continue;
                     }
                     Err(error) => {
-                        if let Some(migrated) =
-                            migration_controller.wait_for_promoted(&self.bridge)
+                        if let Some(migrated) = migration_controller.wait_for_promoted(&self.bridge)
                         {
                             pending_migrated = Some(migrated);
                             wss_failures = 0;
@@ -436,7 +431,7 @@ impl ReverseConnector {
                             in_flight: Arc::clone(&upgrade_in_flight),
                         },
                         &mut migration_controller,
-                    )
+                    ),
                 )
             };
 
@@ -449,17 +444,13 @@ impl ReverseConnector {
                 backoff = Duration::from_secs(1);
                 continue;
             }
-            if let Some(promoted) =
-                recv_promoted(&upgrade_rx, &upgrade_in_flight, &self.bridge)
-            {
+            if let Some(promoted) = recv_promoted(&upgrade_rx, &upgrade_in_flight, &self.bridge) {
                 pending_direct = Some(promoted);
                 wss_failures = 0;
                 backoff = Duration::from_secs(1);
                 continue;
             }
-            if let Some(migrated) =
-                migration_controller.wait_for_promoted(&self.bridge)
-            {
+            if let Some(migrated) = migration_controller.wait_for_promoted(&self.bridge) {
                 pending_migrated = Some(migrated);
                 wss_failures = 0;
                 backoff = Duration::from_secs(1);
@@ -656,10 +647,7 @@ fn build_http_client(proxy_url: Option<&str>, spki_sha256: Option<&str>) -> Resu
         // or an HTTPS proxy inherited from the environment. Explicit Reverse
         // proxies are applied below and support only HTTP CONNECT and SOCKS.
         let pinned_tls = build_pinned_tls_config(pin)?;
-        builder = builder
-            .https_only(true)
-            .max_redirects(0)
-            .proxy(None);
+        builder = builder.https_only(true).max_redirects(0).proxy(None);
         let config = proxy::apply_http_client_proxy(builder, proxy_url)?.build();
         return Ok(proxy::build_pinned_agent(config, pinned_tls));
     }
@@ -695,7 +683,6 @@ pub(crate) fn reverse_endpoint(
     }
     Ok(url)
 }
-
 
 #[cfg(test)]
 pub(crate) mod tests;

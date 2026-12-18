@@ -7,7 +7,12 @@ import type { WorkerCommandInteractiveSession } from "../../Api.js";
 import type { InstanceStateUpdate, InstanceSnapshot } from "../supervision/State.js";
 import type { WorkerInstanceConnection } from "../supervision/Connection.js";
 import type { ResolvedWorkerInstanceConfig } from "../provision/Config.js";
-import { getErrorCode, readErrorMessage, withInstanceDetails, wrapWorkerCommandError } from "./Error.js";
+import {
+    getErrorCode,
+    readErrorMessage,
+    withInstanceDetails,
+    wrapWorkerCommandError,
+} from "./Error.js";
 import { toJsonDetails } from "../../transport/endpoint/channel/worker/Error.js";
 import type { ReverseExecution } from "./provider/Reverse.js";
 
@@ -48,14 +53,10 @@ export class WorkerInstanceLifecycle {
     async startInteractive(
         interactiveSession?: WorkerCommandInteractiveSession,
     ): Promise<InstanceSnapshot> {
-        return await this.#runExclusive(
-            async () => await this.#start(interactiveSession),
-        );
+        return await this.#runExclusive(async () => await this.#start(interactiveSession));
     }
 
-    async #start(
-        interactiveSession?: WorkerCommandInteractiveSession,
-    ): Promise<InstanceSnapshot> {
+    async #start(interactiveSession?: WorkerCommandInteractiveSession): Promise<InstanceSnapshot> {
         if (this.#reverse !== undefined) return this.#reverse.start();
 
         await this.#applyStateUpdate({
@@ -66,18 +67,14 @@ export class WorkerInstanceLifecycle {
         });
 
         try {
-            const startResult =
-                await this.#requireCommandClient().start(interactiveSession);
+            const startResult = await this.#requireCommandClient().start(interactiveSession);
             if (startResult.exitCode !== 0) {
                 throw createRemoteError({
                     code: runtimeErrorCodes.workerStartFailed,
                     message: `Worker start failed for instance ${this.#config.name}.`,
                     retryable: false,
                     details: toJsonDetails(
-                        withInstanceDetails(
-                            startResult.details,
-                            this.#config.name,
-                        ),
+                        withInstanceDetails(startResult.details, this.#config.name),
                     ),
                 });
             }
@@ -91,10 +88,7 @@ export class WorkerInstanceLifecycle {
             await this.#applyStateUpdate({
                 connectionState: "disconnected",
                 daemonState: "stopped",
-                lastErrorCode: getErrorCode(
-                    wrappedError,
-                    runtimeErrorCodes.workerStartFailed,
-                ),
+                lastErrorCode: getErrorCode(wrappedError, runtimeErrorCodes.workerStartFailed),
                 lastErrorMessage: readErrorMessage(wrappedError),
             });
             throw wrappedError;
@@ -126,9 +120,7 @@ export class WorkerInstanceLifecycle {
                     code: runtimeErrorCodes.workerStopFailed,
                     message: `Worker stop failed for instance ${this.#config.name}.`,
                     retryable: false,
-                    details: toJsonDetails(
-                        withInstanceDetails(result.details, this.#config.name),
-                    ),
+                    details: toJsonDetails(withInstanceDetails(result.details, this.#config.name)),
                 });
             }
         } catch (error) {
@@ -140,10 +132,7 @@ export class WorkerInstanceLifecycle {
             );
             await this.#refreshStatus().catch(() => undefined);
             await this.#applyStateUpdate({
-                lastErrorCode: getErrorCode(
-                    wrappedError,
-                    runtimeErrorCodes.workerStopFailed,
-                ),
+                lastErrorCode: getErrorCode(wrappedError, runtimeErrorCodes.workerStopFailed),
                 lastErrorMessage: readErrorMessage(wrappedError),
             });
             throw wrappedError;

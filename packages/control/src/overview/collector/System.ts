@@ -29,9 +29,7 @@ export class OperationalOverviewSystemCollector {
     readonly #cpuCount: () => number;
     readonly #cpuTimes: () => OperationalOverviewCpuTimes;
     readonly #diskPath: string;
-    readonly #diskUsage: (
-        path: string,
-    ) => Promise<OperationalOverviewDiskUsage>;
+    readonly #diskUsage: (path: string) => Promise<OperationalOverviewDiskUsage>;
     readonly #freeMemoryBytes: () => number;
     readonly #load1m: () => number;
     readonly #totalMemoryBytes: () => number;
@@ -42,8 +40,7 @@ export class OperationalOverviewSystemCollector {
         this.#cpuTimes = options.cpuTimes ?? readCpuTimes;
         this.#diskPath = options.diskPath ?? homedir();
         this.#diskUsage = options.diskUsage ?? readDiskUsage;
-        this.#freeMemoryBytes =
-            options.freeMemoryBytes ?? readAvailableMemoryBytes;
+        this.#freeMemoryBytes = options.freeMemoryBytes ?? readAvailableMemoryBytes;
         this.#load1m = options.load1m ?? (() => loadavg()[0] ?? 0);
         this.#totalMemoryBytes = options.totalMemoryBytes ?? totalmem;
     }
@@ -63,9 +60,7 @@ export class OperationalOverviewSystemCollector {
             diskPath: this.#diskPath,
             freeMemoryBytes: this.#freeMemoryBytes(),
             load1m: this.#load1m(),
-            ...(this.#previousCpu === undefined
-                ? {}
-                : { previousCpu: this.#previousCpu }),
+            ...(this.#previousCpu === undefined ? {} : { previousCpu: this.#previousCpu }),
             totalMemoryBytes: this.#totalMemoryBytes(),
         });
         this.#previousCpu = cpu;
@@ -79,18 +74,13 @@ function readCpuTimes(): OperationalOverviewCpuTimes {
             idle: aggregate.idle + cpu.times.idle,
             total:
                 aggregate.total +
-                Object.values(cpu.times).reduce(
-                    (total, value) => total + value,
-                    0,
-                ),
+                Object.values(cpu.times).reduce((total, value) => total + value, 0),
         }),
         { idle: 0, total: 0 },
     );
 }
 
-async function readDiskUsage(
-    path: string,
-): Promise<OperationalOverviewDiskUsage> {
+async function readDiskUsage(path: string): Promise<OperationalOverviewDiskUsage> {
     const stats = await statfs(path);
     const blockSize = Number(stats.bsize);
     return {

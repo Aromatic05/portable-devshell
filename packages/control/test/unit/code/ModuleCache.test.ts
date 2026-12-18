@@ -18,7 +18,11 @@ test("QuickJS keeps a small warm module and retires oversized memory only after 
             runtime.setMemoryLimit(64 * 1024 * 1024);
             const vm = runtime.newContext();
             try {
-                const value = vm.unwrapResult(vm.evalCode("(() => { const bytes = new Uint8Array(40 * 1024 * 1024); bytes.fill(1); return bytes.length; })()"));
+                const value = vm.unwrapResult(
+                    vm.evalCode(
+                        "(() => { const bytes = new Uint8Array(40 * 1024 * 1024); bytes.fill(1); return bytes.length; })()",
+                    ),
+                );
                 try {
                     assert.equal(vm.getNumber(value), 40 * 1024 * 1024);
                 } finally {

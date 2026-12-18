@@ -32,9 +32,7 @@ export class InstanceRetirementHooks {
         return () => this.#instanceGenerationRetirements.delete(retire);
     }
 
-    async retireGenerationResources(
-        instance: ControlConfig["instances"][number],
-    ): Promise<void> {
+    async retireGenerationResources(instance: ControlConfig["instances"][number]): Promise<void> {
         const failures: unknown[] = [];
         for (const retire of [...this.#instanceGenerationRetirements])
             await retire(instance).catch((error) => failures.push(error));
@@ -46,22 +44,17 @@ export class InstanceRetirementHooks {
         }
     }
 
-    async retireDisable(
-        instance: ControlConfig["instances"][number],
-    ): Promise<unknown[]> {
+    async retireDisable(instance: ControlConfig["instances"][number]): Promise<unknown[]> {
         const failures: unknown[] = [];
         for (const retire of [...this.#instanceDisableRetirements])
             await retire(instance).catch((error) => failures.push(error));
         return failures;
     }
 
-    async retireDelete(
-        instance: ControlConfig["instances"][number],
-    ): Promise<unknown[]> {
+    async retireDelete(instance: ControlConfig["instances"][number]): Promise<unknown[]> {
         const failures: unknown[] = [];
         for (const retire of [...this.#instanceDeleteRetirements])
             await retire(instance).catch((error) => failures.push(error));
         return failures;
     }
-
 }

@@ -41,7 +41,10 @@ test("Mailing recovers the journaled original despite an outbox mutation after p
         }
     });
     await assert.rejects(service.scan(f.target), /Mailbox interrupted/u);
-    assert.equal(JSON.parse(await f.read(STATE)).deliveries["sender#1"].mail.body, "ORIGINAL MUST SURVIVE");
+    assert.equal(
+        JSON.parse(await f.read(STATE)).deliveries["sender#1"].mail.body,
+        "ORIGINAL MUST SURVIVE",
+    );
     await service.close();
     await f.put(OUTBOX, mail("Mutated publication", "MUTATION MUST NOT LEAK"));
     await f.newMailing().poll();
@@ -49,9 +52,15 @@ test("Mailing recovers the journaled original despite an outbox mutation after p
     assert.equal(f.errors.length, 1);
     assert.match(await f.read(INBOX), /ORIGINAL MUST SURVIVE/u);
     assert.doesNotMatch(await f.read(INBOX), /MUTATION MUST NOT LEAK/u);
-    assert.equal(JSON.parse(await f.read(STATE)).accepted["sender#1"], parseOutbox(original, "sender")[0]!.fingerprint);
+    assert.equal(
+        JSON.parse(await f.read(STATE)).accepted["sender#1"],
+        parseOutbox(original, "sender")[0]!.fingerprint,
+    );
     assert.deepEqual(JSON.parse(await f.read(STATE)).deliveries, {});
-    assert.deepEqual((await f.comment.list("owner")).map(({ text }) => text), ["New Mail\nFrom: sender\nSubject: Original publication"]);
+    assert.deepEqual(
+        (await f.comment.list("owner")).map(({ text }) => text),
+        ["New Mail\nFrom: sender\nSubject: Original publication"],
+    );
 });
 
 test("Mailing replay freezes unknown-recipient bounces before a new Memory appears", async (t) => {
@@ -95,14 +104,18 @@ test("Mailing isolates malformed messages within one sender and keeps later line
     const f = await diskMemory(t);
     const service = f.newMailing();
     await service.init(f.owner, "receiver");
-    const invalid = "<!-- MAIL BEGIN -->\nTo: invalid/recipient\nSubject: invalid\n\nbad\n<!-- MAIL END -->\n";
+    const invalid =
+        "<!-- MAIL BEGIN -->\nTo: invalid/recipient\nSubject: invalid\n\nbad\n<!-- MAIL END -->\n";
     const valid = mail("Later valid message", "VALID AFTER MALFORMED");
     await f.put(OUTBOX, invalid + valid);
     await service.scan(f.target);
     assert.equal(f.errors.length, 1);
     assert.deepEqual(Object.keys(JSON.parse(await f.read(STATE)).accepted), ["sender#7"]);
     assert.match(await f.read(INBOX), /VALID AFTER MALFORMED/u);
-    assert.deepEqual((await f.comment.list("owner")).map(({ text }) => text), ["New Mail\nFrom: sender\nSubject: Later valid message"]);
+    assert.deepEqual(
+        (await f.comment.list("owner")).map(({ text }) => text),
+        ["New Mail\nFrom: sender\nSubject: Later valid message"],
+    );
 });
 
 test("Mailing isolates a failed mailbox from a separate sender and flushes the successful notice", async (t) => {
@@ -118,7 +131,10 @@ test("Mailing isolates a failed mailbox from a separate sender and flushes the s
         }
     });
     await assert.rejects(service.scan(f.target), /First inbox failed/u);
-    assert.deepEqual((await f.comment.list("owner")).map(({ text }) => text), ["New Mail\nFrom: z-valid\nSubject: Independent sender"]);
+    assert.deepEqual(
+        (await f.comment.list("owner")).map(({ text }) => text),
+        ["New Mail\nFrom: z-valid\nSubject: Independent sender"],
+    );
     assert.deepEqual(Object.keys(JSON.parse(await f.read(STATE)).deliveries), ["sender#1"]);
     await service.close();
     await f.newMailing().poll();
@@ -130,13 +146,20 @@ test("Mailing passes an exact scope and kind identity and retains acknowledgemen
     const f = await diskMemory(t);
     const identities: MailingNotificationIdentity[] = [];
     function service() {
-        const result = new MailingService({ worker: f.worker, contexts: f.contexts, pollMs: 3_600_000,
-            comment: { async queue(instance, ctxId, text, identity) {
-                assert.equal(instance, identity.instance);
-                assert.equal(ctxId, identity.ctxId);
-                identities.push(identity);
-                await f.comment.queue({ ctxId, text }, identity);
-            } }, onError: (error) => assert.fail(String(error)) });
+        const result = new MailingService({
+            worker: f.worker,
+            contexts: f.contexts,
+            pollMs: 3_600_000,
+            comment: {
+                async queue(instance, ctxId, text, identity) {
+                    assert.equal(instance, identity.instance);
+                    assert.equal(ctxId, identity.ctxId);
+                    identities.push(identity);
+                    await f.comment.queue({ ctxId, text }, identity);
+                },
+            },
+            onError: (error) => assert.fail(String(error)),
+        });
         t.after(() => result.close());
         return result;
     }
@@ -154,8 +177,16 @@ test("Mailing passes an exact scope and kind identity and retains acknowledgemen
         { ...f.owner, mailId: "receiver", kind: "ready:owner" },
     ]);
     const state = JSON.parse(await f.read(STATE));
-    assert.deepEqual(Object.keys(state.notified).map((key) => JSON.parse(key)), identities.map((identity) =>
-        [identity.instance, identity.workspace, identity.ctxId, identity.mailId, identity.kind]));
+    assert.deepEqual(
+        Object.keys(state.notified).map((key) => JSON.parse(key)),
+        identities.map((identity) => [
+            identity.instance,
+            identity.workspace,
+            identity.ctxId,
+            identity.mailId,
+            identity.kind,
+        ]),
+    );
     assert.deepEqual(state.pendingNotices, {});
 });
 
@@ -165,19 +196,35 @@ test("Mailing preserves independent scope keys for the same Instance, Context an
     const instance = "shared-instance";
     const identities: MailingNotificationIdentity[] = [];
     const service = new MailingService({
-        contexts: { async list() {
-            const records = [...await a.contexts.list(), ...await b.contexts.list()];
-            return records.map((record) => ({ ...record,
-                environments: record.environments.map((environment) => ({ ...environment, instance })) }));
-        } },
-        worker: { async openSession(input) {
-            const f = input.workspace === a.workspace ? a : b;
-            return await f.worker.openSession({ ...input, instance: f.instance });
-        } },
-        comment: { async queue(_instance, ctxId, text, identity) {
-            identities.push(identity);
-            await (identity.workspace === a.workspace ? a.comment : b.comment).queue({ ctxId, text });
-        } }, onError: (error) => assert.fail(String(error)), pollMs: 3_600_000,
+        contexts: {
+            async list() {
+                const records = [...(await a.contexts.list()), ...(await b.contexts.list())];
+                return records.map((record) => ({
+                    ...record,
+                    environments: record.environments.map((environment) => ({
+                        ...environment,
+                        instance,
+                    })),
+                }));
+            },
+        },
+        worker: {
+            async openSession(input) {
+                const f = input.workspace === a.workspace ? a : b;
+                return await f.worker.openSession({ ...input, instance: f.instance });
+            },
+        },
+        comment: {
+            async queue(_instance, ctxId, text, identity) {
+                identities.push(identity);
+                await (identity.workspace === a.workspace ? a.comment : b.comment).queue({
+                    ctxId,
+                    text,
+                });
+            },
+        },
+        onError: (error) => assert.fail(String(error)),
+        pollMs: 3_600_000,
     });
     t.after(() => service.close());
     const left = { ...a.owner, instance };
@@ -192,8 +239,14 @@ test("Mailing preserves independent scope keys for the same Instance, Context an
         { ...left, mailId: "sender#1", kind: "inbox:receiver" },
         { ...right, mailId: "sender#1", kind: "inbox:receiver" },
     ]);
-    assert.deepEqual((await a.comment.list("owner")).map(({ text }) => text), ["New Mail\nFrom: sender\nSubject: Left Workspace"]);
-    assert.deepEqual((await b.comment.list("owner")).map(({ text }) => text), ["New Mail\nFrom: sender\nSubject: Right Workspace"]);
+    assert.deepEqual(
+        (await a.comment.list("owner")).map(({ text }) => text),
+        ["New Mail\nFrom: sender\nSubject: Left Workspace"],
+    );
+    assert.deepEqual(
+        (await b.comment.list("owner")).map(({ text }) => text),
+        ["New Mail\nFrom: sender\nSubject: Right Workspace"],
+    );
 });
 
 test("Mailing retries a failed recipient notice without blocking another recipient", async (t) => {
@@ -209,7 +262,9 @@ test("Mailing retries a failed recipient notice without blocking another recipie
     await service.scan(f.target);
     assert.equal((await f.comment.list("owner")).length, 0);
     assert.equal((await f.comment.list("successor")).length, 1);
-    assert.deepEqual(Object.keys(JSON.parse(await f.read(STATE)).pendingNotices), ["sender#1:inbox:receiver"]);
+    assert.deepEqual(Object.keys(JSON.parse(await f.read(STATE)).pendingNotices), [
+        "sender#1:inbox:receiver",
+    ]);
     await service.close();
     await f.newMailing().poll();
     assert.equal((await f.comment.list("owner")).length, 1);
@@ -223,8 +278,11 @@ test("Mailing refuses to acknowledge a corrupt framed mailbox during causal repl
     await service.init(f.owner, "receiver");
     await f.put(OUTBOX, mail("Corruption check", "ORIGINAL PAYLOAD"));
     f.setAfterTool(async (name, input) => {
-        if (name === "file_edit" && editsPath(input, INBOX) &&
-            String((input as { changes: string }).changes).includes("*** Update File:")) {
+        if (
+            name === "file_edit" &&
+            editsPath(input, INBOX) &&
+            String((input as { changes: string }).changes).includes("*** Update File:")
+        ) {
             f.setAfterTool(undefined);
             throw new Error("Mailbox append response lost");
         }
@@ -270,8 +328,11 @@ test("Mailing reloads a committed acceptance after its response is lost before f
     await f.put(OUTBOX, mail());
     let mailboxAppended = false;
     f.setAfterTool(async (name, input) => {
-        if (name === "file_edit" && editsPath(input, INBOX) &&
-            String((input as { changes: string }).changes).includes("*** Update File:"))
+        if (
+            name === "file_edit" &&
+            editsPath(input, INBOX) &&
+            String((input as { changes: string }).changes).includes("*** Update File:")
+        )
             mailboxAppended = true;
         if (name === "file_edit" && editsPath(input, STATE) && mailboxAppended) {
             f.setAfterTool(undefined);
@@ -324,8 +385,11 @@ test("Mailing cannot acknowledge or reroute a pinned notification replayed from 
     });
     await first.scan(a.target);
     const before = JSON.parse(await a.read(STATE));
-    assert.deepEqual(before.pendingNotices["sender#1:inbox:receiver"].identity,
-        { ...a.owner, mailId: "sender#1", kind: "inbox:receiver" });
+    assert.deepEqual(before.pendingNotices["sender#1:inbox:receiver"].identity, {
+        ...a.owner,
+        mailId: "sender#1",
+        kind: "inbox:receiver",
+    });
     await first.close();
     await b.put(STATE, await a.read(STATE));
     await b.newMailing().poll();

@@ -18,13 +18,10 @@ export function parseContextCommand(argv: readonly string[]): CliParsedCommand {
         case "disable":
         case "renew":
             if (argv.length !== 2)
-                throw CliRenderError.usage(
-                    `context ${argv[0]} requires <ctxId>`,
-                );
+                throw CliRenderError.usage(`context ${argv[0]} requires <ctxId>`);
             return {
                 ctxId: CliArgs.required(argv[1], "ctxId is required"),
-                kind:
-                    argv[0] === "disable" ? "context.disable" : "context.renew",
+                kind: argv[0] === "disable" ? "context.disable" : "context.renew",
             };
         default:
             throw CliRenderError.usage(
@@ -42,14 +39,10 @@ export async function executeContextLifecycle(
             context.writeJson(await context.clients.context.list());
             return true;
         case "context.disable":
-            context.writeJson(
-                await context.clients.context.disable(command.ctxId),
-            );
+            context.writeJson(await context.clients.context.disable(command.ctxId));
             return true;
         case "context.renew":
-            context.writeJson(
-                await context.clients.context.renew(command.ctxId),
-            );
+            context.writeJson(await context.clients.context.renew(command.ctxId));
             return true;
         default:
             return false;

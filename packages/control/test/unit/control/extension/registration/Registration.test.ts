@@ -27,9 +27,15 @@ test("Extension registration finalization requires exact declared bindings and v
     const root = await createTestTempDirectory("extension-registration");
     t.after(async () => await rm(root, { force: true, recursive: true }));
     await mkdir(join(root, "web"), { recursive: true });
-    const builder = new ExtensionRegistrationBuilder(manifest(), root, createControlExtensionPointRegistry());
+    const builder = new ExtensionRegistrationBuilder(
+        manifest(),
+        root,
+        createControlExtensionPointRegistry(),
+    );
     const capability = { invoke: async () => "ok" };
-    const web = Object.freeze({ source: Object.freeze({ directory: "web", kind: "files" as const }) });
+    const web = Object.freeze({
+        source: Object.freeze({ directory: "web", kind: "files" as const }),
+    });
 
     builder.register(capabilityObjects, "example", capability);
     builder.register(applications, "example", web);
@@ -37,11 +43,18 @@ test("Extension registration finalization requires exact declared bindings and v
 
     assert.equal(registrations.get(capabilityObjects.id, "example")?.binding, capability);
     assert.equal(registrations.get("web.applications", "example")?.binding, web);
-    assert.deepEqual(registrations.list(capabilityObjects.id).map(({ id }) => id), ["example"]);
+    assert.deepEqual(
+        registrations.list(capabilityObjects.id).map(({ id }) => id),
+        ["example"],
+    );
 });
 
 test("Extension registration rejects undeclared, duplicate, and invalid bindings", async () => {
-    const builder = new ExtensionRegistrationBuilder(manifest(), "/unused", createControlExtensionPointRegistry());
+    const builder = new ExtensionRegistrationBuilder(
+        manifest(),
+        "/unused",
+        createControlExtensionPointRegistry(),
+    );
     assert.throws(
         () => builder.register(capabilityObjects, "other", { invoke: async () => "bad" }),
         /registered undeclared capability\.objects\/other/u,
@@ -52,7 +65,11 @@ test("Extension registration rejects undeclared, duplicate, and invalid bindings
         /more than once/u,
     );
 
-    const invalid = new ExtensionRegistrationBuilder(manifest(), "/unused", createControlExtensionPointRegistry());
+    const invalid = new ExtensionRegistrationBuilder(
+        manifest(),
+        "/unused",
+        createControlExtensionPointRegistry(),
+    );
     assert.throws(
         () => invalid.registerById("web.applications", "example", { source: { kind: "endpoint" } }),
         /must provide resolve/u,
@@ -65,13 +82,17 @@ test("Extension registration rejects undeclared, duplicate, and invalid bindings
 
 test("Extension registration preserves point-specific declaration ids", () => {
     const base = manifest();
-    const builder = new ExtensionRegistrationBuilder({
-        ...base,
-        extensions: {
-            ...base.extensions,
-            "skill.entries": [{ id: "status-read" }],
+    const builder = new ExtensionRegistrationBuilder(
+        {
+            ...base,
+            extensions: {
+                ...base.extensions,
+                "skill.entries": [{ id: "status-read" }],
+            },
         },
-    }, "/unused", createControlExtensionPointRegistry());
+        "/unused",
+        createControlExtensionPointRegistry(),
+    );
 
     builder.register(skillEntries, "status-read", { directory: "skills/status-read" });
 });
@@ -79,7 +100,14 @@ test("Extension registration preserves point-specific declaration ids", () => {
 test("Extension registration rejects a manifest declaration that activate did not bind", async (t) => {
     const root = await createTestTempDirectory("extension-registration-missing");
     t.after(async () => await rm(root, { force: true, recursive: true }));
-    const builder = new ExtensionRegistrationBuilder(manifest(), root, createControlExtensionPointRegistry());
+    const builder = new ExtensionRegistrationBuilder(
+        manifest(),
+        root,
+        createControlExtensionPointRegistry(),
+    );
     builder.register(capabilityObjects, "example", { invoke: async () => "ok" });
-    await assert.rejects(builder.finalize(), /declares web\.applications\/example but did not bind it/u);
+    await assert.rejects(
+        builder.finalize(),
+        /declares web\.applications\/example but did not bind it/u,
+    );
 });

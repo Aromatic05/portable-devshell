@@ -3,7 +3,8 @@ import type { JsonValue } from "../../types/Json.js";
 
 type ResultRecord = Record<string, JsonValue>;
 
-export const processModelOutputHint = "Result: exitCode for normal completion; a running task returns task (ID string) and cursor. Pass them directly to task_input. Exceptional termination and incomplete output include recovery details.";
+export const processModelOutputHint =
+    "Result: exitCode for normal completion; a running task returns task (ID string) and cursor. Pass them directly to task_input. Exceptional termination and incomplete output include recovery details.";
 
 /**
  * Model-facing projection only. The Worker result is still the authoritative
@@ -18,14 +19,21 @@ export function compactProcessModelOutput(
 
     const result = { ...source };
     const descriptor = Input.isRecord(source.task) ? source.task : undefined;
-    const task = typeof source.task === "string" ? source.task
-        : typeof descriptor?.id === "string" ? descriptor.id : undefined;
-    const running = source.termination === "running" ||
+    const task =
+        typeof source.task === "string"
+            ? source.task
+            : typeof descriptor?.id === "string"
+              ? descriptor.id
+              : undefined;
+    const running =
+        source.termination === "running" ||
         (source.termination === undefined && descriptor?.status === "running");
 
     if (source.timedOut === true) result.termination = "timeout";
-    else if ((source.termination === "exited" && typeof source.exitCode === "number") ||
-        (running && task !== undefined && source.exitCode === undefined))
+    else if (
+        (source.termination === "exited" && typeof source.exitCode === "number") ||
+        (running && task !== undefined && source.exitCode === undefined)
+    )
         delete result.termination;
     delete result.timedOut;
     delete result.waitMs;
@@ -45,7 +53,8 @@ export function compactProcessModelOutput(
     for (const stream of ["stdout", "stderr"] as const) {
         const truncated = source[stream + "Truncated"] === true;
         const artifact = source[stream + "Artifact"];
-        const artifactPartial = Input.isRecord(artifact) && artifact.artifactTruncated === true ||
+        const artifactPartial =
+            (Input.isRecord(artifact) && artifact.artifactTruncated === true) ||
             source[stream + "ArtifactTruncated"] === true;
         delete result[stream + "Artifact"];
         delete result[stream + "ArtifactTruncated"];
@@ -64,11 +73,18 @@ export function compactProcessModelOutput(
     const incomplete = result.stdoutTruncated === true || result.stderrTruncated === true;
     // For a running task the id is also its implicit running-state marker.
     // Terminal observations keep a handle only if another observation may be needed.
-    const needsTask = reserveRecovery || running || incomplete ||
-        source.detached === true || Input.isRecord(source.waitError) ||
-        result.humanControl === true || result.alternateScreen === true ||
-        (task !== undefined && source.termination === undefined &&
-            source.exitCode === undefined && source.termSignal === undefined);
+    const needsTask =
+        reserveRecovery ||
+        running ||
+        incomplete ||
+        source.detached === true ||
+        Input.isRecord(source.waitError) ||
+        result.humanControl === true ||
+        result.alternateScreen === true ||
+        (task !== undefined &&
+            source.termination === undefined &&
+            source.exitCode === undefined &&
+            source.termSignal === undefined);
     if (needsTask && task !== undefined) result.task = task;
     else delete result.cursor;
     return result;

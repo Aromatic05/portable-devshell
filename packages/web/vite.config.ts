@@ -19,10 +19,7 @@ export default defineConfig({
                 import.meta.dirname,
                 "../shared/src/transport/Error.ts",
             ),
-            "@portable-devshell/shared": resolve(
-                import.meta.dirname,
-                "../shared/src/index.ts",
-            ),
+            "@portable-devshell/shared": resolve(import.meta.dirname, "../shared/src/index.ts"),
         },
     },
     test: {

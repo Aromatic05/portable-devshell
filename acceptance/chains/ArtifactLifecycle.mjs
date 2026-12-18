@@ -9,13 +9,22 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
-    repoRoot, sourceLoader, cliEntry, resolvePreparedWorker, workerEnvironmentName, runCli, readAuditCollections,
+    repoRoot,
+    sourceLoader,
+    cliEntry,
+    resolvePreparedWorker,
+    workerEnvironmentName,
+    runCli,
+    readAuditCollections,
 } from "../AcceptanceSupport.mjs";
 
 const names = ["l07-artifact-source", "l07-artifact-target"];
 const logRoot = resolve(repoRoot, "var/agent-work/beta-matrix-round7/L07-artifact");
-const expected = Buffer.from(Array.from({ length: 4000 }, (_, i) =>
-    `L07-artifact-${String(i + 1).padStart(6, "0")}\n`).join(""));
+const expected = Buffer.from(
+    Array.from({ length: 4000 }, (_, i) => `L07-artifact-${String(i + 1).padStart(6, "0")}\n`).join(
+        "",
+    ),
+);
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -36,35 +45,64 @@ class ArtifactAcceptanceFixture {
         this.devshell = join(this.home, ".devshell");
         this.worker = resolvePreparedWorker();
         this.env = {
-            ...process.env, HOME: this.home, USERPROFILE: this.home,
-            PORTABLE_DEVSHELL_HOME: this.devshell, XDG_RUNTIME_DIR: this.runtime,
+            ...process.env,
+            HOME: this.home,
+            USERPROFILE: this.home,
+            PORTABLE_DEVSHELL_HOME: this.devshell,
+            XDG_RUNTIME_DIR: this.runtime,
             LOCALAPPDATA: this.runtime,
             [workerEnvironmentName()]: this.worker,
         };
-        for (const directory of [this.runtime, ...this.workspaces,
-            join(this.devshell, "control", "instances")]) {
+        for (const directory of [
+            this.runtime,
+            ...this.workspaces,
+            join(this.devshell, "control", "instances"),
+        ]) {
             await mkdir(directory, { recursive: true });
         }
         this.port = await reservePort();
         this.webPort = await reservePort();
         while (this.webPort === this.port) this.webPort = await reservePort();
-        await writeFile(join(this.devshell, "control", "config.toml"), [
-            "version = 2", "[control]", 'logLevel = "info"',
-            // Exercise the supported Control relay path deterministically.
-            "artifactDirectTransfer = false", "[mcp]", "enabled = true",
-            'listenHost = "127.0.0.1"', `listenPort = ${this.port}`,
-            `publicBaseUrl = "http://127.0.0.1:${this.port}"`,
-            "[web]", "enabled = true", 'listenHost = "127.0.0.1"',
-            `listenPort = ${this.webPort}`, 'auth = "none"', "",
-        ].join("\n"));
+        await writeFile(
+            join(this.devshell, "control", "config.toml"),
+            [
+                "version = 2",
+                "[control]",
+                'logLevel = "info"',
+                // Exercise the supported Control relay path deterministically.
+                "artifactDirectTransfer = false",
+                "[mcp]",
+                "enabled = true",
+                'listenHost = "127.0.0.1"',
+                `listenPort = ${this.port}`,
+                `publicBaseUrl = "http://127.0.0.1:${this.port}"`,
+                "[web]",
+                "enabled = true",
+                'listenHost = "127.0.0.1"',
+                `listenPort = ${this.webPort}`,
+                'auth = "none"',
+                "",
+            ].join("\n"),
+        );
         for (const name of names) {
-            await writeFile(join(this.devshell, "control", "instances", `${name}.toml`), [
-                "version = 4", `name = "${name}"`, "enabled = true", 'provider = "local"',
-                "[mcp]", "enabled = true", 'auth = "none"',
-                `path = "/${name}/mcp"`, "[extensions]",
-                'model = ["artifact", "instance", "mcp", "secret", "skill"]',
-                "[logs]", "eventBufferSize = 100", "",
-            ].join("\n"));
+            await writeFile(
+                join(this.devshell, "control", "instances", `${name}.toml`),
+                [
+                    "version = 4",
+                    `name = "${name}"`,
+                    "enabled = true",
+                    'provider = "local"',
+                    "[mcp]",
+                    "enabled = true",
+                    'auth = "none"',
+                    `path = "/${name}/mcp"`,
+                    "[extensions]",
+                    'model = ["artifact", "instance", "mcp", "secret", "skill"]',
+                    "[logs]",
+                    "eventBufferSize = 100",
+                    "",
+                ].join("\n"),
+            );
         }
     }
 
@@ -72,27 +110,49 @@ class ArtifactAcceptanceFixture {
         assert.equal(this.env.HOME, join(this.root, "home"));
         this.touched = true;
         const result = runCli(args, this.env, { allowFailure: true });
-        this.commands.push({ args, exit: result.status, signal: result.signal,
-            stdout: result.stdout, stderr: result.stderr, error: result.error?.message });
-        assert.equal(result.status, 0,
-            `CLI ${args.join(" ")}: ${result.error?.message ?? ""}\n${result.stdout}${result.stderr}`);
+        this.commands.push({
+            args,
+            exit: result.status,
+            signal: result.signal,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            error: result.error?.message,
+        });
+        assert.equal(
+            result.status,
+            0,
+            `CLI ${args.join(" ")}: ${result.error?.message ?? ""}\n${result.stdout}${result.stderr}`,
+        );
         return result.stdout.trim();
     }
 
-    json(args) { return JSON.parse(this.cli(["artifact", ...args])); }
+    json(args) {
+        return JSON.parse(this.cli(["artifact", ...args]));
+    }
 
     startCli(args) {
-        const child = spawn(process.execPath, ["--import", "tsx", "--import",
-            pathToFileURL(sourceLoader).href, cliEntry, ...args], {
-            cwd: repoRoot, env: this.env, stdio: ["ignore", "pipe", "pipe"],
-        });
+        const child = spawn(
+            process.execPath,
+            ["--import", "tsx", "--import", pathToFileURL(sourceLoader).href, cliEntry, ...args],
+            {
+                cwd: repoRoot,
+                env: this.env,
+                stdio: ["ignore", "pipe", "pipe"],
+            },
+        );
         this.children.add(child);
         let stdout = "";
         let stderr = "";
-        child.stdout.setEncoding("utf8").on("data", (data) => { stdout += data; });
-        child.stderr.setEncoding("utf8").on("data", (data) => { stderr += data; });
+        child.stdout.setEncoding("utf8").on("data", (data) => {
+            stdout += data;
+        });
+        child.stderr.setEncoding("utf8").on("data", (data) => {
+            stderr += data;
+        });
         const completed = new Promise((done) => {
-            child.once("error", (error) => { stderr += String(error); });
+            child.once("error", (error) => {
+                stderr += String(error);
+            });
             child.once("close", (code, signal) => {
                 this.children.delete(child);
                 const result = { args, exit: code, signal, stdout, stderr };
@@ -115,26 +175,51 @@ class ArtifactAcceptanceFixture {
             try {
                 const probe = await fetch(route, {
                     method: "POST",
-                    headers: { "content-type": "application/json", accept: "application/json, text/event-stream",
-                        "mcp-method": "server/discover", "mcp-protocol-version": "2026-07-28" },
-                    body: JSON.stringify({ jsonrpc: "2.0", method: "server/discover", id: "acceptance-ready",
-                        params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                            "io.modelcontextprotocol/clientInfo": { name: "artifact-acceptance-probe", version: "1.0.0" },
-                            "io.modelcontextprotocol/clientCapabilities": {} } } }),
+                    headers: {
+                        "content-type": "application/json",
+                        accept: "application/json, text/event-stream",
+                        "mcp-method": "server/discover",
+                        "mcp-protocol-version": "2026-07-28",
+                    },
+                    body: JSON.stringify({
+                        jsonrpc: "2.0",
+                        method: "server/discover",
+                        id: "acceptance-ready",
+                        params: {
+                            _meta: {
+                                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                "io.modelcontextprotocol/clientInfo": {
+                                    name: "artifact-acceptance-probe",
+                                    version: "1.0.0",
+                                },
+                                "io.modelcontextprotocol/clientCapabilities": {},
+                            },
+                        },
+                    }),
                     signal: AbortSignal.timeout(2_000),
                 });
-                if (probe.ok) { routeReady = true; break; }
+                if (probe.ok) {
+                    routeReady = true;
+                    break;
+                }
                 last = `HTTP ${probe.status}: ${(await probe.text()).slice(0, 200)}`;
-            } catch (error) { last = String(error); }
+            } catch (error) {
+                last = String(error);
+            }
             await delay(100);
         }
         if (!routeReady)
             throw new Error(`MCP route for ${names[index]} did not recover after restart: ${last}`);
-        const client = new Client({ name: "l07-artifact-acceptance", version: "1.0.0" },
-            { versionNegotiation: { mode: "auto" } });
+        const client = new Client(
+            { name: "l07-artifact-acceptance", version: "1.0.0" },
+            { versionNegotiation: { mode: "auto" } },
+        );
         this.clients.add(client);
-        await client.connect(new StreamableHTTPClientTransport(
-            new URL(`http://127.0.0.1:${this.port}/${names[index]}/mcp/explicit`)));
+        await client.connect(
+            new StreamableHTTPClientTransport(
+                new URL(`http://127.0.0.1:${this.port}/${names[index]}/mcp/explicit`),
+            ),
+        );
         const tools = await client.listTools();
         assert.ok(tools.tools.some((tool) => tool.name === "bash_run"));
         const environment = await tool(client, "environ_info", { workspace });
@@ -151,7 +236,11 @@ class ArtifactAcceptanceFixture {
     async cleanup() {
         const errors = [];
         for (const pid of this.paused) {
-            try { process.kill(pid, "SIGCONT"); } catch (error) { errors.push(String(error)); }
+            try {
+                process.kill(pid, "SIGCONT");
+            } catch (error) {
+                errors.push(String(error));
+            }
         }
         this.paused.clear();
         for (const child of this.children) {
@@ -161,7 +250,11 @@ class ArtifactAcceptanceFixture {
             clearTimeout(timer);
         }
         for (const client of this.clients) {
-            try { await client.close(); } catch (error) { errors.push(String(error)); }
+            try {
+                await client.close();
+            } catch (error) {
+                errors.push(String(error));
+            }
         }
         this.clients.clear();
         if (this.touched) {
@@ -171,24 +264,43 @@ class ArtifactAcceptanceFixture {
             // worker stop is self-managed and resolves a different default
             // Instance config; never mistake that for a cleanup failure.
             for (const name of names) {
-                const stoppedWorker = runCli(["instance", "stop", name], this.env, { allowFailure: true });
-                this.commands.push({ cleanupWorker: name, exit: stoppedWorker.status,
-                    stdout: stoppedWorker.stdout, stderr: stoppedWorker.stderr });
-                if (stoppedWorker.status !== 0 && !/already stopped|not running|not found|control.*stopped/iu.test(
-                    `${stoppedWorker.stdout ?? ""}${stoppedWorker.stderr ?? ""}`))
-                    errors.push(`instance cleanup ${name}: ${stoppedWorker.stderr || stoppedWorker.stdout}`);
+                const stoppedWorker = runCli(["instance", "stop", name], this.env, {
+                    allowFailure: true,
+                });
+                this.commands.push({
+                    cleanupWorker: name,
+                    exit: stoppedWorker.status,
+                    stdout: stoppedWorker.stdout,
+                    stderr: stoppedWorker.stderr,
+                });
+                if (
+                    stoppedWorker.status !== 0 &&
+                    !/already stopped|not running|not found|control.*stopped/iu.test(
+                        `${stoppedWorker.stdout ?? ""}${stoppedWorker.stderr ?? ""}`,
+                    )
+                )
+                    errors.push(
+                        `instance cleanup ${name}: ${stoppedWorker.stderr || stoppedWorker.stdout}`,
+                    );
             }
             const stopped = runCli(["stop"], this.env, { allowFailure: true });
-            this.commands.push({ cleanupControl: true, exit: stopped.status,
-                stdout: stopped.stdout, stderr: stopped.stderr });
+            this.commands.push({
+                cleanupControl: true,
+                exit: stopped.status,
+                stdout: stopped.stdout,
+                stderr: stopped.stderr,
+            });
             if (stopped.status !== 0) errors.push(`control cleanup: ${stopped.stderr}`);
         }
         if (this.root) {
             const entries = ["control/logs", ...names.map((name) => `${name}/logs`)];
             for (const entry of entries) {
                 const source = join(this.devshell ?? this.root, entry);
-                try { await cp(source, join(logRoot, "runtime-logs", entry), { recursive: true }); }
-                catch (error) { if (error.code !== "ENOENT") errors.push(String(error)); }
+                try {
+                    await cp(source, join(logRoot, "runtime-logs", entry), { recursive: true });
+                } catch (error) {
+                    if (error.code !== "ENOENT") errors.push(String(error));
+                }
             }
             await rm(this.root, { recursive: true, force: true });
         }
@@ -205,7 +317,9 @@ async function tool(client, name, args) {
 
 async function bash(context, command) {
     const output = await tool(context.client, "bash_run", {
-        ctxId: context.ctxId, command, waitMs: 30_000,
+        ctxId: context.ctxId,
+        command,
+        waitMs: 30_000,
     });
     assert.equal(output.exitCode, 0, JSON.stringify(output));
     return output;
@@ -218,20 +332,28 @@ async function reservePort() {
         server.listen(0, "127.0.0.1", done);
     });
     const port = server.address().port;
-    await new Promise((done, reject) => server.close((error) => error ? reject(error) : done()));
+    await new Promise((done, reject) => server.close((error) => (error ? reject(error) : done())));
     return port;
 }
 
-async function jsonFile(path) { return JSON.parse(await readFile(path, "utf8")); }
+async function jsonFile(path) {
+    return JSON.parse(await readFile(path, "utf8"));
+}
 async function absent(path) {
     await assert.rejects(readFile(path), { code: "ENOENT" });
 }
 function readArtifactState(fixture) {
-    const db = new DatabaseSync(join(fixture.devshell, "control", "control.sqlite3"), { readOnly: true });
+    const db = new DatabaseSync(join(fixture.devshell, "control", "control.sqlite3"), {
+        readOnly: true,
+    });
     try {
-        const row = db.prepare("SELECT value_json FROM state_nodes WHERE path = '/artifacts/state'").get();
+        const row = db
+            .prepare("SELECT value_json FROM state_nodes WHERE path = '/artifacts/state'")
+            .get();
         return row ? JSON.parse(row.value_json) : { shares: {}, transfers: {} };
-    } finally { db.close(); }
+    } finally {
+        db.close();
+    }
 }
 
 async function terminal(fixture, id) {
@@ -243,7 +365,8 @@ async function terminal(fixture, id) {
             // Terminal status is published before resource cleanup; wait for the
             // persisted cleanup transaction, rather than racing that transaction.
             const stored = readArtifactState(fixture).transfers[id];
-            if (stored && stored.payloadId === undefined && stored.receiveId === undefined) return record;
+            if (stored && stored.payloadId === undefined && stored.receiveId === undefined)
+                return record;
         }
         await delay(100);
     } while (Date.now() < deadline);
@@ -267,8 +390,8 @@ async function downloadAfterControlRestart(url) {
             await download(url);
             return;
         } catch (error) {
-            if (!(error instanceof TypeError && error.message === "fetch failed") ||
-                attempt === 2) throw error;
+            if (!(error instanceof TypeError && error.message === "fetch failed") || attempt === 2)
+                throw error;
             await delay(100 * (attempt + 1));
         }
     }
@@ -278,8 +401,11 @@ export async function runArtifactChain() {
     await mkdir(logRoot, { recursive: true });
     const fixture = new ArtifactAcceptanceFixture();
     const evidence = {
-        assignment: "L07-artifact", status: "running", checks: [],
-        requiredHost: "Linux with loopback TCP/Unix sockets, signals, /proc, bash, awk, tee, head, sha256sum; prepared real Rust Worker",
+        assignment: "L07-artifact",
+        status: "running",
+        checks: [],
+        requiredHost:
+            "Linux with loopback TCP/Unix sockets, signals, /proc, bash, awk, tee, head, sha256sum; prepared real Rust Worker",
         payload: { bytes: expected.length, sha256: digest(expected) },
         gaps: [
             "24-hour Store TTL/quota garbage collection: no public GC/clock API; not forced by editing metadata",
@@ -294,12 +420,16 @@ export async function runArtifactChain() {
         for (const name of names) fixture.cli(["instance", "start", name]);
         let source = await fixture.connect(0);
         let target = await fixture.connect(1);
-        const produced = await bash(source,
-            "awk 'BEGIN { for (i=1; i<=4000; i++) printf \"L07-artifact-%06d\\n\", i }' | tee payload.txt");
+        const produced = await bash(
+            source,
+            "awk 'BEGIN { for (i=1; i<=4000; i++) printf \"L07-artifact-%06d\\n\", i }' | tee payload.txt",
+        );
         assert.equal(produced.stdoutBytes, expected.length);
         assert.equal(produced.stdoutTruncated, true);
         assert.equal(typeof produced.stdoutPath, "string");
-        const match = /^\/\.devshell\/tool-results\/([0-9a-f-]+)\/stdout$/u.exec(produced.stdoutPath);
+        const match = /^\/\.devshell\/tool-results\/([0-9a-f-]+)\/stdout$/u.exec(
+            produced.stdoutPath,
+        );
         assert.ok(match, `unexpected retained Artifact path: ${produced.stdoutPath}`);
         const handle = match[1];
         evidence.payload.handle = handle;
@@ -311,9 +441,17 @@ export async function runArtifactChain() {
         assert.deepEqual(await readFile(join(store, `${handle}.bin`)), expected);
         assert.match(metadata.blake3, /^[0-9a-f]{64}$/u);
         evidence.payload.blake3 = metadata.blake3;
-        evidence.checks.push("MCP SDK -> Control -> source Instance -> Rust bash_run -> durable Artifact Store");
+        evidence.checks.push(
+            "MCP SDK -> Control -> source Instance -> Rust bash_run -> durable Artifact Store",
+        );
 
-        const share = fixture.json(["share", names[0], `artifact:${handle}`, "--expires-in", "600"]);
+        const share = fixture.json([
+            "share",
+            names[0],
+            `artifact:${handle}`,
+            "--expires-in",
+            "600",
+        ]);
         evidence.shareId = share.shareId;
         assert.equal(share.blake3, metadata.blake3);
         assert.equal(share.bytes, expected.length);
@@ -327,7 +465,10 @@ export async function runArtifactChain() {
         assert.equal(typeof leaseId, "string");
         const leaseFile = join(store, "leases", `${leaseId}.json`);
         assert.equal((await jsonFile(leaseFile)).handle, handle);
-        assert.deepEqual(fixture.json(["share-url", share.shareId]), { shareId: share.shareId, url: share.url });
+        assert.deepEqual(fixture.json(["share-url", share.shareId]), {
+            shareId: share.shareId,
+            url: share.url,
+        });
         const listed = fixture.json(["shares"]);
         assert.equal(listed.length, 1);
         assert.equal(listed[0].url, "[redacted]");
@@ -336,35 +477,61 @@ export async function runArtifactChain() {
         assert.equal(fixture.json(["shares"])[0].downloadCount, 1);
         // A bad range must not count as a download or poison the next request.
         const badRange = await fetch(share.url, {
-            headers: { Range: `bytes=${expected.length + 1}-` }, signal: AbortSignal.timeout(15_000),
+            headers: { Range: `bytes=${expected.length + 1}-` },
+            signal: AbortSignal.timeout(15_000),
         });
         assert.equal(badRange.status, 416);
         await badRange.arrayBuffer();
         await download(share.url, expected.subarray(17, 49), { headers: { Range: "bytes=17-48" } });
-        assert.equal(fixture.json(["shares"]).find((s) => s.shareId === share.shareId).downloadCount, 1);
+        assert.equal(
+            fixture.json(["shares"]).find((s) => s.shareId === share.shareId).downloadCount,
+            1,
+        );
         await download(share.url, expected.subarray(49), { headers: { Range: "bytes=49-" } });
-        assert.equal(fixture.json(["shares"]).find((s) => s.shareId === share.shareId).downloadCount, 2);
-        evidence.checks.push("Artifact extension share -> durable payload/lease -> HTTP exact bytes/SHA256; bad-range recovery");
+        assert.equal(
+            fixture.json(["shares"]).find((s) => s.shareId === share.shareId).downloadCount,
+            2,
+        );
+        evidence.checks.push(
+            "Artifact extension share -> durable payload/lease -> HTTP exact bytes/SHA256; bad-range recovery",
+        );
 
-        const transferArgs = ["transfer", names[0], `artifact:${handle}`, names[1], "received.txt",
-            "--target-workspace", fixture.workspaces[1]];
+        const transferArgs = [
+            "transfer",
+            names[0],
+            `artifact:${handle}`,
+            names[1],
+            "received.txt",
+            "--target-workspace",
+            fixture.workspaces[1],
+        ];
         const first = await terminal(fixture, fixture.json(transferArgs).transfer.transferId);
         assert.equal(first.status, "completed", JSON.stringify(first));
         assert.equal(first.transferredBytes, expected.length);
         assert.equal(first.payload.payloadBlake3, metadata.blake3);
         await verifyTarget(target, fixture);
-        assert.equal(readArtifactState(fixture).transfers[first.transferId].record.status, "completed");
+        assert.equal(
+            readArtifactState(fixture).transfers[first.transferId].record.status,
+            "completed",
+        );
         const duplicate = await terminal(fixture, fixture.json(transferArgs).transfer.transferId);
         assert.equal(duplicate.status, "failed", JSON.stringify(duplicate));
         assert.equal(duplicate.failure.code, "artifact.targetExists");
         await verifyTarget(target, fixture);
-        const recovered = await terminal(fixture, fixture.json([...transferArgs, "--overwrite"]).transfer.transferId);
+        const recovered = await terminal(
+            fixture,
+            fixture.json([...transferArgs, "--overwrite"]).transfer.transferId,
+        );
         assert.equal(recovered.status, "completed", JSON.stringify(recovered));
         await verifyTarget(target, fixture);
         assert.equal(fixture.json(["transfers"]).length, 3);
         evidence.transfers = [first, duplicate, recovered];
-        evidence.checks.push("Artifact CLI -> Control relay -> second Rust Worker receive/commit -> MCP + filesystem checksum");
-        evidence.checks.push("duplicate transfer targetExists -> unchanged bytes/no extra file -> explicit overwrite recovery");
+        evidence.checks.push(
+            "Artifact CLI -> Control relay -> second Rust Worker receive/commit -> MCP + filesystem checksum",
+        );
+        evidence.checks.push(
+            "duplicate transfer targetExists -> unchanged bytes/no extra file -> explicit overwrite recovery",
+        );
 
         // Gracefully stop both real Workers and Control, retaining only fixture data.
         await fixture.disconnect();
@@ -383,26 +550,47 @@ export async function runArtifactChain() {
         assert.deepEqual(recoveredLink, { shareId: share.shareId, url: share.url });
         await downloadAfterControlRestart(recoveredLink.url);
         assert.equal(fixture.json(["shares"])[0].downloadCount, 3);
-        const reread = await tool(source.client, "file_read", { ctxId: source.ctxId,
-            files: [{ path: produced.stdoutPath, view: "content", selector: "2000-2001:raw" }] });
+        const reread = await tool(source.client, "file_read", {
+            ctxId: source.ctxId,
+            files: [{ path: produced.stdoutPath, view: "content", selector: "2000-2001:raw" }],
+        });
         assert.equal(reread.files[0].content, "2000:L07-artifact-002000\n2001:L07-artifact-002001");
-        evidence.checks.push("full fixture Control + both Workers restart -> fresh SDK reconnect -> durable transfer/share/lease + virtual Artifact recovery");
+        evidence.checks.push(
+            "full fixture Control + both Workers restart -> fresh SDK reconnect -> durable transfer/share/lease + virtual Artifact recovery",
+        );
 
         evidence.cancellation = await cancelAndRecover(fixture, source);
-        evidence.checks.push("durable nonzero relay progress -> pause fixture Worker -> public CLI cancel -> resume -> no commit/receive debris -> fresh transfer recovery + independent MCP checksum");
+        evidence.checks.push(
+            "durable nonzero relay progress -> pause fixture Worker -> public CLI cancel -> resume -> no commit/receive debris -> fresh transfer recovery + independent MCP checksum",
+        );
 
         // Path snapshots have payload-owned bytes: revoke must collect those bytes.
-        const snapshot = fixture.json(["share", names[0], "path:./payload.txt", "--workspace", fixture.workspaces[0]]);
+        const snapshot = fixture.json([
+            "share",
+            names[0],
+            "path:./payload.txt",
+            "--workspace",
+            fixture.workspaces[0],
+        ]);
         const snapshotRecord = readArtifactState(fixture).shares[snapshot.shareId];
         const snapshotBase = join(store, "payloads", snapshotRecord.payloadId);
         assert.deepEqual(await readFile(`${snapshotBase}.bin`), expected);
         await download(snapshot.url);
-        assert.deepEqual(fixture.json(["revoke", snapshot.shareId]), { revoked: true, shareId: snapshot.shareId });
+        assert.deepEqual(fixture.json(["revoke", snapshot.shareId]), {
+            revoked: true,
+            shareId: snapshot.shareId,
+        });
         await absent(`${snapshotBase}.bin`);
         await absent(`${snapshotBase}.json`);
 
-        assert.deepEqual(fixture.json(["revoke", share.shareId]), { revoked: true, shareId: share.shareId });
-        assert.deepEqual(fixture.json(["revoke", share.shareId]), { revoked: true, shareId: share.shareId });
+        assert.deepEqual(fixture.json(["revoke", share.shareId]), {
+            revoked: true,
+            shareId: share.shareId,
+        });
+        assert.deepEqual(fixture.json(["revoke", share.shareId]), {
+            revoked: true,
+            shareId: share.shareId,
+        });
         await absent(payloadFile);
         await absent(leaseFile);
         assert.deepEqual(await readdir(join(store, "leases")), []);
@@ -418,23 +606,54 @@ export async function runArtifactChain() {
         assert.deepEqual(await readFile(join(store, `${handle}.bin`)), expected);
         await verifyTarget(target, fixture);
         assert.equal(fixture.json(["shares"]).filter((s) => s.state === "revoked").length, 2);
-        evidence.checks.push("revoke + duplicate revoke -> persisted revoked/payloadClosed -> lease/payload snapshot collection -> HTTP 410; independent destination remains intact");
+        evidence.checks.push(
+            "revoke + duplicate revoke -> persisted revoked/payloadClosed -> lease/payload snapshot collection -> HTTP 410; independent destination remains intact",
+        );
 
         for (const name of names) {
-            const rows = readAuditCollections(join(fixture.devshell, name, "control-worker", "audit.sqlite3"));
-            assert.ok(rows.some((row) => row.collection === "toolCalls" && row.payload.includes('"toolName":"bash_run"')));
-            assert.ok(rows.some((row) => row.collection === "events" && row.payload.includes('"type":"toolCall.completed"')));
+            const rows = readAuditCollections(
+                join(fixture.devshell, name, "control-worker", "audit.sqlite3"),
+            );
+            assert.ok(
+                rows.some(
+                    (row) =>
+                        row.collection === "toolCalls" &&
+                        row.payload.includes('"toolName":"bash_run"'),
+                ),
+            );
+            assert.ok(
+                rows.some(
+                    (row) =>
+                        row.collection === "events" &&
+                        row.payload.includes('"type":"toolCall.completed"'),
+                ),
+            );
         }
-        evidence.checks.push("independent read-only SQLite toolCall + completion event audit verification on both Instances");
+        evidence.checks.push(
+            "independent read-only SQLite toolCall + completion event audit verification on both Instances",
+        );
         evidence.status = "passed";
     } catch (error) {
         failure = error;
         const blocked = error.code === "EPERM" && error.syscall === "listen";
         evidence.status = blocked ? "blocked-environment" : "failed";
         evidence.notExercised = blocked
-            ? ["Control start", "both Rust Workers", "MCP ingress", "Artifact extension share/transfer/cancel/revoke", "durable state and audit assertions", "restart/reconnect", "lease/payload collection"]
+            ? [
+                  "Control start",
+                  "both Rust Workers",
+                  "MCP ingress",
+                  "Artifact extension share/transfer/cancel/revoke",
+                  "durable state and audit assertions",
+                  "restart/reconnect",
+                  "lease/payload collection",
+              ]
             : ["checks after the reported failure"];
-        evidence.error = { name: error.name, code: error.code, syscall: error.syscall, message: error.message };
+        evidence.error = {
+            name: error.name,
+            code: error.code,
+            syscall: error.syscall,
+            message: error.message,
+        };
         await writeFile(join(logRoot, "failure.txt"), error.stack ?? String(error));
         process.exitCode = blocked ? 2 : 1;
     } finally {
@@ -447,7 +666,10 @@ export async function runArtifactChain() {
             evidence.status = "failed";
             process.exitCode = 1;
         }
-        await writeFile(join(logRoot, "commands.json"), JSON.stringify(fixture.commands, null, 2) + "\n");
+        await writeFile(
+            join(logRoot, "commands.json"),
+            JSON.stringify(fixture.commands, null, 2) + "\n",
+        );
         await writeFile(join(logRoot, "evidence.json"), JSON.stringify(evidence, null, 2) + "\n");
         process.stdout.write(JSON.stringify(evidence, null, 2) + "\n");
     }
@@ -458,8 +680,10 @@ async function verifyTarget(context, fixture) {
     // Independent public MCP call on the receiving Worker, plus host-side bytes.
     const checksum = await bash(context, "sha256sum received.txt");
     assert.equal(checksum.stdout.trim(), `${digest(expected)}  received.txt`);
-    const content = await tool(context.client, "file_read", { ctxId: context.ctxId,
-        files: [{ path: "./received.txt", view: "content", selector: "2000-2001:raw" }] });
+    const content = await tool(context.client, "file_read", {
+        ctxId: context.ctxId,
+        files: [{ path: "./received.txt", view: "content", selector: "2000-2001:raw" }],
+    });
     assert.equal(content.files[0].content, "2000:L07-artifact-002000\n2001:L07-artifact-002001");
     assert.deepEqual(await readFile(join(fixture.workspaces[1], "received.txt")), expected);
     await verifyWorkspaceFiles(fixture.workspaces[1], ["received.txt"]);
@@ -485,8 +709,18 @@ async function cancelAndRecover(fixture, source) {
     await mkdir(destination);
     const context = await fixture.connect(1, destination);
     const before = new Set(Object.keys(readArtifactState(fixture).transfers));
-    const args = ["artifact", "transfer", names[0], "path:./cancel-source.bin", names[1], "cancelled.bin",
-        "--source-workspace", fixture.workspaces[0], "--target-workspace", destination];
+    const args = [
+        "artifact",
+        "transfer",
+        names[0],
+        "path:./cancel-source.bin",
+        names[1],
+        "cancelled.bin",
+        "--source-workspace",
+        fixture.workspaces[0],
+        "--target-workspace",
+        destination,
+    ];
     const running = fixture.startCli(args);
     let observed;
     let workerPid;
@@ -495,15 +729,26 @@ async function cancelAndRecover(fixture, source) {
         for (const [transferId, stored] of Object.entries(readArtifactState(fixture).transfers)) {
             if (before.has(transferId)) continue;
             const record = stored.record;
-            assert.notEqual(record.status, "completed", "transfer outran fault injection; no cancellation was exercised");
+            assert.notEqual(
+                record.status,
+                "completed",
+                "transfer outran fault injection; no cancellation was exercised",
+            );
             assert.notEqual(record.status, "failed", JSON.stringify(record));
-            if (record.status === "transferring" && record.transferredBytes > 0 &&
-                record.transferredBytes < bytes - 1024 * 1024) {
-                workerPid = Number(await readFile(join(fixture.devshell, names[1], "state", "worker.pid"), "utf8"));
+            if (
+                record.status === "transferring" &&
+                record.transferredBytes > 0 &&
+                record.transferredBytes < bytes - 1024 * 1024
+            ) {
+                workerPid = Number(
+                    await readFile(join(fixture.devshell, names[1], "state", "worker.pid"), "utf8"),
+                );
                 assert.ok(Number.isSafeInteger(workerPid) && workerPid > 1);
                 // Validate ownership independently before sending a process signal.
                 const environment = await readFile(`/proc/${workerPid}/environ`, "utf8");
-                assert.ok(environment.split("\0").includes(`PORTABLE_DEVSHELL_HOME=${fixture.devshell}`));
+                assert.ok(
+                    environment.split("\0").includes(`PORTABLE_DEVSHELL_HOME=${fixture.devshell}`),
+                );
                 process.kill(workerPid, "SIGSTOP");
                 fixture.paused.add(workerPid);
                 observed = stored;
@@ -547,6 +792,11 @@ async function cancelAndRecover(fixture, source) {
     assert.equal(digest(await readFile(join(destination, "cancelled.bin"))), expectedHash);
     await verifyWorkspaceFiles(destination, ["cancelled.bin"]);
     assert.equal(fixture.json(["transfers"]).length, 5);
-    return { status: "passed", durableProgressBeforePause: observed.record.transferredBytes,
-        totalBytes: bytes, retryBytes: completed.transferredBytes, sha256: expectedHash };
+    return {
+        status: "passed",
+        durableProgressBeforePause: observed.record.transferredBytes,
+        totalBytes: bytes,
+        retryBytes: completed.transferredBytes,
+        sha256: expectedHash,
+    };
 }

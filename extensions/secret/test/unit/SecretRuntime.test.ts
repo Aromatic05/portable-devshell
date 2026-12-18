@@ -32,9 +32,7 @@ test("Secret Extension registers capability.objects, toolcall.rewrite, and skill
         "skill.entries",
         "toolcall.rewrite",
     ]);
-    assert.deepEqual(manifest.extensions?.["capability.objects"], [
-        secretCapabilityDescriptor,
-    ]);
+    assert.deepEqual(manifest.extensions?.["capability.objects"], [secretCapabilityDescriptor]);
     assert.deepEqual(manifest.extensions?.["toolcall.rewrite"], [
         { hook: "100-secret-mask", id: "secret" },
     ]);

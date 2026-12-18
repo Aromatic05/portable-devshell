@@ -4,10 +4,7 @@ import type {
     InstanceCreateSummary,
 } from "@portable-devshell/shared";
 
-import type {
-    TuiOverlay,
-    TuiTextDetailImageGallery,
-} from "./Overlay.js";
+import type { TuiOverlay, TuiTextDetailImageGallery } from "./Overlay.js";
 import type { TuiFocusScope, TuiPageId, TuiSidebarCursor } from "./Ui.js";
 
 export type TuiEditorKind = "comment" | "config" | "connector" | "create";

@@ -72,24 +72,18 @@ export class ControlWebOAuthFlow {
         return new URL(this.#resourceUrl.href);
     }
 
-    onAccessRevoked(
-        listener: (revocation: McpOAuthAccessRevocation) => void,
-    ): () => void {
+    onAccessRevoked(listener: (revocation: McpOAuthAccessRevocation) => void): () => void {
         return this.#protectedResource.onAccessRevoked(listener);
     }
 
-    async verifyAccessToken(
-        token: string,
-    ): Promise<McpOAuthAccessTokenVerification> {
-        return await this.#protectedResource.verifyAccessToken(
-            this.resourceUrl,
-            token,
-        );
+    async verifyAccessToken(token: string): Promise<McpOAuthAccessTokenVerification> {
+        return await this.#protectedResource.verifyAccessToken(this.resourceUrl, token);
     }
 
     async warmup(): Promise<void> {
         this.#releaseResource ??= this.#protectedResource.registerResource(
-            this.resourceUrl, this.#providerConfig(),
+            this.resourceUrl,
+            this.#providerConfig(),
         );
         try {
             if (this.#ownsProvider) await this.#protectedResource.warmup();
@@ -100,9 +94,13 @@ export class ControlWebOAuthFlow {
                 this.#config.requiredScopes,
             );
         } catch (error) {
-            try { this.close(); }
-            catch (cleanupError) {
-                throw new AggregateError([error, cleanupError], "Web OAuth initialization and cleanup failed.");
+            try {
+                this.close();
+            } catch (cleanupError) {
+                throw new AggregateError(
+                    [error, cleanupError],
+                    "Web OAuth initialization and cleanup failed.",
+                );
             }
             throw error;
         }
@@ -115,20 +113,16 @@ export class ControlWebOAuthFlow {
 
     install(http: HttpHost): () => void {
         const metadataPath = `/.well-known/oauth-protected-resource${this.#basePath}`;
-        const removeMetadata = http.registerRawRoute(
-            "get",
-            metadataPath,
-            (_request, response) => {
-                Http.writeJson(
-                    response,
-                    200,
-                    this.#protectedResource.protectedResourceMetadata(
-                        this.resourceUrl,
-                        this.#providerConfig(),
-                    ),
-                );
-            },
-        );
+        const removeMetadata = http.registerRawRoute("get", metadataPath, (_request, response) => {
+            Http.writeJson(
+                response,
+                200,
+                this.#protectedResource.protectedResourceMetadata(
+                    this.resourceUrl,
+                    this.#providerConfig(),
+                ),
+            );
+        });
         const removeStart = http.registerRawRoute(
             "get",
             `${this.#basePath}/oauth/start`,
@@ -158,22 +152,14 @@ export class ControlWebOAuthFlow {
         };
     }
 
-    async #start(
-        request: IncomingMessage,
-        response: ServerResponse,
-    ): Promise<void> {
+    async #start(request: IncomingMessage, response: ServerResponse): Promise<void> {
         const endpoints = await this.#discover();
         const clientId = this.#requireClient();
         const state = randomBytes(24).toString("base64url");
         const verifier = randomBytes(32).toString("base64url");
-        const challenge = createHash("sha256")
-            .update(verifier)
-            .digest("base64url");
+        const challenge = createHash("sha256").update(verifier).digest("base64url");
         const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
-        const returnTo = safeReturnTo(
-            requestUrl.searchParams.get("returnTo"),
-            this.#basePath,
-        );
+        const returnTo = safeReturnTo(requestUrl.searchParams.get("returnTo"), this.#basePath);
         this.#prunePending();
         this.#pending.set(state, {
             createdAt: this.#now(),
@@ -191,34 +177,20 @@ export class ControlWebOAuthFlow {
         authorizationUrl.searchParams.set("scope", this.#scope());
         authorizationUrl.searchParams.set("state", state);
 
-        response.setHeader(
-            "Set-Cookie",
-            this.#stateCookie(state, STATE_TTL_SECONDS),
-        );
+        response.setHeader("Set-Cookie", this.#stateCookie(state, STATE_TTL_SECONDS));
         response.statusCode = 302;
         response.setHeader("Location", authorizationUrl.href);
         response.setHeader("Cache-Control", "no-store");
         response.end();
     }
 
-    async #callback(
-        request: IncomingMessage,
-        response: ServerResponse,
-    ): Promise<void> {
+    async #callback(request: IncomingMessage, response: ServerResponse): Promise<void> {
         const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
         const code = requestUrl.searchParams.get("code");
         const state = requestUrl.searchParams.get("state");
-        const stateCookie = Http.readCookie(
-            request.headers.cookie,
-            STATE_COOKIE_NAME,
-        );
+        const stateCookie = Http.readCookie(request.headers.cookie, STATE_COOKIE_NAME);
         const pending = state === null ? undefined : this.#pending.get(state);
-        if (
-            code === null ||
-            state === null ||
-            stateCookie !== state ||
-            pending === undefined
-        ) {
+        if (code === null || state === null || stateCookie !== state || pending === undefined) {
             writeLoginError(response, 400, this.#basePath);
             return;
         }
@@ -248,10 +220,7 @@ export class ControlWebOAuthFlow {
             return;
         }
         try {
-            await this.#protectedResource.verifyAccessToken(
-                this.resourceUrl,
-                tokens.access_token,
-            );
+            await this.#protectedResource.verifyAccessToken(this.resourceUrl, tokens.access_token);
         } catch {
             writeLoginError(response, 401, this.#basePath);
             return;
@@ -264,8 +233,7 @@ export class ControlWebOAuthFlow {
         response.statusCode = 302;
         response.setHeader(
             "Location",
-            pending.returnTo ??
-                `${Protocol.stripTrailingSlash(this.#resourceUrl.href)}/`,
+            pending.returnTo ?? `${Protocol.stripTrailingSlash(this.#resourceUrl.href)}/`,
         );
         response.setHeader("Cache-Control", "no-store");
         response.end();
@@ -276,9 +244,7 @@ export class ControlWebOAuthFlow {
     }
 
     #scope(): string {
-        return ["openid", "offline_access", ...this.#config.requiredScopes]
-            .join(" ")
-            .trim();
+        return ["openid", "offline_access", ...this.#config.requiredScopes].join(" ").trim();
     }
 
     #providerConfig() {
@@ -299,9 +265,7 @@ export class ControlWebOAuthFlow {
         );
         const metadataResponse = await fetch(metadataUrl);
         if (!metadataResponse.ok) {
-            throw new Error(
-                "Unable to read OAuth authorization server metadata.",
-            );
+            throw new Error("Unable to read OAuth authorization server metadata.");
         }
         const metadata = (await metadataResponse.json()) as {
             authorization_endpoint?: unknown;
@@ -311,9 +275,7 @@ export class ControlWebOAuthFlow {
             typeof metadata.authorization_endpoint !== "string" ||
             typeof metadata.token_endpoint !== "string"
         ) {
-            throw new Error(
-                "OAuth authorization server metadata is incomplete.",
-            );
+            throw new Error("OAuth authorization server metadata is incomplete.");
         }
         this.#endpoints = {
             authorizationEndpoint: metadata.authorization_endpoint,
@@ -350,23 +312,12 @@ export class ControlWebOAuthFlow {
     }
 }
 
-function safeReturnTo(
-    value: string | null,
-    basePath: string,
-): string | undefined {
-    if (
-        value === null ||
-        !value.startsWith("/") ||
-        value.startsWith("//") ||
-        value.includes("\\")
-    )
+function safeReturnTo(value: string | null, basePath: string): string | undefined {
+    if (value === null || !value.startsWith("/") || value.startsWith("//") || value.includes("\\"))
         return undefined;
     const target = new URL(value, "http://localhost");
     if (target.origin !== "http://localhost") return undefined;
-    if (
-        target.pathname !== basePath &&
-        !target.pathname.startsWith(`${basePath}/`)
-    )
+    if (target.pathname !== basePath && !target.pathname.startsWith(`${basePath}/`))
         return undefined;
     return `${target.pathname}${target.search}${target.hash}`;
 }
@@ -376,16 +327,25 @@ function writeLoginError(response: ServerResponse, statusCode: number, basePath:
         response.end();
         return;
     }
-    const retryPath = `${basePath}/oauth/start`.replace(/[&<>"']/gu, (character) =>
-        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
-    const message = statusCode === 400 ? "This sign-in request is invalid or has expired."
-        : statusCode === 401 ? "Sign-in could not be verified."
-        : "Sign-in is temporarily unavailable.";
+    const retryPath = `${basePath}/oauth/start`.replace(
+        /[&<>"']/gu,
+        (character) =>
+            ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!,
+    );
+    const message =
+        statusCode === 400
+            ? "This sign-in request is invalid or has expired."
+            : statusCode === 401
+              ? "Sign-in could not be verified."
+              : "Sign-in is temporarily unavailable.";
     const payload = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign-in incomplete</title><body><main><h1>Sign-in incomplete</h1><p>${message} Please try signing in again.</p><a href="${retryPath}">Try signing in again</a></main></body></html>`;
     response.statusCode = statusCode;
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Content-Type", "text/html; charset=utf-8");
-    response.setHeader("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    response.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    );
     response.setHeader("Content-Length", Buffer.byteLength(payload));
     response.end(payload);
 }

@@ -129,7 +129,13 @@ pub fn run() -> Result<String, String> {
             crate::capability::process::host::serve(&instance)?;
             Ok(String::new())
         }
-        Command::UpgradeRestart(args) => crate::host::lifecycle::update::restart(crate::host::lifecycle::update::UpgradeRestartOptions { instance: args.instance, expected_pid: args.expected_pid, expected_generation: args.expected_generation }),
+        Command::UpgradeRestart(args) => crate::host::lifecycle::update::restart(
+            crate::host::lifecycle::update::UpgradeRestartOptions {
+                instance: args.instance,
+                expected_pid: args.expected_pid,
+                expected_generation: args.expected_generation,
+            },
+        ),
         Command::ServiceRun(args) => {
             crate::host::lifecycle::service::supervisor::run(&args.instance, args.home.as_deref())
         }

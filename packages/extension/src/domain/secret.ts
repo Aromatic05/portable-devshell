@@ -52,20 +52,13 @@ export async function readSecretEnvironment(
 ): Promise<Readonly<Record<string, string>>> {
     const request: ExtensionJsonValue | undefined =
         names === undefined ? undefined : { names: [...new Set(names)] };
-    const value = await context.requestInterface(
-        secretRewriteInterfaceOperation,
-        request,
-    );
+    const value = await context.requestInterface(secretRewriteInterfaceOperation, request);
     if (!isRecord(value))
-        throw new TypeError(
-            "Secret rewrite interface returned an invalid environment.",
-        );
+        throw new TypeError("Secret rewrite interface returned an invalid environment.");
     const environment: Record<string, string> = {};
     for (const [name, entry] of Object.entries(value)) {
         if (typeof entry !== "string")
-            throw new TypeError(
-                `Secret rewrite environment value ${name} must be a string.`,
-            );
+            throw new TypeError(`Secret rewrite environment value ${name} must be a string.`);
         environment[name] = entry;
     }
     return Object.freeze(environment);
@@ -77,14 +70,9 @@ export async function readSecretValues(
 ): Promise<Readonly<Record<string, SecretRewriteValue>>> {
     const request: ExtensionJsonValue | undefined =
         names === undefined ? undefined : { names: [...new Set(names)] };
-    const value = await context.requestInterface(
-        secretRewriteInterfaceOperation,
-        request,
-    );
+    const value = await context.requestInterface(secretRewriteInterfaceOperation, request);
     if (!isRecord(value))
-        throw new TypeError(
-            "Secret rewrite interface returned an invalid secret map.",
-        );
+        throw new TypeError("Secret rewrite interface returned an invalid secret map.");
     const values: Record<string, SecretRewriteValue> = {};
     for (const [name, entry] of Object.entries(value)) {
         if (typeof entry === "string") {
@@ -95,14 +83,10 @@ export async function readSecretValues(
             continue;
         }
         if (!isRecord(entry) || typeof entry.base64 !== "string") {
-            throw new TypeError(
-                `Secret rewrite entry ${name} must include a base64 string.`,
-            );
+            throw new TypeError(`Secret rewrite entry ${name} must include a base64 string.`);
         }
         if (entry.utf8 !== undefined && typeof entry.utf8 !== "string") {
-            throw new TypeError(
-                `Secret rewrite entry ${name} utf8 field must be a string.`,
-            );
+            throw new TypeError(`Secret rewrite entry ${name} utf8 field must be a string.`);
         }
         values[name] = Object.freeze({
             base64: entry.base64,

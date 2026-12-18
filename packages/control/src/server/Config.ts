@@ -3,10 +3,7 @@ import type { ControlConfig } from "@portable-devshell/shared";
 
 import type { ConfigRuntimeChangeSet } from "../config/Api.js";
 import type { McpControlModule } from "./mcp/Module.js";
-import type {
-    ControlWebRuntime,
-    ControlWebTransportPort,
-} from "./web/Runtime.js";
+import type { ControlWebRuntime, ControlWebTransportPort } from "./web/Runtime.js";
 
 export interface ControlServerConfigOptions {
     applyNetworkCandidates?(config: ControlConfig): void;
@@ -48,12 +45,7 @@ export class ControlServerConfig {
             }
             return false;
         }
-        if (
-            changes.instanceAuth &&
-            !changes.mcp &&
-            !changes.web &&
-            !changes.network
-        ) {
+        if (changes.instanceAuth && !changes.mcp && !changes.web && !changes.network) {
             return true;
         }
 
@@ -62,11 +54,7 @@ export class ControlServerConfig {
             !changes.mcp &&
             previous.web.enabled &&
             next.web.enabled &&
-            endpointIsIndependent(
-                previous.web,
-                previous.mcp,
-                previous.mcp.enabled,
-            ) &&
+            endpointIsIndependent(previous.web, previous.mcp, previous.mcp.enabled) &&
             endpointIsIndependent(next.web, next.mcp, next.mcp.enabled)
         ) {
             await this.#web.replace(previous, next, this.#transport);
@@ -75,11 +63,7 @@ export class ControlServerConfig {
         if (
             changes.mcp &&
             !changes.web &&
-            endpointIsIndependent(
-                previous.mcp,
-                previous.web,
-                previous.web.enabled,
-            ) &&
+            endpointIsIndependent(previous.mcp, previous.web, previous.web.enabled) &&
             endpointIsIndependent(next.mcp, next.web, next.web.enabled)
         ) {
             await this.#replaceMcp(previous, next);
@@ -97,8 +81,9 @@ export class ControlServerConfig {
             await this.#mcp
                 .restoreMcpHost(retired, previous)
                 .catch((rollbackError) => rollbackFailures.push(rollbackError));
-            await this.#replaceHttpRoutes(previous)
-                .catch((rollbackError) => rollbackFailures.push(rollbackError));
+            await this.#replaceHttpRoutes(previous).catch((rollbackError) =>
+                rollbackFailures.push(rollbackError),
+            );
             if (rollbackFailures.length > 0) {
                 throw new AggregateError(
                     [error, ...rollbackFailures],
@@ -110,10 +95,15 @@ export class ControlServerConfig {
         // Runtime already points at the new generation. Retiring the old Host
         // is cleanup, not a reason to undo the committed configuration.
         if (retired !== undefined)
-            await this.#mcp.stopHost(retired).catch((error) =>
-                console.warn("Retired MCP Host stop failed:", error));
-        if (retired !== undefined && retired !== this.#mcp.host && "dispose" in retired &&
-            typeof retired.dispose === "function")
+            await this.#mcp
+                .stopHost(retired)
+                .catch((error) => console.warn("Retired MCP Host stop failed:", error));
+        if (
+            retired !== undefined &&
+            retired !== this.#mcp.host &&
+            "dispose" in retired &&
+            typeof retired.dispose === "function"
+        )
             await retired.dispose().catch((error: unknown) => {
                 // Replacement is committed: a retired-owner cleanup failure must
                 // not make ConfigEngine restore a config the runtime no longer uses.
@@ -130,10 +120,7 @@ function endpointIsIndependent(
     return !otherEnabled || !Http.sameEndpoint(endpoint, other);
 }
 
-function isCandidateOnlyNetworkChange(
-    previous: ControlConfig,
-    next: ControlConfig,
-): boolean {
+function isCandidateOnlyNetworkChange(previous: ControlConfig, next: ControlConfig): boolean {
     const prevNet = previous.network;
     const nextNet = next.network;
     if (nextNet === undefined) return false;
@@ -143,7 +130,6 @@ function isCandidateOnlyNetworkChange(
         prevNet?.listenPort === nextNet.listenPort &&
         prevNet?.publicBaseUrl === nextNet.publicBaseUrl &&
         prevNet?.direct === nextNet.direct &&
-        JSON.stringify(prevNet?.stunServers ?? []) ===
-            JSON.stringify(nextNet.stunServers ?? [])
+        JSON.stringify(prevNet?.stunServers ?? []) === JSON.stringify(nextNet.stunServers ?? [])
     );
 }

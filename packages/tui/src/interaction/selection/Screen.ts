@@ -57,10 +57,7 @@ export class TuiScreenTextSelection implements TuiTextSelectionRenderSource {
     }
 
     clearSelection(): void {
-        if (
-            this.#selection === undefined &&
-            this.#snapshot === EMPTY_SNAPSHOT
-        ) {
+        if (this.#selection === undefined && this.#snapshot === EMPTY_SNAPSHOT) {
             return;
         }
         this.#selection = undefined;
@@ -84,11 +81,7 @@ export class TuiScreenTextSelection implements TuiTextSelectionRenderSource {
     getSelectionText(): string {
         return this.#selection === undefined
             ? ""
-            : buildSelection(
-                  this.#terminal,
-                  this.#selection,
-                  this.#columnBounds,
-              ).text;
+            : buildSelection(this.#terminal, this.#selection, this.#columnBounds).text;
     }
 
     getSnapshot(): TuiTextSelectionSnapshot {
@@ -124,20 +117,14 @@ export class TuiScreenTextSelection implements TuiTextSelectionRenderSource {
     }
 
     write(data: string | Uint8Array): void {
-        const value =
-            typeof data === "string"
-                ? data
-                : Buffer.from(data).toString("utf8");
+        const value = typeof data === "string" ? data : Buffer.from(data).toString("utf8");
         if (value.length === 0) return;
         this.#pendingData += value;
         this.#scheduleWrite();
     }
 
     #scheduleWrite(): void {
-        if (
-            this.#pendingWrite !== undefined ||
-            this.#pendingData.length === 0
-        ) {
+        if (this.#pendingWrite !== undefined || this.#pendingData.length === 0) {
             return;
         }
         const running = this.#drainWrites();
@@ -174,11 +161,7 @@ export class TuiScreenTextSelection implements TuiTextSelectionRenderSource {
         if (this.#selection === undefined) {
             this.#snapshot = EMPTY_SNAPSHOT;
         } else {
-            const selection = buildSelection(
-                this.#terminal,
-                this.#selection,
-                this.#columnBounds,
-            );
+            const selection = buildSelection(this.#terminal, this.#selection, this.#columnBounds);
             this.#snapshot = {
                 characters: [...selection.text].length,
                 spans: selection.spans,
@@ -193,8 +176,7 @@ export class TuiScreenTextSelection implements TuiTextSelectionRenderSource {
         const max = (this.#columnBounds?.end ?? this.#columns) - 1;
         return {
             column: Format.clamp(Math.floor(x) - 1, min, Math.max(min, max)),
-            line:
-                buffer.viewportY + Format.clamp(Math.floor(y) - 1, 0, this.#rows - 1),
+            line: buffer.viewportY + Format.clamp(Math.floor(y) - 1, 0, this.#rows - 1),
         };
     }
 }
@@ -213,16 +195,9 @@ export function createTuiScreenCaptureStdout(
                         Buffer.isBuffer(chunk) ||
                         chunk instanceof Uint8Array
                     ) {
-                        selection.write(
-                            typeof chunk === "string"
-                                ? chunk
-                                : Buffer.from(chunk),
-                        );
+                        selection.write(typeof chunk === "string" ? chunk : Buffer.from(chunk));
                     }
-                    return Reflect.apply(target.write, target, [
-                        chunk,
-                        ...args,
-                    ]);
+                    return Reflect.apply(target.write, target, [chunk, ...args]);
                 };
             }
             const value = Reflect.get(target, property, target);
@@ -246,8 +221,7 @@ function buildSelection(
     for (let lineIndex = start.line; lineIndex <= end.line; lineIndex += 1) {
         const line = buffer.getLine(lineIndex);
         if (line === undefined) continue;
-        const startColumn =
-            lineIndex === start.line ? start.column : rangeStart;
+        const startColumn = lineIndex === start.line ? start.column : rangeStart;
         const endColumn = lineIndex === end.line ? end.column + 1 : rangeEnd;
         const lineText = line.translateToString(true, startColumn, endColumn);
         if (lineText.length > 0) {
@@ -258,10 +232,7 @@ function buildSelection(
             });
         }
         text += lineText;
-        if (
-            lineIndex < end.line &&
-            buffer.getLine(lineIndex + 1)?.isWrapped !== true
-        ) {
+        if (lineIndex < end.line && buffer.getLine(lineIndex + 1)?.isWrapped !== true) {
             text += "\n";
         }
     }
@@ -273,10 +244,7 @@ function orderedSelection(
     left: SelectionPoint,
     right: SelectionPoint,
 ): [SelectionPoint, SelectionPoint] {
-    if (
-        left.line < right.line ||
-        (left.line === right.line && left.column <= right.column)
-    ) {
+    if (left.line < right.line || (left.line === right.line && left.column <= right.column)) {
         return [left, right];
     }
     return [right, left];

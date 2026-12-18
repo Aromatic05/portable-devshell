@@ -1,8 +1,5 @@
 import { Errors } from "../../../util/Errors.js";
-import type {
-    Envelope,
-    EnvelopeCodec,
-} from "../../envelope/Codec.js";
+import type { Envelope, EnvelopeCodec } from "../../envelope/Codec.js";
 import type { Packet } from "../../packet/Packet.js";
 import { isSecurePacket } from "../../envelope/Wire.js";
 import { SecurePeer, type SignedPeerCredential } from "../SecurePeer.js";
@@ -54,16 +51,23 @@ export class Connection {
 
     retain(incoming?: Channel): Connection {
         if (incoming !== undefined)
-            return this.#port.connectIncoming(this.remote.host, this.remote.port, this.local, incoming);
+            return this.#port.connectIncoming(
+                this.remote.host,
+                this.remote.port,
+                this.local,
+                incoming,
+            );
         if (this.#direct !== undefined) return this;
         return this.#port.retain(this.remote, this.local);
     }
 
     get connected(): boolean {
-        return !this.#port.closed &&
+        return (
+            !this.#port.closed &&
             (this.#direct === undefined
                 ? this.#port.canReach(this.remote)
-                : !this.#direct.channel.closed);
+                : !this.#direct.channel.closed)
+        );
     }
 
     send(packet: Packet): Promise<void> {
@@ -76,8 +80,7 @@ export class Connection {
     onPacket(listener: (packet: Packet, incoming?: Channel) => Promise<void> | void): () => void {
         return this.#port.onPacket((packet, source, destination, incoming) => {
             if (
-                (this.#direct === undefined ||
-                    incoming === this.#direct.channel) &&
+                (this.#direct === undefined || incoming === this.#direct.channel) &&
                 source.host === this.remote.host &&
                 source.port === this.remote.port &&
                 destination.host === this.local.host &&
@@ -89,9 +92,10 @@ export class Connection {
 
     onClose(listener: (error?: Error) => void): () => void {
         const offPort = this.#port.onClose(listener);
-        const offRoute = this.#direct === undefined
-            ? this.#port.onUnreachable(this.remote, listener)
-            : this.#direct.codec.onClose(listener);
+        const offRoute =
+            this.#direct === undefined
+                ? this.#port.onUnreachable(this.remote, listener)
+                : this.#direct.codec.onClose(listener);
         return () => {
             offPort();
             offRoute();
@@ -117,11 +121,7 @@ export class Port {
         return this.#closed;
     }
 
-    connect(
-        host: Host,
-        port: PortName = this.local.port,
-        local: Address = this.local,
-    ): Connection {
+    connect(host: Host, port: PortName = this.local.port, local: Address = this.local): Connection {
         return new Connection(this, { host, port }, local);
     }
 
@@ -135,12 +135,7 @@ export class Port {
         return new Connection(this, { host, port }, local, { codec, channel });
     }
 
-    connectIncoming(
-        host: Host,
-        port: PortName,
-        local: Address,
-        incoming: Channel,
-    ): Connection {
+    connectIncoming(host: Host, port: PortName, local: Address, incoming: Channel): Connection {
         const codec = this.#route.codecFor(incoming);
         if (codec === undefined) throw new Error("Incoming Channel is unavailable.");
         return this.connectVia(host, port, codec, incoming, local);
@@ -168,11 +163,7 @@ export class Port {
         return this.#route.onUnreachable(dest, listener);
     }
 
-    send(
-        dest: Address,
-        packet: Packet,
-        source: Address = this.local,
-    ): Promise<void> {
+    send(dest: Address, packet: Packet, source: Address = this.local): Promise<void> {
         if (this.#closed) throw new Error("Port is closed.");
         return this.#route.send(source, dest, packet);
     }
@@ -227,10 +218,16 @@ export class Route {
     readonly #incomingCodecs = new WeakMap<Channel, EnvelopeCodec>();
     // A second channel from the same Host is a candidate until the existing
     // channel actually closes. Verifier replies use their incoming channel.
-    readonly #peerCandidates = new Map<Host, Map<EnvelopeCodec, {
-        channel: Channel;
-        wasActive: boolean;
-    }>>();
+    readonly #peerCandidates = new Map<
+        Host,
+        Map<
+            EnvelopeCodec,
+            {
+                channel: Channel;
+                wasActive: boolean;
+            }
+        >
+    >();
     readonly #acceptedChannels = new WeakMap<EnvelopeCodec, Channel>();
     readonly #peerScopes = new WeakMap<EnvelopeCodec, PeerScope>();
     readonly #reachability = new Set<{
@@ -242,10 +239,7 @@ export class Route {
 
     constructor(
         localHost?: Host,
-        authorizeForward?: (
-            envelope: Envelope,
-            incoming?: Channel,
-        ) => Promise<boolean> | boolean,
+        authorizeForward?: (envelope: Envelope, incoming?: Channel) => Promise<boolean> | boolean,
     ) {
         this.#localHost = localHost;
         this.#authorizeForward = authorizeForward;
@@ -253,7 +247,7 @@ export class Route {
 
     #identity(): SecurePeer {
         if (!this.#localHost) throw new Error("A secure route requires a local identity.");
-        return this.#secure ??= new SecurePeer(this.#localHost);
+        return (this.#secure ??= new SecurePeer(this.#localHost));
     }
 
     securePublicKey(): Promise<string> {
@@ -278,16 +272,21 @@ export class Route {
     #invalidate(envelope: Envelope, channel?: Channel): void {
         // Local notification only: never send an unauthenticated error to a peer.
         queueMicrotask(() => {
-            void this.#ports.get(envelope.dest.host)?.get(envelope.dest.port)
+            void this.#ports
+                .get(envelope.dest.host)
+                ?.get(envelope.dest.port)
                 ?.receive(envelope.packet, envelope.source, envelope.dest, channel)
                 .catch(() => undefined);
         });
     }
 
     #protect(envelope: Envelope, channel?: Channel): Promise<Envelope> {
-        if (this.#secureHosts.has(envelope.dest.host) && !isSecurePacket(envelope.packet) &&
-            !isPeerLivenessPing(envelope))
-            return this.#identity().seal(envelope, failed => this.#invalidate(failed, channel));
+        if (
+            this.#secureHosts.has(envelope.dest.host) &&
+            !isSecurePacket(envelope.packet) &&
+            !isPeerLivenessPing(envelope)
+        )
+            return this.#identity().seal(envelope, (failed) => this.#invalidate(failed, channel));
         return Promise.resolve(envelope);
     }
 
@@ -295,8 +294,11 @@ export class Route {
         const channel = this.#acceptedChannels.get(codec);
         if (channel?.closed) throw new Error("Channel is closed.");
         const protectedEnvelope = await this.#protect(envelope, channel);
-        if (this.#peerScopes.has(codec) && !isSecurePacket(protectedEnvelope.packet) &&
-            !isPeerLivenessPing(protectedEnvelope)) {
+        if (
+            this.#peerScopes.has(codec) &&
+            !isSecurePacket(protectedEnvelope.packet) &&
+            !isPeerLivenessPing(protectedEnvelope)
+        ) {
             if (protectedEnvelope !== envelope) {
                 void this.#secure?.rollbackSend(protectedEnvelope, envelope);
             }
@@ -391,10 +393,17 @@ export class Route {
         };
 
         const offEnvelope = codec.onEnvelope((envelope) => {
-            if (scope !== undefined && (isPeerScopeExpired(scope) ||
-                (!isSecurePacket(envelope.packet) &&
-                    !(envelope.source.host === host && envelope.dest.host === this.#localHost &&
-                        isPeerLivenessPing(envelope))))) return;
+            if (
+                scope !== undefined &&
+                (isPeerScopeExpired(scope) ||
+                    (!isSecurePacket(envelope.packet) &&
+                        !(
+                            envelope.source.host === host &&
+                            envelope.dest.host === this.#localHost &&
+                            isPeerLivenessPing(envelope)
+                        )))
+            )
+                return;
             void this.#dispatch(envelope, codec, channel).catch((error) => {
                 if (!isSecurePacket(envelope.packet)) codec.close(Errors.toError(error));
             });
@@ -433,8 +442,7 @@ export class Route {
             ports = new Map();
             this.#ports.set(host, ports);
         }
-        if (ports.has(port))
-            throw new Error(host + ":" + port + " is already bound.");
+        if (ports.has(port)) throw new Error(host + ":" + port + " is already bound.");
         const binding = new Port(this, { host, port }, () => {
             ports!.delete(port);
             if (ports!.size === 0) this.#ports.delete(host);
@@ -448,8 +456,7 @@ export class Route {
     canReach(dest: Address): boolean {
         return (
             this.#ports.get(dest.host)?.has(dest.port) === true ||
-            (dest.host !== "*" &&
-                this.#ports.get("*")?.has(dest.port) === true) ||
+            (dest.host !== "*" && this.#ports.get("*")?.has(dest.port) === true) ||
             this.#activePeerFor(dest.host) !== undefined ||
             this.#externalRoutes.has(dest.host) ||
             this.#externalForwarder?.canReach?.(dest.host) === true ||
@@ -462,10 +469,7 @@ export class Route {
      * Control to bridge separate Worker/Client Endpoints into one unified
      * Envelope routing table for RPC, Event, and Stream traffic).
      */
-    registerExternalRoute(
-        host: Host,
-        forward: (envelope: Envelope) => Promise<void>,
-    ): () => void {
+    registerExternalRoute(host: Host, forward: (envelope: Envelope) => Promise<void>): () => void {
         this.#externalRoutes.set(host, forward);
         this.#refreshReachability();
         return () => {
@@ -481,9 +485,7 @@ export class Route {
      * has no local port, direct peer, or static external route.
      */
     setExternalForwarder(
-        forwarder?:
-            | ExternalForwarder
-            | ((envelope: Envelope) => Promise<ExternalForwardResult>),
+        forwarder?: ExternalForwarder | ((envelope: Envelope) => Promise<ExternalForwardResult>),
     ): void {
         this.#externalForwarder =
             typeof forwarder === "function" ? { forward: forwarder } : forwarder;
@@ -500,15 +502,14 @@ export class Route {
      */
     forwardEnvelope(envelope: Envelope): Promise<void> {
         if (envelope.dest.host === "*") {
-            return Promise.reject(new Error("External envelope forwarding does not permit wildcard destinations."));
+            return Promise.reject(
+                new Error("External envelope forwarding does not permit wildcard destinations."),
+            );
         }
         return this.#dispatch(envelope, undefined, undefined, true);
     }
 
-    onUnreachable(
-        dest: Address,
-        listener: (error?: Error) => void,
-    ): () => void {
+    onUnreachable(dest: Address, listener: (error?: Error) => void): () => void {
         const watcher = {
             dest,
             listener,
@@ -547,8 +548,8 @@ export class Route {
                 const candidates = this.#peerCandidates.get(host);
                 if (this.#peers.get(host) === codec) {
                     const replacement = [...(candidates ?? [])].find(
-                        ([, entry]) => entry.wasActive ||
-                            authorizePromotion?.(host, entry.channel) === true,
+                        ([, entry]) =>
+                            entry.wasActive || authorizePromotion?.(host, entry.channel) === true,
                     )?.[0];
                     if (replacement !== undefined) {
                         candidates!.delete(replacement);
@@ -567,10 +568,13 @@ export class Route {
         };
         const offEnvelope = codec.onEnvelope((envelope) => {
             if (isSecurePacket(envelope.packet)) {
-                const authenticated = [...hosts].some(host =>
-                    this.#peers.get(host) === codec &&
-                    (authorizePeerHost === undefined || authorizePeerHost(host, channel)));
-                if (authenticated) void this.#dispatch(envelope, codec, channel).catch(() => undefined);
+                const authenticated = [...hosts].some(
+                    (host) =>
+                        this.#peers.get(host) === codec &&
+                        (authorizePeerHost === undefined || authorizePeerHost(host, channel)),
+                );
+                if (authenticated)
+                    void this.#dispatch(envelope, codec, channel).catch(() => undefined);
                 return;
             }
             if (!hosts.has(envelope.source.host)) {
@@ -592,25 +596,31 @@ export class Route {
                 envelope.source.port === PEER_PROMOTION_PORT &&
                 envelope.dest.port === PEER_PROMOTION_PORT;
             const active = this.#peers.get(host);
-            if (promote && preserveExisting && active !== codec &&
-                authorizePromotion?.(host, channel) !== true) {
-                void codec.send({
-                    source: envelope.dest,
-                    dest: envelope.source,
-                    packet: {
-                        protocol: "rpc", type: "error", id: packet.id,
-                        error: {
-                            code: "transport.peerPromotionUnverified",
-                            message: "Peer promotion requires an authorized candidate.",
-                            retryable: false,
+            if (
+                promote &&
+                preserveExisting &&
+                active !== codec &&
+                authorizePromotion?.(host, channel) !== true
+            ) {
+                void codec
+                    .send({
+                        source: envelope.dest,
+                        dest: envelope.source,
+                        packet: {
+                            protocol: "rpc",
+                            type: "error",
+                            id: packet.id,
+                            error: {
+                                code: "transport.peerPromotionUnverified",
+                                message: "Peer promotion requires an authorized candidate.",
+                                retryable: false,
+                            },
                         },
-                    },
-                }).catch((error) => codec.close(Errors.toError(error)));
+                    })
+                    .catch((error) => codec.close(Errors.toError(error)));
                 return;
             }
-            const canBindHost =
-                authorizePeerHost === undefined ||
-                authorizePeerHost(host, channel);
+            const canBindHost = authorizePeerHost === undefined || authorizePeerHost(host, channel);
             if (!canBindHost) {
                 // Host ownership is not yet authorized for this channel; do not
                 // register or overwrite `#peers` (e.g. before server.hello or on
@@ -652,11 +662,18 @@ export class Route {
             }
             this.#refreshReachability();
             if (promote) {
-                void codec.send({
-                    source: envelope.dest,
-                    dest: envelope.source,
-                    packet: { protocol: "rpc", type: "reply", id: packet.id, message: { promoted: true } },
-                }).catch((error) => codec.close(Errors.toError(error)));
+                void codec
+                    .send({
+                        source: envelope.dest,
+                        dest: envelope.source,
+                        packet: {
+                            protocol: "rpc",
+                            type: "reply",
+                            id: packet.id,
+                            message: { promoted: true },
+                        },
+                    })
+                    .catch((error) => codec.close(Errors.toError(error)));
             } else {
                 void this.#dispatch(envelope, codec, channel).catch((error) =>
                     codec.close(Errors.toError(error)),
@@ -681,8 +698,11 @@ export class Route {
             // on the established gateway until handshake succeeds.
             if (staged && this.#gateway !== codec) {
                 const packet = envelope.packet as { protocol?: string; type?: string } | null;
-                if (packet?.protocol !== "rpc" ||
-                    (packet.type !== "reply" && packet.type !== "error")) return;
+                if (
+                    packet?.protocol !== "rpc" ||
+                    (packet.type !== "reply" && packet.type !== "error")
+                )
+                    return;
             }
             void this.#dispatch(envelope, codec, channel).catch((error) => {
                 if (!isSecurePacket(envelope.packet)) codec.close(Errors.toError(error));
@@ -735,8 +755,11 @@ export class Route {
         const secure = this.#secure;
         if (!secure) return;
         let inner: Envelope | undefined;
-        try { inner = await secure.open(envelope, failed => this.#invalidate(failed, channel)); }
-        catch { return; }
+        try {
+            inner = await secure.open(envelope, (failed) => this.#invalidate(failed, channel));
+        } catch {
+            return;
+        }
         if (this.#secure !== secure) return;
         if (isSecurePacket(envelope.packet) && envelope.packet.kind === "init") {
             const ack = await secure.sealAck(envelope.packet.sessionId).catch(() => undefined);
@@ -747,7 +770,9 @@ export class Route {
         }
         if (inner === undefined || this.#secure !== secure) return;
         this.#secureHosts.add(inner.source.host);
-        await this.#ports.get(inner.dest.host)?.get(inner.dest.port)
+        await this.#ports
+            .get(inner.dest.host)
+            ?.get(inner.dest.port)
             ?.receive(inner.packet, inner.source, inner.dest, channel);
     }
 
@@ -766,8 +791,11 @@ export class Route {
             if (envelope.dest.host === "*" || packet.hops === 0) return;
             if (incoming !== undefined)
                 envelope = { ...envelope, packet: { ...packet, hops: packet.hops - 1 } };
-        } else if ((incoming !== undefined || bridged) && this.#secureHosts.has(envelope.source.host) &&
-            !isPeerLivenessPing(envelope)) {
+        } else if (
+            (incoming !== undefined || bridged) &&
+            this.#secureHosts.has(envelope.source.host) &&
+            !isPeerLivenessPing(envelope)
+        ) {
             return; // No downgrade of an authenticated logical peer to plaintext.
         }
         if (envelope.dest.host === "*") {
@@ -795,7 +823,12 @@ export class Route {
                 return;
             }
             for (const [host, peer] of this.#peers) {
-                if (host === envelope.source.host || peer === incoming || this.#peerScopes.has(peer)) continue;
+                if (
+                    host === envelope.source.host ||
+                    peer === incoming ||
+                    this.#peerScopes.has(peer)
+                )
+                    continue;
                 deliveries.push(peer.send(envelope));
             }
             if (this.#gateway !== undefined && this.#gateway !== incoming)
@@ -812,21 +845,40 @@ export class Route {
 
         const peer = this.#activePeerFor(dest.host);
         const direct = peer !== incoming ? peer : undefined;
-        if (direct && this.#peerScopes.has(direct) && !secure &&
-            !(source.host === this.#localHost && isPeerLivenessPing(envelope))) {
+        if (
+            direct &&
+            this.#peerScopes.has(direct) &&
+            !secure &&
+            !(source.host === this.#localHost && isPeerLivenessPing(envelope))
+        ) {
             throw new Error("Verified peer links require a secure Envelope.");
         }
-        const external = !bridged && direct === undefined ? this.#externalRoutes.get(dest.host) : undefined;
-        const forwarder = !bridged && direct === undefined && external === undefined &&
-            this.#externalForwarder?.canReach?.(dest.host) !== false ? this.#externalForwarder : undefined;
+        const external =
+            !bridged && direct === undefined ? this.#externalRoutes.get(dest.host) : undefined;
+        const forwarder =
+            !bridged &&
+            direct === undefined &&
+            external === undefined &&
+            this.#externalForwarder?.canReach?.(dest.host) !== false
+                ? this.#externalForwarder
+                : undefined;
         const gateway = this.#gateway !== incoming ? this.#gateway : undefined;
 
-        const deny = () => incoming === undefined ? undefined : replyRouteFailure(
-            incoming, envelope, "permission_denied",
-            `Gateway forwarding denied from ${source.host} to ${dest.host}:${dest.port}.`,
-        );
+        const deny = () =>
+            incoming === undefined
+                ? undefined
+                : replyRouteFailure(
+                      incoming,
+                      envelope,
+                      "permission_denied",
+                      `Gateway forwarding denied from ${source.host} to ${dest.host}:${dest.port}.`,
+                  );
         if (direct || external || forwarder || gateway) {
-            if (incoming && this.#authorizeForward && !await this.#authorizeForward(envelope, channel)) {
+            if (
+                incoming &&
+                this.#authorizeForward &&
+                !(await this.#authorizeForward(envelope, channel))
+            ) {
                 await deny();
                 return;
             }
@@ -878,10 +930,7 @@ export class Route {
 }
 
 function isPeerLivenessPing(envelope: Envelope): boolean {
-    if (
-        envelope.dest.port !== PEER_AUTH_PORT ||
-        envelope.source.port !== PEER_AUTH_PORT
-    ) {
+    if (envelope.dest.port !== PEER_AUTH_PORT || envelope.source.port !== PEER_AUTH_PORT) {
         return false;
     }
     const packet = envelope.packet as {
@@ -935,7 +984,11 @@ async function replyRouteFailure(
 
 function deliver(callback: () => Promise<void> | void, deferred: boolean): Promise<void> | void {
     if (deferred) {
-        queueMicrotask(() => { void Promise.resolve().then(callback).catch(() => undefined); });
+        queueMicrotask(() => {
+            void Promise.resolve()
+                .then(callback)
+                .catch(() => undefined);
+        });
         return;
     }
     return callback();

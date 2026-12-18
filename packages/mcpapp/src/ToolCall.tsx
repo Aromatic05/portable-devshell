@@ -1,7 +1,12 @@
 import { useState, type ReactNode } from "react";
 import {
-    headlineFor, number, record, titleFor,
-    type ToolCallImage, type ToolCallPresentation, type ToolCallResult,
+    headlineFor,
+    number,
+    record,
+    titleFor,
+    type ToolCallImage,
+    type ToolCallPresentation,
+    type ToolCallResult,
 } from "./ToolCallModel.js";
 import { ToolCallDetails } from "./ToolCallRenderers.js";
 
@@ -22,7 +27,12 @@ function extractContentImages(contents: readonly unknown[]): ToolCallImage[] {
         if (part?.type !== "image" || typeof part.data !== "string") continue;
         const imageType = part.mimeType ?? part.mediaType;
         if (typeof imageType !== "string" || !allowedImageMediaType.test(imageType)) continue;
-        if (part.data.length === 0 || part.data.length > maxInlineImageChars || !allowedBase64.test(part.data)) continue;
+        if (
+            part.data.length === 0 ||
+            part.data.length > maxInlineImageChars ||
+            !allowedBase64.test(part.data)
+        )
+            continue;
         images.push({
             src: "data:" + imageType + ";base64," + part.data.replace(/\s/gu, ""),
             mediaType: imageType,
@@ -31,16 +41,26 @@ function extractContentImages(contents: readonly unknown[]): ToolCallImage[] {
     return images;
 }
 
-export function readToolCallWidgetPayload(metadata: unknown): {
-    input?: unknown; result: ToolCallResult;
-} | undefined {
+export function readToolCallWidgetPayload(metadata: unknown):
+    | {
+          input?: unknown;
+          result: ToolCallResult;
+      }
+    | undefined {
     const payload = record(record(metadata)?.[widgetPayloadKey]);
-    if (payload?.schema !== widgetPayloadSchema ||
+    if (
+        payload?.schema !== widgetPayloadSchema ||
         typeof payload.toolName !== "string" ||
-        !/^[a-zA-Z0-9_.:-]{1,128}$/u.test(payload.toolName)) return undefined;
+        !/^[a-zA-Z0-9_.:-]{1,128}$/u.test(payload.toolName)
+    )
+        return undefined;
     return {
         ...("input" in payload ? { input: payload.input } : {}),
-        result: { name: payload.toolName, isError: payload.isError === true, output: payload.output },
+        result: {
+            name: payload.toolName,
+            isError: payload.isError === true,
+            output: payload.output,
+        },
     };
 }
 
@@ -51,15 +71,24 @@ export function readToolCallResult(raw: unknown): ToolCallResult | undefined {
     const meta = record(value._meta);
     const identity = record(meta?.["portable-devshell/toolcall"]);
     const widget = readToolCallWidgetPayload(meta)?.result;
-    if (!("structuredContent" in value) && !("content" in value) && !identity && !widget) return undefined;
+    if (!("structuredContent" in value) && !("content" in value) && !identity && !widget)
+        return undefined;
     const contents = Array.isArray(value.content) ? value.content : [];
     const images = extractContentImages(contents);
     return {
-        ...(widget?.name ? { name: widget.name } :
-            typeof identity?.name === "string" ? { name: identity.name } : {}),
-        isError: widget?.isError ?? (value.isError === true),
-        ...(widget ? { output: widget.output } : "structuredContent" in value ? { output: value.structuredContent } :
-            "content" in value ? { output: value.content } : {}),
+        ...(widget?.name
+            ? { name: widget.name }
+            : typeof identity?.name === "string"
+              ? { name: identity.name }
+              : {}),
+        isError: widget?.isError ?? value.isError === true,
+        ...(widget
+            ? { output: widget.output }
+            : "structuredContent" in value
+              ? { output: value.structuredContent }
+              : "content" in value
+                ? { output: value.content }
+                : {}),
         ...(images.length > 0 ? { image: images[0], images } : {}),
     };
 }
@@ -74,17 +103,24 @@ export function restoreToolCallResult(globals?: unknown): ToolCallResult | undef
         // Widget payload is authoritative for structured text; native MCP image
         // bytes remain in the actual Tool Result, never duplicated in metadata.
         const native = nested ? readToolCallResult(nested) : undefined;
-        const nativeImages = native?.images?.length ? native.images
-            : native?.image ? [native.image] : [];
+        const nativeImages = native?.images?.length
+            ? native.images
+            : native?.image
+              ? [native.image]
+              : [];
         return nativeImages.length > 0
             ? { ...widget.result, image: nativeImages[0], images: nativeImages }
             : widget.result;
     }
-    if (nested) return readToolCallResult({
-        ...nested,
-        ...(openai && "toolOutput" in openai ? { structuredContent: openai.toolOutput } : {}),
-    });
-    if (metadata && ("portable-devshell/toolcall" in metadata || (openai && "toolOutput" in openai)))
+    if (nested)
+        return readToolCallResult({
+            ...nested,
+            ...(openai && "toolOutput" in openai ? { structuredContent: openai.toolOutput } : {}),
+        });
+    if (
+        metadata &&
+        ("portable-devshell/toolcall" in metadata || (openai && "toolOutput" in openai))
+    )
         return readToolCallResult({
             _meta: metadata,
             ...(openai && "toolOutput" in openai ? { structuredContent: openai.toolOutput } : {}),
@@ -98,8 +134,17 @@ export function restoreToolCallInput(globals?: unknown): unknown {
 }
 
 export function ToolCallCard({
-    input, result, enabled = true, onEnabledChange, name: assignedName,
-    purpose, summary, state, detail, onExpandedChange, expandedFooter,
+    input,
+    result,
+    enabled = true,
+    onEnabledChange,
+    name: assignedName,
+    purpose,
+    summary,
+    state,
+    detail,
+    onExpandedChange,
+    expandedFooter,
 }: {
     input?: unknown;
     result?: ToolCallResult;
@@ -119,40 +164,79 @@ export function ToolCallCard({
     const duration = number(record(result?.output)?.durationMs);
     const output = record(result?.output);
     const taskStatus = record(output?.task)?.status;
-    const partialFailure = (number(record(output?.editSummary)?.failedOperations) ?? 0) > 0 ||
-        (Array.isArray(output?.operations) && output.operations.some((entry) =>
-            record(entry)?.status === "failed"));
-    const exit = number(output?.exitCode) ?? (summary?.match(/exit\s+(\d+)/u)
-        ? Number(summary.match(/exit\s+(\d+)/u)?.[1]) : undefined);
-    const status = result?.isError || state === "failed" || state === "denied" ? "Failed" :
-        partialFailure ? "Partial failure" : state === "running" || state === "queued" ||
-        taskStatus === "running" || (!result && !detail) ? "Running" : "Completed";
-    const statusText = exit === undefined || status !== "Completed" ? status : status + " · exit " + exit;
-    if (!enabled) return <div className="toolcall-hidden">
-        <span>ToolCall hidden</span>
-        <button type="button" onClick={() => onEnabledChange?.(true)}>Show</button>
-    </div>;
-    return <section className="toolcall-card" aria-label="ToolCall result" data-expanded={expanded}>
-        <button type="button" className="toolcall-compact" aria-expanded={expanded}
-            onClick={() => {
-                const next = !expanded;
-                setExpanded(next);
-                onExpandedChange?.(next);
-            }}>
-            <span className="toolcall-line">
-                <strong>{titleFor(name)}</strong>
-                <span className="tc-tool-id">{name}</span>
-                <span data-kind={status === "Failed" || status === "Partial failure" ? "error" :
-                    status === "Running" ? "running" : "done"}>{statusText}</span>
-                {duration !== undefined && <span className="toolcall-duration">{Math.round(duration)}ms</span>}
-                <span className="toolcall-chevron" aria-hidden="true">⌄</span>
-            </span>
-            <span className="toolcall-description" title={headlineFor(view)}>{headlineFor(view)}</span>
-        </button>
-        {expanded && <div className="toolcall-expanded">
-            <ToolCallDetails {...view} />
-            {expandedFooter}
-            {summary && <div className="tc-summary">{summary}</div>}
-        </div>}
-    </section>;
+    const partialFailure =
+        (number(record(output?.editSummary)?.failedOperations) ?? 0) > 0 ||
+        (Array.isArray(output?.operations) &&
+            output.operations.some((entry) => record(entry)?.status === "failed"));
+    const exit =
+        number(output?.exitCode) ??
+        (summary?.match(/exit\s+(\d+)/u) ? Number(summary.match(/exit\s+(\d+)/u)?.[1]) : undefined);
+    const status =
+        result?.isError || state === "failed" || state === "denied"
+            ? "Failed"
+            : partialFailure
+              ? "Partial failure"
+              : state === "running" ||
+                  state === "queued" ||
+                  taskStatus === "running" ||
+                  (!result && !detail)
+                ? "Running"
+                : "Completed";
+    const statusText =
+        exit === undefined || status !== "Completed" ? status : status + " · exit " + exit;
+    if (!enabled)
+        return (
+            <div className="toolcall-hidden">
+                <span>ToolCall hidden</span>
+                <button type="button" onClick={() => onEnabledChange?.(true)}>
+                    Show
+                </button>
+            </div>
+        );
+    return (
+        <section className="toolcall-card" aria-label="ToolCall result" data-expanded={expanded}>
+            <button
+                type="button"
+                className="toolcall-compact"
+                aria-expanded={expanded}
+                onClick={() => {
+                    const next = !expanded;
+                    setExpanded(next);
+                    onExpandedChange?.(next);
+                }}
+            >
+                <span className="toolcall-line">
+                    <strong>{titleFor(name)}</strong>
+                    <span className="tc-tool-id">{name}</span>
+                    <span
+                        data-kind={
+                            status === "Failed" || status === "Partial failure"
+                                ? "error"
+                                : status === "Running"
+                                  ? "running"
+                                  : "done"
+                        }
+                    >
+                        {statusText}
+                    </span>
+                    {duration !== undefined && (
+                        <span className="toolcall-duration">{Math.round(duration)}ms</span>
+                    )}
+                    <span className="toolcall-chevron" aria-hidden="true">
+                        ⌄
+                    </span>
+                </span>
+                <span className="toolcall-description" title={headlineFor(view)}>
+                    {headlineFor(view)}
+                </span>
+            </button>
+            {expanded && (
+                <div className="toolcall-expanded">
+                    <ToolCallDetails {...view} />
+                    {expandedFooter}
+                    {summary && <div className="tc-summary">{summary}</div>}
+                </div>
+            )}
+        </section>
+    );
 }

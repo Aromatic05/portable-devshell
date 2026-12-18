@@ -75,16 +75,10 @@ test("Failed SQLite writes roll back and do not block subsequent serialized writ
     const h = await harness(t);
     await h.store.write(installed);
     h.database.failNextCommit();
-    await assert.rejects(
-        h.store.write(emptyAgentProviderRegistry()),
-        /injected commit failure/u,
-    );
+    await assert.rejects(h.store.write(emptyAgentProviderRegistry()), /injected commit failure/u);
     assert.deepEqual(await h.store.read(), installed);
     const disabled = { ...installed, providers: { pi: { enabled: false } } };
-    await Promise.all([
-        h.store.write(emptyAgentProviderRegistry()),
-        h.store.write(disabled),
-    ]);
+    await Promise.all([h.store.write(emptyAgentProviderRegistry()), h.store.write(disabled)]);
     assert.deepEqual(await h.store.read(), disabled);
     assert.equal(h.database.opens, 1);
     await h.store.close();
@@ -95,10 +89,7 @@ test("Failed SQLite writes roll back and do not block subsequent serialized writ
 
 test("Invalid legacy data rolls back initialization and releases the handle for retry", async (t) => {
     const h = await harness(t);
-    await writeFile(
-        h.legacyPath,
-        '{"schemaVersion":2,"providers":{"pi":{"enabled":"yes"}}}',
-    );
+    await writeFile(h.legacyPath, '{"schemaVersion":2,"providers":{"pi":{"enabled":"yes"}}}');
     await assert.rejects(h.store.read(), /registry entry is invalid/u);
     assert.equal(h.database.closes, 1);
     await writeFile(h.legacyPath, JSON.stringify(installed));
@@ -123,10 +114,7 @@ async function harness(t: test.TestContext) {
     const database = databaseFixture(join(root, "providers.sqlite3"));
     const stores: AgentProviderRegistryStore[] = [];
     const reopen = () => {
-        const store = new AgentProviderRegistryStore(
-            database.capability,
-            legacyPath,
-        );
+        const store = new AgentProviderRegistryStore(database.capability, legacyPath);
         stores.push(store);
         return store;
     };

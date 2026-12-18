@@ -1,10 +1,18 @@
 import { Errors } from "../../util/Errors.js";
-import { SnapshotProjection} from "../../client/Snapshot.js";
+import { SnapshotProjection } from "../../client/Snapshot.js";
 import type { OfficialExtensionId } from "./Catalog.js";
 import type {
-    ExtensionCatalogInstallResult, ExtensionChangeEvent, ExtensionPublicRuntimeRecord,
-    ExtensionRemoveResult, ExtensionRuntimeRecord, ExtensionSnapshot,
-    TuiPageDescriptor, TuiPageSnapshot, WebApplicationDescriptor, WebPageDescriptor, WebPageSnapshot,
+    ExtensionCatalogInstallResult,
+    ExtensionChangeEvent,
+    ExtensionPublicRuntimeRecord,
+    ExtensionRemoveResult,
+    ExtensionRuntimeRecord,
+    ExtensionSnapshot,
+    TuiPageDescriptor,
+    TuiPageSnapshot,
+    WebApplicationDescriptor,
+    WebPageDescriptor,
+    WebPageSnapshot,
 } from "./Model.js";
 import type { ExtensionRuntimeTransport, TuiPageTransport, WebPageTransport } from "./Transport.js";
 
@@ -24,7 +32,11 @@ export interface ExtensionViewModelState {
 }
 
 export class ExtensionViewModel {
-    readonly #projection: SnapshotProjection<ExtensionViewModelState, ExtensionSnapshot, ExtensionChangeEvent>;
+    readonly #projection: SnapshotProjection<
+        ExtensionViewModelState,
+        ExtensionSnapshot,
+        ExtensionChangeEvent
+    >;
     readonly #runtime: ExtensionRuntimeTransport;
     readonly #tui: TuiPageTransport;
     readonly #versions = new Map<string, number>();
@@ -34,7 +46,11 @@ export class ExtensionViewModel {
         this.#runtime = runtime;
         this.#tui = tui;
         this.#web = web;
-        this.#projection = new SnapshotProjection<ExtensionViewModelState, ExtensionSnapshot, ExtensionChangeEvent>(
+        this.#projection = new SnapshotProjection<
+            ExtensionViewModelState,
+            ExtensionSnapshot,
+            ExtensionChangeEvent
+        >(
             emptyState,
             () => runtime.snapshot(),
             (revision) => runtime.subscribe(revision),
@@ -61,53 +77,97 @@ export class ExtensionViewModel {
         );
     }
 
-    get state(): Readonly<ExtensionViewModelState> { return this.#projection.state; }
-    getSnapshot(): Readonly<ExtensionViewModelState> { return this.#projection.state; }
-    subscribe(listener: () => void): () => void { return this.#projection.subscribe(listener); }
-    async refreshCatalogs(): Promise<void> { await this.#projection.coalescedRead(); }
+    get state(): Readonly<ExtensionViewModelState> {
+        return this.#projection.state;
+    }
+    getSnapshot(): Readonly<ExtensionViewModelState> {
+        return this.#projection.state;
+    }
+    subscribe(listener: () => void): () => void {
+        return this.#projection.subscribe(listener);
+    }
+    async refreshCatalogs(): Promise<void> {
+        await this.#projection.coalescedRead();
+    }
 
     install(sourcePath: string): Promise<ExtensionRuntimeRecord> {
-        return this.#mutateExtensions(() => this.#runtime.install(sourcePath), (record) => this.#upsertExtension(record));
+        return this.#mutateExtensions(
+            () => this.#runtime.install(sourcePath),
+            (record) => this.#upsertExtension(record),
+        );
     }
 
     installFromCatalog(
         extensionId: OfficialExtensionId,
-        options?: { instance?: string; noRuntime?: boolean; signal?: AbortSignal; version?: string },
+        options?: {
+            instance?: string;
+            noRuntime?: boolean;
+            signal?: AbortSignal;
+            version?: string;
+        },
     ): Promise<ExtensionCatalogInstallResult> {
         const installFromCatalog = this.#runtime.installFromCatalog;
         if (installFromCatalog === undefined) {
-            return Promise.reject(new Error("Extension catalog installation is unavailable on this transport."));
+            return Promise.reject(
+                new Error("Extension catalog installation is unavailable on this transport."),
+            );
         }
-        return this.#mutateExtensions(() => installFromCatalog(extensionId, options), (result) => this.#upsertExtension(result.extension));
+        return this.#mutateExtensions(
+            () => installFromCatalog(extensionId, options),
+            (result) => this.#upsertExtension(result.extension),
+        );
     }
 
     enable(extensionId: string): Promise<ExtensionRuntimeRecord> {
-        return this.#mutateExtensions(() => this.#runtime.enable(extensionId), (record) => this.#upsertExtension(record));
+        return this.#mutateExtensions(
+            () => this.#runtime.enable(extensionId),
+            (record) => this.#upsertExtension(record),
+        );
     }
 
     disable(extensionId: string, options?: { cascade?: boolean }): Promise<ExtensionRuntimeRecord> {
-        return this.#mutateExtensions(() => this.#runtime.disable(extensionId, options), (record) => this.#upsertExtension(record));
+        return this.#mutateExtensions(
+            () => this.#runtime.disable(extensionId, options),
+            (record) => this.#upsertExtension(record),
+        );
     }
 
     reload(extensionId: string): Promise<ExtensionRuntimeRecord> {
-        return this.#mutateExtensions(() => this.#runtime.reload(extensionId), (record) => this.#upsertExtension(record));
+        return this.#mutateExtensions(
+            () => this.#runtime.reload(extensionId),
+            (record) => this.#upsertExtension(record),
+        );
     }
 
     remove(extensionId: string, purge = false): Promise<ExtensionRemoveResult> {
-        return this.#mutateExtensions(() => this.#runtime.remove(extensionId, purge), (result) => this.#removeExtension(result.id));
+        return this.#mutateExtensions(
+            () => this.#runtime.remove(extensionId, purge),
+            (result) => this.#removeExtension(result.id),
+        );
     }
 
-    readTuiPage(pageId: string): Promise<TuiPageSnapshot> { return this.#readPage("tui", pageId, () => this.#tui.page(pageId)); }
-    tuiAction(pageId: string, actionId: string, itemId?: string): Promise<TuiPageSnapshot> { return this.#readPage("tui", pageId, () => this.#tui.action(pageId, actionId, itemId)); }
-    readWebPage(pageId: string): Promise<WebPageSnapshot> { return this.#readPage("web", pageId, () => this.#web.page(pageId)); }
-    webAction(pageId: string, actionId: string, rowId?: string): Promise<WebPageSnapshot> { return this.#readPage("web", pageId, () => this.#web.action(pageId, actionId, rowId)); }
+    readTuiPage(pageId: string): Promise<TuiPageSnapshot> {
+        return this.#readPage("tui", pageId, () => this.#tui.page(pageId));
+    }
+    tuiAction(pageId: string, actionId: string, itemId?: string): Promise<TuiPageSnapshot> {
+        return this.#readPage("tui", pageId, () => this.#tui.action(pageId, actionId, itemId));
+    }
+    readWebPage(pageId: string): Promise<WebPageSnapshot> {
+        return this.#readPage("web", pageId, () => this.#web.page(pageId));
+    }
+    webAction(pageId: string, actionId: string, rowId?: string): Promise<WebPageSnapshot> {
+        return this.#readPage("web", pageId, () => this.#web.action(pageId, actionId, rowId));
+    }
 
     close(): void {
         this.#versions.clear();
         this.#projection.close();
     }
 
-    async #mutateExtensions<Result>(operation: () => Promise<Result>, apply: (result: Result) => void): Promise<Result> {
+    async #mutateExtensions<Result>(
+        operation: () => Promise<Result>,
+        apply: (result: Result) => void,
+    ): Promise<Result> {
         const epoch = this.#projection.epoch;
         const revision = this.#projection.state.revision;
         this.#projection.invalidate();
@@ -140,7 +200,8 @@ export class ExtensionViewModel {
         const mapKey = surface === "tui" ? "tuiSnapshots" : "webSnapshots";
         try {
             const snapshot = await read();
-            if (epoch !== this.#projection.epoch || this.#versions.get(key) !== version) return snapshot;
+            if (epoch !== this.#projection.epoch || this.#versions.get(key) !== version)
+                return snapshot;
             this.#projection.patch((current) => ({
                 [failureKey]: undefined,
                 [mapKey]: new Map(current[mapKey] as ReadonlyMap<string, T>).set(pageId, snapshot),
@@ -157,7 +218,10 @@ export class ExtensionViewModel {
     #upsertExtension(record: ExtensionRuntimeRecord): void {
         const { retired: _retired, ...publicRecord } = record;
         this.#projection.patch((current) => ({
-            extensions: orderExtensions([...current.extensions.filter((entry) => entry.id !== record.id), publicRecord]),
+            extensions: orderExtensions([
+                ...current.extensions.filter((entry) => entry.id !== record.id),
+                publicRecord,
+            ]),
         }));
     }
 
@@ -176,20 +240,35 @@ export class ExtensionViewModel {
     #invalidateRemovedPages(prefix: string, pages: readonly { id: string }[]): void {
         const ids = new Set(pages.map((page) => page.id));
         for (const key of this.#versions.keys()) {
-            if (key.startsWith(prefix) && !ids.has(key.slice(prefix.length))) this.#nextVersion(key);
+            if (key.startsWith(prefix) && !ids.has(key.slice(prefix.length)))
+                this.#nextVersion(key);
         }
     }
 }
 
 const emptyState = (): ExtensionViewModelState => ({
-    extensions: [], revision: 0, tuiPages: [], tuiSnapshots: new Map(), tuiSupported: true,
-    webApplications: [], webPages: [], webSnapshots: new Map(), webSupported: true,
+    extensions: [],
+    revision: 0,
+    tuiPages: [],
+    tuiSnapshots: new Map(),
+    tuiSupported: true,
+    webApplications: [],
+    webPages: [],
+    webSnapshots: new Map(),
+    webSupported: true,
 });
-const orderExtensions = (records: readonly ExtensionPublicRuntimeRecord[]): ExtensionPublicRuntimeRecord[] =>
+const orderExtensions = (
+    records: readonly ExtensionPublicRuntimeRecord[],
+): ExtensionPublicRuntimeRecord[] =>
     [...records].sort((left, right) => left.id.localeCompare(right.id));
 const orderPages = <D extends { id: string; title: string }>(pages: readonly D[]): D[] =>
-    [...pages].sort((left, right) => left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
-const pruneSnapshots = <S>(snapshots: ReadonlyMap<string, S>, pages: readonly { id: string }[]): ReadonlyMap<string, S> => {
+    [...pages].sort(
+        (left, right) => left.title.localeCompare(right.title) || left.id.localeCompare(right.id),
+    );
+const pruneSnapshots = <S>(
+    snapshots: ReadonlyMap<string, S>,
+    pages: readonly { id: string }[],
+): ReadonlyMap<string, S> => {
     const ids = new Set(pages.map((page) => page.id));
     const pruned = new Map<string, S>();
     for (const [id, snapshot] of snapshots) if (ids.has(id)) pruned.set(id, snapshot);

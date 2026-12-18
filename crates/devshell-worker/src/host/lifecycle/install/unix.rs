@@ -67,7 +67,8 @@ fn installed_payload_is_valid(binary: &Path, sha_file: &Path, expected_sha: &str
     let Ok(recorded) = fs::read_to_string(sha_file) else {
         return false;
     };
-    recorded.trim() == expected_sha && hex(digest::digest(&digest::SHA256, &bytes).as_ref()) == expected_sha
+    recorded.trim() == expected_sha
+        && hex(digest::digest(&digest::SHA256, &bytes).as_ref()) == expected_sha
 }
 
 fn activate_alias(path: &Path, target: &Path) -> Result<(), String> {

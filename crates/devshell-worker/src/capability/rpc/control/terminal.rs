@@ -14,26 +14,47 @@ use crate::capability::terminal::{
 };
 
 pub type TerminalLeaseBindings = ResourceLeaseBindings;
-pub fn new_terminal_lease_bindings() -> TerminalLeaseBindings { new_resource_lease_bindings() }
+pub fn new_terminal_lease_bindings() -> TerminalLeaseBindings {
+    new_resource_lease_bindings()
+}
 
 fn force_kill_logged(manager: &TerminalManager, terminal_id: &str, reason: &str) {
     if let Err(error) = manager.force_kill(terminal_id) {
-        eprintln!("failed to kill terminal {terminal_id} ({reason}): [{}] {}", error.code, error.message);
+        eprintln!(
+            "failed to kill terminal {terminal_id} ({reason}): [{}] {}",
+            error.code, error.message
+        );
     }
 }
 
-pub fn open(manager: TerminalManager, leases: Arc<OperationLeaseRegistry>, bindings: TerminalLeaseBindings) -> Arc<dyn ControlHandler> {
+pub fn open(
+    manager: TerminalManager,
+    leases: Arc<OperationLeaseRegistry>,
+    bindings: TerminalLeaseBindings,
+) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
         let input: TerminalOpenInput = parse_params(request)?;
-        let (lease_id, ttl_ms) = resolve_lease_params(input.operation_lease_id.clone(), input.lease_ttl_ms, request.context.as_ref());
+        let (lease_id, ttl_ms) = resolve_lease_params(
+            input.operation_lease_id.clone(),
+            input.lease_ttl_ms,
+            request.context.as_ref(),
+        );
         if let Some(id) = lease_id.as_deref() {
             leases.ensure_registerable(id, ttl_ms, request.owner.as_ref())?;
         }
         let descriptor = manager.open(input)?;
         if let Some(id) = lease_id {
-            let (kill_manager, expire_tid, rollback_tid) = (manager.clone(), descriptor.terminal_id.clone(), descriptor.terminal_id.clone());
+            let (kill_manager, expire_tid, rollback_tid) = (
+                manager.clone(),
+                descriptor.terminal_id.clone(),
+                descriptor.terminal_id.clone(),
+            );
             leases.bind_resource(
-                &bindings, descriptor.terminal_id.clone(), &id, ttl_ms, request.owner.as_ref(),
+                &bindings,
+                descriptor.terminal_id.clone(),
+                &id,
+                ttl_ms,
+                request.owner.as_ref(),
                 move || force_kill_logged(&kill_manager, &expire_tid, "operation lease expiry"),
                 || force_kill_logged(&manager, &rollback_tid, "lease bind rollback"),
             )?;
@@ -43,7 +64,9 @@ pub fn open(manager: TerminalManager, leases: Arc<OperationLeaseRegistry>, bindi
 }
 
 pub fn attach(manager: TerminalManager) -> Arc<dyn ControlHandler> {
-    control_handler(move |request| serialize(manager.attach(parse_params::<TerminalAttachInput>(request)?)?))
+    control_handler(move |request| {
+        serialize(manager.attach(parse_params::<TerminalAttachInput>(request)?)?)
+    })
 }
 
 pub fn write(manager: TerminalManager) -> Arc<dyn ControlHandler> {
@@ -54,12 +77,18 @@ pub fn resize(manager: TerminalManager) -> Arc<dyn ControlHandler> {
     control_handler(move |request| manager.resize(parse_params::<TerminalResizeInput>(request)?))
 }
 
-pub fn kill(manager: TerminalManager, leases: Arc<OperationLeaseRegistry>, bindings: TerminalLeaseBindings) -> Arc<dyn ControlHandler> {
+pub fn kill(
+    manager: TerminalManager,
+    leases: Arc<OperationLeaseRegistry>,
+    bindings: TerminalLeaseBindings,
+) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
         let input: TerminalCommandInput = parse_params(request)?;
         let bound = lookup_owned_binding(&bindings, &input.terminal_id, request.owner.as_ref())?;
         let descriptor = manager.kill(input)?;
-        if let Some(binding) = bound { leases.unbind_resource(&bindings, &descriptor.terminal_id, &binding); }
+        if let Some(binding) = bound {
+            leases.unbind_resource(&bindings, &descriptor.terminal_id, &binding);
+        }
         serialize(descriptor)
     })
 }
@@ -78,16 +107,24 @@ pub fn control(manager: TerminalManager) -> Arc<dyn ControlHandler> {
 }
 
 pub fn inspect(manager: TerminalManager) -> Arc<dyn ControlHandler> {
-    control_handler(move |request| serialize(manager.inspect(parse_params::<TerminalInspectInput>(request)?)?))
+    control_handler(move |request| {
+        serialize(manager.inspect(parse_params::<TerminalInspectInput>(request)?)?)
+    })
 }
 
 pub fn direct_offer(manager: TerminalManager) -> Arc<dyn ControlHandler> {
-    control_handler(move |request| serialize(manager.direct_offer(parse_params::<TerminalDirectOfferInput>(request)?)?))
+    control_handler(move |request| {
+        serialize(manager.direct_offer(parse_params::<TerminalDirectOfferInput>(request)?)?)
+    })
 }
 
 pub fn direct_invalidate(manager: TerminalManager) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
-        let terminal_id = request.params.get("terminalId").and_then(|v| v.as_str()).unwrap_or("");
+        let terminal_id = request
+            .params
+            .get("terminalId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         Ok(manager.direct_invalidate(terminal_id))
     })
 }

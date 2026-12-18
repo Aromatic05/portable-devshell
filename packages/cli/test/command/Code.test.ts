@@ -24,10 +24,7 @@ import {
     type CliOutputFormat,
 } from "../../src/command/Dispatch.js";
 import { CliParser } from "../../src/command/Parse.js";
-import {
-    renderCliTopicUsage,
-    renderCliUsage,
-} from "../../src/command/Usage.js";
+import { renderCliTopicUsage, renderCliUsage } from "../../src/command/Usage.js";
 
 function createBuffer(): {
     flush: () => string;
@@ -74,11 +71,8 @@ function makeContext(options: {
         },
         writeRecords: (values: readonly unknown[], text: string) => {
             if (outputFormat === "text") stdout.write(text);
-            else if (outputFormat === "json")
-                stdout.write(`${JSON.stringify(values, null, 2)}\n`);
-            else
-                for (const entry of values)
-                    stdout.write(`${JSON.stringify(entry)}\n`);
+            else if (outputFormat === "json") stdout.write(`${JSON.stringify(values, null, 2)}\n`);
+            else for (const entry of values) stdout.write(`${JSON.stringify(entry)}\n`);
         },
         writeValue: (value: unknown, text: string) => {
             if (outputFormat === "text") stdout.write(text);
@@ -91,9 +85,7 @@ function makeContext(options: {
     return { context, stderr, stdout };
 }
 
-function makeEvalResult(
-    overrides: Partial<CodeEvalResult> = {},
-): CodeEvalResult {
+function makeEvalResult(overrides: Partial<CodeEvalResult> = {}): CodeEvalResult {
     return {
         hasValue: false,
         logs: [],
@@ -155,13 +147,7 @@ test("CliParser parses code eval, options before/after positional, --, -f, -, --
     );
 
     assert.deepEqual(
-        parser.parse([
-            "code",
-            "1 + 2",
-            "--instance=beta",
-            "--workspace=/ws",
-            "--timeout=1500",
-        ]),
+        parser.parse(["code", "1 + 2", "--instance=beta", "--workspace=/ws", "--timeout=1500"]),
         {
             input: { kind: "inline-or-file", value: "1 + 2" },
             instance: "beta",
@@ -171,14 +157,11 @@ test("CliParser parses code eval, options before/after positional, --, -f, -, --
         },
     );
 
-    assert.deepEqual(
-        parser.parse(["code", "-i", "alpha", "--", "-1 + 2"]),
-        {
-            input: { kind: "inline-or-file", value: "-1 + 2" },
-            instance: "alpha",
-            kind: "code.eval",
-        },
-    );
+    assert.deepEqual(parser.parse(["code", "-i", "alpha", "--", "-1 + 2"]), {
+        input: { kind: "inline-or-file", value: "-1 + 2" },
+        instance: "alpha",
+        kind: "code.eval",
+    });
 
     assert.deepEqual(parser.parse(["code", "--", "-h"]), {
         input: { kind: "inline-or-file", value: "-h" },
@@ -211,32 +194,15 @@ test("CliParser parses code eval, options before/after positional, --, -f, -, --
         kind: "code.describe",
     });
 
-    assert.deepEqual(
-        parser.parse([
-            "code",
-            "--dts",
-            "fs",
-            "--filter",
-            "read",
-            "-i",
-            "alpha",
-        ]),
-        {
-            filter: "read",
-            instance: "alpha",
-            kind: "code.describe",
-            target: "fs",
-        },
-    );
+    assert.deepEqual(parser.parse(["code", "--dts", "fs", "--filter", "read", "-i", "alpha"]), {
+        filter: "read",
+        instance: "alpha",
+        kind: "code.describe",
+        target: "fs",
+    });
 
     assert.deepEqual(
-        parser.parse([
-            "code",
-            "--filter=list",
-            "--instance=alpha",
-            "--dts",
-            "instance",
-        ]),
+        parser.parse(["code", "--filter=list", "--instance=alpha", "--dts", "instance"]),
         {
             filter: "list",
             instance: "alpha",
@@ -256,26 +222,14 @@ test("CliParser rejects invalid code flags and argument combinations", () => {
             error.code === "cli.usage" &&
             /Unknown option for code: --unknown/u.test(error.message),
     );
-    assert.throws(
-        () => parser.parse(["code", "-i"]),
-        /requires a value/u,
-    );
-    assert.throws(
-        () => parser.parse(["code", "--timeout", "0", "1"]),
-        /positive integer/u,
-    );
-    assert.throws(
-        () => parser.parse(["code", "--timeout", "abc", "1"]),
-        /positive integer/u,
-    );
+    assert.throws(() => parser.parse(["code", "-i"]), /requires a value/u);
+    assert.throws(() => parser.parse(["code", "--timeout", "0", "1"]), /positive integer/u);
+    assert.throws(() => parser.parse(["code", "--timeout", "abc", "1"]), /positive integer/u);
     assert.throws(
         () => parser.parse(["code", "--filter", "fs", "1 + 1"]),
         /--filter is only supported with --dts/u,
     );
-    assert.throws(
-        () => parser.parse(["code", "--dts", "-f", "a.js"]),
-        /--dts cannot be combined/u,
-    );
+    assert.throws(() => parser.parse(["code", "--dts", "-f", "a.js"]), /--dts cannot be combined/u);
     assert.throws(
         () => parser.parse(["code", "--dts", "-w", "/repo"]),
         /--dts cannot be combined/u,
@@ -296,14 +250,8 @@ test("CliParser rejects invalid code flags and argument combinations", () => {
         () => parser.parse(["code", "-f", "a.js", "-f", "b.js"]),
         /--file may only be specified once/u,
     );
-    assert.throws(
-        () => parser.parse(["code", "1 + 1", "2 + 2"]),
-        /Unexpected argument for code/u,
-    );
-    assert.throws(
-        () => parser.parse(["code", "-i", "alpha"]),
-        /code requires/u,
-    );
+    assert.throws(() => parser.parse(["code", "1 + 1", "2 + 2"]), /Unexpected argument for code/u);
+    assert.throws(() => parser.parse(["code", "-i", "alpha"]), /code requires/u);
 });
 
 test("commandUsesControlClient and usage output cover code commands", () => {
@@ -315,10 +263,7 @@ test("commandUsesControlClient and usage output cover code commands", () => {
         true,
     );
     assert.equal(commandUsesControlClient({ kind: "code.describe" }), true);
-    assert.equal(
-        commandUsesControlClient({ kind: "help", topic: "code" }),
-        false,
-    );
+    assert.equal(commandUsesControlClient({ kind: "help", topic: "code" }), false);
 
     const rootUsage = renderCliUsage();
     assert.match(rootUsage, /\bcode\b/u);
@@ -380,15 +325,11 @@ test("executeCodeCommand streams text logs live to stdout/stderr and formats ret
             workspace: "/repo",
         },
     ]);
-    assert.equal(
-        stdout.flush(),
-        'hello log\nhello info\n{\n  "ok": true,\n  "count": 2\n}\n',
-    );
+    assert.equal(stdout.flush(), 'hello log\nhello info\n{\n  "ok": true,\n  "count": 2\n}\n');
     assert.equal(stderr.flush(), "careful warn\nboom err\n");
 
     // String values print verbatim with trailing newline; no value prints nothing extra.
-    transport.eval = async () =>
-        makeEvalResult({ hasValue: true, value: "plain text result" });
+    transport.eval = async () => makeEvalResult({ hasValue: true, value: "plain text result" });
     await executeCodeCommand(
         {
             input: { kind: "inline-or-file", value: "'plain text result'" },
@@ -582,7 +523,9 @@ test("code stdin preserves UTF-8 characters split across pipe chunks", async () 
     const { context } = makeContext({
         stdin: Readable.from([bytes.subarray(0, 9), bytes.subarray(9, 16), bytes.subarray(16)]),
         code: {
-            describe: async () => { throw new Error("unexpected describe"); },
+            describe: async () => {
+                throw new Error("unexpected describe");
+            },
             eval: async (request) => {
                 assert.equal(request.source, source);
                 return makeEvalResult();
@@ -618,9 +561,7 @@ test("executeCodeCommand executes --dts in text and json modes", async () => {
         },
         textHarness.context,
     );
-    assert.deepEqual(describeRequests, [
-        { filter: "list", instance: "alpha", target: "fs" },
-    ]);
+    assert.deepEqual(describeRequests, [{ filter: "list", instance: "alpha", target: "fs" }]);
     assert.equal(textHarness.stdout.flush(), `${describeResult.dts}\n`);
 
     const jsonHarness = makeContext({ code: transport, outputFormat: "json" });
@@ -760,11 +701,21 @@ test("CliMain handles devshell code --help locally and routes code commands thro
 
 test("text output reports truncation on stderr even when the log and value were dropped", async () => {
     const result = makeEvalResult();
-    const { context, stdout, stderr } = makeContext({ code: {
-        describe: async () => { throw new Error("unexpected describe"); },
-        eval: async () => ({ ...result, meta: { ...result.meta, truncatedLogs: true, truncatedValue: true } }),
-    } });
-    await executeCodeCommand({ kind: "code.eval", input: { kind: "inline-or-file", value: "console.log('x')" } }, context);
+    const { context, stdout, stderr } = makeContext({
+        code: {
+            describe: async () => {
+                throw new Error("unexpected describe");
+            },
+            eval: async () => ({
+                ...result,
+                meta: { ...result.meta, truncatedLogs: true, truncatedValue: true },
+            }),
+        },
+    });
+    await executeCodeCommand(
+        { kind: "code.eval", input: { kind: "inline-or-file", value: "console.log('x')" } },
+        context,
+    );
     assert.equal(stdout.peek(), "");
     assert.equal(stderr.peek(), "Code Mode logs truncated.\nCode Mode return value truncated.\n");
 });

@@ -3,11 +3,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
-import {
-    connect as connectNet,
-    createServer as createNetServer,
-    type Socket,
-} from "node:net";
+import { connect as connectNet, createServer as createNetServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -65,9 +61,7 @@ function rsyncWorkerTestOptions(): { skip: false | string } {
     };
 }
 
-async function readSocketLine(
-    socket: Socket,
-): Promise<{ line: string; remainder: Buffer }> {
+async function readSocketLine(socket: Socket): Promise<{ line: string; remainder: Buffer }> {
     return await new Promise((resolve, reject) => {
         let buffered = Buffer.alloc(0);
         const cleanup = () => {
@@ -161,14 +155,11 @@ async function bridgeRsyncRemoteShell(
         if (stream !== undefined) {
             await stream
                 .cancel({
-                    message:
-                        error instanceof Error ? error.message : String(error),
+                    message: error instanceof Error ? error.message : String(error),
                 })
                 .catch(() => undefined);
         }
-        socket.destroy(
-            error instanceof Error ? error : new Error(String(error)),
-        );
+        socket.destroy(error instanceof Error ? error : new Error(String(error)));
         throw error;
     } finally {
         protocol?.close();
@@ -181,8 +172,7 @@ test(
     async (t) => {
         const workspacePath = await createTestTempDirectory("instance");
         const homeDirectory = await createTestTempDirectory("instance-home");
-        const runtimeDirectory =
-            await createTestTempDirectory("instance-runtime");
+        const runtimeDirectory = await createTestTempDirectory("instance-runtime");
         const instanceName = asInstanceName(`task-6-${process.pid}`);
         const instance = createTestWorkerInstance({
             env: {
@@ -211,9 +201,7 @@ test(
         assert.equal(started.ready, true);
         assert.equal(instance.supervision.handshake?.instance, instanceName);
         assert.equal(instance.supervision.handshake?.homeDirectory, homeDirectory);
-        const bashRun = (await instance.readWorkerTools()).find(
-            (tool) => tool.name === "bash_run",
-        );
+        const bashRun = (await instance.readWorkerTools()).find((tool) => tool.name === "bash_run");
         assert.notEqual(bashRun, undefined);
         assert.notEqual(bashRun?.inputSchema, undefined);
         const fileGlob = (await instance.readWorkerTools()).find(
@@ -275,12 +263,8 @@ test(
     realWorkerTestOptions(workerBinaryPath),
     async (t) => {
         const workspacePath = await createTestTempDirectory("artifact-frame");
-        const homeDirectory = await createTestTempDirectory(
-            "artifact-frame-home",
-        );
-        const runtimeDirectory = await createTestTempDirectory(
-            "artifact-frame-runtime",
-        );
+        const homeDirectory = await createTestTempDirectory("artifact-frame-home");
+        const runtimeDirectory = await createTestTempDirectory("artifact-frame-runtime");
         const instanceName = asInstanceName(`artifact-frame-${process.pid}`);
         const source = Buffer.alloc(700 * 1024);
         for (let index = 0; index < source.length; index += 1) {
@@ -335,9 +319,7 @@ test(
             receiveId: receive.receiveId,
         });
         assert.equal(written.receivedBytes, source.byteLength);
-        const finished = await instance.execution.artifact.finishArtifactReceive(
-            receive.receiveId,
-        );
+        const finished = await instance.execution.artifact.finishArtifactReceive(receive.receiveId);
         assert.equal(finished.bytes, source.byteLength);
         assert.deepEqual(await readFile(`${workspacePath}/copy.bin`), source);
         await instance.execution.artifact.closeArtifactPayload(opened.payloadId);
@@ -349,12 +331,8 @@ test(
     realWorkerTestOptions(workerBinaryPath),
     async (t) => {
         const workspacePath = await createTestTempDirectory("service-consumer");
-        const homeDirectory = await createTestTempDirectory(
-            "service-consumer-home",
-        );
-        const runtimeDirectory = await createTestTempDirectory(
-            "service-consumer-runtime",
-        );
+        const homeDirectory = await createTestTempDirectory("service-consumer-home");
+        const runtimeDirectory = await createTestTempDirectory("service-consumer-runtime");
         const instanceName = asInstanceName(`service-consumer-${process.pid}`);
         const httpBody = "http-over-devshell";
         const server = createHttpServer((request, response) => {
@@ -404,92 +382,84 @@ test(
             port: address.port,
         });
         await tcp.write(
-            Buffer.from(
-                "GET /probe HTTP/1.1\r\nHost: devshell\r\nConnection: close\r\n\r\n",
-            ),
+            Buffer.from("GET /probe HTTP/1.1\r\nHost: devshell\r\nConnection: close\r\n\r\n"),
         );
         await tcp.finish();
         const httpResponse = (await readServiceStream(tcp)).toString("utf8");
         assert.match(httpResponse, /^HTTP\/1\.1 200 OK\r\n/u);
         assert.match(httpResponse, /\r\n\r\nhttp-over-devshell$/u);
 
-        const socksServer = createNetServer(
-            { allowHalfOpen: true },
-            (client) => {
-                let buffered = Buffer.alloc(0);
-                let connecting = false;
-                let stage: "greeting" | "request" | "tunnel" = "greeting";
-                let upstream: Socket | undefined;
+        const socksServer = createNetServer({ allowHalfOpen: true }, (client) => {
+            let buffered = Buffer.alloc(0);
+            let connecting = false;
+            let stage: "greeting" | "request" | "tunnel" = "greeting";
+            let upstream: Socket | undefined;
 
-                const fail = (message: string) => {
-                    client.destroy(new Error(message));
-                };
-                const flush = () => {
-                    if (stage === "tunnel") {
-                        if (buffered.byteLength > 0) {
-                            upstream!.write(buffered);
-                            buffered = Buffer.alloc(0);
-                        }
+            const fail = (message: string) => {
+                client.destroy(new Error(message));
+            };
+            const flush = () => {
+                if (stage === "tunnel") {
+                    if (buffered.byteLength > 0) {
+                        upstream!.write(buffered);
+                        buffered = Buffer.alloc(0);
+                    }
+                    return;
+                }
+                if (connecting) return;
+                if (stage === "greeting") {
+                    if (buffered.byteLength < 2) return;
+                    const methodCount = buffered[1]!;
+                    if (buffered.byteLength < 2 + methodCount) return;
+                    const methods = buffered.subarray(2, 2 + methodCount);
+                    if (buffered[0] !== 0x05 || !methods.includes(0x00)) {
+                        fail("unsupported SOCKS5 greeting");
                         return;
                     }
-                    if (connecting) return;
-                    if (stage === "greeting") {
-                        if (buffered.byteLength < 2) return;
-                        const methodCount = buffered[1]!;
-                        if (buffered.byteLength < 2 + methodCount) return;
-                        const methods = buffered.subarray(2, 2 + methodCount);
-                        if (buffered[0] !== 0x05 || !methods.includes(0x00)) {
-                            fail("unsupported SOCKS5 greeting");
-                            return;
-                        }
-                        buffered = buffered.subarray(2 + methodCount);
-                        client.write(Buffer.from([0x05, 0x00]));
-                        stage = "request";
-                    }
-                    if (stage !== "request" || buffered.byteLength < 4) return;
-                    if (
-                        buffered[0] !== 0x05 ||
-                        buffered[1] !== 0x01 ||
-                        buffered[2] !== 0x00 ||
-                        buffered[3] !== 0x01
-                    ) {
-                        fail("unsupported SOCKS5 CONNECT request");
-                        return;
-                    }
-                    if (buffered.byteLength < 10) return;
-                    const host = Array.from(buffered.subarray(4, 8)).join(".");
-                    const port = buffered.readUInt16BE(8);
-                    buffered = buffered.subarray(10);
-                    connecting = true;
-                    const remote = connectNet({ host, port }, () => {
-                        upstream = remote;
-                        connecting = false;
-                        stage = "tunnel";
-                        client.write(
-                            Buffer.from([
-                                0x05, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
-                                0x00, 0x00,
-                            ]),
-                        );
-                        flush();
-                    });
-                    remote.on("data", (chunk) => client.write(chunk));
-                    remote.on("end", () => client.end());
-                    remote.on("error", (error) => client.destroy(error));
-                };
-
-                client.on("data", (chunk) => {
-                    if (stage === "tunnel") {
-                        upstream!.write(chunk);
-                        return;
-                    }
-                    buffered = Buffer.concat([buffered, chunk]);
+                    buffered = buffered.subarray(2 + methodCount);
+                    client.write(Buffer.from([0x05, 0x00]));
+                    stage = "request";
+                }
+                if (stage !== "request" || buffered.byteLength < 4) return;
+                if (
+                    buffered[0] !== 0x05 ||
+                    buffered[1] !== 0x01 ||
+                    buffered[2] !== 0x00 ||
+                    buffered[3] !== 0x01
+                ) {
+                    fail("unsupported SOCKS5 CONNECT request");
+                    return;
+                }
+                if (buffered.byteLength < 10) return;
+                const host = Array.from(buffered.subarray(4, 8)).join(".");
+                const port = buffered.readUInt16BE(8);
+                buffered = buffered.subarray(10);
+                connecting = true;
+                const remote = connectNet({ host, port }, () => {
+                    upstream = remote;
+                    connecting = false;
+                    stage = "tunnel";
+                    client.write(
+                        Buffer.from([0x05, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+                    );
                     flush();
                 });
-                client.on("end", () => upstream?.end());
-                client.on("error", () => upstream?.destroy());
-            },
-        );
+                remote.on("data", (chunk) => client.write(chunk));
+                remote.on("end", () => client.end());
+                remote.on("error", (error) => client.destroy(error));
+            };
+
+            client.on("data", (chunk) => {
+                if (stage === "tunnel") {
+                    upstream!.write(chunk);
+                    return;
+                }
+                buffered = Buffer.concat([buffered, chunk]);
+                flush();
+            });
+            client.on("end", () => upstream?.end());
+            client.on("error", () => upstream?.destroy());
+        });
         socksServer.listen(0, "127.0.0.1");
         await once(socksServer, "listening");
         t.after(() => socksServer.close());
@@ -511,12 +481,8 @@ test(
         const readSocksBytes = async (byteLength: number): Promise<Buffer> => {
             while (socksBuffered.byteLength < byteLength) {
                 const chunk = await socks.read();
-                if (chunk === undefined)
-                    throw new Error("SOCKS5 stream ended during handshake");
-                socksBuffered = Buffer.concat([
-                    socksBuffered,
-                    Buffer.from(chunk),
-                ]);
+                if (chunk === undefined) throw new Error("SOCKS5 stream ended during handshake");
+                socksBuffered = Buffer.concat([socksBuffered, Buffer.from(chunk)]);
             }
             const value = socksBuffered.subarray(0, byteLength);
             socksBuffered = socksBuffered.subarray(byteLength);
@@ -541,9 +507,7 @@ test(
         const socksReply = await readSocksBytes(10);
         assert.deepEqual(socksReply.subarray(0, 4), Buffer.from([5, 0, 0, 1]));
         await socks.write(
-            Buffer.from(
-                "GET /probe HTTP/1.1\r\nHost: devshell\r\nConnection: close\r\n\r\n",
-            ),
+            Buffer.from("GET /probe HTTP/1.1\r\nHost: devshell\r\nConnection: close\r\n\r\n"),
         );
         await socks.finish();
         const proxiedChunks = [socksBuffered];
@@ -586,11 +550,8 @@ test(
     async (t) => {
         const workspacePath = await createTestTempDirectory("rsync-worker");
         const sourcePath = await createTestTempDirectory("rsync-source");
-        const homeDirectory =
-            await createTestTempDirectory("rsync-worker-home");
-        const runtimeDirectory = await createTestTempDirectory(
-            "rsync-worker-runtime",
-        );
+        const homeDirectory = await createTestTempDirectory("rsync-worker-home");
+        const runtimeDirectory = await createTestTempDirectory("rsync-worker-runtime");
         const targetPath = join(workspacePath, "target");
         const nestedSource = join(sourcePath, "nested");
         await mkdir(targetPath, { recursive: true });
@@ -600,10 +561,7 @@ test(
             payload[index] = index % 251;
         }
         await writeFile(join(sourcePath, "payload.bin"), payload);
-        await writeFile(
-            join(nestedSource, "note.txt"),
-            "rsync-over-devshell\n",
-        );
+        await writeFile(join(nestedSource, "note.txt"), "rsync-over-devshell\n");
 
         const remoteShellPath = join(workspacePath, "rsync-remote-shell.mjs");
         await writeFile(
@@ -649,11 +607,7 @@ socket.on("error", (error) => {
         const bridgeCompleted = new Promise<void>((resolve, reject) => {
             bridgeServer.once("connection", (socket) => {
                 bridgeServer.close();
-                void bridgeRsyncRemoteShell(
-                    instance,
-                    socket,
-                    workspacePath,
-                ).then(resolve, reject);
+                void bridgeRsyncRemoteShell(instance, socket, workspacePath).then(resolve, reject);
             });
             bridgeServer.once("error", reject);
         });
@@ -676,13 +630,7 @@ socket.on("error", (error) => {
         await Promise.all([
             execFileAsync(
                 "rsync",
-                [
-                    "-a",
-                    "-e",
-                    remoteShellPath,
-                    `${sourcePath}/`,
-                    `dummy:${targetPath}/`,
-                ],
+                ["-a", "-e", remoteShellPath, `${sourcePath}/`, `dummy:${targetPath}/`],
                 {
                     env: {
                         ...process.env,
@@ -694,10 +642,7 @@ socket.on("error", (error) => {
             bridgeCompleted,
         ]);
 
-        assert.deepEqual(
-            await readFile(join(targetPath, "payload.bin")),
-            payload,
-        );
+        assert.deepEqual(await readFile(join(targetPath, "payload.bin")), payload);
         assert.equal(
             await readFile(join(targetPath, "nested", "note.txt"), "utf8"),
             "rsync-over-devshell\n",
@@ -809,10 +754,7 @@ test("control-owned tool operations are audited while the worker is stopped", as
                 context,
             ),
             (error: unknown) => {
-                assert.equal(
-                    (error as { code?: string }).code,
-                    controlErrorCodes.instanceNotFound,
-                );
+                assert.equal((error as { code?: string }).code, controlErrorCodes.instanceNotFound);
                 return true;
             },
         );
@@ -984,10 +926,7 @@ test("WorkerInstance rejects not-ready and records concurrent tool-call history"
                 cliToolCallContext,
             ),
             (error: unknown) => {
-                assert.equal(
-                    (error as { code?: string }).code,
-                    runtimeErrorCodes.instanceNotReady,
-                );
+                assert.equal((error as { code?: string }).code, runtimeErrorCodes.instanceNotReady);
                 return true;
             },
         );
@@ -1050,10 +989,7 @@ test("WorkerInstance rejects not-ready and records concurrent tool-call history"
         await harness.waitForMethodCount("bash_run", 3);
         harness.fail("bash_run", "tool.invalidArguments");
         await assert.rejects(invalidCall, (error: unknown) => {
-            assert.equal(
-                (error as { code?: string }).code,
-                "tool.invalidArguments",
-            );
+            assert.equal((error as { code?: string }).code, "tool.invalidArguments");
             return true;
         });
 
@@ -1194,14 +1130,10 @@ test("WorkerInstance rejects not-ready and records concurrent tool-call history"
 });
 
 test("WorkerInstance restores a stopped disconnected snapshot when start fails", async () => {
-    const homeDirectory = await createTestTempDirectory(
-        "instance-start-failure",
-    );
+    const homeDirectory = await createTestTempDirectory("instance-start-failure");
     const transport: TestWorkerTransport = {
         async connectWorkerChannel() {
-            throw new Error(
-                "channel must not be connected after a failed start",
-            );
+            throw new Error("channel must not be connected after a failed start");
         },
         async runWorkerCommand(command): Promise<WorkerCommandResult> {
             assert.equal(command, "start");
@@ -1221,10 +1153,7 @@ test("WorkerInstance restores a stopped disconnected snapshot when start fails",
 
     try {
         await assert.rejects(instance.supervision.lifecycle.start(), (error: unknown) => {
-            assert.equal(
-                (error as { code?: string }).code,
-                runtimeErrorCodes.workerStartFailed,
-            );
+            assert.equal((error as { code?: string }).code, runtimeErrorCodes.workerStartFailed);
             return true;
         });
 
@@ -1232,10 +1161,7 @@ test("WorkerInstance restores a stopped disconnected snapshot when start fails",
         assert.equal(snapshot.daemonState, "stopped");
         assert.equal(snapshot.connectionState, "disconnected");
         assert.equal(snapshot.ready, false);
-        assert.equal(
-            snapshot.lastErrorCode,
-            runtimeErrorCodes.workerStartFailed,
-        );
+        assert.equal(snapshot.lastErrorCode, runtimeErrorCodes.workerStartFailed);
         assert.equal(
             snapshot.lastErrorMessage,
             "Worker start failed for instance task-6-start-failure.",
@@ -1254,9 +1180,7 @@ test("WorkerInstance restores a stopped disconnected snapshot when start fails",
 });
 
 test("WorkerInstance refreshes actual daemon state when stop fails", async () => {
-    const homeDirectory = await createTestTempDirectory(
-        "instance-stop-failure",
-    );
+    const homeDirectory = await createTestTempDirectory("instance-stop-failure");
     const harness = createWorkerInstanceHarness();
     const transport: TestWorkerTransport = {
         ...harness.transport,
@@ -1282,10 +1206,7 @@ test("WorkerInstance refreshes actual daemon state when stop fails", async () =>
         harness.setStatus("running");
 
         await assert.rejects(instance.supervision.lifecycle.stop(), (error: unknown) => {
-            assert.equal(
-                (error as { code?: string }).code,
-                runtimeErrorCodes.workerStopFailed,
-            );
+            assert.equal((error as { code?: string }).code, runtimeErrorCodes.workerStopFailed);
             return true;
         });
 
@@ -1293,10 +1214,7 @@ test("WorkerInstance refreshes actual daemon state when stop fails", async () =>
         assert.equal(snapshot.daemonState, "running");
         assert.equal(snapshot.connectionState, "connected");
         assert.equal(snapshot.ready, true);
-        assert.equal(
-            snapshot.lastErrorCode,
-            runtimeErrorCodes.workerStopFailed,
-        );
+        assert.equal(snapshot.lastErrorCode, runtimeErrorCodes.workerStopFailed);
         assert.equal(
             snapshot.lastErrorMessage,
             "Worker stop failed for instance task-6-stop-failure.",
@@ -1357,9 +1275,7 @@ test("WorkerInstance refreshStatus updates snapshot from worker status without a
 });
 
 test("WorkerInstance refreshStatus on a connected instance keeps ready without a transient not-ready", async () => {
-    const homeDirectory = await createTestTempDirectory(
-        "instance-refresh-connected",
-    );
+    const homeDirectory = await createTestTempDirectory("instance-refresh-connected");
     const harness = createWorkerInstanceHarness();
     const instance = createTestWorkerInstance({
         homeDirectory,
@@ -1386,8 +1302,7 @@ test("WorkerInstance refreshStatus on a connected instance keeps ready without a
         const transientReadyChanged = after.events.find(
             (event) =>
                 event.type === "instance.readyChanged" &&
-                (event.data as { ready?: boolean } | undefined)?.ready ===
-                    false,
+                (event.data as { ready?: boolean } | undefined)?.ready === false,
         );
         assert.equal(
             transientReadyChanged,
@@ -1428,16 +1343,11 @@ test("WorkerInstance reconnectRpc refreshes schema after an rpc disconnect", asy
         ]);
         harness.disconnect();
         await harness.waitForMethodCount("worker.handshake", 2);
-        await waitFor(
-            () => instance.supervision.snapshot().connectionState === "connected",
-        );
+        await waitFor(() => instance.supervision.snapshot().connectionState === "connected");
         assert.equal(instance.supervision.snapshot().connectionState, "connected");
         const refreshedTools = await instance.readWorkerTools();
         await harness.waitForMethodCount("tools.list", 2);
-        assert.deepEqual(
-            refreshedTools[0]?.inputSchema,
-            toolSchemaFor("cwd"),
-        );
+        assert.deepEqual(refreshedTools[0]?.inputSchema, toolSchemaFor("cwd"));
 
         const replay = instance.supervision.state.subscribe(1);
         assert.equal(replay.kind, "events");
@@ -1466,9 +1376,7 @@ test("WorkerInstance reconnectRpc refreshes schema after an rpc disconnect", asy
 });
 
 test("WorkerInstance keeps retrying automatic rpc reconnect after a transient failure", async () => {
-    const homeDirectory = await createTestTempDirectory(
-        "instance-reconnect-retry",
-    );
+    const homeDirectory = await createTestTempDirectory("instance-reconnect-retry");
     const harness = createWorkerInstanceHarness();
     const instance = createTestWorkerInstance({
         homeDirectory,
@@ -1482,9 +1390,7 @@ test("WorkerInstance keeps retrying automatic rpc reconnect after a transient fa
         harness.disconnect();
 
         await harness.waitForMethodCount("worker.handshake", 2);
-        await waitFor(
-            () => instance.supervision.snapshot().connectionState === "connected",
-        );
+        await waitFor(() => instance.supervision.snapshot().connectionState === "connected");
         assert.equal(instance.supervision.snapshot().connectionState, "connected");
         assert.equal((await instance.readWorkerTools()).length, 1);
     } finally {
@@ -1642,10 +1548,7 @@ function createWorkerInstanceHarness(): {
                         pid: commandStatus === "stopped" ? null : 4321,
                         running: commandStatus === "running",
                         state: commandStatus,
-                        workspace:
-                            commandStatus === "running"
-                                ? "/tmp/workspace"
-                                : null,
+                        workspace: commandStatus === "running" ? "/tmp/workspace" : null,
                     }),
                 };
             }
@@ -1667,8 +1570,7 @@ function createWorkerInstanceHarness(): {
     const takePending = (method: string): PendingCall => {
         const calls = pending.get(method);
         const call = calls?.shift();
-        if (call === undefined)
-            throw new Error(`No pending request for ${method}.`);
+        if (call === undefined) throw new Error(`No pending request for ${method}.`);
         if (calls?.length === 0) pending.delete(method);
         return call;
     };
@@ -1710,17 +1612,11 @@ function createWorkerInstanceHarness(): {
             });
         },
         waitForMethodCount(method, count) {
-            if (
-                requestMethods.filter((value) => value === method).length >=
-                count
-            )
+            if (requestMethods.filter((value) => value === method).length >= count)
                 return Promise.resolve();
             return new Promise<void>((resolve) => {
                 const observeCount = () => {
-                    if (
-                        requestMethods.filter((value) => value === method)
-                            .length >= count
-                    ) {
+                    if (requestMethods.filter((value) => value === method).length >= count) {
                         resolve();
                         return;
                     }
@@ -1734,12 +1630,8 @@ function createWorkerInstanceHarness(): {
     };
 }
 
-function jsonRecord(
-    value: JsonValue | undefined,
-): Record<string, JsonValue> | undefined {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-        ? value
-        : undefined;
+function jsonRecord(value: JsonValue | undefined): Record<string, JsonValue> | undefined {
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
 }
 
 function toolSchemaFor(field: string): JsonValue {

@@ -1,6 +1,12 @@
 import {
-    CONTROL_PROTOCOL_RANGE, Endpoint, StreamChannel, Rpc, createToolCallRuntime,
-    createToolCallTargetTransport, createToolRouteModule, routeModule,
+    CONTROL_PROTOCOL_RANGE,
+    Endpoint,
+    StreamChannel,
+    Rpc,
+    createToolCallRuntime,
+    createToolCallTargetTransport,
+    createToolRouteModule,
+    routeModule,
 } from "@portable-devshell/shared";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -19,22 +25,36 @@ export async function round4Control() {
         const forward = spawn("cat", [], { stdio: ["pipe", "pipe", "ignore"] });
         const backward = spawn("cat", [], { stdio: ["pipe", "pipe", "ignore"] });
         childExits.push(once(forward, "exit"), once(backward, "exit"));
-        const closeTransport = () => { forward.stdin!.end(); backward.stdin!.end(); };
+        const closeTransport = () => {
+            forward.stdin!.end();
+            backward.stdin!.end();
+        };
         const client = new StreamChannel(backward.stdout!, forward.stdin!, { closeTransport });
         const server = new StreamChannel(forward.stdout!, backward.stdin!, { closeTransport });
-        accept({ channel: server, admission: {
-            allowedPeers: ["cli"], subject: { id: "round4-local-pipes", kind: "local-owner" },
-        } });
+        accept({
+            channel: server,
+            admission: {
+                allowedPeers: ["cli"],
+                subject: { id: "round4-local-pipes", kind: "local-owner" },
+            },
+        });
         return client;
     };
     const endpoints: Endpoint[] = [];
     const connect = async (host?: string) => {
-        const endpoint = new Endpoint({ host,
+        const endpoint = new Endpoint({
+            host,
             connectChannel: async () => pipePair(),
             initializeConnection: async (open) => {
                 const rpc = new Rpc(open("@control", "server"));
-                try { await rpc.request("hello", { clientKind: "cli", protocolRange: CONTROL_PROTOCOL_RANGE }); }
-                finally { rpc.close(); }
+                try {
+                    await rpc.request("hello", {
+                        clientKind: "cli",
+                        protocolRange: CONTROL_PROTOCOL_RANGE,
+                    });
+                } finally {
+                    rpc.close();
+                }
             },
         });
         endpoints.push(endpoint);
@@ -44,27 +64,61 @@ export async function round4Control() {
     const runtime = createToolCallRuntime({
         resolveTarget: (instance) => createToolCallTargetTransport(bridge, instance),
     });
-    const toolRoute = createToolRouteModule({ name: "round4", worker: {
-        readWorkerTools: async () => [],
-        prepareWorkspace: async (workspace) => ({ workspace }),
-        readToolCalls: (query) => target.history.read(query),
-        readToolCallFailureSummary: async (since, until) => target.history.readFailureSummary(since, until),
-        dispatchToolCall: (request) => target.tool.target().dispatch(request),
-        releaseToolSession: async () => {},
-    } }, undefined, runtime.api);
-    const server = new ControlTransportServer({ listeners: [{
-        async start(callback) { accept = callback; }, async close() {},
-    }], routes: {
-        hosts: () => [
-            { host: "@control", ports: [routeModule("server", { hello: async (request, context) => ({ ...negotiateControlProtocol(request.payload, context.peer) }) })] },
-            { host: "round4", ports: [toolRoute] },
-        ], onChange: () => () => {},
-    } });
+    const toolRoute = createToolRouteModule(
+        {
+            name: "round4",
+            worker: {
+                readWorkerTools: async () => [],
+                prepareWorkspace: async (workspace) => ({ workspace }),
+                readToolCalls: (query) => target.history.read(query),
+                readToolCallFailureSummary: async (since, until) =>
+                    target.history.readFailureSummary(since, until),
+                dispatchToolCall: (request) => target.tool.target().dispatch(request),
+                releaseToolSession: async () => {},
+            },
+        },
+        undefined,
+        runtime.api,
+    );
+    const server = new ControlTransportServer({
+        listeners: [
+            {
+                async start(callback) {
+                    accept = callback;
+                },
+                async close() {},
+            },
+        ],
+        routes: {
+            hosts: () => [
+                {
+                    host: "@control",
+                    ports: [
+                        routeModule("server", {
+                            hello: async (request, context) => ({
+                                ...negotiateControlProtocol(request.payload, context.peer),
+                            }),
+                        }),
+                    ],
+                },
+                { host: "round4", ports: [toolRoute] },
+            ],
+            onChange: () => () => {},
+        },
+    });
     await server.start();
-    return { ...target, runtime, bridge, connect, server,
+    return {
+        ...target,
+        runtime,
+        bridge,
+        connect,
+        server,
         async close() {
             for (const endpoint of endpoints) endpoint.close();
-            await server.close(); await Promise.all(childExits); runtime.close(); await target.close();
+            await server.close();
+            await Promise.all(childExits);
+            runtime.close();
+            await target.close();
         },
     };
 }

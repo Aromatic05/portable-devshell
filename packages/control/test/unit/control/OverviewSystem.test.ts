@@ -11,8 +11,7 @@ test("controller system collector samples CPU deltas and reports resource pressu
     let cpuIndex = 0;
     const collector = new OperationalOverviewSystemCollector({
         cpuCount: () => 4,
-        cpuTimes: () =>
-            cpuSamples[Math.min(cpuIndex++, cpuSamples.length - 1)]!,
+        cpuTimes: () => cpuSamples[Math.min(cpuIndex++, cpuSamples.length - 1)]!,
         diskPath: "/state",
         diskUsage: async () => ({ availableBytes: 40, totalBytes: 1_000 }),
         freeMemoryBytes: () => 80,

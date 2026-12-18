@@ -1,7 +1,4 @@
-import {
-    type ExtensionAPI,
-    type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import {
     isAgentCodeModeEnabled,
@@ -10,10 +7,7 @@ import {
     selectDefaultInstanceName,
 } from "@portable-devshell/shared";
 
-import {
-    openControlWorkerSession,
-    parseAgentTarget,
-} from "../../shared/ControlWorkerSession.js";
+import { openControlWorkerSession, parseAgentTarget } from "../../shared/ControlWorkerSession.js";
 import type { DevshellPiToolSession } from "./Bridge.js";
 import type { DevshellPiTarget } from "./Target.js";
 import type { PiToolExposureSurface } from "./ToolExposure.js";
@@ -36,13 +30,9 @@ export function createStandaloneDevshellPiExtension(
 ): (pi: ExtensionAPI) => Promise<void> {
     return async (pi) => {
         const session = await openStandaloneDevshellPiToolSession(options);
-        const sdkEntrypoint = (options.environment ?? process.env)[
-            PI_SDK_ENTRYPOINT_ENV
-        ];
+        const sdkEntrypoint = (options.environment ?? process.env)[PI_SDK_ENTRYPOINT_ENV];
         if (sdkEntrypoint === undefined) {
-            throw new Error(
-                "Pi SDK entrypoint is not configured by the DevShell launcher.",
-            );
+            throw new Error("Pi SDK entrypoint is not configured by the DevShell launcher.");
         }
         const sdk = await new PiSdkLoader().load(sdkEntrypoint);
         const main = new PiMainRuntime({
@@ -67,10 +57,7 @@ export function createStandaloneDevshellPiExtension(
                 pi.setSessionName(
                     `/root/main · ${session.target.instance}:${session.target.workspace}`,
                 );
-                main.bindMain(
-                    () => mainState,
-                    createStandalonePiToolExposureSurface(pi),
-                );
+                main.bindMain(() => mainState, createStandalonePiToolExposureSurface(pi));
             });
             pi.on("before_agent_start", (_event, context) => {
                 mainState = standaloneMainState(context, true);
@@ -93,18 +80,14 @@ export function createStandaloneDevshellPiExtension(
     };
 }
 
-export function createStandalonePiToolExposureSurface(
-    pi: ExtensionAPI,
-): PiToolExposureSurface {
+export function createStandalonePiToolExposureSurface(pi: ExtensionAPI): PiToolExposureSurface {
     return {
         getActiveToolNames: () => pi.getActiveTools(),
         setActiveToolsByName: (toolNames) => pi.setActiveTools([...toolNames]),
     };
 }
 
-export async function standaloneDevshellPiExtension(
-    pi: ExtensionAPI,
-): Promise<void> {
+export async function standaloneDevshellPiExtension(pi: ExtensionAPI): Promise<void> {
     await createStandaloneDevshellPiExtension()(pi);
 }
 
@@ -131,20 +114,15 @@ export async function openStandaloneDevshellPiToolSession(
     const environment = options.environment ?? process.env;
     const requested = resolveStandaloneTarget(options);
     const codeMode = options.codeMode ?? isAgentCodeModeEnabled(environment);
-    const desiredRemote =
-        options.remoteManagement ?? isAgentRemoteEnabled(environment);
+    const desiredRemote = options.remoteManagement ?? isAgentRemoteEnabled(environment);
 
     const controlSession = await openControlWorkerSession({
         autoStartControl: options.autoStartControl !== false,
-        ...(options.controlCommand === undefined
-            ? {}
-            : { controlCommand: options.controlCommand }),
+        ...(options.controlCommand === undefined ? {} : { controlCommand: options.controlCommand }),
         controlUrl: "",
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         environment,
-        ...(requested.instance === undefined
-            ? {}
-            : { instance: requested.instance }),
+        ...(requested.instance === undefined ? {} : { instance: requested.instance }),
         remoteManagement: desiredRemote,
         workspace: requested.workspace,
     });
@@ -168,9 +146,7 @@ export async function openStandaloneDevshellPiToolSession(
                 ...(controlSession.allowedExtensions === undefined
                     ? {}
                     : {
-                          allowedExtensions: [
-                              ...controlSession.allowedExtensions,
-                          ],
+                          allowedExtensions: [...controlSession.allowedExtensions],
                       }),
                 remoteAccess: remoteManagement,
             },
@@ -188,16 +164,9 @@ export async function openStandaloneDevshellPiToolSession(
             }),
             tools,
             async listControlSkills() {
-                const result = await controlSession.cliCommands.command(
-                    "skill",
-                    ["list"],
-                );
-                const value = asRecord(
-                    result.kind === "json" ? result.value : undefined,
-                );
-                const rawSkills = Array.isArray(value?.skills)
-                    ? value.skills
-                    : [];
+                const result = await controlSession.cliCommands.command("skill", ["list"]);
+                const value = asRecord(result.kind === "json" ? result.value : undefined);
+                const rawSkills = Array.isArray(value?.skills) ? value.skills : [];
                 return rawSkills.flatMap((entry) => {
                     const record = asRecord(entry);
                     if (
@@ -210,21 +179,14 @@ export async function openStandaloneDevshellPiToolSession(
                     return [
                         {
                             name: record.name,
-                            ...(typeof record.source === "string"
-                                ? { source: record.source }
-                                : {}),
+                            ...(typeof record.source === "string" ? { source: record.source } : {}),
                         },
                     ];
                 });
             },
             async loadControlSkill(name) {
-                const result = await controlSession.cliCommands.command(
-                    "skill",
-                    ["load", name],
-                );
-                const value = asRecord(
-                    result.kind === "json" ? result.value : undefined,
-                );
+                const result = await controlSession.cliCommands.command("skill", ["load", name]);
+                const value = asRecord(result.kind === "json" ? result.value : undefined);
                 if (
                     value === undefined ||
                     typeof value.name !== "string" ||
@@ -239,30 +201,17 @@ export async function openStandaloneDevshellPiToolSession(
                 const result = await controlSession.autoSession.execute(
                     toolName,
                     input,
-                    async ({
-                        ctxId,
-                        instance: targetInstance,
-                        isRemote,
-                        payload,
-                        workspace,
-                    }) => {
+                    async ({ ctxId, instance: targetInstance, isRemote, payload, workspace }) => {
                         const targetTool = isRemote
                             ? controlSession.tool(targetInstance)
                             : controlSession.primaryTool;
-                        return await targetTool.callStreaming(
-                            toolName,
-                            payload,
-                            workspace,
-                            {
-                                ...(ctxId === undefined
-                                    ? {}
-                                    : { ctxId, source: "mcp" as const }),
-                                onProgress,
-                                operationId,
-                                recording: "caller",
-                                signal,
-                            },
-                        );
+                        return await targetTool.callStreaming(toolName, payload, workspace, {
+                            ...(ctxId === undefined ? {} : { ctxId, source: "mcp" as const }),
+                            onProgress,
+                            operationId,
+                            recording: "caller",
+                            signal,
+                        });
                     },
                     signal,
                 );
@@ -277,9 +226,7 @@ export async function openStandaloneDevshellPiToolSession(
     }
 }
 
-export function parseStandaloneDevshellPiTarget(
-    value: string,
-): DevshellPiTarget {
+export function parseStandaloneDevshellPiTarget(value: string): DevshellPiTarget {
     return parseAgentTarget(value, "DEVSHELL_AGENT_TARGET");
 }
 
@@ -295,10 +242,7 @@ function resolveStandaloneTarget(options: StandaloneDevshellPiOptions): {
             : { ...configured };
     }
     return {
-        workspace:
-            options.cwd ??
-            environment.PORTABLE_DEVSHELL_PI_WORKSPACE ??
-            process.cwd(),
+        workspace: options.cwd ?? environment.PORTABLE_DEVSHELL_PI_WORKSPACE ?? process.cwd(),
     };
 }
 

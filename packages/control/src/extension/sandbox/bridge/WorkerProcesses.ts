@@ -21,9 +21,13 @@ export class ExtensionSandboxWorkerProcessBridge {
     }
 
     constructor(
-        optionsOrCapability: ExtensionSandboxWorkerProcessBridgeOptions | ExtensionWorkerProcessCapability,
+        optionsOrCapability:
+            ExtensionSandboxWorkerProcessBridgeOptions | ExtensionWorkerProcessCapability,
     ) {
-        const options = "capability" in optionsOrCapability ? optionsOrCapability : { capability: optionsOrCapability };
+        const options =
+            "capability" in optionsOrCapability
+                ? optionsOrCapability
+                : { capability: optionsOrCapability };
         this.#capability = options.capability;
         this.#pool = new SandboxHandlePool({
             acceptanceError: options.acceptanceError,

@@ -77,33 +77,54 @@ test("unified terminal dialer authorizes each terminal without replacing the hos
         },
     } as unknown as PeerLinkManager;
     const dial = createPeerRoutedTerminalDialer({
-        endpoint, instance: "worker-a", peerManager,
+        endpoint,
+        instance: "worker-a",
+        peerManager,
         resolveTerminalScope: async ({ terminalId, generation }) => {
             requested.push(terminalId);
             return { terminalId, generation, allowTakeover: true, seqOffset: 0 };
         },
     });
     for (const terminalId of ["term-a", "term-b"])
-        await assert.rejects(dial({ terminalId, generation: 1, fromSeq: 0,
-            signal: new AbortController().signal }), /attach reached/);
+        await assert.rejects(
+            dial({ terminalId, generation: 1, fromSeq: 0, signal: new AbortController().signal }),
+            /attach reached/,
+        );
     assert.deepEqual(requested, ["term-a", "term-b"]);
     assert.deepEqual(upgrades, [undefined, undefined]);
 });
 
 test("unified terminal dialer uses secure gateway when direct route is unavailable", async () => {
     const endpoint = {
-        connect: async () => { throw new Error("gateway attach reached"); },
+        connect: async () => {
+            throw new Error("gateway attach reached");
+        },
     } as unknown as Endpoint;
     const peerManager = {
-        ensurePeer: async () => { throw new Error("direct unavailable"); },
+        ensurePeer: async () => {
+            throw new Error("direct unavailable");
+        },
     } as unknown as PeerLinkManager;
     const dial = createPeerRoutedTerminalDialer({
-        endpoint, instance: "worker-a", peerManager,
-        resolveTerminalScope: async ({ terminalId, generation }) =>
-            ({ terminalId, generation, allowTakeover: true, seqOffset: 0 }),
+        endpoint,
+        instance: "worker-a",
+        peerManager,
+        resolveTerminalScope: async ({ terminalId, generation }) => ({
+            terminalId,
+            generation,
+            allowTakeover: true,
+            seqOffset: 0,
+        }),
     });
-    await assert.rejects(dial({ terminalId: "term-b", generation: 1, fromSeq: 0,
-        signal: new AbortController().signal }), /gateway attach reached/);
+    await assert.rejects(
+        dial({
+            terminalId: "term-b",
+            generation: 1,
+            fromSeq: 0,
+            signal: new AbortController().signal,
+        }),
+        /gateway attach reached/,
+    );
 });
 
 test("unified terminal dialer reports relay linkMode when direct peer falls back to secure gateway", async (t) => {
@@ -112,7 +133,9 @@ test("unified terminal dialer reports relay linkMode when direct peer falls back
         async write(data: Uint8Array): Promise<void> {
             if (this.closed) throw new Error("Channel closed.");
             const copy = Uint8Array.from(data);
-            queueMicrotask(() => { if (!this.peer?.closed) this.peer?.emitData(copy); });
+            queueMicrotask(() => {
+                if (!this.peer?.closed) this.peer?.emitData(copy);
+            });
         }
         close(error?: Error): void {
             if (this.closed) return;
@@ -218,154 +241,162 @@ test("unified terminal dialer reports relay linkMode when direct peer falls back
     assert.ok(modes.every((mode) => mode === "relay"));
 });
 
-test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/input end-to-end over local UDP DTLS", { timeout: 20_000 }, async (t) => {
-    const workerBin = await resolveTestWorkerBinary();
-    if (workerBin === undefined) {
-        t.skip("devshell-worker binary not built");
-        return;
-    }
-
-    // Worker-side WebRTC acceptor running an Endpoint hosting the "terminal" port.
-    const workerBridge = new ControlWebRtcBridge({ workerExecutable: workerBin });
-    const workerInputs: string[] = [];
-    const workerEndpoints: Endpoint[] = [];
-
-    t.after(async () => {
-        for (const ep of workerEndpoints) ep.close();
-        await workerBridge.close();
-    });
-
-    const dialDirect = createTuiWebRtcDialer({
-        instance: "worker-local",
-        signalOffer: async ({ sdp }) => {
-            const accepted = await workerBridge.acceptOffer({
-                onOpen: (channel) => {
-                    const ep = new Endpoint({ host: "worker-local" });
-                    workerEndpoints.push(ep);
-                    const stream = new Stream(ep.bind("terminal"));
-                    stream.onOpen(async (incoming, name) => {
-                        if (name !== "attach") return;
-                        incoming.onData((msg) => {
-                            const record = msg as {
-                                name?: string;
-                                payload?: { clientSeq?: number; data?: string };
-                            };
-                            if (
-                                record.name === "input" &&
-                                typeof record.payload?.data === "string"
-                            ) {
-                                workerInputs.push(record.payload.data);
-                                void incoming.send({
-                                    name: "inputAccepted",
-                                    payload: {
-                                        clientSeq: record.payload.clientSeq ?? 1,
-                                        generation: 1,
-                                        terminalId: "term-rtc-1",
-                                        version: 1,
-                                    },
-                                });
-                            }
-                            if (record.name === "control") {
-                                void incoming.send({
-                                    name: "controlChanged",
-                                    payload: {
-                                        clientSeq: record.payload?.clientSeq ?? 0,
-                                        humanControl: true,
-                                        session: { ...sampleSession, humanControl: true },
-                                    },
-                                });
-                            }
-                        });
-                        await incoming.send({
-                            name: "seed",
-                            payload: {
-                                session: sampleSession,
-                                snapshot: { data: "prompt$ ", seq: 1 },
-                            },
-                        });
-                        await incoming.send({
-                            name: "output",
-                            payload: { data: "webrtc-direct-ok\r\n", seq: 2 },
-                        });
-                    });
-                    ep.accept(channel);
-                },
-                sdp,
-            });
-            return { sdp: accepted.sdp };
-        },
-        workerExecutable: workerBin,
-    });
-
-    const modes: TuiDirectLinkMode[] = [];
-    let relayClosed = false;
-    let resolveRelayNext: ((msg: { kind: "closed" }) => void) | undefined;
-    const client = new TuiDirectTerminalClient({
-        connectTimeoutMs: 10_000,
-        dialDirect,
-        onLinkModeChange: (mode) => modes.push(mode),
-        relay: {
-            attach: async () => ({
-                ack: async () => {},
-                close: () => {
-                    relayClosed = true;
-                    resolveRelayNext?.({ kind: "closed" });
-                },
-                next: () =>
-                    relayClosed
-                        ? Promise.resolve({ kind: "closed" as const })
-                        : new Promise((resolveFn) => {
-                              resolveRelayNext = resolveFn;
-                          }),
-                sendInput: async () => {},
-                sendResize: async () => {},
-            }),
-            kill: async () => sampleSession,
-            open: async () => sampleSession,
-        },
-    });
-
-    const attachment = await client.attach({
-        fromSeq: 0,
-        generation: 1,
-        takeover: true,
-        terminalId: "term-rtc-1",
-    });
-    t.after(() => {
-        attachment.close();
-    });
-
-    const first = await attachment.next();
-    assert.equal(first.kind, "seed");
-    let seenOutput = false;
-    let seenControl = false;
-    for (let i = 0; i < 2; i += 1) {
-        const nextMsg = await attachment.next();
-        if (nextMsg.kind === "output") {
-            assert.equal(nextMsg.frame.data, "webrtc-direct-ok\r\n");
-            seenOutput = true;
-        } else if (nextMsg.kind === "controlChanged") {
-            assert.equal(nextMsg.humanControl, true);
-            seenControl = true;
+test(
+    "Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/input end-to-end over local UDP DTLS",
+    { timeout: 20_000 },
+    async (t) => {
+        const workerBin = await resolveTestWorkerBinary();
+        if (workerBin === undefined) {
+            t.skip("devshell-worker binary not built");
+            return;
         }
-    }
-    assert.equal(seenOutput, true);
-    assert.equal(seenControl, true);
-    assert.equal(relayClosed, true, "relay attachment must close after real WebRTC direct promotion");
-    assert.deepEqual(modes, ["relay", "direct"]);
 
-    await attachment.sendInput("whoami\n", {
-        clientSeq: 1,
-        generation: 1,
-        terminalId: "term-rtc-1",
-        version: 1,
-    });
-    const ack = await attachment.next();
-    assert.equal(ack.kind, "inputAccepted");
-    assert.deepEqual(workerInputs, ["whoami\n"]);
+        // Worker-side WebRTC acceptor running an Endpoint hosting the "terminal" port.
+        const workerBridge = new ControlWebRtcBridge({ workerExecutable: workerBin });
+        const workerInputs: string[] = [];
+        const workerEndpoints: Endpoint[] = [];
 
-    attachment.close();
-});
+        t.after(async () => {
+            for (const ep of workerEndpoints) ep.close();
+            await workerBridge.close();
+        });
+
+        const dialDirect = createTuiWebRtcDialer({
+            instance: "worker-local",
+            signalOffer: async ({ sdp }) => {
+                const accepted = await workerBridge.acceptOffer({
+                    onOpen: (channel) => {
+                        const ep = new Endpoint({ host: "worker-local" });
+                        workerEndpoints.push(ep);
+                        const stream = new Stream(ep.bind("terminal"));
+                        stream.onOpen(async (incoming, name) => {
+                            if (name !== "attach") return;
+                            incoming.onData((msg) => {
+                                const record = msg as {
+                                    name?: string;
+                                    payload?: { clientSeq?: number; data?: string };
+                                };
+                                if (
+                                    record.name === "input" &&
+                                    typeof record.payload?.data === "string"
+                                ) {
+                                    workerInputs.push(record.payload.data);
+                                    void incoming.send({
+                                        name: "inputAccepted",
+                                        payload: {
+                                            clientSeq: record.payload.clientSeq ?? 1,
+                                            generation: 1,
+                                            terminalId: "term-rtc-1",
+                                            version: 1,
+                                        },
+                                    });
+                                }
+                                if (record.name === "control") {
+                                    void incoming.send({
+                                        name: "controlChanged",
+                                        payload: {
+                                            clientSeq: record.payload?.clientSeq ?? 0,
+                                            humanControl: true,
+                                            session: { ...sampleSession, humanControl: true },
+                                        },
+                                    });
+                                }
+                            });
+                            await incoming.send({
+                                name: "seed",
+                                payload: {
+                                    session: sampleSession,
+                                    snapshot: { data: "prompt$ ", seq: 1 },
+                                },
+                            });
+                            await incoming.send({
+                                name: "output",
+                                payload: { data: "webrtc-direct-ok\r\n", seq: 2 },
+                            });
+                        });
+                        ep.accept(channel);
+                    },
+                    sdp,
+                });
+                return { sdp: accepted.sdp };
+            },
+            workerExecutable: workerBin,
+        });
+
+        const modes: TuiDirectLinkMode[] = [];
+        let relayClosed = false;
+        let resolveRelayNext: ((msg: { kind: "closed" }) => void) | undefined;
+        const client = new TuiDirectTerminalClient({
+            connectTimeoutMs: 10_000,
+            dialDirect,
+            onLinkModeChange: (mode) => modes.push(mode),
+            relay: {
+                attach: async () => ({
+                    ack: async () => {},
+                    close: () => {
+                        relayClosed = true;
+                        resolveRelayNext?.({ kind: "closed" });
+                    },
+                    next: () =>
+                        relayClosed
+                            ? Promise.resolve({ kind: "closed" as const })
+                            : new Promise((resolveFn) => {
+                                  resolveRelayNext = resolveFn;
+                              }),
+                    sendInput: async () => {},
+                    sendResize: async () => {},
+                }),
+                kill: async () => sampleSession,
+                open: async () => sampleSession,
+            },
+        });
+
+        const attachment = await client.attach({
+            fromSeq: 0,
+            generation: 1,
+            takeover: true,
+            terminalId: "term-rtc-1",
+        });
+        t.after(() => {
+            attachment.close();
+        });
+
+        const first = await attachment.next();
+        assert.equal(first.kind, "seed");
+        let seenOutput = false;
+        let seenControl = false;
+        for (let i = 0; i < 2; i += 1) {
+            const nextMsg = await attachment.next();
+            if (nextMsg.kind === "output") {
+                assert.equal(nextMsg.frame.data, "webrtc-direct-ok\r\n");
+                seenOutput = true;
+            } else if (nextMsg.kind === "controlChanged") {
+                assert.equal(nextMsg.humanControl, true);
+                seenControl = true;
+            }
+        }
+        assert.equal(seenOutput, true);
+        assert.equal(seenControl, true);
+        assert.equal(
+            relayClosed,
+            true,
+            "relay attachment must close after real WebRTC direct promotion",
+        );
+        assert.deepEqual(modes, ["relay", "direct"]);
+
+        await attachment.sendInput("whoami\n", {
+            clientSeq: 1,
+            generation: 1,
+            terminalId: "term-rtc-1",
+            version: 1,
+        });
+        const ack = await attachment.next();
+        assert.equal(ack.kind, "inputAccepted");
+        assert.deepEqual(workerInputs, ["whoami\n"]);
+
+        attachment.close();
+    },
+);
 
 test("TuiControlTerminalPtyFactory auto-upgrades via directOffer and updates linkMode", async (t) => {
     const workerBin = await resolveTestWorkerBinary();
@@ -384,8 +415,7 @@ test("TuiControlTerminalPtyFactory auto-upgrades via directOffer and updates lin
     let relayClosed = false;
     let resolveRelayNext: ((msg: TerminalStreamMessage) => void) | undefined;
     let relayStep = 0;
-    const observedModes: Array<{ instance: string; mode: TuiDirectLinkMode }> =
-        [];
+    const observedModes: Array<{ instance: string; mode: TuiDirectLinkMode }> = [];
     let linkModeNotifies = 0;
 
     const factory = new TuiControlTerminalPtyFactory({
@@ -452,8 +482,7 @@ test("TuiControlTerminalPtyFactory auto-upgrades via directOffer and updates lin
         }),
         direct: {
             enabled: true,
-            onLinkModeChange: (instance, mode) =>
-                observedModes.push({ instance, mode }),
+            onLinkModeChange: (instance, mode) => observedModes.push({ instance, mode }),
             workerExecutable: workerBin,
         },
         workspaceForInstance: () => "/workspace",
@@ -495,32 +524,33 @@ test("TuiControlTerminalPtyFactory auto-upgrades via directOffer and updates lin
     ]);
 });
 
-test("createWorkerBridgePeerDialer does not deadlock on large stderr output or crash on broken stdin", { timeout: 10_000 }, async (t) => {
-    if (process.platform === "win32") {
-        t.skip("POSIX executable script test");
-        return;
-    }
-    const dir = await mkdtemp(join(tmpdir(), "webrtc-bridge-stderr-"));
-    const scriptPath = join(dir, "fake-worker");
-    // Writes 256 KB to stderr (exceeding typical 64 KB pipe buffer) and exits
-    // immediately without reading stdin so stdin writes encounter EPIPE.
-    const script = [
-        `#!${process.execPath}`,
-        `process.stderr.write("x".repeat(256 * 1024));`,
-        `process.exit(1);`,
-    ].join("\n");
-    await writeFile(scriptPath, script, "utf8");
-    await chmod(scriptPath, 0o755);
-    t.after(async () => {
-        await rm(dir, { recursive: true, force: true });
-    });
+test(
+    "createWorkerBridgePeerDialer does not deadlock on large stderr output or crash on broken stdin",
+    { timeout: 10_000 },
+    async (t) => {
+        if (process.platform === "win32") {
+            t.skip("POSIX executable script test");
+            return;
+        }
+        const dir = await mkdtemp(join(tmpdir(), "webrtc-bridge-stderr-"));
+        const scriptPath = join(dir, "fake-worker");
+        // Writes 256 KB to stderr (exceeding typical 64 KB pipe buffer) and exits
+        // immediately without reading stdin so stdin writes encounter EPIPE.
+        const script = [
+            `#!${process.execPath}`,
+            `process.stderr.write("x".repeat(256 * 1024));`,
+            `process.exit(1);`,
+        ].join("\n");
+        await writeFile(scriptPath, script, "utf8");
+        await chmod(scriptPath, 0o755);
+        t.after(async () => {
+            await rm(dir, { recursive: true, force: true });
+        });
 
-    const dialer = createWorkerBridgePeerDialer({ workerExecutable: scriptPath });
-    await assert.rejects(
-        () => dialer.createOffer(),
-        /WebRTC bridge|EPIPE|not writable/i,
-    );
-});
+        const dialer = createWorkerBridgePeerDialer({ workerExecutable: scriptPath });
+        await assert.rejects(() => dialer.createOffer(), /WebRTC bridge|EPIPE|not writable/i);
+    },
+);
 
 test("createPeerRoutedTerminalDialer flushes secure stream close before revoking lease without unhandled rejections", async (t) => {
     class MemoryChannel extends ChannelBase {
@@ -668,6 +698,14 @@ test("createPeerRoutedTerminalDialer flushes secure stream close before revoking
     await new Promise((r) => setTimeout(r, 50));
 
     assert.equal(remoteClosed, true, "remote worker must receive graceful encrypted stream.close");
-    assert.equal(leaseReleased, true, "credential lease must be released after stream close settles");
-    assert.deepEqual(unhandled, [], "closing a leased secure terminal must not emit unhandled rejections");
+    assert.equal(
+        leaseReleased,
+        true,
+        "credential lease must be released after stream close settles",
+    );
+    assert.deepEqual(
+        unhandled,
+        [],
+        "closing a leased secure terminal must not emit unhandled rejections",
+    );
 });

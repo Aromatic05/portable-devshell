@@ -50,12 +50,9 @@ export function tuiMainLayoutMetrics(
 } {
     const layout = tuiLayoutMetrics(columns);
     const renderRows = tuiRenderRows(rows);
-    const compactSidebarRows =
-        sidebarVisible && layout.mode === "compact" ? 2 : 0;
+    const compactSidebarRows = sidebarVisible && layout.mode === "compact" ? 2 : 0;
     const panelWidth =
-        sidebarVisible && layout.mode === "full"
-            ? layout.mainPanelWidth
-            : Math.max(0, columns);
+        sidebarVisible && layout.mode === "full" ? layout.mainPanelWidth : Math.max(0, columns);
     const panelOuterX =
         sidebarVisible && layout.mode === "full"
             ? layout.outerGap + layout.sidebarWidth + layout.panelGap + 1
@@ -92,11 +89,7 @@ export function TuiRootLayout(props: TuiRootLayoutProps) {
 
     if (props.sidebar === undefined) {
         return (
-            <Box
-                flexDirection="column"
-                height={renderRows}
-                width={props.columns}
-            >
+            <Box flexDirection="column" height={renderRows} width={props.columns}>
                 {props.header}
                 <Box flexGrow={1} height={Math.max(0, renderRows - 6)}>
                     <Box
@@ -116,17 +109,9 @@ export function TuiRootLayout(props: TuiRootLayoutProps) {
 
     if (layout.mode === "compact") {
         return (
-            <Box
-                flexDirection="column"
-                height={renderRows}
-                width={props.columns}
-            >
+            <Box flexDirection="column" height={renderRows} width={props.columns}>
                 {props.header}
-                <Box
-                    flexDirection="column"
-                    flexGrow={1}
-                    height={Math.max(0, renderRows - 6)}
-                >
+                <Box flexDirection="column" flexGrow={1} height={Math.max(0, renderRows - 6)}>
                     <Box height={2} width={props.columns}>
                         {props.sidebar}
                     </Box>
@@ -189,23 +174,14 @@ export function tuiLayoutMetrics(columns: number): {
     const usableWidth = Math.max(0, columns - totalGap);
 
     return {
-        mainPanelWidth: Math.max(
-            0,
-            Math.floor(usableWidth * MAIN_PANEL_WIDTH_RATIO),
-        ),
+        mainPanelWidth: Math.max(0, Math.floor(usableWidth * MAIN_PANEL_WIDTH_RATIO)),
         mode: "full",
         outerGap: GAP,
         panelGap: GAP,
-        sidebarWidth: Math.max(
-            0,
-            Math.floor(usableWidth * SIDEBAR_WIDTH_RATIO),
-        ),
+        sidebarWidth: Math.max(0, Math.floor(usableWidth * SIDEBAR_WIDTH_RATIO)),
     };
 }
 
-export function isTerminalSizeSupported(
-    columns: number,
-    rows: number,
-): boolean {
+export function isTerminalSizeSupported(columns: number, rows: number): boolean {
     return columns >= MINIMUM_TERMINAL_COLUMNS && rows >= MINIMUM_TERMINAL_ROWS;
 }

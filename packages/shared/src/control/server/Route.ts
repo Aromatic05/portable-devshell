@@ -21,11 +21,7 @@ export interface ControlPeerSubject {
  * extension installation) separately check `isLocalHostControlSubject()`.
  */
 export type OwnerControlChannel =
-    | "local-socket"
-    | "web-session"
-    | "bearer-token"
-    | "oauth2"
-    | "pair-code";
+    "local-socket" | "web-session" | "bearer-token" | "oauth2" | "pair-code";
 
 export function resolveOwnerControlChannel(
     subject?: ControlPeerSubject,
@@ -50,9 +46,7 @@ export function isOwnerControlSubject(subject?: ControlPeerSubject): boolean {
     return resolveOwnerControlChannel(subject) !== undefined;
 }
 
-export function isLocalHostControlSubject(
-    subject?: ControlPeerSubject,
-): boolean {
+export function isLocalHostControlSubject(subject?: ControlPeerSubject): boolean {
     return subject?.kind === "local-owner";
 }
 
@@ -112,8 +106,7 @@ export function mergeControlPorts(
     ...ports: readonly ControlPortDefinition[]
 ): ControlPortDefinition {
     const first = ports[0];
-    if (first === undefined)
-        throw new Error("Cannot merge an empty port list.");
+    if (first === undefined) throw new Error("Cannot merge an empty port list.");
     if (ports.some((port) => port.name !== first.name))
         throw new Error("Cannot merge ports with different names.");
     const operations = ports.flatMap((port) => port.operations);
@@ -121,9 +114,7 @@ export function mergeControlPorts(
     const names = new Set<string>();
     for (const operation of [...operations, ...streams]) {
         if (names.has(operation.name))
-            throw new Error(
-                `Duplicate ${first.name} operation: ${operation.name}`,
-            );
+            throw new Error(`Duplicate ${first.name} operation: ${operation.name}`);
         names.add(operation.name);
     }
     return {
@@ -159,12 +150,10 @@ export function routeModule(
         ...(Object.keys(streams).length === 0
             ? {}
             : {
-                  streams: Object.entries(streams).map(
-                      ([operation, handle]) => ({
-                          name: operation,
-                          handle,
-                      }),
-                  ),
+                  streams: Object.entries(streams).map(([operation, handle]) => ({
+                      name: operation,
+                      handle,
+                  })),
               }),
     };
 }

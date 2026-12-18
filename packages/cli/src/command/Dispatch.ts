@@ -13,10 +13,7 @@ import { executeOAuthCommand } from "./control/OAuth.js";
 import { executeContextLifecycle } from "./context/Lifecycle.js";
 import { executeContextMessage } from "./context/Message.js";
 import { executeDebugCommand } from "./context/Debug.js";
-import {
-    executeExtensionCommand,
-    parseBrowserRuntimePrepareCommand,
-} from "./extension/Command.js";
+import { executeExtensionCommand, parseBrowserRuntimePrepareCommand } from "./extension/Command.js";
 import { executeDoctorCommand } from "./doctor/Command.js";
 import { executeInstanceCreate } from "./instance/create/Command.js";
 import { executeInit } from "./Init.js";
@@ -26,11 +23,7 @@ import { executeWatchStatus } from "./instance/observe/Status.js";
 import { executeToolCommand } from "./instance/Tool.js";
 import { executeTerminalCommand } from "./terminal/Command.js";
 import type { CliParsedCommand } from "./Parse.js";
-import {
-    renderCliTopicUsage,
-    renderInstanceUsage,
-    renderWatchUsage,
-} from "./Usage.js";
+import { renderCliTopicUsage, renderInstanceUsage, renderWatchUsage } from "./Usage.js";
 
 export interface CliDispatchContext {
     clients: CliClients;
@@ -72,14 +65,10 @@ export async function dispatchCliCommand(
         command.commandId === "browser" &&
         parseBrowserRuntimePrepareCommand(command.args) !== undefined
     ) {
-        throw CliRenderError.usage(
-            "Cannot use --as with local browser runtime preparation.",
-        );
+        throw CliRenderError.usage("Cannot use --as with local browser runtime preparation.");
     }
     const effectiveContext =
-        asSpace === undefined
-            ? context
-            : withDowngradedSpaceClients(context, asSpace);
+        asSpace === undefined ? context : withDowngradedSpaceClients(context, asSpace);
     if (commandUsesControlClient(command) && !effectiveContext.controlNegotiated)
         await effectiveContext.negotiate();
     if (command.kind === "version") {
@@ -187,21 +176,17 @@ export function commandUsesControlClient(command: CliParsedCommand): boolean {
         command.kind.startsWith("context.") ||
         command.kind.startsWith("debug.") ||
         command.kind === "cli.command" ||
-        (command.kind.startsWith("extension.") &&
-            command.kind !== "extension.help") ||
+        (command.kind.startsWith("extension.") && command.kind !== "extension.help") ||
         command.kind.startsWith("terminal.") ||
         command.kind.startsWith("tool.")
     )
         return true;
     return (
-        (command.kind.startsWith("instance.") &&
-            command.kind !== "instance.help") ||
+        (command.kind.startsWith("instance.") && command.kind !== "instance.help") ||
         (command.kind.startsWith("watch.") && command.kind !== "watch.help")
     );
 }
 
-export function negotiateDispatchContext(
-    clients: CliClients,
-): () => Promise<void> {
+export function negotiateDispatchContext(clients: CliClients): () => Promise<void> {
     return async () => await negotiateCliControl(clients);
 }

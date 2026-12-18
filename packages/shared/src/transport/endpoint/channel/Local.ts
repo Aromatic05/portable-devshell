@@ -23,8 +23,7 @@ export class LocalChannel implements Channel {
         if (options.signal?.aborted === true) {
             throw Errors.abort(options.signal, "Socket channel connection was aborted.");
         }
-        const socket =
-            options.socketFactory?.(socketPath) ?? createConnection(socketPath);
+        const socket = options.socketFactory?.(socketPath) ?? createConnection(socketPath);
         return await new Promise<LocalChannel>((resolve, reject) => {
             let settled = false;
             const cleanup = () => {
@@ -93,9 +92,7 @@ export class LocalChannel implements Channel {
         const copy = Uint8Array.from(data);
         const write = this.#writeQueue.then(async () => {
             if (this.#closed) {
-                throw (
-                    this.#closeError ?? new Error("Socket channel is closed.")
-                );
+                throw this.#closeError ?? new Error("Socket channel is closed.");
             }
             await new Promise<void>((resolve, reject) => {
                 try {
@@ -111,8 +108,7 @@ export class LocalChannel implements Channel {
         try {
             await write;
         } catch (error) {
-            const normalized =
-                error instanceof Error ? error : new Error(String(error));
+            const normalized = error instanceof Error ? error : new Error(String(error));
             this.close(normalized);
             throw normalized;
         }
@@ -154,9 +150,7 @@ export class LocalChannel implements Channel {
             try {
                 listener(Uint8Array.from(chunk));
             } catch (error) {
-                process.emitWarning(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                process.emitWarning(error instanceof Error ? error : new Error(String(error)));
             }
         }
     }
@@ -178,9 +172,7 @@ export class LocalChannel implements Channel {
         try {
             listener(this.#closeError);
         } catch (error) {
-            process.emitWarning(
-                error instanceof Error ? error : new Error(String(error)),
-            );
+            process.emitWarning(error instanceof Error ? error : new Error(String(error)));
         }
     }
 }

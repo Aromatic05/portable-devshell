@@ -33,12 +33,6 @@ interface WaitTaskRouteInstancePort {
     wait: Pick<WaitApi, "list">;
 }
 
-
-
-
-
-
-
 export function createWaitTaskRouteModule(
     instance: WaitTaskRouteInstancePort,
     subscriptions: WaitTaskRouteSubscriptionPort,
@@ -48,7 +42,11 @@ export function createWaitTaskRouteModule(
         {
             getWaits: async (request) => {
                 const payload = request.payload;
-                if (!Input.isRecord(payload) || typeof payload.ctxId !== "string" || payload.ctxId.trim().length === 0)
+                if (
+                    !Input.isRecord(payload) ||
+                    typeof payload.ctxId !== "string" ||
+                    payload.ctxId.trim().length === 0
+                )
                     throw createRemoteError({
                         code: controlErrorCodes.invalidTarget,
                         message: "task.getWaits requires a Context ID.",
@@ -69,10 +67,7 @@ export function createWaitTaskRouteModule(
                     instance.name,
                     instance.events,
                     readTaskSubscriptionFromSeq(request.payload),
-                    (event) =>
-                        isTaskEventType(event.type)
-                            ? (event as TaskEvent)
-                            : undefined,
+                    (event) => (isTaskEventType(event.type) ? (event as TaskEvent) : undefined),
                 ),
         },
     );

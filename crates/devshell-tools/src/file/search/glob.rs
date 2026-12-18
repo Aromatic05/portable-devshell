@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use crate::file::FileToolState;
-use crate::file::model::{
-    FileEntryType, FileGlobEntry, FileGlobInput, FileGlobOutput, GlobType,
-};
+use crate::file::model::{FileEntryType, FileGlobEntry, FileGlobInput, FileGlobOutput, GlobType};
 use crate::file::search::{DiscoveredEntry, DiscoveryCursor};
 use crate::{ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName};
 
@@ -122,11 +120,12 @@ impl ToolHandler for FileGlobTool {
         let mut entries = Vec::with_capacity(PAGE_SIZE);
         let mut serialized_bytes =
             br#"{"entries":[],"nextCursor":"00000000-0000-0000-0000-000000000000"}"#.len();
-        let entry_budget = PAGE_BYTES - if continuation.discovery.pending_len() > 1 {
-            PATTERN_HINT_BYTES
-        } else {
-            0
-        };
+        let entry_budget = PAGE_BYTES
+            - if continuation.discovery.pending_len() > 1 {
+                PATTERN_HINT_BYTES
+            } else {
+                0
+            };
         let mut pending_from_new_source = false;
         while entries.len() < PAGE_SIZE {
             call.check_cancelled()?;
@@ -156,8 +155,12 @@ impl ToolHandler for FileGlobTool {
         }
         let (unreached_patterns, omitted_unreached_patterns) = if continuation.pending.is_some() {
             page_pattern_hints(
-                continuation.discovery.unreached_specs(pending_from_new_source),
-                PAGE_BYTES.saturating_sub(serialized_bytes).min(PATTERN_HINT_BYTES),
+                continuation
+                    .discovery
+                    .unreached_specs(pending_from_new_source),
+                PAGE_BYTES
+                    .saturating_sub(serialized_bytes)
+                    .min(PATTERN_HINT_BYTES),
             )?
         } else {
             (None, None)
@@ -202,7 +205,10 @@ fn page_pattern_hints<'a>(
         kept.push(pattern.to_string());
     }
     let omitted = count - kept.len();
-    Ok(((!kept.is_empty()).then_some(kept), (omitted > 0).then_some(omitted)))
+    Ok((
+        (!kept.is_empty()).then_some(kept),
+        (omitted > 0).then_some(omitted),
+    ))
 }
 
 fn next_matching(

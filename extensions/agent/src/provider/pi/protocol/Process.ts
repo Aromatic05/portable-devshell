@@ -5,10 +5,7 @@ import type {
     AgentToolDefinition,
     AgentToolSkillPolicy,
 } from "../../../builtin/provider/AgentToolSession.js";
-import {
-    encodeAgentToolError,
-    type AgentToolErrorPayload,
-} from "../../shared/AgentToolError.js";
+import { encodeAgentToolError, type AgentToolErrorPayload } from "../../shared/AgentToolError.js";
 import type { AgentWorkerTarget } from "../../../builtin/worker/AgentWorkerTarget.js";
 
 export type PiToolErrorPayload = AgentToolErrorPayload;
@@ -140,7 +137,8 @@ export function decodePiToolError(
     if (payload?.commentPath !== undefined) error.commentPath = payload.commentPath;
     if (payload?.commentInstance !== undefined) error.commentInstance = payload.commentInstance;
     if (payload?.commentBytes !== undefined) error.commentBytes = payload.commentBytes;
-    if (payload?.commentExpiresAtMs !== undefined) error.commentExpiresAtMs = payload.commentExpiresAtMs;
+    if (payload?.commentExpiresAtMs !== undefined)
+        error.commentExpiresAtMs = payload.commentExpiresAtMs;
     if (payload?.cause !== undefined) error.cause = payload.cause;
     if (payload?.details !== undefined) error.details = payload.details;
     if (payload?.retryable !== undefined) error.retryable = payload.retryable;

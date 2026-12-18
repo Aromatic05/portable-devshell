@@ -19,11 +19,7 @@ import type {
     ToolCallProvenanceRecord,
 } from "./Api.js";
 import { randomUUID } from "node:crypto";
-import {
-    constants as zlibConstants,
-    zstdCompress,
-    zstdDecompress,
-} from "node:zlib";
+import { constants as zlibConstants, zstdCompress, zstdDecompress } from "node:zlib";
 
 const RECORD_VERSION = 1;
 
@@ -48,10 +44,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
     #oldestHotRecordedAtMs = Number.POSITIVE_INFINITY;
     #mutation: Promise<void> = Promise.resolve();
 
-    constructor(
-        filePath: string,
-        options: ToolCallProvenanceOptions = {},
-    ) {
+    constructor(filePath: string, options: ToolCallProvenanceOptions = {}) {
         this.#filePath = filePath;
         this.#hotMaxBytes = positiveInteger(
             options.hotMaxBytes ?? DEFAULT_HOT_MAX_BYTES,
@@ -84,8 +77,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
     }
 
     async record(record: ToolCallProvenanceRecord): Promise<void> {
-        if (record.purpose === undefined && record.explanation === undefined)
-            return;
+        if (record.purpose === undefined && record.explanation === undefined) return;
         const operation = this.#mutation.then(async () => {
             if (this.#initializePromise !== undefined) await this.#initialize();
             if (this.#initialized) await this.#pruneHotRetention();
@@ -117,25 +109,17 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
         await this.#initialize();
         const operation = this.#mutation.then(async () => {
             const cutoff = this.#now() - this.#retentionMs;
-            const keys = records.map((record) =>
-                provenanceKey(instance, record.callId),
-            );
+            const keys = records.map((record) => provenanceKey(instance, record.callId));
             const hot = new Map<string, StoredToolCallProvenance>();
             for (const key of keys) {
                 const provenance = this.#hotRecords.get(key);
-                if (
-                    provenance !== undefined &&
-                    Date.parse(provenance.recordedAt) >= cutoff
-                ) {
+                if (provenance !== undefined && Date.parse(provenance.recordedAt) >= cutoff) {
                     hot.set(key, provenance);
                 }
             }
             const missing = keys.filter((key) => !hot.has(key));
             if (missing.length > 0) await this.#initializeArchive();
-            const cold =
-                missing.length === 0
-                    ? new Map()
-                    : await this.#archive.lookup(missing);
+            const cold = missing.length === 0 ? new Map() : await this.#archive.lookup(missing);
             return records.map((record) => {
                 const key = provenanceKey(instance, record.callId);
                 const provenance = hot.get(key) ?? cold.get(key);
@@ -145,9 +129,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
                     ...(provenance.explanation === undefined
                         ? {}
                         : { explanation: provenance.explanation }),
-                    ...(provenance.purpose === undefined
-                        ? {}
-                        : { purpose: provenance.purpose }),
+                    ...(provenance.purpose === undefined ? {} : { purpose: provenance.purpose }),
                 };
             });
         });
@@ -195,7 +177,10 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
         this.#hotRecords.set(provenanceKey(record.instance, record.callId), record);
         // A replacement may leave this lower bound conservative, which is safe:
         // the next actual retention scan will recompute it.
-        this.#oldestHotRecordedAtMs = Math.min(this.#oldestHotRecordedAtMs, Date.parse(record.recordedAt));
+        this.#oldestHotRecordedAtMs = Math.min(
+            this.#oldestHotRecordedAtMs,
+            Date.parse(record.recordedAt),
+        );
     }
 
     async #pruneHotRetention(): Promise<void> {
@@ -214,14 +199,10 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
         }
         this.#oldestHotRecordedAtMs = oldest;
         if (!changed) return;
-        await writeFile(
-            this.#filePath,
-            serializeRecords([...this.#hotRecords.values()]),
-            {
-                encoding: "utf8",
-                mode: 0o600,
-            },
-        );
+        await writeFile(this.#filePath, serializeRecords([...this.#hotRecords.values()]), {
+            encoding: "utf8",
+            mode: 0o600,
+        });
     }
 
     async #rotateIfNeeded(): Promise<void> {
@@ -398,19 +379,14 @@ export class ToolCallProvenanceArchive {
         if (records.length === 0) return;
         await mkdir(this.#archiveDirectory, { mode: 0o700, recursive: true });
         const stamp = String(this.#now()).padStart(13, "0");
-        const path = join(
-            this.#archiveDirectory,
-            `${stamp}-${randomUUID()}.jsonl.zst`,
-        );
+        const path = join(this.#archiveDirectory, `${stamp}-${randomUUID()}.jsonl.zst`);
         await writeArchive(path, records);
         await this.#indexArchive(path, records);
         await this.#pruneRetention();
         await this.#enforceBudget();
     }
 
-    async lookup(
-        keys: readonly string[],
-    ): Promise<Map<string, StoredToolCallProvenance>> {
+    async lookup(keys: readonly string[]): Promise<Map<string, StoredToolCallProvenance>> {
         const remaining = new Set(keys);
         const found = new Map<string, StoredToolCallProvenance>();
         if (remaining.size === 0 || this.#entries.size === 0) return found;
@@ -487,14 +463,10 @@ export class ToolCallProvenanceArchive {
     }
 
     async #enforceBudget(): Promise<void> {
-        let bytes = [...this.#entries.values()].reduce(
-            (sum, entry) => sum + entry.bytes,
-            0,
-        );
+        let bytes = [...this.#entries.values()].reduce((sum, entry) => sum + entry.bytes, 0);
         if (bytes <= this.#coldMaxBytes) return;
         const oldest = [...this.#entries.values()].sort(
-            (a, b) =>
-                a.newestAtMs - b.newestAtMs || a.path.localeCompare(b.path),
+            (a, b) => a.newestAtMs - b.newestAtMs || a.path.localeCompare(b.path),
         );
         for (const entry of oldest) {
             if (bytes <= this.#coldMaxBytes) break;
@@ -506,13 +478,9 @@ export class ToolCallProvenanceArchive {
         }
     }
 
-    #retained(
-        records: readonly StoredToolCallProvenance[],
-    ): StoredToolCallProvenance[] {
+    #retained(records: readonly StoredToolCallProvenance[]): StoredToolCallProvenance[] {
         const cutoff = this.#now() - this.#retentionMs;
-        return records.filter(
-            (record) => Date.parse(record.recordedAt) >= cutoff,
-        );
+        return records.filter((record) => Date.parse(record.recordedAt) >= cutoff);
     }
 }
 
@@ -520,11 +488,8 @@ export function provenanceKey(instance: string, callId: string): string {
     return `${instance}\u0000${callId}`;
 }
 
-export function isStoredToolCallProvenance(
-    value: unknown,
-): value is StoredToolCallProvenance {
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-        return false;
+export function isStoredToolCallProvenance(value: unknown): value is StoredToolCallProvenance {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
     const record = value as Partial<StoredToolCallProvenance>;
     return (
         record.version === 1 &&
@@ -533,8 +498,7 @@ export function isStoredToolCallProvenance(
         typeof record.recordedAt === "string" &&
         Number.isFinite(Date.parse(record.recordedAt)) &&
         (record.purpose === undefined || typeof record.purpose === "string") &&
-        (record.explanation === undefined ||
-            typeof record.explanation === "string")
+        (record.explanation === undefined || typeof record.explanation === "string")
     );
 }
 
@@ -570,10 +534,7 @@ function decompress(source: Buffer): Promise<Buffer> {
     });
 }
 
-function compress(
-    source: Buffer,
-    options: Parameters<typeof zstdCompress>[1],
-): Promise<Buffer> {
+function compress(source: Buffer, options: Parameters<typeof zstdCompress>[1]): Promise<Buffer> {
     return new Promise((resolve, reject) => {
         zstdCompress(source, options, (error, result) =>
             error === null ? resolve(result) : reject(error),
@@ -606,9 +567,7 @@ export function parseRecords(
     return records;
 }
 
-export function serializeRecords(
-    records: readonly StoredToolCallProvenance[],
-): string {
+export function serializeRecords(records: readonly StoredToolCallProvenance[]): string {
     return (
         records.map((record) => JSON.stringify(record)).join("\n") +
         (records.length === 0 ? "" : "\n")

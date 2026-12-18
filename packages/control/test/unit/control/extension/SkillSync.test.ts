@@ -51,10 +51,8 @@ test("syncExtensionBuiltinSkills syncs, updates unmodified, preserves user edits
     ];
 
     const extensions = {
-        generationDirectory: (id: string, generation: string) =>
-            join(extRoot, id, generation),
-        listDeclarations: (pointId: string) =>
-            pointId === skillEntries.id ? registrations : [],
+        generationDirectory: (id: string, generation: string) => join(extRoot, id, generation),
+        listDeclarations: (pointId: string) => (pointId === skillEntries.id ? registrations : []),
     };
 
     const first = await syncExtensionBuiltinSkills(extensions, {
@@ -62,19 +60,11 @@ test("syncExtensionBuiltinSkills syncs, updates unmodified, preserves user edits
     });
     assert.deepEqual(first.synced, ["devshell-remote", "devshell-browser"]);
     assert.equal(
-        await readFile(
-            join(managedSkillsRoot(home), "devshell-remote", "SKILL.md"),
-            "utf8",
-        ),
+        await readFile(join(managedSkillsRoot(home), "devshell-remote", "SKILL.md"), "utf8"),
         "# Remote v1\n",
     );
-    const manifest = JSON.parse(
-        await readFile(builtinSkillManifestFile(home), "utf8"),
-    ) as {
-        entries: Record<
-            string,
-            { extensionId: string; hash: string; requiresRemoteAcl: boolean }
-        >;
+    const manifest = JSON.parse(await readFile(builtinSkillManifestFile(home), "utf8")) as {
+        entries: Record<string, { extensionId: string; hash: string; requiresRemoteAcl: boolean }>;
     };
     assert.equal(manifest.entries["devshell-remote"]?.extensionId, "instance");
     assert.equal(manifest.entries["devshell-remote"]?.requiresRemoteAcl, true);
@@ -104,17 +94,11 @@ test("syncExtensionBuiltinSkills syncs, updates unmodified, preserves user edits
     assert.deepEqual(second.synced, ["devshell-remote"]);
     assert.deepEqual(second.skippedCustomized, ["devshell-browser"]);
     assert.equal(
-        await readFile(
-            join(managedSkillsRoot(home), "devshell-remote", "SKILL.md"),
-            "utf8",
-        ),
+        await readFile(join(managedSkillsRoot(home), "devshell-remote", "SKILL.md"), "utf8"),
         "# Remote v2\n",
     );
     assert.equal(
-        await readFile(
-            join(managedSkillsRoot(home), "devshell-browser", "SKILL.md"),
-            "utf8",
-        ),
+        await readFile(join(managedSkillsRoot(home), "devshell-browser", "SKILL.md"), "utf8"),
         "# Custom Browser\n",
     );
 
@@ -125,10 +109,7 @@ test("syncExtensionBuiltinSkills syncs, updates unmodified, preserves user edits
     });
     assert.deepEqual(third.removed, ["devshell-remote"]);
     assert.equal(
-        await readFile(
-            join(managedSkillsRoot(home), "devshell-browser", "SKILL.md"),
-            "utf8",
-        ),
+        await readFile(join(managedSkillsRoot(home), "devshell-browser", "SKILL.md"), "utf8"),
         "# Custom Browser\n",
     );
 });

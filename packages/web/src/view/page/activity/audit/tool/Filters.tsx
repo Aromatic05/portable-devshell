@@ -8,8 +8,7 @@ import {
     type ToolCallResult,
 } from "./Model.js";
 
-export type AuditContextStatusFilter =
-    "active" | "expired" | "disabled" | "all";
+export type AuditContextStatusFilter = "active" | "expired" | "disabled" | "all";
 
 export interface AuditScopeOption {
     group?: { id: string; label: string };
@@ -57,9 +56,7 @@ export function AuditFilters({
                 <label className="audit-search">
                     <span className="sr-only">Search audit</span>
                     <input
-                        onChange={(event) =>
-                            onChange({ ...filters, query: event.target.value })
-                        }
+                        onChange={(event) => onChange({ ...filters, query: event.target.value })}
                         placeholder="Search tool, call, input, output, or error…"
                         type="search"
                         value={filters.query}
@@ -72,9 +69,7 @@ export function AuditFilters({
                     <div className="audit-scope-controls">
                         <input
                             aria-label="Search scopes"
-                            onChange={(event) =>
-                                setScopeQuery(event.target.value)
-                            }
+                            onChange={(event) => setScopeQuery(event.target.value)}
                             placeholder="Filter scopes…"
                             type="search"
                             value={scopeQuery}
@@ -90,8 +85,7 @@ export function AuditFilters({
                                             scope: candidate.scope,
                                         }) === event.target.value,
                                 );
-                                if (option !== undefined)
-                                    onScopeChange(option.scope);
+                                if (option !== undefined) onScopeChange(option.scope);
                             }}
                             value={scopeValue}
                         >
@@ -129,9 +123,7 @@ export function AuditFilters({
                 <label className="audit-context-id">
                     <span className="sr-only">Context ID</span>
                     <input
-                        onChange={(event) =>
-                            onChange({ ...filters, ctxId: event.target.value })
-                        }
+                        onChange={(event) => onChange({ ...filters, ctxId: event.target.value })}
                         placeholder="Context ID"
                         type="search"
                         value={filters.ctxId}
@@ -146,11 +138,7 @@ export function AuditFilters({
                     Filters{advancedCount > 0 ? ` (${advancedCount})` : ""}
                 </button>
             </div>
-            <div
-                aria-label="Result"
-                className="audit-quick-filters"
-                role="group"
-            >
+            <div aria-label="Result" className="audit-quick-filters" role="group">
                 {(
                     [
                         ["all", "All"],
@@ -171,62 +159,41 @@ export function AuditFilters({
                         }
                         type="button"
                     >
-                        {filters.result === value ? (
-                            <CheckIcon size={14} />
-                        ) : null}
+                        {filters.result === value ? <CheckIcon size={14} /> : null}
                         <span>{label}</span>
                     </button>
                 ))}
             </div>
             {advancedCount === 0 ? null : (
-                <div
-                    aria-label="Active filters"
-                    className="audit-filter-chips"
-                    role="group"
-                >
+                <div aria-label="Active filters" className="audit-filter-chips" role="group">
                     {contextStatus === "all" ? null : (
-                        <button
-                            onClick={() => onContextStatusChange("all")}
-                            type="button"
-                        >
+                        <button onClick={() => onContextStatusChange("all")} type="button">
                             {contextStatus === "active"
                                 ? "Context: Active · last 30 min ×"
                                 : `Context: ${contextStatus} ×`}
                         </button>
                     )}
                     {filters.ctxId.length === 0 ? null : (
-                        <button
-                            onClick={() => onChange({ ...filters, ctxId: "" })}
-                            type="button"
-                        >
+                        <button onClick={() => onChange({ ...filters, ctxId: "" })} type="button">
                             Context ID: {filters.ctxId} ×
                         </button>
                     )}
                     {filters.workspace.length === 0 ? null : (
                         <button
-                            onClick={() =>
-                                onChange({ ...filters, workspace: "" })
-                            }
+                            onClick={() => onChange({ ...filters, workspace: "" })}
                             type="button"
                         >
                             Workspace: {filters.workspace} ×
                         </button>
                     )}
                     {filters.tool === "all" ? null : (
-                        <button
-                            onClick={() =>
-                                onChange({ ...filters, tool: "all" })
-                            }
-                            type="button"
-                        >
+                        <button onClick={() => onChange({ ...filters, tool: "all" })} type="button">
                             Tool: {filters.tool} ×
                         </button>
                     )}
                     {filters.period === "all" ? null : (
                         <button
-                            onClick={() =>
-                                onChange({ ...filters, period: "all" })
-                            }
+                            onClick={() => onChange({ ...filters, period: "all" })}
                             type="button"
                         >
                             Time: {filters.period} ×
@@ -241,8 +208,7 @@ export function AuditFilters({
                         <select
                             onChange={(event) =>
                                 onContextStatusChange(
-                                    event.target
-                                        .value as AuditContextStatusFilter,
+                                    event.target.value as AuditContextStatusFilter,
                                 )
                             }
                             value={contextStatus}
@@ -292,8 +258,7 @@ export function AuditFilters({
                             onChange={(event) =>
                                 onChange({
                                     ...filters,
-                                    period: event.target
-                                        .value as ToolCallPeriod,
+                                    period: event.target.value as ToolCallPeriod,
                                 })
                             }
                             value={filters.period}
@@ -303,11 +268,7 @@ export function AuditFilters({
                             <option value="24h">Last 24 hours</option>
                         </select>
                     </label>
-                    <button
-                        className="secondary"
-                        onClick={onClear}
-                        type="button"
-                    >
+                    <button className="secondary" onClick={onClear} type="button">
                         Clear filters
                     </button>
                 </div>
@@ -330,9 +291,7 @@ function filterScopeOptions(
             scope: option.scope,
         });
         if (value === currentValue) return true;
-        return `${option.group?.label ?? ""} ${option.label}`
-            .toLocaleLowerCase()
-            .includes(needle);
+        return `${option.group?.label ?? ""} ${option.label}`.toLocaleLowerCase().includes(needle);
     });
 }
 
@@ -340,10 +299,7 @@ function groupScopeOptions(scopes: readonly AuditScopeOption[]): {
     grouped: Array<{ id: string; label: string; options: AuditScopeOption[] }>;
     ungrouped: AuditScopeOption[];
 } {
-    const grouped = new Map<
-        string,
-        { id: string; label: string; options: AuditScopeOption[] }
-    >();
+    const grouped = new Map<string, { id: string; label: string; options: AuditScopeOption[] }>();
     const ungrouped: AuditScopeOption[] = [];
     for (const option of scopes) {
         if (option.group === undefined) {

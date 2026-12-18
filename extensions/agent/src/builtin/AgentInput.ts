@@ -10,9 +10,7 @@ export interface AgentMessageInput {
     message: string;
 }
 
-export function readStartInput(
-    value: ExtensionJsonValue | undefined,
-): AgentStartInput {
+export function readStartInput(value: ExtensionJsonValue | undefined): AgentStartInput {
     const input = readRecord(value, "agent.start requires an object payload.");
     assertOnlyKeys(input, ["provider", "target"]);
     const provider = readOptionalString(input.provider, "provider");
@@ -22,13 +20,8 @@ export function readStartInput(
     };
 }
 
-export function readMessageInput(
-    value: ExtensionJsonValue | undefined,
-): AgentMessageInput {
-    const input = readRecord(
-        value,
-        "Agent message requires an object payload.",
-    );
+export function readMessageInput(value: ExtensionJsonValue | undefined): AgentMessageInput {
+    const input = readRecord(value, "Agent message requires an object payload.");
     assertOnlyKeys(input, ["agentId", "message"]);
     return {
         agentId: readString(input.agentId, "agentId"),
@@ -37,10 +30,7 @@ export function readMessageInput(
 }
 
 export function readAgentId(value: ExtensionJsonValue | undefined): string {
-    const input = readRecord(
-        value,
-        "Agent request requires an object payload.",
-    );
+    const input = readRecord(value, "Agent request requires an object payload.");
     assertOnlyKeys(input, ["agentId"]);
     return readString(input.agentId, "agentId");
 }
@@ -49,17 +39,12 @@ function readRecord(
     value: ExtensionJsonValue | undefined,
     message: string,
 ): Record<string, ExtensionJsonValue> {
-    if (typeof value === "object" && value !== null && !Array.isArray(value))
-        return value;
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) return value;
     throw new TypeError(message);
 }
 
-function readString(
-    value: ExtensionJsonValue | undefined,
-    field: string,
-): string {
-    if (typeof value === "string" && value.trim().length > 0)
-        return value.trim();
+function readString(value: ExtensionJsonValue | undefined, field: string): string {
+    if (typeof value === "string" && value.trim().length > 0) return value.trim();
     throw new TypeError(`${field} must be a non-empty string.`);
 }
 
@@ -77,8 +62,6 @@ function assertOnlyKeys(
     const keys = new Set(allowed);
     const unknown = Object.keys(value).find((key) => !keys.has(key));
     if (unknown !== undefined) {
-        throw new TypeError(
-            `Agent request accepts only: ${allowed.join(", ")}.`,
-        );
+        throw new TypeError(`Agent request accepts only: ${allowed.join(", ")}.`);
     }
 }

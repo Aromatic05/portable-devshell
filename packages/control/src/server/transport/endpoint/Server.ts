@@ -17,10 +17,7 @@ import {
     type RpcContext,
     controlErrorCodes,
 } from "@portable-devshell/shared";
-import {
-    negotiateControlProtocol,
-    readControlHelloRequest,
-} from "../../Protocol.js";
+import { negotiateControlProtocol, readControlHelloRequest } from "../../Protocol.js";
 import type {
     ControlAcceptedChannel,
     ControlTransportAdmission,
@@ -102,14 +99,11 @@ export class ControlTransportServer {
 
     constructor(options: ControlTransportServerOptions) {
         if (options.listeners.length === 0)
-            throw new Error(
-                "Control transport server requires at least one listener.",
-            );
+            throw new Error("Control transport server requires at least one listener.");
         this.#listeners = [...options.listeners];
         this.#endpoint = new Endpoint({
             host: "server",
-            authorizePeerHost: (host, channel) =>
-                this.#hostOwners.get(host)?.channel === channel,
+            authorizePeerHost: (host, channel) => this.#hostOwners.get(host)?.channel === channel,
             authorizeForward: (envelope, incoming) => {
                 if (
                     incoming !== undefined &&
@@ -122,8 +116,7 @@ export class ControlTransportServer {
                     : options.authorizeForward(envelope);
             },
         });
-        this.#onConnectionDetached =
-            options.onConnectionDetached ?? (() => undefined);
+        this.#onConnectionDetached = options.onConnectionDetached ?? (() => undefined);
         this.#onSessionNegotiated = options.onSessionNegotiated;
         this.#routes = options.routes;
         this.#syncPorts();
@@ -147,15 +140,11 @@ export class ControlTransportServer {
         return this.#endpoint.registerExternalRoute(host, forward);
     }
 
-    setExternalForwarder(
-        forwarder?: Parameters<Endpoint["setExternalForwarder"]>[0],
-    ): void {
+    setExternalForwarder(forwarder?: Parameters<Endpoint["setExternalForwarder"]>[0]): void {
         this.#endpoint.setExternalForwarder(forwarder);
     }
 
-    forwardEnvelope(
-        envelope: Parameters<Endpoint["forwardEnvelope"]>[0],
-    ): Promise<void> {
+    forwardEnvelope(envelope: Parameters<Endpoint["forwardEnvelope"]>[0]): Promise<void> {
         return this.#endpoint.forwardEnvelope(envelope);
     }
 
@@ -183,14 +172,12 @@ export class ControlTransportServer {
         previous: ControlTransportListener,
         next: ControlTransportListener,
     ): Promise<void> {
-        if (!this.#started)
-            throw new Error("Control transport server is not started.");
+        if (!this.#started) throw new Error("Control transport server is not started.");
         const index = this.#listeners.indexOf(previous);
         if (index < 0 || !this.#startedListeners.includes(previous))
             throw new Error("Control transport listener is not active.");
 
-        const accept = (connection: ControlAcceptedChannel) =>
-            void this.#accept(connection);
+        const accept = (connection: ControlAcceptedChannel) => void this.#accept(connection);
         await next.start(accept);
         try {
             await previous.close();
@@ -198,8 +185,7 @@ export class ControlTransportServer {
             const rollbackFailures: unknown[] = [];
             await next.close().catch((rollbackError) => {
                 rollbackFailures.push(rollbackError);
-                if (!this.#startedListeners.includes(next))
-                    this.#startedListeners.push(next);
+                if (!this.#startedListeners.includes(next)) this.#startedListeners.push(next);
             });
             await previous.start(accept).catch((rollbackError) => {
                 rollbackFailures.push(rollbackError);
@@ -221,9 +207,7 @@ export class ControlTransportServer {
         this.#subscribeRoutes();
         try {
             for (const listener of this.#listeners) {
-                await listener.start(
-                    (connection) => void this.#accept(connection),
-                );
+                await listener.start((connection) => void this.#accept(connection));
                 this.#startedListeners.push(listener);
             }
             this.#started = true;
@@ -262,9 +246,7 @@ export class ControlTransportServer {
     #subscribeRoutes(): void {
         if (this.#unsubscribeRoutes !== undefined) return;
         this.#syncPorts();
-        this.#unsubscribeRoutes = this.#routes.onChange(() =>
-            this.#syncPorts(),
-        );
+        this.#unsubscribeRoutes = this.#routes.onChange(() => this.#syncPorts());
     }
 
     #unsubscribeRouteChanges(): void {
@@ -292,16 +274,10 @@ export class ControlTransportServer {
         for (const listener of listeners)
             if (failed.has(listener)) this.#startedListeners.push(listener);
         if (failures.length > 0)
-            throw new AggregateError(
-                failures,
-                "Control transport listeners failed to close.",
-            );
+            throw new AggregateError(failures, "Control transport listeners failed to close.");
     }
 
-    async #accept({
-        admission,
-        channel,
-    }: ControlAcceptedChannel): Promise<void> {
+    async #accept({ admission, channel }: ControlAcceptedChannel): Promise<void> {
         if (this.#stopping) {
             channel.close(new Error("Control transport server is stopping."));
             return;
@@ -338,18 +314,13 @@ export class ControlTransportServer {
                 detached,
             });
         } catch (error) {
-            channel.close(
-                error instanceof Error ? error : new Error(String(error)),
-            );
+            channel.close(error instanceof Error ? error : new Error(String(error)));
             return;
         }
     }
 
     #syncPorts(): void {
-        const definitions = new Map<
-            string,
-            { host: string; port: ControlPortDefinition }
-        >();
+        const definitions = new Map<string, { host: string; port: ControlPortDefinition }>();
         for (const host of this.#routes.hosts())
             for (const port of host.ports)
                 definitions.set(`${host.host}\u0000${port.name}`, {
@@ -368,17 +339,17 @@ export class ControlTransportServer {
                 bound.update(definition.port);
                 continue;
             }
-            const port = this.#endpoint.bind(
-                definition.port.name,
-                definition.host,
-            );
+            const port = this.#endpoint.bind(definition.port.name, definition.host);
             const rpc = new Rpc(port);
             const stream = new Stream(port);
             let operations = new Map(
                 definition.port.operations.map((operation) => [operation.name, operation.handle]),
             );
             let streamHandlers = new Map(
-                (definition.port.streams ?? []).map((operation) => [operation.name, operation.handle]),
+                (definition.port.streams ?? []).map((operation) => [
+                    operation.name,
+                    operation.handle,
+                ]),
             );
             let active = 0;
             let withdrawn = false;
@@ -392,38 +363,41 @@ export class ControlTransportServer {
             };
             const registered = new Map<string, () => void>();
             const register = (name: string) => {
-                registered.set(name, rpc.handle(name, async (payload: unknown, rpc: RpcContext) => {
-                    const operation = operations.get(name)!;
-                    const prepared = this.#context(
-                        rpc.local.host,
-                        definition.port.name,
-                        name,
-                        payload as JsonValue | undefined,
-                        rpc,
-                    );
-                    active += 1;
-                    rpc.afterReply(() => {
-                        active -= 1;
-                        disposeWithdrawn();
-                    });
-                    try {
-                        const result = await operation(
-                            {
-                                id: rpc.requestId,
-                                name,
-                                ...(payload === undefined
-                                    ? {}
-                                    : { payload: payload as JsonValue }),
-                            },
-                            prepared.context,
+                registered.set(
+                    name,
+                    rpc.handle(name, async (payload: unknown, rpc: RpcContext) => {
+                        const operation = operations.get(name)!;
+                        const prepared = this.#context(
+                            rpc.local.host,
+                            definition.port.name,
+                            name,
+                            payload as JsonValue | undefined,
+                            rpc,
                         );
-                        prepared.finish(true);
-                        return result;
-                    } catch (error) {
-                        prepared.finish(false);
-                        throw error;
-                    }
-                }));
+                        active += 1;
+                        rpc.afterReply(() => {
+                            active -= 1;
+                            disposeWithdrawn();
+                        });
+                        try {
+                            const result = await operation(
+                                {
+                                    id: rpc.requestId,
+                                    name,
+                                    ...(payload === undefined
+                                        ? {}
+                                        : { payload: payload as JsonValue }),
+                                },
+                                prepared.context,
+                            );
+                            prepared.finish(true);
+                            return result;
+                        } catch (error) {
+                            prepared.finish(false);
+                            throw error;
+                        }
+                    }),
+                );
             };
             for (const name of operations.keys()) register(name);
             const offOpen = stream.onOpen(
@@ -447,7 +421,8 @@ export class ControlTransportServer {
                         controller.signal,
                     );
                     active += 1;
-                    const disconnect = () => messageStream.acceptCancel({ message: "Control connection closed." });
+                    const disconnect = () =>
+                        messageStream.acceptCancel({ message: "Control connection closed." });
                     context.signal.addEventListener("abort", disconnect, { once: true });
                     if (context.signal.aborted) disconnect();
                     try {
@@ -456,9 +431,7 @@ export class ControlTransportServer {
                             {
                                 id: messageStream.id,
                                 name,
-                                ...(payload === undefined
-                                    ? {}
-                                    : { payload: payload as JsonValue }),
+                                ...(payload === undefined ? {} : { payload: payload as JsonValue }),
                             },
                             context,
                         );
@@ -484,7 +457,10 @@ export class ControlTransportServer {
                 },
             );
             this.#ports.set(key, {
-                port, rpc, stream, offOpen,
+                port,
+                rpc,
+                stream,
+                offOpen,
                 withdraw: () => {
                     withdrawn = true;
                     operations.clear();
@@ -495,12 +471,12 @@ export class ControlTransportServer {
                 },
                 update: (next) => {
                     withdrawn = false;
-                    const nextOperations = new Map(next.operations.map((operation) => [
-                        operation.name, operation.handle,
-                    ]));
-                    const nextStreams = new Map((next.streams ?? []).map((operation) => [
-                        operation.name, operation.handle,
-                    ]));
+                    const nextOperations = new Map(
+                        next.operations.map((operation) => [operation.name, operation.handle]),
+                    );
+                    const nextStreams = new Map(
+                        (next.streams ?? []).map((operation) => [operation.name, operation.handle]),
+                    );
                     // Keep the Port and active streams/RPC requests alive across route generations.
                     operations = nextOperations;
                     streamHandlers = nextStreams;
@@ -529,20 +505,21 @@ export class ControlTransportServer {
             if (session.peer !== undefined)
                 throw createRemoteError({
                     code: controlErrorCodes.clientIdentityInvalid,
-                    message:
-                        "Control connection identity is already negotiated.",
+                    message: "Control connection identity is already negotiated.",
                     retryable: false,
                 });
             if (session.pending !== undefined)
                 throw createRemoteError({
                     code: controlErrorCodes.clientIdentityInvalid,
-                    message:
-                        "Control connection identity negotiation is already in progress.",
+                    message: "Control connection identity negotiation is already in progress.",
                     retryable: false,
                 });
-            if (rpc.peer.host === "*" || rpc.peer.host === this.#endpoint.host ||
+            if (
+                rpc.peer.host === "*" ||
+                rpc.peer.host === this.#endpoint.host ||
                 rpc.peer.host.endsWith("-worker") ||
-                this.#routes.hosts().some(route => route.host === rpc.peer.host))
+                this.#routes.hosts().some((route) => route.host === rpc.peer.host)
+            )
                 throw createRemoteError({
                     code: controlErrorCodes.clientIdentityInvalid,
                     message: "Client host is reserved by Control.",
@@ -555,10 +532,7 @@ export class ControlTransportServer {
                     message: `Control transport subject ${session.admission.subject.id} cannot connect as ${request.clientKind}.`,
                     retryable: false,
                 });
-            const negotiated = negotiateControlProtocol(
-                payload,
-                request.clientKind,
-            );
+            const negotiated = negotiateControlProtocol(payload, request.clientKind);
             const pending = {
                 peer: request.clientKind,
                 protocolVersion: String(negotiated.protocolVersion),
@@ -604,10 +578,7 @@ export class ControlTransportServer {
                                     channel: rpc.incoming,
                                     connectionId: session.connectionId,
                                 });
-                                this.#endpoint.bindPeerHost(
-                                    rpc.peer.host,
-                                    rpc.incoming,
-                                );
+                                this.#endpoint.bindPeerHost(rpc.peer.host, rpc.incoming);
                             }
                         }
                     } finally {
@@ -619,8 +590,7 @@ export class ControlTransportServer {
         if (session.peer === undefined) {
             throw createRemoteError({
                 code: controlErrorCodes.clientIdentityRequired,
-                message:
-                    "server.hello must be the first request on a Control connection.",
+                message: "server.hello must be the first request on a Control connection.",
                 retryable: false,
             });
         }
@@ -653,8 +623,7 @@ export class ControlTransportServer {
         if (session.peer === undefined)
             throw createRemoteError({
                 code: controlErrorCodes.clientIdentityRequired,
-                message:
-                    "server.hello must be the first request on a Control connection.",
+                message: "server.hello must be the first request on a Control connection.",
                 retryable: false,
             });
         return {
@@ -674,9 +643,7 @@ export class ControlTransportServer {
 
     #session(incoming: Channel | undefined, host: string): Session {
         const session =
-            incoming === undefined
-                ? undefined
-                : this.#sessions.get(incoming)?.get(host);
+            incoming === undefined ? undefined : this.#sessions.get(incoming)?.get(host);
         if (session === undefined)
             throw createRemoteError({
                 code: controlErrorCodes.clientIdentityRequired,

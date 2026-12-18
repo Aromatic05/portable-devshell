@@ -3,7 +3,11 @@ import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import { ControlPathHome, createDefaultControlConfig, normalizeConfigInstanceDraft } from "@portable-devshell/shared";
+import {
+    ControlPathHome,
+    createDefaultControlConfig,
+    normalizeConfigInstanceDraft,
+} from "@portable-devshell/shared";
 import { ControlConfigStore } from "../../../../../src/config/store/index.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 import { runPersistenceProcess } from "./CrashProcess.ts";
@@ -23,7 +27,11 @@ async function generation(t: test.TestContext) {
     await new ControlConfigStore().write(original, home);
     const foreign = join(paths.instancesDir, "部署_notes.toml");
     await writeFile(foreign, "operator-owned unrecognized document\n");
-    const files = [paths.configFile, ...original.instances.map((instance) => paths.instanceConfigFile(instance.name)), foreign];
+    const files = [
+        paths.configFile,
+        ...original.instances.map((instance) => paths.instanceConfigFile(instance.name)),
+        foreign,
+    ];
     const bytes = await Promise.all(files.map((file) => readFile(file, "utf8")));
     const next = structuredClone(original);
     next.web.listenPort = 17893;
@@ -31,7 +39,12 @@ async function generation(t: test.TestContext) {
         normalizeConfigInstanceDraft({ name, provider: "local", enabled: false }),
     );
     return {
-        home, original, next, files, bytes, foreign,
+        home,
+        original,
+        next,
+        files,
+        bytes,
+        foreign,
         configFile: paths.configFile,
         controlDir: paths.controlHomeDir,
         marker: join(paths.controlHomeDir, ".config-transaction"),
@@ -78,7 +91,10 @@ const finalSyncFault = `
 
 test("final commit fsync EIO publishes ConfigEngine memory, runtime and change notification with a durability warning", async (t) => {
     const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(finalSyncFault + `
+    assert.equal(
+        runPersistenceProcess(
+            finalSyncFault +
+                `
         let published = 0;
         let current = original;
         let runtimeCalls = 0;
@@ -109,20 +125,31 @@ test("final commit fsync EIO publishes ConfigEngine memory, runtime and change n
         assert.equal((await new ControlConfigStore().readOrCreate(home)).web.listenPort, 17893);
         assert.equal(await fs.readFile(foreign, 'utf8'), ${JSON.stringify("operator-owned unrecognized document\n")});
         process.stdout.write('published');
-    `, fixture), "published");
+    `,
+            fixture,
+        ),
+        "published",
+    );
 
-    const journals = (await readdir(fixture.controlDir)).filter((name) => name.startsWith(".config-transaction-"));
+    const journals = (await readdir(fixture.controlDir)).filter((name) =>
+        name.startsWith(".config-transaction-"),
+    );
     assert.equal(journals.length, 1);
     const backup = join(fixture.controlDir, journals[0]!, "backup");
     assert.equal(await readFile(join(backup, "config.toml"), "utf8"), fixture.bytes[0]);
-    assert.equal(await readFile(join(backup, "instances", "部署_notes.toml"), "utf8"), fixture.bytes[3]);
+    assert.equal(
+        await readFile(join(backup, "instances", "部署_notes.toml"), "utf8"),
+        fixture.bytes[3],
+    );
     t.mock.method(console, "warn", () => undefined);
     assert.equal((await new ControlConfigStore().readOrCreate(fixture.home)).web.listenPort, 17893);
 });
 
 test("marker removal EIO after real unlink publishes ConfigEngine memory and runtime while retaining rollback data", async (t) => {
     const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
@@ -166,20 +193,34 @@ test("marker removal EIO after real unlink publishes ConfigEngine memory and run
         await assert.rejects(fs.readFile(marker), { code: 'ENOENT' });
         assert.equal((await new ControlConfigStore().readOrCreate(home)).web.listenPort, 17893);
         process.stdout.write('published-after-unlink');
-    `, fixture), "published-after-unlink");
+    `,
+            fixture,
+        ),
+        "published-after-unlink",
+    );
 
-    const journals = (await readdir(fixture.controlDir)).filter((name) => name.startsWith(".config-transaction-"));
+    const journals = (await readdir(fixture.controlDir)).filter((name) =>
+        name.startsWith(".config-transaction-"),
+    );
     assert.equal(journals.length, 1);
     const backup = join(fixture.controlDir, journals[0]!, "backup");
     assert.equal(await readFile(join(backup, "config.toml"), "utf8"), fixture.bytes[0]);
-    assert.deepEqual(await Promise.all(["alpha-local.toml", "stale-local.toml", "部署_notes.toml"].map((name) =>
-        readFile(join(backup, "instances", name), "utf8"))), fixture.bytes.slice(1));
+    assert.deepEqual(
+        await Promise.all(
+            ["alpha-local.toml", "stale-local.toml", "部署_notes.toml"].map((name) =>
+                readFile(join(backup, "instances", name), "utf8"),
+            ),
+        ),
+        fixture.bytes.slice(1),
+    );
     assert.equal(await readFile(fixture.foreign, "utf8"), fixture.bytes[3]);
 });
 
 test("marker removal and probe failures preserve both diagnostics without guessing a commit", async (t) => {
     const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
@@ -221,16 +262,27 @@ test("marker removal and probe failures preserve both diagnostics without guessi
         assert.equal(engine.current.web.listenPort, 17892);
         assert.equal(runtimeCalls, 0);
         process.stdout.write('uncertain-outcome');
-    `, fixture), "uncertain-outcome");
-    const journals = (await readdir(fixture.controlDir)).filter((name) => name.startsWith(".config-transaction-"));
+    `,
+            fixture,
+        ),
+        "uncertain-outcome",
+    );
+    const journals = (await readdir(fixture.controlDir)).filter((name) =>
+        name.startsWith(".config-transaction-"),
+    );
     assert.equal(journals.length, 1);
-    assert.equal(await readFile(join(fixture.controlDir, journals[0]!, "backup", "config.toml"), "utf8"), fixture.bytes[0]);
+    assert.equal(
+        await readFile(join(fixture.controlDir, journals[0]!, "backup", "config.toml"), "utf8"),
+        fixture.bytes[0],
+    );
 });
 
 test("marker removal error with a different transaction ID preserves the marker and reports uncertainty", async (t) => {
     const fixture = await generation(t);
     const foreignId = "00000000-0000-0000-0000-000000000000";
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
@@ -266,22 +318,37 @@ test("marker removal error with a different transaction ID preserves the marker 
         assert.equal(engine.current.web.listenPort, 17892);
         assert.equal(await fs.readFile(marker, 'utf8'), foreignId);
         process.stdout.write('different-marker-preserved');
-    `, { ...fixture, foreignId }), "different-marker-preserved");
+    `,
+            { ...fixture, foreignId },
+        ),
+        "different-marker-preserved",
+    );
     assert.equal(await readFile(fixture.marker, "utf8"), foreignId);
-    const journals = (await readdir(fixture.controlDir)).filter((name) => name.startsWith(".config-transaction-"));
+    const journals = (await readdir(fixture.controlDir)).filter((name) =>
+        name.startsWith(".config-transaction-"),
+    );
     assert.equal(journals.length, 1);
-    assert.equal(await readFile(join(fixture.controlDir, journals[0]!, "backup", "config.toml"), "utf8"), fixture.bytes[0]);
+    assert.equal(
+        await readFile(join(fixture.controlDir, journals[0]!, "backup", "config.toml"), "utf8"),
+        fixture.bytes[0],
+    );
     // Once the conflicting marker is resolved, the retained original journal
     // must still restore the complete old generation without lost user data.
     await writeFile(fixture.marker, journals[0]!.slice(".config-transaction-".length));
     t.mock.method(console, "warn", () => undefined);
     assert.equal((await new ControlConfigStore().readOrCreate(fixture.home)).web.listenPort, 17892);
-    assert.deepEqual(await Promise.all(fixture.files.map((file) => readFile(file, "utf8"))), fixture.bytes);
+    assert.deepEqual(
+        await Promise.all(fixture.files.map((file) => readFile(file, "utf8"))),
+        fixture.bytes,
+    );
 });
 
 test("runtime apply failure after final fsync EIO still restores disk and ConfigEngine memory", async (t) => {
     const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(finalSyncFault + `
+    assert.equal(
+        runPersistenceProcess(
+            finalSyncFault +
+                `
         let published = 0;
         const runtimeFailure = new Error('injected runtime apply failure');
         let current = original;
@@ -303,13 +370,22 @@ test("runtime apply failure after final fsync EIO still restores disk and Config
         assert.equal(published, 0);
         assert.equal(warnings.filter((args) => args[1] instanceof ControlConfigCommittedDurabilityError).length, 1);
         process.stdout.write('restored');
-    `, fixture), "restored");
-    assert.deepEqual(await Promise.all(fixture.files.map((file) => readFile(file, "utf8"))), fixture.bytes);
+    `,
+            fixture,
+        ),
+        "restored",
+    );
+    assert.deepEqual(
+        await Promise.all(fixture.files.map((file) => readFile(file, "utf8"))),
+        fixture.bytes,
+    );
 });
 
 test("final fsync EIO keeps a recoverable journal if a power loss restores the live marker", async (t) => {
     const fixture = await generation(t);
-    const id = runPersistenceProcess(finalSyncFault + `
+    const id = runPersistenceProcess(
+        finalSyncFault +
+            `
         await assert.rejects(new ControlConfigStore().write(next, home), (error) => {
             assert.ok(error instanceof AggregateError);
             assert.ok(error instanceof ControlConfigCommittedDurabilityError);
@@ -321,24 +397,40 @@ test("final fsync EIO keeps a recoverable journal if a power loss restores the l
         const journals = (await fs.readdir(controlDir)).filter((name) => name.startsWith('.config-transaction-'));
         assert.equal(journals.length, 1);
         process.stdout.write(journals[0].slice('.config-transaction-'.length));
-    `, fixture);
+    `,
+        fixture,
+    );
 
     // Model the other allowed crash outcome of an unconfirmed unlink. The
     // committed-intent file alone must never override a recovered live marker.
     await writeFile(fixture.marker, id);
-    const recovered = JSON.parse(runPersistenceProcess(`
+    const recovered = JSON.parse(
+        runPersistenceProcess(
+            `
         const { ControlConfigStore } = await import(${JSON.stringify(storeUrl)});
         process.stdout.write(JSON.stringify(await new ControlConfigStore().readOrCreate(JSON.parse(process.argv[1]))));
-    `, fixture.home));
+    `,
+            fixture.home,
+        ),
+    );
     assert.equal(recovered.web.listenPort, 17892);
-    assert.deepEqual(recovered.instances.map((instance: { name: string }) => instance.name), ["alpha-local", "stale-local"]);
-    assert.deepEqual(await Promise.all(fixture.files.map((file) => readFile(file, "utf8"))), fixture.bytes);
+    assert.deepEqual(
+        recovered.instances.map((instance: { name: string }) => instance.name),
+        ["alpha-local", "stale-local"],
+    );
+    assert.deepEqual(
+        await Promise.all(fixture.files.map((file) => readFile(file, "utf8"))),
+        fixture.bytes,
+    );
     await assert.rejects(readFile(fixture.marker), { code: "ENOENT" });
 });
 
 test("deferred backup GC confirms marker removal durability before deleting recovery data", async (t) => {
     const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(finalSyncFault + `
+    assert.equal(
+        runPersistenceProcess(
+            finalSyncFault +
+                `
         await assert.rejects(new ControlConfigStore().write(next, home), AggregateError);
         assert.equal(hits, 1);
         const journals = (await fs.readdir(controlDir)).filter((name) => name.startsWith('.config-transaction-'));
@@ -370,14 +462,20 @@ test("deferred backup GC confirms marker removal durability before deleting reco
         await new ControlConfigStore().write(next, home);
         assert.deepEqual((await fs.readdir(controlDir)).filter((name) => name.startsWith('.config-transaction-')), []);
         process.stdout.write('gc-confirmed');
-    `, fixture), "gc-confirmed");
+    `,
+            fixture,
+        ),
+        "gc-confirmed",
+    );
     assert.equal(await readFile(fixture.foreign, "utf8"), fixture.bytes[3]);
 });
 
 for (const boundary of ["commit-intent-sync", "marker-removal"] as const) {
     test(`${boundary} failure with a live marker does not publish memory or runtime and recovery restores the old generation`, async (t) => {
         const fixture = await generation(t);
-        assert.equal(runPersistenceProcess(`
+        assert.equal(
+            runPersistenceProcess(
+                `
             import assert from 'node:assert/strict';
             import fs from 'node:fs/promises';
             import { join } from 'node:path';
@@ -422,9 +520,19 @@ for (const boundary of ["commit-intent-sync", "marker-removal"] as const) {
             assert.equal(runtimeCalls, 0);
             assert.match(await fs.readFile(marker, 'utf8'), /^[0-9a-f-]{36}$/);
             process.stdout.write('uncommitted');
-        `, { ...fixture, boundary }), "uncommitted");
+        `,
+                { ...fixture, boundary },
+            ),
+            "uncommitted",
+        );
         t.mock.method(console, "warn", () => undefined);
-        assert.equal((await new ControlConfigStore().readOrCreate(fixture.home)).web.listenPort, 17892);
-        assert.deepEqual(await Promise.all(fixture.files.map((file) => readFile(file, "utf8"))), fixture.bytes);
+        assert.equal(
+            (await new ControlConfigStore().readOrCreate(fixture.home)).web.listenPort,
+            17892,
+        );
+        assert.deepEqual(
+            await Promise.all(fixture.files.map((file) => readFile(file, "utf8"))),
+            fixture.bytes,
+        );
     });
 }

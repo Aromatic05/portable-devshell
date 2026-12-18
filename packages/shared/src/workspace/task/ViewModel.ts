@@ -10,7 +10,9 @@ interface GoalInstanceState {
     lastSeq: number;
     status: InstanceEventSubscriptionStatus;
 }
-export interface GoalViewModelState { instances: Record<string, GoalInstanceState>; }
+export interface GoalViewModelState {
+    instances: Record<string, GoalInstanceState>;
+}
 interface GoalViewModelOptions {
     onEvent?(event: TaskEvent): void;
     refreshDelayMs?: number;
@@ -32,16 +34,24 @@ export class GoalViewModel {
                 open: (instance, cursor) => options.transport(instance).subscribe(cursor),
                 read: async (instance, signal) => {
                     try {
-                        const { goals, lastSeq } = await options.transport(instance).getGoals(signal);
+                        const { goals, lastSeq } = await options
+                            .transport(instance)
+                            .getGoals(signal);
                         if (signal.aborted) return;
                         this.#proj.updateInstance(instance, (s) => ({
-                            ...s, failure: undefined, goals, lastSeq: Math.max(s.lastSeq, lastSeq),
+                            ...s,
+                            failure: undefined,
+                            goals,
+                            lastSeq: Math.max(s.lastSeq, lastSeq),
                         }));
                         this.#proj.emit();
                         return lastSeq;
                     } catch (error) {
                         if (signal.aborted) return;
-                        this.#proj.updateInstance(instance, (s) => ({ ...s, failure: Errors.toError(error) }));
+                        this.#proj.updateInstance(instance, (s) => ({
+                            ...s,
+                            failure: Errors.toError(error),
+                        }));
                         this.#proj.emit();
                     }
                 },
@@ -49,14 +59,26 @@ export class GoalViewModel {
         );
     }
 
-    get state(): Readonly<GoalViewModelState> { return this.#proj.state; }
-    subscribe(listener: () => void): () => void { return this.#proj.subscribe(listener); }
-    load(instance: string): Promise<void> { return this.#proj.load(instance); }
-    async refresh(instance: string): Promise<void> { await this.#proj.refresh(instance); }
-    stop(instance?: string): void { this.#proj.stop(instance); }
+    get state(): Readonly<GoalViewModelState> {
+        return this.#proj.state;
+    }
+    subscribe(listener: () => void): () => void {
+        return this.#proj.subscribe(listener);
+    }
+    load(instance: string): Promise<void> {
+        return this.#proj.load(instance);
+    }
+    async refresh(instance: string): Promise<void> {
+        await this.#proj.refresh(instance);
+    }
+    stop(instance?: string): void {
+        this.#proj.stop(instance);
+    }
     release(instance: string): void {
         this.#proj.stop(instance);
         if (this.#proj.deleteInstance(instance)) this.#proj.emit();
     }
-    close(): void { this.#proj.reset(true); }
+    close(): void {
+        this.#proj.reset(true);
+    }
 }

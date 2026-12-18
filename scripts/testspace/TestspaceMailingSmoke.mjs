@@ -5,10 +5,16 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 
 /** Real MCP clients exercise the model CLI broker and Worker-owned file transport. */
 export async function runTestspaceMailingSmoke({ endpoint, workspace }) {
-    const clients = ["a", "b"].map((tag) => new Client({
-        name: "testspace-mailing-" + tag,
-        version: "0.0.0",
-    }, { versionNegotiation: { mode: "auto" } }));
+    const clients = ["a", "b"].map(
+        (tag) =>
+            new Client(
+                {
+                    name: "testspace-mailing-" + tag,
+                    version: "0.0.0",
+                },
+                { versionNegotiation: { mode: "auto" } },
+            ),
+    );
     const suffix = randomUUID().replaceAll("-", "").slice(0, 10);
     const first = "mailing-smoke-a-" + suffix;
     const second = "mailing-smoke-b-" + suffix;
@@ -50,12 +56,20 @@ export async function runTestspaceMailingSmoke({ endpoint, workspace }) {
                 "",
                 body,
                 "<!-- MAIL END -->",
-            ].join("\\n").split("\\n").map((line) => "+" + line),
+            ]
+                .join("\\n")
+                .split("\\n")
+                .map((line) => "+" + line),
             "*** End Patch",
         ].join("\n");
-        const written = await a.callTool({ name: "file_edit", arguments: {
-            ctxId: ctxA, changes, resultDetail: "summary",
-        } });
+        const written = await a.callTool({
+            name: "file_edit",
+            arguments: {
+                ctxId: ctxA,
+                changes,
+                resultDetail: "summary",
+            },
+        });
         assert.equal(written.isError, false, "file_edit failed: " + JSON.stringify(written));
         const operations = written.structuredContent?.operations;
         assert.ok(Array.isArray(operations) && operations[0]?.status === "applied");
@@ -64,27 +78,43 @@ export async function runTestspaceMailingSmoke({ endpoint, workspace }) {
         let notified = false;
         const deadline = Date.now() + 25_000;
         while (Date.now() < deadline) {
-            const response = await b.callTool({ name: "file_read", arguments: {
-                ctxId: ctxB, files: [{ path: inbox, view: "content" }],
-            } });
+            const response = await b.callTool({
+                name: "file_read",
+                arguments: {
+                    ctxId: ctxB,
+                    files: [{ path: inbox, view: "content" }],
+                },
+            });
             const file = response.structuredContent?.files?.[0];
             if (typeof file?.content === "string" && file.content.includes(body))
                 delivered = file.content;
-            if (Array.isArray(response.structuredContent?.comment) &&
-                response.structuredContent.comment.some((message) => String(message).includes(subject)))
+            if (
+                Array.isArray(response.structuredContent?.comment) &&
+                response.structuredContent.comment.some((message) =>
+                    String(message).includes(subject),
+                )
+            )
                 notified = true;
             if (delivered && notified) break;
             await new Promise((resolve) => setTimeout(resolve, 250));
         }
-        assert.ok(delivered.includes(subject) && delivered.includes(body),
-            "The mailbox did not receive the full message");
+        assert.ok(
+            delivered.includes(subject) && delivered.includes(body),
+            "The mailbox did not receive the full message",
+        );
         assert.equal(notified, true, "Comment did not deliver the mail Subject");
 
-        const index = await a.callTool({ name: "file_read", arguments: {
-            ctxId: ctxA, files: [{ path: "var/agent-work/mailing.md", view: "content" }],
-        } });
-        assert.ok(String(index.structuredContent?.files?.[0]?.content).includes(subject),
-            "Mailing global index was not populated");
+        const index = await a.callTool({
+            name: "file_read",
+            arguments: {
+                ctxId: ctxA,
+                files: [{ path: "var/agent-work/mailing.md", view: "content" }],
+            },
+        });
+        assert.ok(
+            String(index.structuredContent?.files?.[0]?.content).includes(subject),
+            "Mailing global index was not populated",
+        );
 
         const status = await bash(b, ctxB, "devshell memory");
         assertExit(status, 0, "status");
@@ -98,41 +128,67 @@ export async function runTestspaceMailingSmoke({ endpoint, workspace }) {
         assertExit(previous, 0, "prior owner memory");
         assert.ok(!previous.stdout.includes(first), "The prior Context must lose ownership");
         const formerOwner = await context(a, workspace, ctxA);
-        assert.ok(formerOwner.comment.every((message) => message !== "Memory: " + memoryDirectory),
-            "environ_info must not show a Memory after another Context inherits it");
+        assert.ok(
+            formerOwner.comment.every((message) => message !== "Memory: " + memoryDirectory),
+            "environ_info must not show a Memory after another Context inherits it",
+        );
         const recovered = await bash(b, ctxB, "devshell memory");
         assert.match(recovered.stdout, new RegExp(first, "u"));
 
         const released = await bash(b, ctxB, "devshell memory release");
         assertExit(released, 0, "release");
-        assert.ok((await context(b, workspace, ctxB)).comment.every(
-            (message) => !String(message).startsWith("Memory: " + memoryDirectory)));
+        assert.ok(
+            (await context(b, workspace, ctxB)).comment.every(
+                (message) => !String(message).startsWith("Memory: " + memoryDirectory),
+            ),
+        );
 
         const names = (await a.listTools()).tools.map((tool) => tool.name);
-        assert.equal(names.some((name) => name.startsWith("mail_")), false,
-            "Mailing must not add MCP tools");
+        assert.equal(
+            names.some((name) => name.startsWith("mail_")),
+            false,
+            "Mailing must not add MCP tools",
+        );
 
-        return { first, second, subject, delivered: true, notified: true,
-            memoryTransferVerified: true, noNewMcpTool: true };
+        return {
+            first,
+            second,
+            subject,
+            delivered: true,
+            notified: true,
+            memoryTransferVerified: true,
+            noNewMcpTool: true,
+        };
     } finally {
         await Promise.allSettled(clients.map(async (client) => client.close()));
     }
 }
 
 async function context(client, workspace, ctxId) {
-    const result = await client.callTool({ name: "environ_info", arguments: {
-        workspace, ...(ctxId === undefined ? {} : { ctxId }),
-    } });
+    const result = await client.callTool({
+        name: "environ_info",
+        arguments: {
+            workspace,
+            ...(ctxId === undefined ? {} : { ctxId }),
+        },
+    });
     assert.equal(result.isError, false, JSON.stringify(result));
-    assert.ok(typeof result.structuredContent?.ctxId === "string" &&
-        result.structuredContent.ctxId.length > 0);
+    assert.ok(
+        typeof result.structuredContent?.ctxId === "string" &&
+            result.structuredContent.ctxId.length > 0,
+    );
     return result.structuredContent;
 }
 
 async function bash(client, ctxId, command) {
-    const result = await client.callTool({ name: "bash_run", arguments: {
-        ctxId, command, waitMs: 30_000,
-    } });
+    const result = await client.callTool({
+        name: "bash_run",
+        arguments: {
+            ctxId,
+            command,
+            waitMs: 30_000,
+        },
+    });
     assert.equal(result.isError, false, JSON.stringify(result));
     return result.structuredContent;
 }

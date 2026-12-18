@@ -1,8 +1,8 @@
+use crate::{ToolError, ToolProgressEmitter};
 use devshell_worker_core::artifact::{
     store::{ArtifactDraft, ArtifactStore},
     types::{ArtifactReference, ArtifactStream},
 };
-use crate::{ToolError, ToolProgressEmitter};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::{Arc, Mutex};

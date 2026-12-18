@@ -105,9 +105,10 @@ fn persist_locked(paths: &InstancePaths, value: &ReverseConnectionState) -> Resu
     let data = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     let file = path(paths);
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temporary = paths
-        .state_dir
-        .join(format!("reverse-connection.{}.{seq}.tmp", std::process::id()));
+    let temporary = paths.state_dir.join(format!(
+        "reverse-connection.{}.{seq}.tmp",
+        std::process::id()
+    ));
     fs::write(&temporary, data)
         .map_err(|error| format!("failed to write {}: {error}", temporary.display()))?;
     ensure_file_mode(&temporary, 0o600)?;
@@ -134,7 +135,9 @@ pub(super) fn write_connection(
     transport: Option<&str>,
     error: Option<&str>,
 ) -> Result<(), String> {
-    write_connection_details(paths, generation, state, transport, None, None, None, None, error)
+    write_connection_details(
+        paths, generation, state, transport, None, None, None, None, error,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

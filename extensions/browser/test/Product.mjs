@@ -19,31 +19,51 @@ await withTestspaceControlConnection(state.runtimeDirectory, async (shared, endp
         patch: { extensions: { browser: { enabled: true } } },
     });
 });
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const textOf = result => (result?.content ?? []).filter(entry => entry.type === "text").map(entry => entry.text).join("\n");
-const parseCtxId = result => typeof result?.structuredContent?.ctxId === "string"
-    ? result.structuredContent.ctxId
-    : textOf(result).match(/^ctxId=([^\s]+)$/mu)?.[1];
-const parseBashResult = result => {
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const textOf = (result) =>
+    (result?.content ?? [])
+        .filter((entry) => entry.type === "text")
+        .map((entry) => entry.text)
+        .join("\n");
+const parseCtxId = (result) =>
+    typeof result?.structuredContent?.ctxId === "string"
+        ? result.structuredContent.ctxId
+        : textOf(result).match(/^ctxId=([^\s]+)$/mu)?.[1];
+const parseBashResult = (result) => {
     if (result?.structuredContent && typeof result.structuredContent.exitCode === "number") {
-        return { exitCode: result.structuredContent.exitCode, stdout: String(result.structuredContent.stdout ?? "") };
+        return {
+            exitCode: result.structuredContent.exitCode,
+            stdout: String(result.structuredContent.stdout ?? ""),
+        };
     }
     const text = textOf(result);
     const exitMatch = text.match(/\bexitCode=(\d+)\b/u);
-    const exitCode = exitMatch ? Number(exitMatch[1]) : (result?.isError ? 1 : 0);
-    const stdoutMatch = text.match(/(?:^|\n)stdout[^:\n]*:\n([\s\S]*?)(?=\n(?:stderr[^:\n]*:|stdoutTruncated=|stdoutProjectionClipped=|task=|cursor=)|$)/u);
+    const exitCode = exitMatch ? Number(exitMatch[1]) : result?.isError ? 1 : 0;
+    const stdoutMatch = text.match(
+        /(?:^|\n)stdout[^:\n]*:\n([\s\S]*?)(?=\n(?:stderr[^:\n]*:|stdoutTruncated=|stdoutProjectionClipped=|task=|cursor=)|$)/u,
+    );
     return { exitCode, stdout: stdoutMatch?.[1] ?? "" };
 };
-const client = new Client({ name: "browser-product", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+const client = new Client(
+    { name: "browser-product", version: "1.0.0" },
+    { versionNegotiation: { mode: "auto" } },
+);
 let connected = false;
 let ctxId;
 for (let attempt = 0; attempt < 20; attempt++) {
     try {
         if (!connected) {
-            await client.connect(new StreamableHTTPClientTransport(new URL("http://127.0.0.1:" + state.mcpPort + "/" + instance + "/mcp/explicit")));
+            await client.connect(
+                new StreamableHTTPClientTransport(
+                    new URL("http://127.0.0.1:" + state.mcpPort + "/" + instance + "/mcp/explicit"),
+                ),
+            );
             connected = true;
         }
-        const environment = await client.callTool({ name: "environ_info", arguments: { workspace } });
+        const environment = await client.callTool({
+            name: "environ_info",
+            arguments: { workspace },
+        });
         ctxId = parseCtxId(environment);
         if (!environment.isError && typeof ctxId === "string") break;
     } catch (error) {
@@ -52,8 +72,9 @@ for (let attempt = 0; attempt < 20; attempt++) {
     await sleep(500);
 }
 assert.equal(typeof ctxId, "string");
-const schema = (await client.listTools()).tools.find(tool => tool.name === "bash_run").inputSchema.properties;
-const sh = value => "'" + value.replaceAll("'", "'\\''") + "'";
+const schema = (await client.listTools()).tools.find((tool) => tool.name === "bash_run").inputSchema
+    .properties;
+const sh = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 const browser = async (...argv) => {
     const command = ["devshell", "browser", "--profile", "product", ...argv].map(sh).join(" ");
     const args = { command, ctxId };
@@ -65,58 +86,109 @@ const browser = async (...argv) => {
     return data.stdout;
 };
 process.env.PLAYWRIGHT_BROWSERS_PATH = join(runtime, "browsers");
-const { chromium } = await import(pathToFileURL(join(runtime, "node_modules/playwright/index.mjs")).href);
+const { chromium } = await import(
+    pathToFileURL(join(runtime, "node_modules/playwright/index.mjs")).href
+);
 let viewer;
 try {
     console.log("model command:", (await browser("open")).slice(0, 200));
-    const html = '<title>Product acceptance</title><button style="width:180px;height:100px" onclick="document.title=&quot;clicked&quot;">Click</button><input id="credential" type="password">';
+    const html =
+        '<title>Product acceptance</title><button style="width:180px;height:100px" onclick="document.title=&quot;clicked&quot;">Click</button><input id="credential" type="password">';
     const origin = "http://browser-product.invalid/";
-    const navigate = "async page => { await page.route(" + JSON.stringify(origin + "**") + ", route => route.fulfill({ status: 200, contentType: 'text/html', body: " + JSON.stringify(html) + " })); await page.goto(" + JSON.stringify(origin) + "); }";
+    const navigate =
+        "async page => { await page.route(" +
+        JSON.stringify(origin + "**") +
+        ", route => route.fulfill({ status: 200, contentType: 'text/html', body: " +
+        JSON.stringify(html) +
+        " })); await page.goto(" +
+        JSON.stringify(origin) +
+        "); }";
     await browser("run-code", navigate);
     assert.match(await browser("snapshot"), /button "Click"/);
     console.log("model command and snapshot: OK");
     viewer = await chromium.launch({ headless: true });
-    const page = await viewer.newPage({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
-    page.on("pageerror", error => console.error("Viewer error:", error.message));
+    const page = await viewer.newPage({
+        viewport: { width: 1440, height: 1000 },
+        acceptDownloads: true,
+    });
+    page.on("pageerror", (error) => console.error("Viewer error:", error.message));
     await page.goto("http://127.0.0.1:" + state.webPort + "/web/extensions/browser/");
-    await page.locator('#instance option[value="' + instance + '"]').waitFor({ state: "attached", timeout: 15000 });
+    await page
+        .locator('#instance option[value="' + instance + '"]')
+        .waitFor({ state: "attached", timeout: 15000 });
     await page.locator("#instance").selectOption(instance);
     await page.locator('#profile option[value="product"]').waitFor({ state: "attached" });
     await page.locator("#profile").selectOption("product");
     await page.locator("#open").click();
-    await page.waitForFunction(() => globalThis.document.querySelector("#screen").dataset.ready === "true", { timeout: 15000 });
+    await page.waitForFunction(
+        () => globalThis.document.querySelector("#screen").dataset.ready === "true",
+        { timeout: 15000 },
+    );
     assert.match(await page.locator("#status").innerText(), /Connected/);
     console.log("actual WebUI binary JPEG rendering: OK");
-    const waiting = browser("run-code", 'async page => { await page.waitForFunction(() => document.title === "clicked"); }');
+    const waiting = browser(
+        "run-code",
+        'async page => { await page.waitForFunction(() => document.title === "clicked"); }',
+    );
     await sleep(400);
     const box = await page.locator("#screen").boundingBox();
-    await page.mouse.click(box.x + box.width * 40 / 1280, box.y + box.height * 40 / 800);
+    await page.mouse.click(box.x + (box.width * 40) / 1280, box.y + (box.height * 40) / 800);
     await waiting;
     assert.match(await browser("eval", "() => document.title"), /clicked/);
     console.log("actual user pointer during pending model command: OK");
     await page.locator("#settings").click();
-    await page.waitForFunction(() => globalThis.document.querySelector("#credentials").textContent.includes("No stored credentials"));
-    page.once("dialog", dialog => dialog.accept());
-    await page.locator("#credential-file").setInputFiles({ name: "test.env", mimeType: "text/plain", buffer: Buffer.from("LAB_PASSWORD=only-for-product-test\n") });
+    await page.waitForFunction(() =>
+        globalThis.document
+            .querySelector("#credentials")
+            .textContent.includes("No stored credentials"),
+    );
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#credential-file").setInputFiles({
+        name: "test.env",
+        mimeType: "text/plain",
+        buffer: Buffer.from("LAB_PASSWORD=only-for-product-test\n"),
+    });
     await page.locator("#credential-import").click();
-    await page.waitForFunction(() => globalThis.document.querySelector("#credentials").textContent.includes("LAB_PASSWORD"));
+    await page.waitForFunction(() =>
+        globalThis.document.querySelector("#credentials").textContent.includes("LAB_PASSWORD"),
+    );
     await page.locator("#settings-close").click();
-    await browser("run-code", 'async page => { await page.evaluate(() => { localStorage.setItem("product-state", "retained"); document.cookie = "product=kept; max-age=3600"; }); }');
+    await browser(
+        "run-code",
+        'async page => { await page.evaluate(() => { localStorage.setItem("product-state", "retained"); document.cookie = "product=kept; max-age=3600"; }); }',
+    );
     await browser("close");
     await browser("open");
     await browser("run-code", navigate);
-    assert.match(await browser("eval", '() => localStorage.getItem("product-state") === "retained" && document.cookie.includes("product=kept")'), /true/);
+    assert.match(
+        await browser(
+            "eval",
+            '() => localStorage.getItem("product-state") === "retained" && document.cookie.includes("product=kept")',
+        ),
+        /true/,
+    );
     const filled = await browser("fill", "#credential", "LAB_PASSWORD");
     assert.ok(!filled.includes("only-for-product-test"));
-    assert.match(await browser("eval", '() => document.querySelector("#credential").value === "only-for-product-test"'), /true/);
-    console.log("WebUI credential import, model credential substitution and profile persistence: OK");
+    assert.match(
+        await browser(
+            "eval",
+            '() => document.querySelector("#credential").value === "only-for-product-test"',
+        ),
+        /true/,
+    );
+    console.log(
+        "WebUI credential import, model credential substitution and profile persistence: OK",
+    );
     await browser("screenshot", "--filename=product.png");
     const files = await browser("files", "list");
     assert.match(files, /product\.png/);
     const listed = JSON.parse(files);
-    const file = listed.find(entry => entry.path.endsWith("product.png")).path;
+    const file = listed.find((entry) => entry.path.endsWith("product.png")).path;
     await browser("files", "export", file, "./product-output.png");
-    assert.deepEqual([...((await readFile(join(workspace, "product-output.png"))).subarray(0, 8))], [137,80,78,71,13,10,26,10]);
+    assert.deepEqual(
+        [...(await readFile(join(workspace, "product-output.png"))).subarray(0, 8)],
+        [137, 80, 78, 71, 13, 10, 26, 10],
+    );
     console.log("model screenshot file export into its authorized workspace: OK");
     await page.locator("#settings").click();
     await page.locator("#files-refresh").click();
@@ -141,9 +213,15 @@ try {
     await page.locator("#profile-source-channel").selectOption("msedge");
     await page.locator("#profile-source-directory").fill("Profile 1");
     await page.locator("#profile-source-save").click();
-    await page.waitForFunction(() => globalThis.document.querySelector("#management-status").textContent === "Browser source saved.");
+    await page.waitForFunction(
+        () =>
+            globalThis.document.querySelector("#management-status").textContent ===
+            "Browser source saved.",
+    );
     assert.deepEqual(JSON.parse(await browser("profile", "source")), {
-        kind: "extension", channel: "msedge", profileDirectory: "Profile 1",
+        kind: "extension",
+        channel: "msedge",
+        profileDirectory: "Profile 1",
     });
     await page.locator("#settings-close").click();
     await page.locator("#settings").click();
@@ -154,12 +232,23 @@ try {
     assert.equal(await page.locator("#profile-source-directory").inputValue(), "Profile 1");
     await page.locator("#profile-source-kind").selectOption("managed");
     await page.locator("#profile-source-save").click();
-    await page.waitForFunction(() => globalThis.document.querySelector("#management-status").textContent === "Browser source saved.");
+    await page.waitForFunction(
+        () =>
+            globalThis.document.querySelector("#management-status").textContent ===
+            "Browser source saved.",
+    );
     assert.deepEqual(JSON.parse(await browser("profile", "source")), { kind: "managed" });
-    console.log("user WebUI attached profile configuration, model read and switch back to managed: OK");
-    page.once("dialog", dialog => dialog.accept());
+    console.log(
+        "user WebUI attached profile configuration, model read and switch back to managed: OK",
+    );
+    page.once("dialog", (dialog) => dialog.accept());
     await page.locator("#delete-profile").click();
-    await page.waitForFunction(() => ![...globalThis.document.querySelector("#profile").options].some(option => option.value === "product"));
+    await page.waitForFunction(
+        () =>
+            ![...globalThis.document.querySelector("#profile").options].some(
+                (option) => option.value === "product",
+            ),
+    );
     console.log("user profile deletion: OK");
 } finally {
     await viewer?.close();

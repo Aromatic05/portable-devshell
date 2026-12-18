@@ -1,7 +1,4 @@
-import {
-    generateOAuth2ApprovalToken,
-    statelessMcpContextId,
-} from "@portable-devshell/shared";
+import { generateOAuth2ApprovalToken, statelessMcpContextId } from "@portable-devshell/shared";
 import type { TuiAppStore } from "../../../state/store/App.js";
 import type { TuiInteractionProjection } from "../../Projection.js";
 import type { TuiUiIntent } from "../../../state/Interaction.js";
@@ -52,9 +49,7 @@ export class TuiCommandDispatcherDetail {
             boxId === undefined || lineId === undefined
                 ? undefined
                 : lineId.slice(`${boxId}:`.length);
-        const selectedLine = box?.expandedLines.find(
-            (line) => line.id === lineId,
-        );
+        const selectedLine = box?.expandedLines.find((line) => line.id === lineId);
         if (selectedLine?.disabled === true) {
             this.#store.setScreenStatus(
                 state.ui.selectedPage,
@@ -104,10 +99,7 @@ export class TuiCommandDispatcherDetail {
                 type: "overlay.openConfirm",
             });
         }
-        if (
-            state.ui.selectedPage === "connections" &&
-            actionId === "oauth.approval.tui"
-        ) {
+        if (state.ui.selectedPage === "connections" && actionId === "oauth.approval.tui") {
             return await this.#dispatch({
                 mode: "tui",
                 type: "oauthApproval.configure",
@@ -116,8 +108,7 @@ export class TuiCommandDispatcherDetail {
 
         if (
             state.ui.selectedPage === "connections" &&
-            (actionId === "oauth.approval.token" ||
-                actionId === "oauth.approval.rotate")
+            (actionId === "oauth.approval.token" || actionId === "oauth.approval.rotate")
         ) {
             const token = generateOAuth2ApprovalToken();
             const configured = await this.#dispatch({
@@ -136,10 +127,7 @@ export class TuiCommandDispatcherDetail {
             });
         }
 
-        if (
-            state.ui.selectedPage === "connections" &&
-            actionId?.startsWith("oauth.approve:")
-        ) {
+        if (state.ui.selectedPage === "connections" && actionId?.startsWith("oauth.approve:")) {
             const approvalId = actionId.slice("oauth.approve:".length);
             const approval = this.#projection.domains.mcp.approvals.find(
                 (candidate) => candidate.approvalId === approvalId,
@@ -161,10 +149,7 @@ export class TuiCommandDispatcherDetail {
             });
         }
 
-        if (
-            state.ui.selectedPage === "connections" &&
-            actionId?.startsWith("oauth.deny:")
-        ) {
+        if (state.ui.selectedPage === "connections" && actionId?.startsWith("oauth.deny:")) {
             const approvalId = actionId.slice("oauth.deny:".length);
             const approval = this.#projection.domains.mcp.approvals.find(
                 (candidate) => candidate.approvalId === approvalId,
@@ -199,12 +184,9 @@ export class TuiCommandDispatcherDetail {
             }
             if (entry.enabled) {
                 const running =
-                    this.#projection.domains.runtime(instance).snapshot
-                        ?.daemonState !== "stopped";
+                    this.#projection.domains.runtime(instance).snapshot?.daemonState !== "stopped";
                 return await this.#dispatch({
-                    body: running
-                        ? `Stop and disable ${instance}?`
-                        : `Disable ${instance}?`,
+                    body: running ? `Stop and disable ${instance}?` : `Disable ${instance}?`,
                     confirmIntent: {
                         enabled: false,
                         instance,
@@ -226,10 +208,7 @@ export class TuiCommandDispatcherDetail {
             ? actionId.slice("button:".length)
             : undefined;
 
-        if (
-            state.ui.selectedPage === "extensions" &&
-            button?.startsWith("ext.manage:") === true
-        ) {
+        if (state.ui.selectedPage === "extensions" && button?.startsWith("ext.manage:") === true) {
             const parts = button.slice("ext.manage:".length).split(":");
             const action = parts[0];
             const extensionId = parts[1];
@@ -255,8 +234,7 @@ export class TuiCommandDispatcherDetail {
                     return await this.#dispatch({
                         body,
                         confirmIntent: intent,
-                        confirmLabel:
-                            action === "purge" ? "Remove + Purge" : "Remove",
+                        confirmLabel: action === "purge" ? "Remove + Purge" : "Remove",
                         title: `Confirm Remove · ${extensionId}`,
                         type: "overlay.openConfirm",
                     });
@@ -271,15 +249,12 @@ export class TuiCommandDispatcherDetail {
             boxId !== undefined
         ) {
             const route = currentTuiRoute(state);
-            if (route.page !== "extensions" || route.view !== "page")
-                return false;
+            if (route.page !== "extensions" || route.view !== "page") return false;
             const extensionActionId = button.slice("extension.action:".length);
             const action = this.#projection.domains.extension.tuiSnapshots
                 .get(route.pageId)
                 ?.items.find((item) => item.id === boxId)
-                ?.actions?.find(
-                    (candidate) => candidate.id === extensionActionId,
-                );
+                ?.actions?.find((candidate) => candidate.id === extensionActionId);
             if (action === undefined) return false;
             const intent = {
                 actionId: action.id,
@@ -299,10 +274,7 @@ export class TuiCommandDispatcherDetail {
             return await this.#dispatch(intent);
         }
 
-        if (
-            state.ui.selectedPage === "connections" &&
-            button === "restart-control"
-        ) {
+        if (state.ui.selectedPage === "connections" && button === "restart-control") {
             return await this.#dispatch({
                 body: "Restart the control runtime now? TUI will reconnect automatically.",
                 confirmIntent: { type: "control.restart" },
@@ -311,10 +283,7 @@ export class TuiCommandDispatcherDetail {
                 type: "overlay.openConfirm",
             });
         }
-        if (
-            state.ui.selectedPage === "connections" &&
-            (button === "save" || button === "cancel")
-        ) {
+        if (state.ui.selectedPage === "connections" && (button === "save" || button === "cancel")) {
             if (state.interaction.editor?.kind !== "connector") {
                 this.#store.setEditor({
                     editing: false,
@@ -328,8 +297,7 @@ export class TuiCommandDispatcherDetail {
         }
 
         if (
-            (state.ui.selectedPage === "config" ||
-                state.ui.selectedPage === "connections") &&
+            (state.ui.selectedPage === "config" || state.ui.selectedPage === "connections") &&
             boxId !== undefined &&
             actionId?.startsWith("field:")
         ) {
@@ -359,8 +327,7 @@ export class TuiCommandDispatcherDetail {
                 actionId === "context.secrets")
         ) {
             const ctxId = ctxIdFromBox(boxId);
-            if (ctxId === undefined || ctxId === statelessMcpContextId)
-                return false;
+            if (ctxId === undefined || ctxId === statelessMcpContextId) return false;
             if (actionId === "context.secrets") {
                 return await this.#dispatch({
                     ctxId,
@@ -376,9 +343,7 @@ export class TuiCommandDispatcherDetail {
                     context === undefined
                         ? undefined
                         : context.environments.find(
-                              (environment) =>
-                                  environment.instance ===
-                                  state.ui.selectedInstance,
+                              (environment) => environment.instance === state.ui.selectedInstance,
                           )?.workspace;
                 return await this.#dispatch({
                     body: `Disable Context ${ctxId}${workspace === undefined ? "" : ` from workspace ${workspace}`} across all attached instances? Disabled Contexts cannot be renewed; the client must establish a new Context.`,
@@ -399,24 +364,17 @@ export class TuiCommandDispatcherDetail {
             });
         }
 
-        const callId =
-            boxId === undefined ? undefined : this.#audit.callIdFromBox(boxId);
+        const callId = boxId === undefined ? undefined : this.#audit.callIdFromBox(boxId);
         if (
             state.ui.selectedPage === "audit" &&
             state.ui.selectedInstance !== undefined &&
             callId !== undefined
         ) {
             if (actionId === "input") {
-                return await this.#audit.openInput(
-                    state.ui.selectedInstance,
-                    callId,
-                );
+                return await this.#audit.openInput(state.ui.selectedInstance, callId);
             }
             if (actionId === "output") {
-                return await this.#audit.openOutput(
-                    state.ui.selectedInstance,
-                    callId,
-                );
+                return await this.#audit.openOutput(state.ui.selectedInstance, callId);
             }
         }
 
@@ -450,10 +408,7 @@ export class TuiCommandDispatcherDetail {
         return await this.#dispatch({ type: "screen.toggle" });
     }
 
-    async #activateInstanceButton(
-        boxId: string | undefined,
-        button: string,
-    ): Promise<boolean> {
+    async #activateInstanceButton(boxId: string | undefined, button: string): Promise<boolean> {
         const instance = this.#focus.instanceNameFromBox(boxId);
         if (instance === undefined) {
             if (button === "create") {
@@ -466,11 +421,19 @@ export class TuiCommandDispatcherDetail {
             const share = this.#projection.domains.artifact.shares.find(
                 (record) => record.shareId === shareId && record.source.instance === instance,
             );
-            if (share === undefined || share.state !== "active" ||
-                share.expiresAtMs <= Date.now() || share.url.length === 0 ||
+            if (
+                share === undefined ||
+                share.state !== "active" ||
+                share.expiresAtMs <= Date.now() ||
+                share.url.length === 0 ||
                 share.url === "[redacted]" ||
-                (share.maxDownloads !== undefined && (share.downloadCount ?? 0) >= share.maxDownloads)) {
-                this.#store.setScreenStatus("instances", "Artifact share is unavailable or no longer valid.");
+                (share.maxDownloads !== undefined &&
+                    (share.downloadCount ?? 0) >= share.maxDownloads)
+            ) {
+                this.#store.setScreenStatus(
+                    "instances",
+                    "Artifact share is unavailable or no longer valid.",
+                );
                 return false;
             }
             return await this.#dispatch({

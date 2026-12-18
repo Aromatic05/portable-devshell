@@ -18,10 +18,7 @@ import { Config } from "./Config.js";
 import { Connections } from "./Connections.js";
 import { InstanceCreate } from "./InstancesCreate.js";
 import { ConnectDevicePanel } from "../component/ConnectDevicePanel.js";
-import {
-    ReverseDirectProbeDetails,
-    ReverseLinkBadge,
-} from "../component/ReverseLinkBadge.js";
+import { ReverseDirectProbeDetails, ReverseLinkBadge } from "../component/ReverseLinkBadge.js";
 import { useNow } from "../Clock.js";
 import { confirmLeave } from "../../app/UnsavedChanges.js";
 import { copyToClipboard } from "../../app/Clipboard.js";
@@ -45,10 +42,7 @@ export function Instances({
     const server = useDomainSnapshot(domains.server);
     const overviewState = useDomainSnapshot(domains.overview);
     const liveSnapshots = new Map<string, InstanceListEntry["snapshot"]>(
-        (overviewState.overview?.instances ?? []).map(({ name, snapshot }) => [
-            name,
-            snapshot,
-        ]),
+        (overviewState.overview?.instances ?? []).map(({ name, snapshot }) => [name, snapshot]),
     );
     const config = useDomainSnapshot(domains.config);
     const artifact = useDomainSnapshot(domains.artifact);
@@ -68,31 +62,24 @@ export function Instances({
     >();
     const [artifactFailure, setArtifactFailure] = useState<string>();
     const configuredEntry = instances.instances.find(({ name }) => name === selected);
-    const entry = configuredEntry === undefined
-        ? undefined
-        : {
-              ...configuredEntry,
-              snapshot: liveSnapshots.get(configuredEntry.name) ?? configuredEntry.snapshot,
-          };
+    const entry =
+        configuredEntry === undefined
+            ? undefined
+            : {
+                  ...configuredEntry,
+                  snapshot: liveSnapshots.get(configuredEntry.name) ?? configuredEntry.snapshot,
+              };
     const selectedWorker = overviewState.overview?.instances.find(
         ({ name }) => name === entry?.name,
     )?.worker;
     const operation = confirmationOperation(confirmation);
     const interactive = server.status === "online" && !disabled;
-    const selfManaged =
-        entry?.snapshot.reverse?.managementMode === "selfManaged";
-    const enabled =
-        entry === undefined
-            ? undefined
-            : readInstanceEnabled(config.view, entry.name);
+    const selfManaged = entry?.snapshot.reverse?.managementMode === "selfManaged";
+    const enabled = entry === undefined ? undefined : readInstanceEnabled(config.view, entry.name);
     const artifactActivity =
         entry === undefined
             ? undefined
-            : projectArtifactActivity(
-                  entry.name,
-                  artifact.shares,
-                  artifact.transfers,
-              );
+            : projectArtifactActivity(entry.name, artifact.shares, artifact.transfers);
 
     return (
         <section className="instances-view">
@@ -136,51 +123,53 @@ export function Instances({
                     store={store}
                 />
             ) : null}
-            {createNotice === undefined ? null : (
-                createNotice.includes("\n") || createNotice.includes("devshell-worker") ? (
-                    <div className="card notice" role="status">
-                        <div className="instances-heading">
-                            <strong>Instance enrollment</strong>
-                            <div className="actions">
-                                <button
-                                    onClick={() => {
-                                        const firstLine = createNotice.split("\n", 1)[0] ?? createNotice;
-                                        void copyToClipboard(firstLine).then((ok) => {
-                                            if (ok) setCopiedNotice(true);
-                                        });
-                                    }}
-                                    type="button"
-                                >
-                                    {copiedNotice ? "Copied" : "Copy command"}
-                                </button>
-                                <button
-                                    onClick={() => {
-                                        setCreateNotice(undefined);
-                                        setCopiedNotice(false);
-                                    }}
-                                    type="button"
-                                >
-                                    Dismiss
-                                </button>
-                            </div>
+            {createNotice === undefined ? null : createNotice.includes("\n") ||
+              createNotice.includes("devshell-worker") ? (
+                <div className="card notice" role="status">
+                    <div className="instances-heading">
+                        <strong>Instance enrollment</strong>
+                        <div className="actions">
+                            <button
+                                onClick={() => {
+                                    const firstLine =
+                                        createNotice.split("\n", 1)[0] ?? createNotice;
+                                    void copyToClipboard(firstLine).then((ok) => {
+                                        if (ok) setCopiedNotice(true);
+                                    });
+                                }}
+                                type="button"
+                            >
+                                {copiedNotice ? "Copied" : "Copy command"}
+                            </button>
+                            <button
+                                onClick={() => {
+                                    setCreateNotice(undefined);
+                                    setCopiedNotice(false);
+                                }}
+                                type="button"
+                            >
+                                Dismiss
+                            </button>
                         </div>
-                        <pre><code>{createNotice}</code></pre>
                     </div>
-                ) : (
-                    <p className="notice" role="status">
-                        {createNotice}
-                    </p>
-                )
+                    <pre>
+                        <code>{createNotice}</code>
+                    </pre>
+                </div>
+            ) : (
+                <p className="notice" role="status">
+                    {createNotice}
+                </p>
             )}
             {creating ? (
                 <InstanceCreate
                     disabled={!interactive}
-                    onCancel={() => { if (confirmLeave()) setCreating(false); }}
+                    onCancel={() => {
+                        if (confirmLeave()) setCreating(false);
+                    }}
                     onCreated={(enrollment) => {
                         setCreating(false);
-                        setCreateNotice(
-                            enrollment ?? "Instance created successfully.",
-                        );
+                        setCreateNotice(enrollment ?? "Instance created successfully.");
                     }}
                     store={store}
                 />
@@ -189,9 +178,7 @@ export function Instances({
                     {instances.instances.length === 0 ? (
                         <p className="empty">No instances are available.</p>
                     ) : (
-                        <div
-                            className={`instances${entry === undefined ? "" : " has-selection"}`}
-                        >
+                        <div className={`instances${entry === undefined ? "" : " has-selection"}`}>
                             {instances.instances.map((item) => (
                                 <article
                                     className={`instance card${selected === item.name ? " selected" : ""}`}
@@ -200,9 +187,7 @@ export function Instances({
                                     <div className="instance-card-row">
                                         <a
                                             aria-current={
-                                                selected === item.name
-                                                    ? "page"
-                                                    : undefined
+                                                selected === item.name ? "page" : undefined
                                             }
                                             className="stretched-link"
                                             href={webRouteHref({
@@ -223,25 +208,21 @@ export function Instances({
                                     </div>
                                     {(() => {
                                         const cardSnapshot =
-                                            liveSnapshots.get(item.name) ??
-                                            item.snapshot;
+                                            liveSnapshots.get(item.name) ?? item.snapshot;
                                         return (
                                             <span className="instance-card-status">
                                                 <span>
                                                     {cardSnapshot.status} ·{" "}
                                                     {cardSnapshot.connectionState}
                                                 </span>
-                                                <ReverseLinkBadge
-                                                    reverse={cardSnapshot.reverse}
-                                                />
+                                                <ReverseLinkBadge reverse={cardSnapshot.reverse} />
                                             </span>
                                         );
                                     })()}
                                     <WorkerSummary
                                         worker={
                                             overviewState.overview?.instances.find(
-                                                ({ name }) =>
-                                                    name === item.name,
+                                                ({ name }) => name === item.name,
                                             )?.worker
                                         }
                                     />
@@ -285,18 +266,11 @@ export function Instances({
             {confirmation === undefined ? null : (
                 <ConfirmationDialog
                     actionLabel={confirmation.action}
-                    busy={
-                        operation !== undefined &&
-                        state.operations[operation] !== undefined
-                    }
+                    busy={operation !== undefined && state.operations[operation] !== undefined}
                     description={`${confirmation.action} ${confirmation.instance}?`}
                     disabled={!interactive}
                     error={confirmationFailure}
-                    variant={
-                        confirmation.action === "Restart"
-                            ? "default"
-                            : "destructive"
-                    }
+                    variant={confirmation.action === "Restart" ? "default" : "destructive"}
                     onCancel={() => {
                         setConfirmationFailure(undefined);
                         setConfirmation(undefined);
@@ -309,13 +283,8 @@ export function Instances({
                                 : confirmation.action === "Restart"
                                   ? store.restart(confirmation.instance)
                                   : confirmation.action === "Disable"
-                                    ? store.setInstanceEnabled(
-                                          confirmation.instance,
-                                          false,
-                                      )
-                                    : store.deleteInstance(
-                                          confirmation.instance,
-                                      );
+                                    ? store.setInstanceEnabled(confirmation.instance, false)
+                                    : store.deleteInstance(confirmation.instance);
                         void request.then((succeeded) => {
                             if (succeeded) {
                                 if (confirmation.action === "Delete")
@@ -323,8 +292,7 @@ export function Instances({
                                 setConfirmation(undefined);
                             } else {
                                 setConfirmationFailure(
-                                    store.state.error ??
-                                        `${confirmation.instance} action failed.`,
+                                    store.state.error ?? `${confirmation.instance} action failed.`,
                                 );
                             }
                         });
@@ -334,14 +302,10 @@ export function Instances({
             {artifactConfirmation === undefined ? null : (
                 <ConfirmationDialog
                     actionLabel={
-                        artifactConfirmation.kind === "share"
-                            ? "Revoke"
-                            : "Cancel transfer"
+                        artifactConfirmation.kind === "share" ? "Revoke" : "Cancel transfer"
                     }
                     busyLabel={
-                        artifactConfirmation.kind === "share"
-                            ? "Revoking…"
-                            : "Cancelling transfer…"
+                        artifactConfirmation.kind === "share" ? "Revoking…" : "Cancelling transfer…"
                     }
                     busy={
                         state.operations[
@@ -408,9 +372,7 @@ function InstanceDetail({
     entry: InstanceListEntry;
     interactive: boolean;
     navigate(route: WebRoute): void;
-    onArtifactConfirm(
-        next: { kind: "share"; id: string } | { kind: "transfer"; id: string },
-    ): void;
+    onArtifactConfirm(next: { kind: "share"; id: string } | { kind: "transfer"; id: string }): void;
     onArtifactFailure(failure: string | undefined): void;
     onConfirm(action: "Delete" | "Disable" | "Restart" | "Stop"): void;
     selfManaged: boolean;
@@ -550,17 +512,9 @@ function InstanceDetail({
                 </a>
             </nav>
             {view === "config" ? (
-                <Config
-                    disabled={!interactive}
-                    instance={entry.name}
-                    store={store}
-                />
+                <Config disabled={!interactive} instance={entry.name} store={store} />
             ) : view === "connections" ? (
-                <Connections
-                    disabled={!interactive}
-                    instance={entry.name}
-                    store={store}
-                />
+                <Connections disabled={!interactive} instance={entry.name} store={store} />
             ) : (
                 <>
                     {refreshingInstance === entry.name ? (
@@ -576,45 +530,32 @@ function InstanceDetail({
                     <div className="instance-runtime-panel">
                         <div className="instance-runtime-summary">
                             <p className="instance-runtime-status">
-                                Runtime: {snapshot.status}; daemon:{" "}
-                                {snapshot.daemonState}
+                                Runtime: {snapshot.status}; daemon: {snapshot.daemonState}
                                 {snapshot.reverse?.linkMode === undefined ? null : (
                                     <>
                                         {" "}
-                                        <ReverseLinkBadge
-                                            reverse={snapshot.reverse}
-                                        />
+                                        <ReverseLinkBadge reverse={snapshot.reverse} />
                                     </>
                                 )}
                             </p>
                             {selfManaged ? (
                                 <p className="hint">
-                                    Self-managed reverse worker (Worker →
-                                    Control) ·{" "}
-                                    {snapshot.reverse?.enrollmentState ===
-                                    "pending"
+                                    Self-managed reverse worker (Worker → Control) ·{" "}
+                                    {snapshot.reverse?.enrollmentState === "pending"
                                         ? "Not yet enrolled"
-                                        : snapshot.reverse?.enrollmentState ===
-                                            "revoked"
+                                        : snapshot.reverse?.enrollmentState === "revoked"
                                           ? "Token revoked"
                                           : snapshot.ready
                                             ? "Ready"
-                                            : snapshot.connectionState ===
-                                                    "connecting" ||
-                                                snapshot.connectionState ===
-                                                    "reconnecting"
+                                            : snapshot.connectionState === "connecting" ||
+                                                snapshot.connectionState === "reconnecting"
                                               ? "Enrolled · Connecting"
-                                              : snapshot.reverse
-                                                      ?.availability ===
-                                                  "online"
+                                              : snapshot.reverse?.availability === "online"
                                                 ? "Enrolled · Transport connected; not Ready"
-                                                : snapshot.reverse
-                                                        ?.enrollmentState ===
-                                                    "enrolled"
+                                                : snapshot.reverse?.enrollmentState === "enrolled"
                                                   ? "Enrolled (offline; will reconnect automatically)"
                                                   : "Unknown"}
-                                    {snapshot.reverse?.availability ===
-                                        "offline" &&
+                                    {snapshot.reverse?.availability === "offline" &&
                                     snapshot.reverse?.lastSeenAt !== undefined
                                         ? ` · last seen ${new Date(snapshot.reverse.lastSeenAt).toLocaleString()}`
                                         : ""}
@@ -627,9 +568,7 @@ function InstanceDetail({
                                     {snapshot.reverse?.rttMs === undefined
                                         ? ""
                                         : ` · ${snapshot.reverse.rttMs}ms`}
-                                    {
-                                        " · Lifecycle is managed on the remote machine."
-                                    }
+                                    {" · Lifecycle is managed on the remote machine."}
                                 </p>
                             ) : null}
                             {selfManaged &&
@@ -647,60 +586,44 @@ function InstanceDetail({
                                 </p>
                             ) : null}
                             {selfManaged ? (
-                                <ReverseDirectProbeDetails
-                                    probe={snapshot.reverse?.lastProbe}
-                                />
+                                <ReverseDirectProbeDetails probe={snapshot.reverse?.lastProbe} />
                             ) : null}
                         </div>
                         <div className="actions">
                             {lifecycleAction === undefined ? null : (
                                 <button
-                                    className={
-                                        lifecycleAction === "Start"
-                                            ? "primary"
-                                            : "danger"
-                                    }
+                                    className={lifecycleAction === "Start" ? "primary" : "danger"}
                                     disabled={
                                         !interactive ||
-                                        state.operations[
-                                            `start:${entry.name}`
-                                        ] !== undefined ||
-                                        state.operations[
-                                            `stop:${entry.name}`
-                                        ] !== undefined
+                                        state.operations[`start:${entry.name}`] !== undefined ||
+                                        state.operations[`stop:${entry.name}`] !== undefined
                                     }
                                     onClick={() => {
                                         if (lifecycleAction === "Start") {
                                             setLifecycleFailure(undefined);
-                                            void store
-                                                .start(entry.name)
-                                                .then((succeeded) => {
-                                                    if (!succeeded)
-                                                        setLifecycleFailure(
-                                                            store.state.error ??
-                                                                `${entry.name} could not be started.`,
-                                                        );
-                                                });
+                                            void store.start(entry.name).then((succeeded) => {
+                                                if (!succeeded)
+                                                    setLifecycleFailure(
+                                                        store.state.error ??
+                                                            `${entry.name} could not be started.`,
+                                                    );
+                                            });
                                             return;
                                         }
                                         onConfirm("Stop");
                                     }}
                                 >
                                     {lifecycleAction === "Start" &&
-                                    state.operations[`start:${entry.name}`] !==
-                                        undefined
+                                    state.operations[`start:${entry.name}`] !== undefined
                                         ? "Starting…"
                                         : lifecycleAction}
                                 </button>
                             )}
-                            {selfManaged ||
-                            snapshot.status === "stopped" ? null : (
+                            {selfManaged || snapshot.status === "stopped" ? null : (
                                 <button
                                     disabled={
                                         !interactive ||
-                                        state.operations[
-                                            `restart:${entry.name}`
-                                        ] !== undefined
+                                        state.operations[`restart:${entry.name}`] !== undefined
                                     }
                                     onClick={() => onConfirm("Restart")}
                                     type="button"
@@ -712,9 +635,7 @@ function InstanceDetail({
                                 <button
                                     disabled={
                                         !interactive ||
-                                        state.operations[
-                                            `enabled:${entry.name}`
-                                        ] !== undefined
+                                        state.operations[`enabled:${entry.name}`] !== undefined
                                     }
                                     onClick={() => onConfirm("Disable")}
                                     type="button"
@@ -725,17 +646,12 @@ function InstanceDetail({
                                 <button
                                     disabled={
                                         !interactive ||
-                                        state.operations[
-                                            `enabled:${entry.name}`
-                                        ] !== undefined
+                                        state.operations[`enabled:${entry.name}`] !== undefined
                                     }
                                     onClick={() => {
                                         setLifecycleFailure(undefined);
                                         void store
-                                            .setInstanceEnabled(
-                                                entry.name,
-                                                true,
-                                            )
+                                            .setInstanceEnabled(entry.name, true)
                                             .then((succeeded) => {
                                                 if (!succeeded)
                                                     setLifecycleFailure(
@@ -750,23 +666,16 @@ function InstanceDetail({
                                 </button>
                             )}
                             <button
-                                disabled={
-                                    !interactive ||
-                                    refreshingInstance === entry.name
-                                }
+                                disabled={!interactive || refreshingInstance === entry.name}
                                 onClick={() => {
-                                    const generation =
-                                        ++refreshGeneration.current;
+                                    const generation = ++refreshGeneration.current;
                                     setDetailFailure(undefined);
                                     setRefreshingInstance(entry.name);
                                     void domains
                                         .runtime(entry.name)
                                         .load()
                                         .catch((error: unknown) => {
-                                            if (
-                                                refreshGeneration.current ===
-                                                generation
-                                            )
+                                            if (refreshGeneration.current === generation)
                                                 setDetailFailure(
                                                     error instanceof Error
                                                         ? error.message
@@ -774,13 +683,8 @@ function InstanceDetail({
                                                 );
                                         })
                                         .finally(() => {
-                                            if (
-                                                refreshGeneration.current ===
-                                                generation
-                                            )
-                                                setRefreshingInstance(
-                                                    undefined,
-                                                );
+                                            if (refreshGeneration.current === generation)
+                                                setRefreshingInstance(undefined);
                                         });
                                 }}
                                 type="button"
@@ -791,8 +695,7 @@ function InstanceDetail({
                                 className="danger"
                                 disabled={
                                     !interactive ||
-                                    state.operations[`delete:${entry.name}`] !==
-                                        undefined
+                                    state.operations[`delete:${entry.name}`] !== undefined
                                 }
                                 onClick={() => onConfirm("Delete")}
                                 type="button"
@@ -821,10 +724,8 @@ function InstanceDetail({
                             onRefresh={() => {
                                 onArtifactFailure(undefined);
                                 void domains.artifact.refresh().then(() => {
-                                    const failure =
-                                        domains.artifact.state.failure;
-                                    if (failure !== undefined)
-                                        onArtifactFailure(failure.message);
+                                    const failure = domains.artifact.state.failure;
+                                    if (failure !== undefined) onArtifactFailure(failure.message);
                                 });
                             }}
                             onRevokeShare={(shareId) =>
@@ -868,22 +769,17 @@ function projectArtifactActivity(
     const allTransfers = transfers
         .filter(
             (transfer) =>
-                transfer.source.instance === instance ||
-                transfer.target.instance === instance,
+                transfer.source.instance === instance || transfer.target.instance === instance,
         )
         .sort((left, right) => {
             const leftActive = isArtifactTransferTerminal(left.status) ? 1 : 0;
-            const rightActive = isArtifactTransferTerminal(right.status)
-                ? 1
-                : 0;
+            const rightActive = isArtifactTransferTerminal(right.status) ? 1 : 0;
             return leftActive - rightActive;
         });
     return {
         active:
             allShares.filter((share) => share.state === "active").length +
-            allTransfers.filter(
-                (transfer) => !isArtifactTransferTerminal(transfer.status),
-            ).length,
+            allTransfers.filter((transfer) => !isArtifactTransferTerminal(transfer.status)).length,
         shares: allShares,
         totalShares: allShares.length,
         totalTransfers: allTransfers.length,
@@ -910,15 +806,9 @@ function ArtifactActivity({
 }) {
     const now = useNow(1_000);
     const [showAll, setShowAll] = useState(false);
-    const [revealedShares, setRevealedShares] = useState<
-        Record<string, boolean>
-    >({});
-    const [copiedShareId, setCopiedShareId] = useState<string | undefined>(
-        undefined,
-    );
-    const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
-        undefined,
-    );
+    const [revealedShares, setRevealedShares] = useState<Record<string, boolean>>({});
+    const [copiedShareId, setCopiedShareId] = useState<string | undefined>(undefined);
+    const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     useEffect(
         () => () => {
             if (copyTimer.current !== undefined) {
@@ -927,24 +817,14 @@ function ArtifactActivity({
         },
         [],
     );
-    const visibleShares = showAll
-        ? activity.shares
-        : activity.shares.slice(0, 3);
-    const visibleTransfers = showAll
-        ? activity.transfers
-        : activity.transfers.slice(0, 5);
-    const hasHiddenItems =
-        activity.totalShares > 3 || activity.totalTransfers > 5;
+    const visibleShares = showAll ? activity.shares : activity.shares.slice(0, 3);
+    const visibleTransfers = showAll ? activity.transfers : activity.transfers.slice(0, 5);
+    const hasHiddenItems = activity.totalShares > 3 || activity.totalTransfers > 5;
     const hasActivity =
-        activity.totalShares > 0 ||
-        activity.totalTransfers > 0 ||
-        failure !== undefined;
+        activity.totalShares > 0 || activity.totalTransfers > 0 || failure !== undefined;
     return (
         <section aria-label="Artifact activity" className="artifact-activity">
-            <details
-                className="instance-disclosure"
-                open={hasActivity}
-            >
+            <details className="instance-disclosure" open={hasActivity}>
                 <summary className="instance-disclosure-summary">
                     <span className="instance-disclosure-title">
                         <h4>Artifact activity</h4>
@@ -963,20 +843,13 @@ function ArtifactActivity({
                             {activity.active}
                         </span>
                         {hasHiddenItems ? (
-                            <button
-                                onClick={() => setShowAll((open) => !open)}
-                                type="button"
-                            >
+                            <button onClick={() => setShowAll((open) => !open)} type="button">
                                 {showAll
                                     ? "Show recent"
                                     : `Show all (${activity.totalShares + activity.totalTransfers})`}
                             </button>
                         ) : null}
-                        <button
-                            disabled={disabled}
-                            onClick={onRefresh}
-                            type="button"
-                        >
+                        <button disabled={disabled} onClick={onRefresh} type="button">
                             Refresh artifacts
                         </button>
                     </div>
@@ -985,11 +858,8 @@ function ArtifactActivity({
                             {failure}
                         </p>
                     )}
-                    {activity.totalShares === 0 &&
-                    activity.totalTransfers === 0 ? (
-                        <p className="empty">
-                            No active or recent artifact activity.
-                        </p>
+                    {activity.totalShares === 0 && activity.totalTransfers === 0 ? (
+                        <p className="empty">No active or recent artifact activity.</p>
                     ) : null}
                     {visibleShares.map((share) => {
                         const remainingSeconds = Math.max(
@@ -998,35 +868,30 @@ function ArtifactActivity({
                         );
                         const activeShare = share.state === "active";
                         const hasUrl =
-                            activeShare && share.expiresAtMs > now &&
-                            (share.maxDownloads === undefined || (share.downloadCount ?? 0) < share.maxDownloads) &&
+                            activeShare &&
+                            share.expiresAtMs > now &&
+                            (share.maxDownloads === undefined ||
+                                (share.downloadCount ?? 0) < share.maxDownloads) &&
                             typeof share.url === "string" &&
-                            share.url.length > 0 && share.url !== "[redacted]";
-                        const revealed =
-                            hasUrl && revealedShares[share.shareId] === true;
+                            share.url.length > 0 &&
+                            share.url !== "[redacted]";
+                        const revealed = hasUrl && revealedShares[share.shareId] === true;
                         const downloadSummary =
                             share.maxDownloads !== undefined
                                 ? ` · downloads ${share.downloadCount ?? 0}/${share.maxDownloads} · remaining ${Math.max(0, share.maxDownloads - (share.downloadCount ?? 0))}`
                                 : ` · downloads ${share.downloadCount ?? 0} · remaining unlimited`;
                         return (
-                            <article
-                                className="artifact-row"
-                                key={share.shareId}
-                            >
+                            <article className="artifact-row" key={share.shareId}>
                                 <div>
                                     <strong>
-                                        Share {Format.shortId(share.shareId)} ·{" "}
-                                        {share.downloadName}
+                                        Share {Format.shortId(share.shareId)} · {share.downloadName}
                                     </strong>
                                     <span>
-                                        {share.state} ·{" "}
-                                        {Format.bytes(share.bytes)} · expires{" "}
+                                        {share.state} · {Format.bytes(share.bytes)} · expires{" "}
                                         {Format.duration(remainingSeconds)}
                                         {downloadSummary}
                                     </span>
-                                    <span>
-                                        {artifactSourceLabel(share.source)}
-                                    </span>
+                                    <span>{artifactSourceLabel(share.source)}</span>
                                     {revealed ? (
                                         <span className="artifact-share-url">
                                             <code>{share.url}</code>{" "}
@@ -1047,81 +912,51 @@ function ArtifactActivity({
                                                 <button
                                                     aria-expanded={revealed}
                                                     onClick={() =>
-                                                        setRevealedShares(
-                                                            (current) => ({
-                                                                ...current,
-                                                                [share.shareId]:
-                                                                    !revealed,
-                                                            }),
-                                                        )
+                                                        setRevealedShares((current) => ({
+                                                            ...current,
+                                                            [share.shareId]: !revealed,
+                                                        }))
                                                     }
                                                     type="button"
                                                 >
-                                                    {revealed
-                                                        ? "Hide link"
-                                                        : "Reveal link"}
+                                                    {revealed ? "Hide link" : "Reveal link"}
                                                 </button>
                                                 <button
                                                     onClick={() => {
                                                         const clip =
-                                                            globalThis.navigator
-                                                                ?.clipboard;
-                                                        if (
-                                                            clip?.writeText ===
-                                                            undefined
-                                                        ) {
-                                                            setRevealedShares(
-                                                                (current) => ({
-                                                                    ...current,
-                                                                    [share.shareId]:
-                                                                        true,
-                                                                }),
-                                                            );
+                                                            globalThis.navigator?.clipboard;
+                                                        if (clip?.writeText === undefined) {
+                                                            setRevealedShares((current) => ({
+                                                                ...current,
+                                                                [share.shareId]: true,
+                                                            }));
                                                             return;
                                                         }
-                                                        void clip
-                                                            .writeText(
-                                                                share.url,
-                                                            )
-                                                            .then(
-                                                                () => {
-                                                                    setCopiedShareId(
-                                                                        share.shareId,
-                                                                    );
-                                                                    if (
-                                                                        copyTimer.current !==
-                                                                        undefined
-                                                                    ) {
-                                                                        clearTimeout(
-                                                                            copyTimer.current,
-                                                                        );
-                                                                    }
-                                                                    copyTimer.current =
-                                                                        setTimeout(
-                                                                            () =>
-                                                                                setCopiedShareId(
-                                                                                    undefined,
-                                                                                ),
-                                                                            2_000,
-                                                                        );
-                                                                },
-                                                                () => {
-                                                                    setRevealedShares(
-                                                                        (
-                                                                            current,
-                                                                        ) => ({
-                                                                            ...current,
-                                                                            [share.shareId]:
-                                                                                true,
-                                                                        }),
-                                                                    );
-                                                                },
-                                                            );
+                                                        void clip.writeText(share.url).then(
+                                                            () => {
+                                                                setCopiedShareId(share.shareId);
+                                                                if (
+                                                                    copyTimer.current !== undefined
+                                                                ) {
+                                                                    clearTimeout(copyTimer.current);
+                                                                }
+                                                                copyTimer.current = setTimeout(
+                                                                    () =>
+                                                                        setCopiedShareId(undefined),
+                                                                    2_000,
+                                                                );
+                                                            },
+                                                            () => {
+                                                                setRevealedShares((current) => ({
+                                                                    ...current,
+                                                                    [share.shareId]: true,
+                                                                }));
+                                                            },
+                                                        );
                                                     }}
                                                     type="button"
                                                 >
-                                                    {copiedShareId ===
-                                                    share.shareId
+                                                    {copiedShareId === share.shareId
                                                         ? "Copied"
                                                         : "Copy link"}
                                                 </button>
@@ -1131,13 +966,10 @@ function ArtifactActivity({
                                             className="danger"
                                             disabled={
                                                 disabled ||
-                                                operations[
-                                                    `artifact:revoke:${share.shareId}`
-                                                ] !== undefined
+                                                operations[`artifact:revoke:${share.shareId}`] !==
+                                                    undefined
                                             }
-                                            onClick={() =>
-                                                onRevokeShare(share.shareId)
-                                            }
+                                            onClick={() => onRevokeShare(share.shareId)}
                                             type="button"
                                         >
                                             Revoke share
@@ -1156,24 +988,20 @@ function ArtifactActivity({
                             !isArtifactTransferTerminal(transfer.status) &&
                             transfer.status !== "cancelling";
                         return (
-                            <article
-                                className="artifact-row"
-                                key={transfer.transferId}
-                            >
+                            <article className="artifact-row" key={transfer.transferId}>
                                 <div>
                                     <strong>
-                                        Transfer {Format.shortId(transfer.transferId)}{" "}
-                                        · {transfer.status}
+                                        Transfer {Format.shortId(transfer.transferId)} ·{" "}
+                                        {transfer.status}
                                     </strong>
                                     <span>{progress}</span>
                                     <span>
-                                        {artifactSourceLabel(transfer.source)}{" "}
-                                        → {artifactTargetLabel(transfer.target)}
+                                        {artifactSourceLabel(transfer.source)} →{" "}
+                                        {artifactTargetLabel(transfer.target)}
                                     </span>
                                     {transfer.failure === undefined ? null : (
                                         <span className="error">
-                                            {transfer.failure.code}:{" "}
-                                            {transfer.failure.message}
+                                            {transfer.failure.code}: {transfer.failure.message}
                                         </span>
                                     )}
                                 </div>
@@ -1182,15 +1010,10 @@ function ArtifactActivity({
                                         className="danger"
                                         disabled={
                                             disabled ||
-                                            operations[
-                                                `artifact:cancel:${transfer.transferId}`
-                                            ] !== undefined
+                                            operations[`artifact:cancel:${transfer.transferId}`] !==
+                                                undefined
                                         }
-                                        onClick={() =>
-                                            onCancelTransfer(
-                                                transfer.transferId,
-                                            )
-                                        }
+                                        onClick={() => onCancelTransfer(transfer.transferId)}
                                         type="button"
                                     >
                                         Cancel transfer
@@ -1224,8 +1047,7 @@ function confirmationOperation(
         | undefined,
 ): string | undefined {
     if (confirmation === undefined) return undefined;
-    if (confirmation.action === "Disable")
-        return `enabled:${confirmation.instance}`;
+    if (confirmation.action === "Disable") return `enabled:${confirmation.instance}`;
     return `${confirmation.action.toLowerCase()}:${confirmation.instance}`;
 }
 
@@ -1236,8 +1058,7 @@ function readInstanceEnabled(
     const instances = configView?.instances;
     if (!Array.isArray(instances)) return undefined;
     for (const value of instances) {
-        if (value.name === instance && typeof value.enabled === "boolean")
-            return value.enabled;
+        if (value.name === instance && typeof value.enabled === "boolean") return value.enabled;
     }
     return undefined;
 }
@@ -1266,9 +1087,7 @@ export function presentWorker(
             },
             {
                 label: "Streaming",
-                value: worker.capabilities.streaming
-                    ? "available"
-                    : "unavailable",
+                value: worker.capabilities.streaming ? "available" : "unavailable",
             },
             {
                 label: "Cancel",
@@ -1290,11 +1109,7 @@ export function presentWorker(
     };
 }
 
-export function WorkerSummary({
-    worker,
-}: {
-    worker: OperationalOverviewWorker | undefined;
-}) {
+export function WorkerSummary({ worker }: { worker: OperationalOverviewWorker | undefined }) {
     const presentation = presentWorker(worker);
     return presentation === undefined ? (
         <span>Worker: handshake details unknown</span>
@@ -1306,11 +1121,7 @@ export function WorkerSummary({
     );
 }
 
-export function WorkerDiagnostics({
-    worker,
-}: {
-    worker: OperationalOverviewWorker | undefined;
-}) {
+export function WorkerDiagnostics({ worker }: { worker: OperationalOverviewWorker | undefined }) {
     const presentation = presentWorker(worker);
     if (presentation === undefined) {
         return (
@@ -1338,26 +1149,11 @@ export function WorkerDiagnostics({
                 </summary>
                 <div className="instance-disclosure-body">
                     <dl className="diagnostic-list">
-                        <Diagnostic
-                            label="Version"
-                            value={presentation.version}
-                        />
-                        <Diagnostic
-                            label="Protocol"
-                            value={presentation.protocol}
-                        />
-                        <Diagnostic
-                            label="OS / architecture"
-                            value={presentation.platform}
-                        />
-                        <Diagnostic
-                            label="Distribution"
-                            value={presentation.distribution}
-                        />
-                        <Diagnostic
-                            label="Package manager"
-                            value={presentation.packageManager}
-                        />
+                        <Diagnostic label="Version" value={presentation.version} />
+                        <Diagnostic label="Protocol" value={presentation.protocol} />
+                        <Diagnostic label="OS / architecture" value={presentation.platform} />
+                        <Diagnostic label="Distribution" value={presentation.distribution} />
+                        <Diagnostic label="Package manager" value={presentation.packageManager} />
                         <Diagnostic label="Shell" value={presentation.shell} />
                         {presentation.capabilities.map((capability) => (
                             <Diagnostic

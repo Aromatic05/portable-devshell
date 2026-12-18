@@ -12,13 +12,23 @@ test("RED: actual cleanup retry cannot settle absent Worker process with residua
     const command = await worker.client.retireRuntime();
     assert.equal(command.exitCode, 1);
     assert.match(command.stderr, /has stale daemon state; stop it before retirement/);
-    const original = await deletionFixture(home, { retireRuntime: () => worker.retirement.retireRuntime() });
+    const original = await deletionFixture(home, {
+        retireRuntime: () => worker.retirement.retireRuntime(),
+    });
     t.after(() => original.close());
     await original.editor.deleteInstance({ instanceName: original.draft.name });
     await original.close();
-    const restarted = await deletionFixture(home, { retireRuntime: () => worker.retirement.retireRuntime() }, true);
+    const restarted = await deletionFixture(
+        home,
+        { retireRuntime: () => worker.retirement.retireRuntime() },
+        true,
+    );
     t.after(() => restarted.close());
     await restarted.editor.reconcileCleanupDebt(original.draft.name);
     await restarted.editor.reconcileCleanupDebt(original.draft.name);
-    assert.deepEqual(await restarted.editor.listCleanupDebts(), [], "Retry alone must settle deleted instance cleanup when no Worker process exists");
+    assert.deepEqual(
+        await restarted.editor.listCleanupDebts(),
+        [],
+        "Retry alone must settle deleted instance cleanup when no Worker process exists",
+    );
 });

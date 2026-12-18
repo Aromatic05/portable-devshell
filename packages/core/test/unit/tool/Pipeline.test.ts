@@ -82,12 +82,7 @@ function createHarness(
                 input: JsonValue,
                 callContext: typeof context,
             ) {
-                return createToolCallScope(
-                    callId,
-                    toolName,
-                    input,
-                    callContext,
-                );
+                return createToolCallScope(callId, toolName, input, callContext);
             },
             async requested() {
                 audit.push("requested");
@@ -148,12 +143,7 @@ function createHarness(
                 invoked.push({ context: callContext, input, toolName });
                 return options.invoke === undefined
                     ? { ok: true }
-                    : await options.invoke(
-                          toolName,
-                          input,
-                          callContext,
-                          onProgress,
-                      );
+                    : await options.invoke(toolName, input, callContext, onProgress);
             },
         },
     } as never);
@@ -185,10 +175,15 @@ test("a successfully executed tool returns its result when completion audit fail
     const harness = createHarness("instance-a", { failCompletedAudit: true });
     const warning = console.warn;
     const warnings: unknown[][] = [];
-    console.warn = (...args: unknown[]) => { warnings.push(args); };
+    console.warn = (...args: unknown[]) => {
+        warnings.push(args);
+    };
     try {
         const result = await harness.runtime.api.call(
-            asInstanceName("instance-a"), "file_edit", { changes: "test" }, context,
+            asInstanceName("instance-a"),
+            "file_edit",
+            { changes: "test" },
+            context,
         );
         assert.deepEqual(result, { ok: true });
         assert.equal(harness.invoked.length, 1, "execution must never be repeated");
@@ -202,9 +197,15 @@ test("a successfully executed tool returns its result when completion audit fail
 test("queue audit errors cannot prevent a tool from executing", async (t) => {
     const warning = t.mock.method(console, "warn", () => undefined);
     const harness = createHarness("instance-a", { failQueuedAudit: true });
-    assert.deepEqual(await harness.runtime.api.call(
-        asInstanceName("instance-a"), "bash_run", { command: "echo ok" }, context,
-    ), { ok: true });
+    assert.deepEqual(
+        await harness.runtime.api.call(
+            asInstanceName("instance-a"),
+            "bash_run",
+            { command: "echo ok" },
+            context,
+        ),
+        { ok: true },
+    );
     assert.equal(harness.invoked.length, 1);
     assert.deepEqual(harness.audit, ["requested", "queued", "abandon", "running", "completed"]);
     assert.equal(warning.mock.callCount(), 1);
@@ -214,11 +215,19 @@ test("failed tool retains its error even if failure audit cannot be persisted", 
     const warning = t.mock.method(console, "warn", () => undefined);
     const harness = createHarness("instance-a", {
         failFailedAudit: true,
-        invoke: async () => { throw new Error("tool execution failed"); },
+        invoke: async () => {
+            throw new Error("tool execution failed");
+        },
     });
-    await assert.rejects(harness.runtime.api.call(
-        asInstanceName("instance-a"), "file_edit", { changes: "test" }, context,
-    ), /tool execution failed/u);
+    await assert.rejects(
+        harness.runtime.api.call(
+            asInstanceName("instance-a"),
+            "file_edit",
+            { changes: "test" },
+            context,
+        ),
+        /tool execution failed/u,
+    );
     assert.equal(harness.invoked.length, 1);
     assert.ok(harness.audit.includes("abandon"));
     assert.equal(warning.mock.callCount(), 1);
@@ -228,32 +237,51 @@ test("a post-execution outbound failure reports executionCompleted to the caller
     let resultHookCalls = 0;
     let errorHookCalls = 0;
     const harness = createHarness("instance-a", {
-        rewrites: [async (input) => {
-            if (input.direction === "outbound") {
-                if (input.value.kind === "error") errorHookCalls++;
-                if (input.value.kind === "result") resultHookCalls++;
-                throw new Error("outbound hook-private-secret");
-            }
-            return input.value;
-        }],
+        rewrites: [
+            async (input) => {
+                if (input.direction === "outbound") {
+                    if (input.value.kind === "error") errorHookCalls++;
+                    if (input.value.kind === "result") resultHookCalls++;
+                    throw new Error("outbound hook-private-secret");
+                }
+                return input.value;
+            },
+        ],
         invoke: async () => ({ output: "raw-tool-private-secret" }),
     });
-    await assert.rejects(harness.runtime.api.call(
-        asInstanceName("instance-a"), "file_edit", { changes: "test" }, context,
-    ), (error: unknown) => {
-        const failure = error as { code?: string; message?: string; details?: {
-            callId?: string; executionCompleted?: boolean; failureStage?: string;
-        } };
-        const details = failure.details;
-        assert.equal(failure.code, runtimeErrorCodes.toolResultDeliveryFailed);
-        assert.match(failure.message ?? "", /execution completed.*could not be delivered safely/iu);
-        assert.equal(details?.executionCompleted, true);
-        assert.equal(details?.failureStage, "outboundHook");
-        assert.ok(details?.callId);
-        assert.ok(!JSON.stringify(failure).includes("private-secret"),
-            "unmasked tool result and hook error must never leak into the failure");
-        return true;
-    });
+    await assert.rejects(
+        harness.runtime.api.call(
+            asInstanceName("instance-a"),
+            "file_edit",
+            { changes: "test" },
+            context,
+        ),
+        (error: unknown) => {
+            const failure = error as {
+                code?: string;
+                message?: string;
+                details?: {
+                    callId?: string;
+                    executionCompleted?: boolean;
+                    failureStage?: string;
+                };
+            };
+            const details = failure.details;
+            assert.equal(failure.code, runtimeErrorCodes.toolResultDeliveryFailed);
+            assert.match(
+                failure.message ?? "",
+                /execution completed.*could not be delivered safely/iu,
+            );
+            assert.equal(details?.executionCompleted, true);
+            assert.equal(details?.failureStage, "outboundHook");
+            assert.ok(details?.callId);
+            assert.ok(
+                !JSON.stringify(failure).includes("private-secret"),
+                "unmasked tool result and hook error must never leak into the failure",
+            );
+            return true;
+        },
+    );
     assert.equal(harness.invoked.length, 1);
     assert.equal(resultHookCalls, 1);
     assert.equal(errorHookCalls, 0, "failed result rewrite must not re-enter the same broken hook");
@@ -261,54 +289,99 @@ test("a post-execution outbound failure reports executionCompleted to the caller
 
 const taskId = "process-00000000-0000-4000-8000-000000000001";
 
-for (const fault of ["adapt", "progress", "terminal-error", "terminal-omission", "terminal-substitution", "worker-error-rewrite", "worker-error-throw", "worker-error-to-result"] as const) {
+for (const fault of [
+    "adapt",
+    "progress",
+    "terminal-error",
+    "terminal-omission",
+    "terminal-substitution",
+    "worker-error-rewrite",
+    "worker-error-throw",
+    "worker-error-to-result",
+] as const) {
     test(`a started task remains recoverable after ${fault}`, async (t) => {
         t.mock.method(console, "warn", () => undefined);
         const workerError = fault.startsWith("worker-error");
         const harness = createHarness("instance-a", {
             invoke: async (_name, _input, _context, progress) => {
-                if (workerError) throw createRemoteError({
-                    code: "process.hostFailed", message: "failed to read", retryable: true,
-                    details: { taskId, taskStart: "confirmed" },
-                });
+                if (workerError)
+                    throw createRemoteError({
+                        code: "process.hostFailed",
+                        message: "failed to read",
+                        retryable: true,
+                        details: { taskId, taskStart: "confirmed" },
+                    });
                 progress?.({ output: "progress" });
                 return { task: { id: taskId }, termination: "running" };
             },
-            rewrites: [({ direction, value }): ToolCallHookValue => {
-                if (direction === "inbound") return value;
-                if (value.kind === "progress" && fault === "progress") throw new Error("progress failed");
-                if (value.kind === "result" && fault === "terminal-omission")
-                    return { ...value, payload: { output: "no task" } };
-                if (value.kind === "result" && fault === "terminal-substitution")
-                    return { ...value, payload: { task: { id: "wrong-task" } } };
-                if (value.kind === "error" && fault === "worker-error-to-result")
-                    return { ...value, kind: "result", payload: { task: { id: taskId }, termination: "running" } };
-                if (value.kind === "error" && fault === "worker-error-throw") throw new Error("error hook failed");
-                if ((value.kind === "result" && fault === "terminal-error") ||
-                    (value.kind === "error" && fault === "worker-error-rewrite")) {
-                    return { ...value, kind: "error", payload: {
-                        error: { code: "tool.outputRewriteFailed", message: "rewritten", retryable: true,
-                            details: { taskId: "wrong-task", taskStart: "unknown" } },
-                    } };
-                }
-                return value;
-            }],
+            rewrites: [
+                ({ direction, value }): ToolCallHookValue => {
+                    if (direction === "inbound") return value;
+                    if (value.kind === "progress" && fault === "progress")
+                        throw new Error("progress failed");
+                    if (value.kind === "result" && fault === "terminal-omission")
+                        return { ...value, payload: { output: "no task" } };
+                    if (value.kind === "result" && fault === "terminal-substitution")
+                        return { ...value, payload: { task: { id: "wrong-task" } } };
+                    if (value.kind === "error" && fault === "worker-error-to-result")
+                        return {
+                            ...value,
+                            kind: "result",
+                            payload: { task: { id: taskId }, termination: "running" },
+                        };
+                    if (value.kind === "error" && fault === "worker-error-throw")
+                        throw new Error("error hook failed");
+                    if (
+                        (value.kind === "result" && fault === "terminal-error") ||
+                        (value.kind === "error" && fault === "worker-error-rewrite")
+                    ) {
+                        return {
+                            ...value,
+                            kind: "error",
+                            payload: {
+                                error: {
+                                    code: "tool.outputRewriteFailed",
+                                    message: "rewritten",
+                                    retryable: true,
+                                    details: { taskId: "wrong-task", taskStart: "unknown" },
+                                },
+                            },
+                        };
+                    }
+                    return value;
+                },
+            ],
         });
-        await assert.rejects(harness.runtime.api.call(
-            asInstanceName("instance-a"), "bash_run", { command: "true" }, context, undefined,
-            async (result) => {
-                if (fault === "adapt") throw new Error("adaptation failed");
-                return result;
-            }, undefined, () => undefined,
-        ), (error: unknown) => {
-            const body = toRemoteErrorBody(error);
-            assert.ok(body);
-            assert.equal(body.retryable, false);
-            assert.match(body.message, /Task started .*Inspect this task.*do not repeat the creation call/u);
-            assert.deepEqual((body.details as Record<string, JsonValue>).taskId, taskId);
-            assert.deepEqual((body.details as Record<string, JsonValue>).taskStart, "confirmed");
-            return true;
-        });
+        await assert.rejects(
+            harness.runtime.api.call(
+                asInstanceName("instance-a"),
+                "bash_run",
+                { command: "true" },
+                context,
+                undefined,
+                async (result) => {
+                    if (fault === "adapt") throw new Error("adaptation failed");
+                    return result;
+                },
+                undefined,
+                () => undefined,
+            ),
+            (error: unknown) => {
+                const body = toRemoteErrorBody(error);
+                assert.ok(body);
+                assert.equal(body.retryable, false);
+                assert.match(
+                    body.message,
+                    /Task started .*Inspect this task.*do not repeat the creation call/u,
+                );
+                assert.deepEqual((body.details as Record<string, JsonValue>).taskId, taskId);
+                assert.deepEqual(
+                    (body.details as Record<string, JsonValue>).taskStart,
+                    "confirmed",
+                );
+                return true;
+            },
+        );
         assert.equal(harness.invoked.length, 1);
         assert.ok(!harness.audit.includes("completed"));
     });
@@ -316,32 +389,44 @@ for (const fault of ["adapt", "progress", "terminal-error", "terminal-omission",
 
 test("an unacknowledged terminal spawn retains its candidate ID, without claiming it started", async () => {
     const harness = createHarness("instance-a", {
-        invoke: async () => { throw createRemoteError({
-            code: "process.hostFailed", message: "spawn response lost", retryable: true,
-            details: { taskId, taskStart: "unknown" },
-        }); },
+        invoke: async () => {
+            throw createRemoteError({
+                code: "process.hostFailed",
+                message: "spawn response lost",
+                retryable: true,
+                details: { taskId, taskStart: "unknown" },
+            });
+        },
     });
-    await assert.rejects(harness.runtime.api.call(
-        asInstanceName("instance-a"), "task_manage", { command: "create" }, context,
-    ), (error: unknown) => {
-        const body = toRemoteErrorBody(error);
-        assert.ok(body);
-        assert.deepEqual(body.details, { taskId, taskStart: "unknown" });
-        assert.equal(body.retryable, false);
-        assert.match(body.message, /Task start could not be confirmed/u);
-        return true;
-    });
+    await assert.rejects(
+        harness.runtime.api.call(
+            asInstanceName("instance-a"),
+            "task_manage",
+            { command: "create" },
+            context,
+        ),
+        (error: unknown) => {
+            const body = toRemoteErrorBody(error);
+            assert.ok(body);
+            assert.deepEqual(body.details, { taskId, taskStart: "unknown" });
+            assert.equal(body.retryable, false);
+            assert.match(body.message, /Task start could not be confirmed/u);
+            return true;
+        },
+    );
     assert.equal(harness.invoked.length, 1);
 });
 
 test("outbound error rewrite failure preserves original error identity in private diagnostics", async (t) => {
     const warning = t.mock.method(console, "warn", () => undefined);
     const harness = createHarness("instance-a", {
-        rewrites: [async (input) => {
-            if (input.direction === "outbound" && input.value.kind === "error")
-                throw new Error("hook-private-secret");
-            return input.value;
-        }],
+        rewrites: [
+            async (input) => {
+                if (input.direction === "outbound" && input.value.kind === "error")
+                    throw new Error("hook-private-secret");
+                return input.value;
+            },
+        ],
         invoke: async () => {
             throw createRemoteError({
                 code: "tool.executionFailed",
@@ -350,17 +435,26 @@ test("outbound error rewrite failure preserves original error identity in privat
             });
         },
     });
-    await assert.rejects(harness.runtime.api.call(
-        asInstanceName("instance-a"), "bash_run", { command: "tool-input-secret" }, context,
-    ), (error: unknown) => {
-        assert.equal((error as { code?: string }).code, runtimeErrorCodes.providerFailed);
-        const details = (error as { details?: { executionCompleted?: boolean; failureStage?: string } }).details;
-        assert.equal(details?.executionCompleted, false);
-        assert.equal(details?.failureStage, "outboundHook");
-        return true;
-    });
-    const diagnostics = warning.mock.calls.find((call) =>
-        call.arguments[0] === "ToolCall outbound hook failed");
+    await assert.rejects(
+        harness.runtime.api.call(
+            asInstanceName("instance-a"),
+            "bash_run",
+            { command: "tool-input-secret" },
+            context,
+        ),
+        (error: unknown) => {
+            assert.equal((error as { code?: string }).code, runtimeErrorCodes.providerFailed);
+            const details = (
+                error as { details?: { executionCompleted?: boolean; failureStage?: string } }
+            ).details;
+            assert.equal(details?.executionCompleted, false);
+            assert.equal(details?.failureStage, "outboundHook");
+            return true;
+        },
+    );
+    const diagnostics = warning.mock.calls.find(
+        (call) => call.arguments[0] === "ToolCall outbound hook failed",
+    );
     assert.ok(diagnostics);
     const data = diagnostics.arguments[1] as Record<string, unknown>;
     assert.equal(data.phase, "error");
@@ -400,10 +494,7 @@ test("ToolCallPipeline audits review rejection in Instance without rewrite or ex
             context,
         ),
         (error: unknown) => {
-            assert.equal(
-                (error as { code?: string }).code,
-                runtimeErrorCodes.toolCallRejected,
-            );
+            assert.equal((error as { code?: string }).code, runtimeErrorCodes.toolCallRejected);
             return true;
         },
     );
@@ -482,13 +573,10 @@ test("registered execute handles the rewritten tool through the target lifecycle
         ],
     });
     const executed: Array<{ input: JsonValue; toolName: string }> = [];
-    target.runtime.hooks.registerExecute(
-        "virtual_execute",
-        async (_callId, input, value) => {
-            executed.push({ input, toolName: value.toolName });
-            return { handled: true };
-        },
-    );
+    target.runtime.hooks.registerExecute("virtual_execute", async (_callId, input, value) => {
+        executed.push({ input, toolName: value.toolName });
+        return { handled: true };
+    });
 
     const result = await target.runtime.api.call(
         "instance-a",
@@ -498,20 +586,13 @@ test("registered execute handles the rewritten tool through the target lifecycle
     );
 
     assert.deepEqual(result, { handled: true });
-    assert.deepEqual(executed, [
-        { input: { value: 2 }, toolName: "virtual_execute" },
-    ]);
+    assert.deepEqual(executed, [{ input: { value: 2 }, toolName: "virtual_execute" }]);
     assert.deepEqual(target.invoked, []);
     assert.deepEqual(
         target.scheduled.map((entry) => entry.toolName),
         ["virtual_execute"],
     );
-    assert.deepEqual(target.audit, [
-        "requested",
-        "queued",
-        "running",
-        "completed",
-    ]);
+    assert.deepEqual(target.audit, ["requested", "queued", "running", "completed"]);
 });
 
 test("outbound progress and result run rewrite then review in forward order", async () => {
@@ -521,20 +602,12 @@ test("outbound progress and result run rewrite then review in forward order", as
         async (input) => {
             if (input.direction === "outbound") {
                 calls.push(`rewrite:${input.value.kind}:${name}`);
-                const payload = input.value.payload as Record<
-                    string,
-                    JsonValue
-                >;
+                const payload = input.value.payload as Record<string, JsonValue>;
                 return {
                     ...input.value,
                     payload: {
                         ...payload,
-                        trace: [
-                            ...(Array.isArray(payload.trace)
-                                ? payload.trace
-                                : []),
-                            name,
-                        ],
+                        trace: [...(Array.isArray(payload.trace) ? payload.trace : []), name],
                     },
                 };
             }
@@ -543,8 +616,7 @@ test("outbound progress and result run rewrite then review in forward order", as
     const review =
         (name: string): ToolCallReview =>
         async (input) => {
-            if (input.direction === "outbound")
-                calls.push(`review:${input.value.kind}:${name}`);
+            if (input.direction === "outbound") calls.push(`review:${input.value.kind}:${name}`);
             return { decision: "continue" };
         };
     const harness = createHarness("instance-a", {
@@ -609,12 +681,7 @@ test("outbound error rewrite may replace error identity", async () => {
     });
 
     await assert.rejects(
-        harness.runtime.api.call(
-            asInstanceName("instance-a"),
-            "bash_run",
-            {},
-            context,
-        ),
+        harness.runtime.api.call(asInstanceName("instance-a"), "bash_run", {}, context),
         (error: unknown) => {
             assert.equal((error as { code?: string }).code, "tool.rewritten");
             assert.equal((error as Error).message, "rewritten");
@@ -629,10 +696,8 @@ test("outbound result rewritten as error throws the rewritten body", async () =>
     const harness = createHarness("instance-a", {
         rewrites: [
             async (input) => {
-                if (input.direction === "outbound")
-                    events.push(`rewrite:${input.value.kind}`);
-                return input.direction === "outbound" &&
-                    input.value.kind === "result"
+                if (input.direction === "outbound") events.push(`rewrite:${input.value.kind}`);
+                return input.direction === "outbound" && input.value.kind === "result"
                     ? {
                           ...input.value,
                           kind: "error",
@@ -649,19 +714,13 @@ test("outbound result rewritten as error throws the rewritten body", async () =>
         ],
         reviews: [
             async (input) => {
-                if (input.direction === "outbound")
-                    events.push(`review:${input.value.kind}`);
+                if (input.direction === "outbound") events.push(`review:${input.value.kind}`);
                 return { decision: "continue" };
             },
         ],
     });
     await assert.rejects(
-        harness.runtime.api.call(
-            asInstanceName("instance-a"),
-            "bash_run",
-            {},
-            context,
-        ),
+        harness.runtime.api.call(asInstanceName("instance-a"), "bash_run", {}, context),
         (error: unknown) => {
             assert.equal((error as { code?: string }).code, "tool.rewritten");
             assert.equal((error as Error).message, "rewritten");
@@ -686,8 +745,7 @@ test("outbound error rewritten as result returns the rewritten payload", async (
         ],
         reviews: [
             async (input) => {
-                if (input.direction === "outbound")
-                    reviewed.push(input.value.kind);
+                if (input.direction === "outbound") reviewed.push(input.value.kind);
                 return { decision: "continue" };
             },
         ],
@@ -696,12 +754,7 @@ test("outbound error rewritten as result returns the rewritten payload", async (
         },
     });
     assert.deepEqual(
-        await harness.runtime.api.call(
-            asInstanceName("instance-a"),
-            "bash_run",
-            {},
-            context,
-        ),
+        await harness.runtime.api.call(asInstanceName("instance-a"), "bash_run", {}, context),
         { recovered: true },
     );
     assert.deepEqual(reviewed, ["result"]);
@@ -758,10 +811,8 @@ test("outbound progress rewritten to result becomes the terminal override", asyn
     const harness = createHarness("instance-a", {
         rewrites: [
             async (input) => {
-                if (input.direction === "outbound")
-                    events.push(`rewrite:${input.value.kind}`);
-                return input.direction === "outbound" &&
-                    input.value.kind === "progress"
+                if (input.direction === "outbound") events.push(`rewrite:${input.value.kind}`);
+                return input.direction === "outbound" && input.value.kind === "progress"
                     ? {
                           ...input.value,
                           kind: "result",
@@ -772,8 +823,7 @@ test("outbound progress rewritten to result becomes the terminal override", asyn
         ],
         reviews: [
             async (input) => {
-                if (input.direction === "outbound")
-                    events.push(`review:${input.value.kind}`);
+                if (input.direction === "outbound") events.push(`review:${input.value.kind}`);
                 return { decision: "continue" };
             },
         ],
@@ -850,51 +900,82 @@ test("invocationInput prepares the final rewritten call before reservation, read
 test("review denial is isolated from a later Context call through rewrite, execution, and audit", async () => {
     const reviewed: string[] = [];
     const harness = createHarness("instance-a", {
-        rewrites: [async (input) => input.direction === "outbound"
-            ? { ...input.value, payload: { safe: true } }
-            : input.value],
-        reviews: [async (input) => {
-            reviewed.push(`${input.direction}:${input.value.context.ctxId}`);
-            if (input.direction === "inbound" && input.value.context.ctxId === "ctx-1")
-                return { decision: "reject", reason: "execution blocked" };
-            if (input.direction === "outbound") {
-                assert.deepEqual(input.value.payload, { safe: true });
-            }
-            return { decision: "continue" };
-        }],
+        rewrites: [
+            async (input) =>
+                input.direction === "outbound"
+                    ? { ...input.value, payload: { safe: true } }
+                    : input.value,
+        ],
+        reviews: [
+            async (input) => {
+                reviewed.push(`${input.direction}:${input.value.context.ctxId}`);
+                if (input.direction === "inbound" && input.value.context.ctxId === "ctx-1")
+                    return { decision: "reject", reason: "execution blocked" };
+                if (input.direction === "outbound") {
+                    assert.deepEqual(input.value.payload, { safe: true });
+                }
+                return { decision: "continue" };
+            },
+        ],
     });
-    await assert.rejects(harness.runtime.api.call(
-        "instance-a", "file_edit", {}, context,
-    ), (error: unknown) => {
-        assert.equal((error as { code?: string }).code, runtimeErrorCodes.toolCallRejected);
-        return true;
-    });
+    await assert.rejects(
+        harness.runtime.api.call("instance-a", "file_edit", {}, context),
+        (error: unknown) => {
+            assert.equal((error as { code?: string }).code, runtimeErrorCodes.toolCallRejected);
+            return true;
+        },
+    );
     assert.equal(harness.invoked.length, 0);
     assert.deepEqual(harness.scheduled, []);
     assert.deepEqual(harness.audit, ["requested", "denied"]);
-    assert.deepEqual(await harness.runtime.api.call(
-        "instance-a", "file_edit", {}, { ...context, ctxId: "ctx-2" },
-    ), { safe: true });
-    assert.deepEqual(harness.invoked.map(({ context: value }) => value.ctxId), ["ctx-2"]);
+    assert.deepEqual(
+        await harness.runtime.api.call(
+            "instance-a",
+            "file_edit",
+            {},
+            { ...context, ctxId: "ctx-2" },
+        ),
+        { safe: true },
+    );
+    assert.deepEqual(
+        harness.invoked.map(({ context: value }) => value.ctxId),
+        ["ctx-2"],
+    );
     assert.deepEqual(reviewed, ["inbound:ctx-1", "inbound:ctx-2", "outbound:ctx-2"]);
-    assert.deepEqual(harness.audit, ["requested", "denied", "requested", "queued", "running", "completed"]);
+    assert.deepEqual(harness.audit, [
+        "requested",
+        "denied",
+        "requested",
+        "queued",
+        "running",
+        "completed",
+    ]);
     assert.deepEqual(harness.released, ["release", "release"]);
 });
 
 test("an outbound rewrite that turns a result into an error audits completed execution once", async () => {
     const harness = createHarness("instance-a", {
-        rewrites: [async (input) => input.direction === "outbound" && input.value.kind === "result"
-            ? {
-                  ...input.value,
-                  kind: "error",
-                  payload: { error: { code: "tool.rewritten", message: "withheld", retryable: false } },
-              }
-            : input.value],
+        rewrites: [
+            async (input) =>
+                input.direction === "outbound" && input.value.kind === "result"
+                    ? {
+                          ...input.value,
+                          kind: "error",
+                          payload: {
+                              error: {
+                                  code: "tool.rewritten",
+                                  message: "withheld",
+                                  retryable: false,
+                              },
+                          },
+                      }
+                    : input.value,
+        ],
     });
 
-    await assert.rejects(harness.runtime.api.call(
-        "instance-a", "file_edit", {}, context,
-    ), { code: "tool.rewritten" });
+    await assert.rejects(harness.runtime.api.call("instance-a", "file_edit", {}, context), {
+        code: "tool.rewritten",
+    });
 
     assert.equal(harness.invoked.length, 1);
     assert.deepEqual(harness.audit, ["requested", "queued", "running", "failed"]);
@@ -903,25 +984,35 @@ test("an outbound rewrite that turns a result into an error audits completed exe
 test("a failed Context rewrite does not poison a later Context call", async () => {
     const rewrites: string[] = [];
     const harness = createHarness("instance-a", {
-        rewrites: [async (input) => {
-            if (input.direction === "inbound") {
-                const ctxId = input.value.context.ctxId;
-                rewrites.push(`in:${ctxId}`);
-                if (ctxId === "ctx-1") throw new Error("rewrite unavailable");
-            }
-            return input.value;
-        }],
+        rewrites: [
+            async (input) => {
+                if (input.direction === "inbound") {
+                    const ctxId = input.value.context.ctxId;
+                    rewrites.push(`in:${ctxId}`);
+                    if (ctxId === "ctx-1") throw new Error("rewrite unavailable");
+                }
+                return input.value;
+            },
+        ],
     });
 
-    await assert.rejects(harness.runtime.api.call("instance-a", "file_edit", {}, context), /rewrite unavailable/u);
-    assert.deepEqual(await harness.runtime.api.call(
-        "instance-a", "file_edit", {}, { ...context, ctxId: "ctx-2" },
-    ), { ok: true });
+    await assert.rejects(
+        harness.runtime.api.call("instance-a", "file_edit", {}, context),
+        /rewrite unavailable/u,
+    );
+    assert.deepEqual(
+        await harness.runtime.api.call(
+            "instance-a",
+            "file_edit",
+            {},
+            { ...context, ctxId: "ctx-2" },
+        ),
+        { ok: true },
+    );
     assert.deepEqual(rewrites, ["in:ctx-1", "in:ctx-2"]);
     assert.equal(harness.invoked.length, 1);
     assert.equal(harness.invoked[0]?.context.ctxId, "ctx-2");
 });
-
 
 test("running ToolCalls keep a Context Goal lease fresh until real execution ends", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
@@ -930,9 +1021,14 @@ test("running ToolCalls keep a Context Goal lease fresh until real execution end
         now: () => new Date(now).toISOString(),
         goalId: () => "goal-long-running",
     });
-    let document = state.manage(state.emptyDocument(), {
-        action: "start", objective: "Complete the long operation",
-    }, context.ctxId).document;
+    let document = state.manage(
+        state.emptyDocument(),
+        {
+            action: "start",
+            objective: "Complete the long operation",
+        },
+        context.ctxId,
+    ).document;
     const activity: string[] = [];
     let complete!: (value: JsonValue) => void;
     const harness = createHarness("instance-a", {
@@ -940,13 +1036,19 @@ test("running ToolCalls keep a Context Goal lease fresh until real execution end
             activity.push(ctxId);
             document = state.touch(document, ctxId, "execution").document;
         },
-        invoke: async () => await new Promise<JsonValue>((resolve) => {
-            complete = resolve;
-        }),
+        invoke: async () =>
+            await new Promise<JsonValue>((resolve) => {
+                complete = resolve;
+            }),
     });
-    const running = harness.runtime.api.call("instance-a", "bash_run", {
-        command: "long running operation",
-    }, context);
+    const running = harness.runtime.api.call(
+        "instance-a",
+        "bash_run",
+        {
+            command: "long running operation",
+        },
+        context,
+    );
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(activity.length, 1);
     assert.equal(state.read(document, context.ctxId)?.continuationDue, false);
@@ -974,19 +1076,26 @@ test("running ToolCalls keep a Context Goal lease fresh until real execution end
 test("Goal control and extension-owned ToolCalls do not fabricate execution activity", async () => {
     const activity: string[] = [];
     const harness = createHarness("instance-a", {
-        onExecutionActivity: async (ctxId) => { activity.push(ctxId); },
+        onExecutionActivity: async (ctxId) => {
+            activity.push(ctxId);
+        },
     });
     for (const toolName of ["workspace_goal", "mcpapp_open", "mcpapp_reentry", "progress_report"]) {
         await harness.runtime.api.call("instance-a", toolName, {}, context);
     }
-    await harness.runtime.api.call("instance-a", "file_read", {}, {
-        ...context, source: "extension",
-    });
+    await harness.runtime.api.call(
+        "instance-a",
+        "file_read",
+        {},
+        {
+            ...context,
+            source: "extension",
+        },
+    );
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(activity, []);
     harness.runtime.close();
 });
-
 
 test("only applied file edits, not reads or failed edits, advance durable Goal progress", async () => {
     const evidence: Array<{ ctxId: string; kind: string }> = [];
@@ -995,9 +1104,16 @@ test("only applied file edits, not reads or failed edits, advance durable Goal p
             evidence.push({ ctxId, kind });
         },
         invoke: async (toolName, input): Promise<JsonValue> => {
-            if (toolName === "file_edit") return {
-                operations: [{ status: (input as { applied?: boolean }).applied ? "applied" : "rejected" }],
-            };
+            if (toolName === "file_edit")
+                return {
+                    operations: [
+                        {
+                            status: (input as { applied?: boolean }).applied
+                                ? "applied"
+                                : "rejected",
+                        },
+                    ],
+                };
             return { ok: true };
         },
     });
@@ -1005,9 +1121,10 @@ test("only applied file edits, not reads or failed edits, advance durable Goal p
     await harness.runtime.api.call("instance-a", "file_edit", { applied: false }, context);
     await harness.runtime.api.call("instance-a", "file_edit", { applied: true }, context);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(evidence.map((entry) => entry.kind), [
-        "execution", "execution", "execution", "execution", "execution", "mutation",
-    ]);
+    assert.deepEqual(
+        evidence.map((entry) => entry.kind),
+        ["execution", "execution", "execution", "execution", "execution", "mutation"],
+    );
     assert.ok(evidence.every((entry) => entry.ctxId === context.ctxId));
     harness.runtime.close();
 });
@@ -1015,8 +1132,12 @@ test("only applied file edits, not reads or failed edits, advance durable Goal p
 test("an applied file edit does not finish before its final Goal progress is persisted", async () => {
     let started!: () => void;
     let release!: () => void;
-    const mutationStarted = new Promise<void>((resolve) => { started = resolve; });
-    const persistMutation = new Promise<void>((resolve) => { release = resolve; });
+    const mutationStarted = new Promise<void>((resolve) => {
+        started = resolve;
+    });
+    const persistMutation = new Promise<void>((resolve) => {
+        release = resolve;
+    });
     let durable = false;
     const harness = createHarness("instance-a", {
         onExecutionActivity: async (_ctxId, kind) => {
@@ -1030,7 +1151,9 @@ test("an applied file edit does not finish before its final Goal progress is per
     const running = harness.runtime.api.call("instance-a", "file_edit", {}, context);
     await mutationStarted;
     let returned = false;
-    void running.then(() => { returned = true; });
+    void running.then(() => {
+        returned = true;
+    });
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(returned, false, "ToolCall must still await the final progress commit");
     release();
@@ -1057,7 +1180,11 @@ test("applied file edit with a failed Goal commit exposes its result and forbids
             const body = error as {
                 code?: string;
                 retryable?: boolean;
-                details?: { executionCompleted?: boolean; failureStage?: string; result?: JsonValue };
+                details?: {
+                    executionCompleted?: boolean;
+                    failureStage?: string;
+                    result?: JsonValue;
+                };
             };
             assert.equal(body.code, "goal.activityCommitFailed");
             assert.equal(body.retryable, false);
@@ -1086,18 +1213,27 @@ test("late cancellation of a confirmed Worker creation closes the undisclosed ta
             return { task: { id, status: "running" }, termination: "running" };
         },
     });
-    await assert.rejects(harness.runtime.api.call(
-        asInstanceName("instance-a"), "bash_run", { command: "sleep 1" }, context, controller.signal,
-    ), (error: unknown) => {
-        const body = toRemoteErrorBody(error);
-        assert.equal(body?.code, "core.toolCallCancelled");
-        assert.equal((body?.details as Record<string, JsonValue>).taskId, id);
-        assert.equal(body?.retryable, false);
-        return true;
-    });
-    assert.deepEqual(harness.invoked.map((call) => call.toolName), ["bash_run", "task_manage"]);
+    await assert.rejects(
+        harness.runtime.api.call(
+            asInstanceName("instance-a"),
+            "bash_run",
+            { command: "sleep 1" },
+            context,
+            controller.signal,
+        ),
+        (error: unknown) => {
+            const body = toRemoteErrorBody(error);
+            assert.equal(body?.code, "core.toolCallCancelled");
+            assert.equal((body?.details as Record<string, JsonValue>).taskId, id);
+            assert.equal(body?.retryable, false);
+            return true;
+        },
+    );
+    assert.deepEqual(
+        harness.invoked.map((call) => call.toolName),
+        ["bash_run", "task_manage"],
+    );
 });
-
 
 test("late cancellation also closes a task confirmed by an error reply", async () => {
     const controller = new AbortController();
@@ -1110,17 +1246,31 @@ test("late cancellation also closes a task confirmed by an error reply", async (
             }
             assert.equal(toolName, "bash_run");
             controller.abort();
-            throw createRemoteError({ code: "process.captureFailed", message: "capture failed",
-                retryable: false, details: { taskId: id, taskStart: "confirmed" } });
+            throw createRemoteError({
+                code: "process.captureFailed",
+                message: "capture failed",
+                retryable: false,
+                details: { taskId: id, taskStart: "confirmed" },
+            });
         },
     });
-    await assert.rejects(harness.runtime.api.call(
-        asInstanceName("instance-a"), "bash_run", { command: "sleep 1" }, context, controller.signal,
-    ), (error: unknown) => {
-        const body = toRemoteErrorBody(error);
-        assert.equal((body?.details as Record<string, JsonValue>).taskId, id);
-        assert.equal(body?.retryable, false);
-        return true;
-    });
-    assert.deepEqual(harness.invoked.map((call) => call.toolName), ["bash_run", "task_manage"]);
+    await assert.rejects(
+        harness.runtime.api.call(
+            asInstanceName("instance-a"),
+            "bash_run",
+            { command: "sleep 1" },
+            context,
+            controller.signal,
+        ),
+        (error: unknown) => {
+            const body = toRemoteErrorBody(error);
+            assert.equal((body?.details as Record<string, JsonValue>).taskId, id);
+            assert.equal(body?.retryable, false);
+            return true;
+        },
+    );
+    assert.deepEqual(
+        harness.invoked.map((call) => call.toolName),
+        ["bash_run", "task_manage"],
+    );
 });

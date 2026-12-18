@@ -2,23 +2,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readlinkSync, realpathSync } from "node:fs";
-import {
-    mkdir,
-    mkdtemp,
-    readFile,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import {
-    CONTROL_PROTOCOL_VERSION,
-    ControlPathHome,
-} from "@portable-devshell/shared";
+import { CONTROL_PROTOCOL_VERSION, ControlPathHome } from "@portable-devshell/shared";
 
 import { CliMain } from "../../src/app/Main.js";
 
@@ -117,9 +108,7 @@ test("CliMain self-update verifies and executes one pinned local release install
     const release = join(root, "release");
     const marker = join(root, "marker.txt");
     const installerName =
-        process.platform === "win32"
-            ? "install-release.ps1"
-            : "install-release.sh";
+        process.platform === "win32" ? "install-release.ps1" : "install-release.sh";
     const installer = join(release, installerName);
     const releaseBase = pathToFileURL(release).href;
     const previousBase = process.env.PORTABLE_DEVSHELL_RELEASE_BASE_URL;
@@ -128,15 +117,11 @@ test("CliMain self-update verifies and executes one pinned local release install
         await mkdir(release, { recursive: true });
         const source =
             process.platform === "win32"
-                ? 'Set-Content -NoNewline -LiteralPath $env:UPDATE_MARKER -Value $env:PORTABLE_DEVSHELL_RELEASE_BASE_URL\r\n'
+                ? "Set-Content -NoNewline -LiteralPath $env:UPDATE_MARKER -Value $env:PORTABLE_DEVSHELL_RELEASE_BASE_URL\r\n"
                 : '#!/bin/sh\nprintf \'%s\' "$PORTABLE_DEVSHELL_RELEASE_BASE_URL" > "$UPDATE_MARKER"\n';
         await writeFile(installer, source, "utf8");
         const sha256 = createHash("sha256").update(source).digest("hex");
-        await writeFile(
-            `${installer}.sha256`,
-            `${sha256}  ${installerName}\n`,
-            "utf8",
-        );
+        await writeFile(`${installer}.sha256`, `${sha256}  ${installerName}\n`, "utf8");
         process.env.PORTABLE_DEVSHELL_RELEASE_BASE_URL = releaseBase;
         process.env.UPDATE_MARKER = marker;
 
@@ -148,11 +133,7 @@ test("CliMain self-update verifies and executes one pinned local release install
         assert.equal(await cli.run(["update"]), 0);
         assert.equal(await readFile(marker, "utf8"), releaseBase);
 
-        await writeFile(
-            `${installer}.sha256`,
-            `${"0".repeat(64)}  ${installerName}\n`,
-            "utf8",
-        );
+        await writeFile(`${installer}.sha256`, `${"0".repeat(64)}  ${installerName}\n`, "utf8");
         const stderr = createBuffer();
         const rejected = new CliMain({
             createCliClients: () => ({ close() {} }) as never,
@@ -162,8 +143,7 @@ test("CliMain self-update verifies and executes one pinned local release install
         assert.notEqual(await rejected.run(["update"]), 0);
         assert.match(stderr.flush(), /SHA-256 verification failed/u);
     } finally {
-        if (previousBase === undefined)
-            delete process.env.PORTABLE_DEVSHELL_RELEASE_BASE_URL;
+        if (previousBase === undefined) delete process.env.PORTABLE_DEVSHELL_RELEASE_BASE_URL;
         else process.env.PORTABLE_DEVSHELL_RELEASE_BASE_URL = previousBase;
         if (previousMarker === undefined) delete process.env.UPDATE_MARKER;
         else process.env.UPDATE_MARKER = previousMarker;
@@ -176,9 +156,7 @@ test("CliMain start switches out of an ephemeral directory before spawning Contr
     const homeDirectory = await mkdtemp(join(tmpdir(), "devshell-cli-home-"));
     const xdgRuntimeDir = await mkdtemp(join(tmpdir(), "devshell-cli-runtime-"));
     const homePaths = new ControlPathHome(homeDirectory);
-    const cliEntry = fileURLToPath(
-        new URL("../../dist/app/Entry.js", import.meta.url),
-    );
+    const cliEntry = fileURLToPath(new URL("../../dist/app/Entry.js", import.meta.url));
     const env: NodeJS.ProcessEnv = {
         ...process.env,
         DEVSHELL_BUILTIN_EXTENSION_SOURCES: "[]",
@@ -192,7 +170,7 @@ test("CliMain start switches out of an ephemeral directory before spawning Contr
     await mkdir(homePaths.controlHomeDir, { recursive: true });
     await writeFile(
         homePaths.configFile,
-        "version = 2\n\n[control]\nlogLevel = \"info\"\n\n[mcp]\nenabled = false\nlistenHost = \"127.0.0.1\"\nlistenPort = 0\n",
+        'version = 2\n\n[control]\nlogLevel = "info"\n\n[mcp]\nenabled = false\nlistenHost = "127.0.0.1"\nlistenPort = 0\n',
         "utf8",
     );
 
@@ -208,16 +186,12 @@ test("CliMain start switches out of an ephemeral directory before spawning Contr
         await rm(xdgRuntimeDir, { force: true, recursive: true });
     });
 
-    const startResult = spawnSync(
-        process.execPath,
-        [cliEntry, "--output", "json", "start"],
-        {
-            cwd: ephemeralCwd,
-            encoding: "utf8",
-            env,
-            timeout: 20_000,
-        },
-    );
+    const startResult = spawnSync(process.execPath, [cliEntry, "--output", "json", "start"], {
+        cwd: ephemeralCwd,
+        encoding: "utf8",
+        env,
+        timeout: 20_000,
+    });
     assert.equal(startResult.status, 0, `${startResult.stdout}${startResult.stderr}`);
     const started = JSON.parse(startResult.stdout) as {
         pid?: number;
@@ -234,16 +208,12 @@ test("CliMain start switches out of an ephemeral directory before spawning Contr
         assert.equal(daemonCwd.endsWith("(deleted)"), false);
     }
 
-    const statusResult = spawnSync(
-        process.execPath,
-        [cliEntry, "--output", "json", "status"],
-        {
-            cwd: homeDirectory,
-            encoding: "utf8",
-            env,
-            timeout: 15_000,
-        },
-    );
+    const statusResult = spawnSync(process.execPath, [cliEntry, "--output", "json", "status"], {
+        cwd: homeDirectory,
+        encoding: "utf8",
+        env,
+        timeout: 15_000,
+    });
     assert.equal(statusResult.status, 0, `${statusResult.stdout}${statusResult.stderr}`);
     const status = JSON.parse(statusResult.stdout) as {
         pid?: number;
@@ -320,11 +290,13 @@ test("CliMain handles control lifecycle commands and exit code mapping", async (
                     ];
                 },
                 async getSnapshot(instance: string) {
-                    return { snapshot: {
-                        name: instance,
-                        daemonState: instance === "running-local" ? "running" : "stopped",
-                        ready: instance === "running-local",
-                    } };
+                    return {
+                        snapshot: {
+                            name: instance,
+                            daemonState: instance === "running-local" ? "running" : "stopped",
+                            ready: instance === "running-local",
+                        },
+                    };
                 },
                 async startInstance(instance: string) {
                     clientCalls.push(`start:${instance}`);
@@ -349,13 +321,7 @@ test("CliMain handles control lifecycle commands and exit code mapping", async (
     assert.match(stdout.flush(), /control: running/u);
     assert.deepEqual(lifecycleCalls, ["stop", "start"]);
     assert.deepEqual(restoredInstances, ["running-local"]);
-    assert.deepEqual(clientCalls, [
-        "hello",
-        "reconnect",
-        "hello",
-        "start:running-local",
-        "close",
-    ]);
+    assert.deepEqual(clientCalls, ["hello", "reconnect", "hello", "start:running-local", "close"]);
 
     assert.equal(await cli.run(["status"]), 0);
     assert.match(stdout.flush(), /instances: 1/u);
@@ -457,13 +423,7 @@ test("CliMain keeps static help available without depending on Control business 
     assert.notEqual(stdout.flush().length, 0);
     assert.equal(await cli.run(["extension", "--help"]), 0);
     assert.match(stdout.flush(), /extension list/iu);
-    for (const topic of [
-        "config",
-        "approval",
-        "oauth",
-        "context",
-        "tool",
-    ]) {
+    for (const topic of ["config", "approval", "oauth", "context", "tool"]) {
         assert.equal(await cli.run([topic, "--help"]), 0);
         assert.match(stdout.flush(), new RegExp(topic, "iu"));
     }
@@ -608,9 +568,7 @@ test("CliMain suggests a nearby command instead of treating a typo as an Extensi
                 },
                 async cliCommands() {
                     calls.push("cli.commands");
-                    return [
-                        { extensionId: "agent", id: "agent", title: "Agent" },
-                    ];
+                    return [{ extensionId: "agent", id: "agent", title: "Agent" }];
                 },
             }),
         stderr,
@@ -619,10 +577,7 @@ test("CliMain suggests a nearby command instead of treating a typo as an Extensi
 
     assert.equal(await cli.run(["insance"]), 2);
     assert.equal(stdout.flush(), "");
-    assert.match(
-        stderr.flush(),
-        /Unknown command "insance"\. Did you mean "instance"\?/u,
-    );
+    assert.match(stderr.flush(), /Unknown command "insance"\. Did you mean "instance"\?/u);
     assert.deepEqual(calls, ["hello", "cli.commands"]);
 });
 
@@ -656,11 +611,7 @@ test("CliMain keeps Extension management separate from cli.commands dispatch", a
                 },
                 async cliCommand(commandId: string, argv: readonly string[]) {
                     calls.push(`command:${commandId}:${argv.join("|")}`);
-                    if (
-                        commandId === "agent" &&
-                        argv.length === 1 &&
-                        argv[0] === "help"
-                    ) {
+                    if (commandId === "agent" && argv.length === 1 && argv[0] === "help") {
                         return {
                             kind: "text",
                             text: [
@@ -716,10 +667,7 @@ test("CliMain keeps Extension management separate from cli.commands dispatch", a
     assert.match(stdout.flush(), /"id": "agent"/u);
     assert.equal(await cli.run(["extension", "install", "./bundle.dsext"]), 0);
     stdout.flush();
-    assert.equal(
-        await cli.run(["extension", "update", "./bundle-v2.dsext"]),
-        0,
-    );
+    assert.equal(await cli.run(["extension", "update", "./bundle-v2.dsext"]), 0);
     stdout.flush();
     assert.equal(await cli.run(["extension", "remove", "agent", "--purge"]), 0);
     stdout.flush();
@@ -819,25 +767,17 @@ test("CliMain lets a native Extension overlay a builtin command root before buil
                     return { kind: "text", text: "enhanced instance output" };
                 },
                 async getSnapshot() {
-                    throw new Error(
-                        "builtin instance command must not run when overlaid",
-                    );
+                    throw new Error("builtin instance command must not run when overlaid");
                 },
             }),
         stderr,
         stdout,
     });
 
-    assert.equal(
-        await cli.run(["instance", "status", "demo", "--enhanced"]),
-        0,
-    );
+    assert.equal(await cli.run(["instance", "status", "demo", "--enhanced"]), 0);
     assert.equal(stdout.flush(), "enhanced instance output\n");
     assert.equal(stderr.flush(), "");
-    assert.deepEqual(calls, [
-        "catalog",
-        "overlay:instance:status|demo|--enhanced",
-    ]);
+    assert.deepEqual(calls, ["catalog", "overlay:instance:status|demo|--enhanced"]);
 });
 
 test("CliMain routes @<instance> as explicit --instance for instanceScoped extensions and rejects non-instance-scoped commands", async () => {
@@ -879,39 +819,22 @@ test("CliMain routes @<instance> as explicit --instance for instanceScoped exten
         stdout,
     });
 
-    assert.equal(
-        await cli.run(["@aromatic-server", "web", "runtime", "list"]),
-        0,
-    );
+    assert.equal(await cli.run(["@aromatic-server", "web", "runtime", "list"]), 0);
     assert.equal(stdout.flush(), "ok\n");
     assert.equal(stderr.flush(), "");
     assert.equal(calls.length, 1);
     assert.equal(calls[0]?.commandId, "web");
-    assert.deepEqual(calls[0]?.argv, [
-        "--instance",
-        "aromatic-server",
-        "runtime",
-        "list",
-    ]);
+    assert.deepEqual(calls[0]?.argv, ["--instance", "aromatic-server", "runtime", "list"]);
     assert.equal(calls[0]?.options?.defaultInstance, undefined);
 
     // Compact -i conflict is rejected before dispatch.
-    assert.equal(
-        await cli.run(["@aromatic-server", "web", "runtime", "list", "-iother-box"]),
-        2,
-    );
+    assert.equal(await cli.run(["@aromatic-server", "web", "runtime", "list", "-iother-box"]), 2);
     assert.match(stderr.flush(), /Cannot combine @<instance> prefix with -i\/--instance/u);
     assert.equal(calls.length, 1);
 
     // Commands that do not declare instanceScoped reject @<instance> rather than silently ignoring it.
-    assert.equal(
-        await cli.run(["@aromatic-server", "artifact", "shares"]),
-        2,
-    );
-    assert.match(
-        stderr.flush(),
-        /Command "artifact" does not support the @<instance> prefix/u,
-    );
+    assert.equal(await cli.run(["@aromatic-server", "artifact", "shares"]), 2);
+    assert.match(stderr.flush(), /Command "artifact" does not support the @<instance> prefix/u);
     assert.equal(calls.length, 1);
 });
 
@@ -1014,10 +937,7 @@ test("CliMain renders structured remote errors in verbose mode", async () => {
         stdout,
     });
 
-    assert.equal(
-        await cli.run(["--verbose", "instance", "status", "demo-ssh"]),
-        1,
-    );
+    assert.equal(await cli.run(["--verbose", "instance", "status", "demo-ssh"]), 1);
     assert.match(stderr.flush(), /command: ssh demo -- sh -lc pwd/u);
     assert.equal(stdout.flush(), "");
 });
@@ -1050,10 +970,7 @@ test("CliMain routes interactive instance.start relay output to stderr", async (
         async refreshStatus() {
             throw new Error("unused");
         },
-        async startInstance(
-            _instance: string,
-            relay?: { output: { write(chunk: string): void } },
-        ) {
+        async startInstance(_instance: string, relay?: { output: { write(chunk: string): void } }) {
             relay?.output.write("Password: ");
             return {
                 connectionState: "connected",
@@ -1243,17 +1160,7 @@ test("CliMain handles instance logs follow and tool call through injected client
     });
 
     readCount = 0;
-    assert.equal(
-        await cli.run([
-            "--output",
-            "jsonl",
-            "instance",
-            "logs",
-            "demo-local",
-            "-f",
-        ]),
-        0,
-    );
+    assert.equal(await cli.run(["--output", "jsonl", "instance", "logs", "demo-local", "-f"]), 0);
     assert.deepEqual(
         stdout
             .flush()
@@ -1278,17 +1185,7 @@ test("CliMain handles instance logs follow and tool call through injected client
         ],
     );
 
-    assert.equal(
-        await cli.run([
-            "--output",
-            "json",
-            "instance",
-            "logs",
-            "demo-local",
-            "-f",
-        ]),
-        2,
-    );
+    assert.equal(await cli.run(["--output", "json", "instance", "logs", "demo-local", "-f"]), 2);
     assert.match(stderr.flush(), /streaming.*jsonl/iu);
     assert.equal(stderr.flush(), "");
 });
@@ -1340,10 +1237,7 @@ test("CliMain follows instance logs without skipping events between initial pull
         async listInstances() {
             return [];
         },
-        async readLogs(
-            _: string,
-            query?: { fromSeq?: number; limit?: number },
-        ) {
+        async readLogs(_: string, query?: { fromSeq?: number; limit?: number }) {
             if (query?.fromSeq === 2) {
                 return [
                     {
@@ -1458,10 +1352,7 @@ test("CliMain recovers instance log follow when subscribe returns stream.gap", a
         async listInstances() {
             return [];
         },
-        async readLogs(
-            _: string,
-            query?: { fromSeq?: number; limit?: number },
-        ) {
+        async readLogs(_: string, query?: { fromSeq?: number; limit?: number }) {
             if (query?.fromSeq === 2) {
                 return [
                     {
@@ -1592,8 +1483,7 @@ test("CliMain recovers watch status when subscribe returns stream.gap", async ()
             return {
                 lastSeq: snapshotCount === 1 ? 1 : 3,
                 snapshot: {
-                    connectionState:
-                        snapshotCount === 1 ? "disconnected" : "connected",
+                    connectionState: snapshotCount === 1 ? "disconnected" : "connected",
                     daemonState: snapshotCount === 1 ? "stopped" : "running",
                     lastSeq: snapshotCount === 1 ? 1 : 3,
                     name: "demo-local",
@@ -1775,10 +1665,7 @@ test("CliMain runs interactive instance create through control rpc", async () =>
                 return { instanceCount: 0, running: false };
             },
         }),
-        stdin: Readable.from([
-            "demo-local\n",
-            "\n",
-        ]),
+        stdin: Readable.from(["demo-local\n", "\n"]),
         stderr,
         stdout,
     });
@@ -1819,12 +1706,13 @@ test("CliMain resolves local lifecycle and builtin help despite an incompatible 
     const calls: string[] = [];
     let helloCalls = 0;
     const cli = new CliMain({
-        createCliClients: () => testClients({
-            async hello() {
-                helloCalls += 1;
-                return { capabilities: [], protocolVersion: 0 };
-            },
-        }),
+        createCliClients: () =>
+            testClients({
+                async hello() {
+                    helloCalls += 1;
+                    return { capabilities: [], protocolVersion: 0 };
+                },
+            }),
         createLifecycleManager: async () => ({
             async logs() {
                 calls.push("logs");
@@ -1857,9 +1745,13 @@ test("CliMain resolves local lifecycle and builtin help despite an incompatible 
     stdout.flush();
 
     for (const command of [
-        ["help"], ["--help"], ["stop", "--help"],
-        ["instance", "status", "--help"], ["watch", "help"],
-        ["extension", "--help"], ["config", "update", "--help"],
+        ["help"],
+        ["--help"],
+        ["stop", "--help"],
+        ["instance", "status", "--help"],
+        ["watch", "help"],
+        ["extension", "--help"],
+        ["config", "update", "--help"],
     ]) {
         assert.equal(await cli.run(command), 0);
         assert.notEqual(stdout.flush(), "");
@@ -1919,9 +1811,7 @@ test("CliMain routes control-plane commands to their matching RPC clients", asyn
                     instance: string,
                     input: { ctxId: string; text: string },
                 ) {
-                    calls.push(
-                        `context.send:${instance}:${input.ctxId}:${input.text}`,
-                    );
+                    calls.push(`context.send:${instance}:${input.ctxId}:${input.text}`);
                     return input;
                 },
                 async deleteInstance(instance: string) {
@@ -1940,13 +1830,8 @@ test("CliMain routes control-plane commands to their matching RPC clients", asyn
                     calls.push("config.get");
                     return {};
                 },
-                async listContextMessages(
-                    instance: string,
-                    query?: { ctxId?: string },
-                ) {
-                    calls.push(
-                        `context.messages:${instance}:${query?.ctxId ?? ""}`,
-                    );
+                async listContextMessages(instance: string, query?: { ctxId?: string }) {
+                    calls.push(`context.messages:${instance}:${query?.ctxId ?? ""}`);
                     return [];
                 },
                 async listMcpApprovals() {
@@ -1993,9 +1878,7 @@ test("CliMain routes control-plane commands to their matching RPC clients", asyn
                         limit?: number;
                     },
                 ) {
-                    calls.push(
-                        `tool.calls:${instance}:${JSON.stringify(query ?? {})}`,
-                    );
+                    calls.push(`tool.calls:${instance}:${JSON.stringify(query ?? {})}`);
                     return [];
                 },
                 async updateConfig(request: unknown) {
@@ -2080,14 +1963,9 @@ function testClients(client: Record<string, unknown>) {
         return Reflect.apply(method, client, args) as unknown;
     };
     return {
-        close: () =>
-            typeof client.close === "function"
-                ? invoke("close", [])
-                : undefined,
+        close: () => (typeof client.close === "function" ? invoke("close", []) : undefined),
         reconnect: async () =>
-            typeof client.reconnect === "function"
-                ? await invoke("reconnect", [])
-                : undefined,
+            typeof client.reconnect === "function" ? await invoke("reconnect", []) : undefined,
         server: {
             async hello() {
                 if (typeof client.hello === "function") {
@@ -2100,16 +1978,13 @@ function testClients(client: Record<string, unknown>) {
             },
         },
         artifact: {
-            cancelTransfer: (...args: unknown[]) =>
-                invoke("cancelTransfer", args),
+            cancelTransfer: (...args: unknown[]) => invoke("cancelTransfer", args),
             createShare: (...args: unknown[]) => invoke("createShare", args),
             getTransfer: (...args: unknown[]) => invoke("getTransfer", args),
             listShares: (...args: unknown[]) => invoke("listShares", args),
-            listTransfers: (...args: unknown[]) =>
-                invoke("listTransfers", args),
+            listTransfers: (...args: unknown[]) => invoke("listTransfers", args),
             revokeShare: (...args: unknown[]) => invoke("revokeShare", args),
-            startTransfer: (...args: unknown[]) =>
-                invoke("startTransfer", args),
+            startTransfer: (...args: unknown[]) => invoke("startTransfer", args),
         },
         approval: (instance: string) => ({
             decide: (...args: unknown[]) => invoke("decideToolApproval", [instance, ...args]),
@@ -2119,14 +1994,11 @@ function testClients(client: Record<string, unknown>) {
         cli: {
             command: (...args: unknown[]) => invoke("cliCommand", args),
             commands: (...args: unknown[]) =>
-                typeof client.cliCommands === "function"
-                    ? invoke("cliCommands", args)
-                    : [],
+                typeof client.cliCommands === "function" ? invoke("cliCommands", args) : [],
         },
         config: {
             get: (...args: unknown[]) => invoke("getConfig", args),
-            getMessagePreferences: (...args: unknown[]) =>
-                invoke("getMessagePreferences", args),
+            getMessagePreferences: (...args: unknown[]) => invoke("getMessagePreferences", args),
             update: (...args: unknown[]) => invoke("updateConfig", args),
             updateMessagePreferences: (...args: unknown[]) =>
                 invoke("updateMessagePreferences", args),
@@ -2138,12 +2010,9 @@ function testClients(client: Record<string, unknown>) {
             renew: (...args: unknown[]) => invoke("contextRenew", args),
         },
         contextMessage: {
-            listContextMessages: (...args: unknown[]) =>
-                invoke("listContextMessages", args),
-            listMessageEntries: (...args: unknown[]) =>
-                invoke("listMessageEntries", args),
-            queueContextMessage: (...args: unknown[]) =>
-                invoke("createContextMessage", args),
+            listContextMessages: (...args: unknown[]) => invoke("listContextMessages", args),
+            listMessageEntries: (...args: unknown[]) => invoke("listMessageEntries", args),
+            queueContextMessage: (...args: unknown[]) => invoke("createContextMessage", args),
         },
         extension: {
             disable: (...args: unknown[]) => invoke("extensionDisable", args),
@@ -2156,8 +2025,7 @@ function testClients(client: Record<string, unknown>) {
         },
         instance: {
             createInstance: (...args: unknown[]) => invoke("createInstance", args),
-            createInstanceSchema: (...args: unknown[]) =>
-                invoke("getInstanceCreateSchema", args),
+            createInstanceSchema: (...args: unknown[]) => invoke("getInstanceCreateSchema", args),
             deleteInstance: (...args: unknown[]) => invoke("deleteInstance", args),
             disableInstance: (...args: unknown[]) => invoke("disableInstance", args),
             enableInstance: (...args: unknown[]) => invoke("enableInstance", args),
@@ -2166,22 +2034,17 @@ function testClients(client: Record<string, unknown>) {
                 invoke("validateInstanceCreateDraft", args),
         },
         mcp: {
-            decideApproval: (...args: unknown[]) =>
-                invoke("decideMcpApproval", args),
-            listApprovals: (...args: unknown[]) =>
-                invoke("listMcpApprovals", args),
+            decideApproval: (...args: unknown[]) => invoke("decideMcpApproval", args),
+            listApprovals: (...args: unknown[]) => invoke("listMcpApprovals", args),
             status: (...args: unknown[]) => invoke("mcpStatus", args),
         },
         overview: {
             get: (...args: unknown[]) => invoke("overview", args),
         },
         reverse: {
-            createCode: (...args: unknown[]) =>
-                invoke("createReverseDeviceCode", args),
-            revokeToken: (...args: unknown[]) =>
-                invoke("revokeReverseDeviceToken", args),
-            rotateToken: (...args: unknown[]) =>
-                invoke("rotateReverseDeviceToken", args),
+            createCode: (...args: unknown[]) => invoke("createReverseDeviceCode", args),
+            revokeToken: (...args: unknown[]) => invoke("revokeReverseDeviceToken", args),
+            rotateToken: (...args: unknown[]) => invoke("rotateReverseDeviceToken", args),
         },
         runtime: (instance: string) => ({
             refresh: (...args: unknown[]) => invoke("refreshStatus", [instance, ...args]),
@@ -2192,8 +2055,7 @@ function testClients(client: Record<string, unknown>) {
             subscribe: (...args: unknown[]) => invoke("subscribe", [instance, ...args]),
         }),
         web: {
-            applications: (...args: unknown[]) =>
-                invoke("webApplications", args),
+            applications: (...args: unknown[]) => invoke("webApplications", args),
         },
         tool: (instance: string) => ({
             call: (...args: unknown[]) => invoke("callTool", [instance, ...args]),

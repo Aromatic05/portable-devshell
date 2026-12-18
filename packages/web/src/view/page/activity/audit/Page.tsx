@@ -1,10 +1,4 @@
-import {
-    useEffect,
-    useMemo,
-    useRef,
-    useState,
-    useSyncExternalStore,
-} from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import {
     compactContextId,
@@ -25,12 +19,13 @@ import {
 } from "./tool/Filters.js";
 import { ToolCallEntry } from "./tool/Entry.js";
 import { approvalMatchesFilters, useApprovalSnapshots } from "./approval/Snapshots.js";
-import { ApprovalActions, ApprovalReview, type ApprovalReviewSelection } from "./approval/Review.js";
-import type { AuditScope, WebRoute } from "../../../../app/Route.js";
 import {
-    useDomainSnapshot,
-    useWebDomains,
-} from "../../../../app/domain/Context.js";
+    ApprovalActions,
+    ApprovalReview,
+    type ApprovalReviewSelection,
+} from "./approval/Review.js";
+import type { AuditScope, WebRoute } from "../../../../app/Route.js";
+import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context.js";
 import type { WebDomainSession } from "../../../../app/domain/Session.js";
 import {
     emptyToolCallFilters,
@@ -78,7 +73,11 @@ export function Audit({
                 if (pending.has(name)) continue;
                 const controller = new AbortController();
                 pending.set(name, controller);
-                void withRequestTimeout(domains.toolCalls.refresh(name, controller.signal), auditReadTimeoutMs, "Audit refresh")
+                void withRequestTimeout(
+                    domains.toolCalls.refresh(name, controller.signal),
+                    auditReadTimeoutMs,
+                    "Audit refresh",
+                )
                     .catch(() => undefined)
                     .finally(() => {
                         controller.abort();
@@ -100,29 +99,41 @@ export function Audit({
         () => store.state,
         () => store.state,
     );
-    const approvalSnapshots = useApprovalSnapshots(domains, instancesState.instances, server.status === "online");
+    const approvalSnapshots = useApprovalSnapshots(
+        domains,
+        instancesState.instances,
+        server.status === "online",
+    );
     const allApprovals = approvalSnapshots.approvals;
     const [review, setReview] = useState<ApprovalReviewSelection>();
     const routeKey = JSON.stringify(route);
     const routeEpoch = useRef(0);
-    useEffect(() => { setReview(undefined); }, [routeKey]);
+    useEffect(() => {
+        setReview(undefined);
+    }, [routeKey]);
     useEffect(() => {
         if (review === undefined) return;
         const selected = review.approval;
-        const replaced = allApprovals.some((approval) => approval.instance === selected.instance &&
-            approval.callId === selected.callId && approval.approvalId !== selected.approvalId);
-        if (replaced || !instancesState.instances.some(({ name }) => name === selected.instance)) setReview(undefined);
+        const replaced = allApprovals.some(
+            (approval) =>
+                approval.instance === selected.instance &&
+                approval.callId === selected.callId &&
+                approval.approvalId !== selected.approvalId,
+        );
+        if (replaced || !instancesState.instances.some(({ name }) => name === selected.instance))
+            setReview(undefined);
     }, [allApprovals, instancesState.instances, review]);
     const [filters, setFilters] = useState<Filters>(emptyToolCallFilters);
-    const [contextStatus, setContextStatus] =
-        useState<AuditContextStatusFilter>("all");
+    const [contextStatus, setContextStatus] = useState<AuditContextStatusFilter>("all");
     const [toolCallPage, setToolCallPage] = useState(0);
     const [batchDisableOpen, setBatchDisableOpen] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     useEffect(() => {
         routeEpoch.current += 1;
         setRefreshing(false);
-        return () => { routeEpoch.current += 1; };
+        return () => {
+            routeEpoch.current += 1;
+        };
     }, [routeKey]);
     const [loadingOlder, setLoadingOlder] = useState(false);
     const [olderError, setOlderError] = useState<string>();
@@ -155,76 +166,94 @@ export function Audit({
         [toolCallsState],
     );
     const scope = auditScope(route);
-    const contextInstance = route.view === "timeline" && scope.kind === "context"
-        ? scope.instance : undefined;
-    const contextId = route.view === "timeline" && scope.kind === "context"
-        ? scope.ctxId : undefined;
-    const contextHistory = scope.kind === "context" &&
+    const contextInstance =
+        route.view === "timeline" && scope.kind === "context" ? scope.instance : undefined;
+    const contextId =
+        route.view === "timeline" && scope.kind === "context" ? scope.ctxId : undefined;
+    const contextHistory =
+        scope.kind === "context" &&
         toolCallsState.context?.instance === contextInstance &&
-        toolCallsState.context?.ctxId === contextId ? toolCallsState.context : undefined;
+        toolCallsState.context?.ctxId === contextId
+            ? toolCallsState.context
+            : undefined;
     useEffect(() => {
-        if (server.status !== "online" || contextInstance === undefined || contextId === undefined) return;
+        if (server.status !== "online" || contextInstance === undefined || contextId === undefined)
+            return;
         void domains.toolCalls.loadContext(contextInstance, contextId);
         return () => domains.toolCalls.clearContext(contextInstance, contextId);
     }, [domains, server.status, contextInstance, contextId]);
-    const scopedInstanceNames = scope.kind === "all"
-        ? instancesState.instances.map((entry) => entry.name)
-        : [scope.instance];
-    const failingInstances = (scope.kind === "context" ? [] : scopedInstanceNames).filter((instance) =>
-        toolCallsState.instances[instance]?.failure !== undefined);
-    const historyInstances = (scope.kind === "context" ? [] : scopedInstanceNames).filter((instance) => {
-        const ledger = toolCallsState.instances[instance];
-        return ledger?.historyBefore !== undefined && ledger.historyExhausted !== true;
-    });
-    const historyComplete = scope.kind === "context"
-        ? olderError === undefined && contextHistory?.historyExhausted === true && contextHistory.failure === undefined
-        : olderError === undefined && scopedInstanceNames.every((instance) => toolCallsState.instances[instance]?.historyExhausted === true &&
-            toolCallsState.instances[instance]?.failure === undefined);
-    const contextHasOlder = contextHistory?.historyBefore !== undefined &&
-        contextHistory.historyExhausted !== true;
-    const inMemoryCall = route.view === "call" ? allCalls.find((call) =>
-        call.instance === route.instance && call.callId === route.callId &&
-        (route.ctxId === undefined || call.ctxId === route.ctxId)) : undefined;
+    const scopedInstanceNames =
+        scope.kind === "all"
+            ? instancesState.instances.map((entry) => entry.name)
+            : [scope.instance];
+    const failingInstances = (scope.kind === "context" ? [] : scopedInstanceNames).filter(
+        (instance) => toolCallsState.instances[instance]?.failure !== undefined,
+    );
+    const historyInstances = (scope.kind === "context" ? [] : scopedInstanceNames).filter(
+        (instance) => {
+            const ledger = toolCallsState.instances[instance];
+            return ledger?.historyBefore !== undefined && ledger.historyExhausted !== true;
+        },
+    );
+    const historyComplete =
+        scope.kind === "context"
+            ? olderError === undefined &&
+              contextHistory?.historyExhausted === true &&
+              contextHistory.failure === undefined
+            : olderError === undefined &&
+              scopedInstanceNames.every(
+                  (instance) =>
+                      toolCallsState.instances[instance]?.historyExhausted === true &&
+                      toolCallsState.instances[instance]?.failure === undefined,
+              );
+    const contextHasOlder =
+        contextHistory?.historyBefore !== undefined && contextHistory.historyExhausted !== true;
+    const inMemoryCall =
+        route.view === "call"
+            ? allCalls.find(
+                  (call) =>
+                      call.instance === route.instance &&
+                      call.callId === route.callId &&
+                      (route.ctxId === undefined || call.ctxId === route.ctxId),
+              )
+            : undefined;
     useEffect(() => {
         if (route.view !== "call" || inMemoryCall !== undefined) return;
         let active = true;
         setDirectCall({ key: routeKey, loading: true });
-        void domains.toolCalls.readDetail(route.instance, route.callId).then((rows) => {
-            if (!active) return;
-            setDirectCall({
-                key: routeKey,
-                call: rows.find((call) => call.instance === route.instance &&
-                    call.callId === route.callId &&
-                    (route.ctxId === undefined || call.ctxId === route.ctxId)),
+        void domains.toolCalls
+            .readDetail(route.instance, route.callId)
+            .then((rows) => {
+                if (!active) return;
+                setDirectCall({
+                    key: routeKey,
+                    call: rows.find(
+                        (call) =>
+                            call.instance === route.instance &&
+                            call.callId === route.callId &&
+                            (route.ctxId === undefined || call.ctxId === route.ctxId),
+                    ),
+                });
+            })
+            .catch((error: unknown) => {
+                if (active)
+                    setDirectCall({
+                        key: routeKey,
+                        error: error instanceof Error ? error.message : String(error),
+                    });
             });
-        }).catch((error: unknown) => {
-            if (active) setDirectCall({
-                key: routeKey,
-                error: error instanceof Error ? error.message : String(error),
-            });
-        });
-        return () => { active = false; };
+        return () => {
+            active = false;
+        };
     }, [domains, routeKey, inMemoryCall?.callId, detailRetry]);
     const contextRecords = useMemo(
-        () =>
-            new Map(
-                contextState.contexts.map((context) => [
-                    context.ctxId,
-                    context,
-                ]),
-            ),
+        () => new Map(contextState.contexts.map((context) => [context.ctxId, context])),
         [contextState.contexts],
     );
     const calls = useMemo(
         () =>
             allCalls.filter((call) =>
-                callMatchesContextFilter(
-                    call,
-                    scope,
-                    contextRecords,
-                    contextStatus,
-                    now,
-                ),
+                callMatchesContextFilter(call, scope, contextRecords, contextStatus, now),
             ),
         [allCalls, contextRecords, contextStatus, now, scope],
     );
@@ -248,58 +277,87 @@ export function Audit({
             scope,
         ],
     );
-    const scopedCalls = scope.kind === "context"
-        ? (contextHistory?.calls ?? []).filter(
-              (call) => call.source !== "extension" && callMatchesScope(call, scope),
-          )
-        : calls.filter((call) => callMatchesScope(call, scope));
-    const scopedApprovals = allApprovals.filter((approval) => callMatchesScope(approval, scope) &&
-        callMatchesContextFilter(approval, scope, contextRecords, contextStatus, now) &&
-        (route.view !== "call" || approval.callId === route.callId));
-    const standaloneApprovals = scopedApprovals.filter((approval) =>
-        !allCalls.some((call) => call.instance === approval.instance && call.callId === approval.callId) &&
-        !scopedCalls.some((call) => call.instance === approval.instance && call.callId === approval.callId) &&
-        approvalMatchesFilters(approval, filters, now));
-    const tools = [...new Set([...scopedCalls, ...scopedApprovals].map((item) => item.toolName))].sort();
+    const scopedCalls =
+        scope.kind === "context"
+            ? (contextHistory?.calls ?? []).filter(
+                  (call) => call.source !== "extension" && callMatchesScope(call, scope),
+              )
+            : calls.filter((call) => callMatchesScope(call, scope));
+    const scopedApprovals = allApprovals.filter(
+        (approval) =>
+            callMatchesScope(approval, scope) &&
+            callMatchesContextFilter(approval, scope, contextRecords, contextStatus, now) &&
+            (route.view !== "call" || approval.callId === route.callId),
+    );
+    const standaloneApprovals = scopedApprovals.filter(
+        (approval) =>
+            !allCalls.some(
+                (call) => call.instance === approval.instance && call.callId === approval.callId,
+            ) &&
+            !scopedCalls.some(
+                (call) => call.instance === approval.instance && call.callId === approval.callId,
+            ) &&
+            approvalMatchesFilters(approval, filters, now),
+    );
+    const tools = [
+        ...new Set([...scopedCalls, ...scopedApprovals].map((item) => item.toolName)),
+    ].sort();
     const filteredSelection = useMemo(() => {
         if (route.view === "call") {
-            const call = inMemoryCall ?? (directCall?.key === routeKey ? directCall.call : undefined);
+            const call =
+                inMemoryCall ?? (directCall?.key === routeKey ? directCall.call : undefined);
             return {
                 items: call === undefined ? [] : [call],
                 total: call === undefined ? 0 : 1,
             };
         }
-        return selectToolCalls(
-            scopedCalls,
-            filters,
-            now,
-            0,
-            scopedCalls.length,
-        );
+        return selectToolCalls(scopedCalls, filters, now, 0, scopedCalls.length);
     }, [filters, now, route, scopedCalls, inMemoryCall, directCall, routeKey]);
-    const currentPage = Math.min(toolCallPage, pageCount(filteredSelection.total, toolCallPageSize) - 1);
+    const currentPage = Math.min(
+        toolCallPage,
+        pageCount(filteredSelection.total, toolCallPageSize) - 1,
+    );
     if (currentPage !== toolCallPage) setToolCallPage(currentPage);
-    const selection = route.view === "call" ? filteredSelection : {
-        total: filteredSelection.total,
-        items: filteredSelection.items.slice(currentPage * toolCallPageSize, (currentPage + 1) * toolCallPageSize),
-    };
+    const selection =
+        route.view === "call"
+            ? filteredSelection
+            : {
+                  total: filteredSelection.total,
+                  items: filteredSelection.items.slice(
+                      currentPage * toolCallPageSize,
+                      (currentPage + 1) * toolCallPageSize,
+                  ),
+              };
     const active = contextStatus !== "all" || hasActiveToolCallFilters(filters);
     const interactive = server.status === "online" && !disabled;
-    const directLoading = route.view === "call" && inMemoryCall === undefined &&
+    const directLoading =
+        route.view === "call" &&
+        inMemoryCall === undefined &&
         (directCall?.key !== routeKey || directCall.loading === true);
-    const directError = route.view === "call" && inMemoryCall === undefined && directCall?.key === routeKey
-        ? directCall.error : undefined;
+    const directError =
+        route.view === "call" && inMemoryCall === undefined && directCall?.key === routeKey
+            ? directCall.error
+            : undefined;
     const countText =
         route.view === "call"
             ? selection.total === 0
-                ? directLoading ? "Loading archived Tool Call…" : directError !== undefined ? "Tool Call could not be read." : "Tool Call not found in the retained audit."
+                ? directLoading
+                    ? "Loading archived Tool Call…"
+                    : directError !== undefined
+                      ? "Tool Call could not be read."
+                      : "Tool Call not found in the retained audit."
                 : "Tool call detail."
             : selection.total === 0
               ? `0 of ${scopedCalls.length} loaded tool calls${active ? " match active filters." : "."}`
               : `Showing ${currentPage * toolCallPageSize + 1}-${currentPage * toolCallPageSize + selection.items.length} of ${selection.total} loaded matching tool calls.`;
 
     async function loadOlder(): Promise<void> {
-        if (!interactive || olderBusy.current || (!contextHasOlder && historyInstances.length === 0)) return;
+        if (
+            !interactive ||
+            olderBusy.current ||
+            (!contextHasOlder && historyInstances.length === 0)
+        )
+            return;
         const request = ++olderRequest.current;
         const controller = new AbortController();
         olderController.current = controller;
@@ -311,9 +369,10 @@ export function Audit({
             const failures: string[] = [];
             for (const instance of targets) {
                 try {
-                    const history = () => scope.kind === "context"
-                        ? domains.toolCalls.state.context
-                        : domains.toolCalls.state.instances[instance];
+                    const history = () =>
+                        scope.kind === "context"
+                            ? domains.toolCalls.state.context
+                            : domains.toolCalls.state.instances[instance];
                     const cursors = new Set<string>();
                     while (request === olderRequest.current) {
                         const current = history();
@@ -323,7 +382,11 @@ export function Audit({
                             throw new Error("Search could not advance. Retry searching.");
                         cursors.add(before);
                         if (scope.kind === "context")
-                            await domains.toolCalls.loadOlderContext(instance, scope.ctxId, controller.signal);
+                            await domains.toolCalls.loadOlderContext(
+                                instance,
+                                scope.ctxId,
+                                controller.signal,
+                            );
                         else await domains.toolCalls.loadOlder(instance, controller.signal);
                         if (request !== olderRequest.current) return;
                         const next = history();
@@ -334,7 +397,9 @@ export function Audit({
                     }
                 } catch (error) {
                     if (request !== olderRequest.current) return;
-                    failures.push(`${instance}: ${error instanceof Error ? error.message : String(error)}`);
+                    failures.push(
+                        `${instance}: ${error instanceof Error ? error.message : String(error)}`,
+                    );
                     setOlderError(failures.join("; "));
                 }
                 if (request !== olderRequest.current) return;
@@ -399,15 +464,27 @@ export function Audit({
                     </button>
                 </div>
             </div>
-            {approvalSnapshots.pending.some((instance) => scope.kind === "all" || scope.instance === instance) ? (
+            {approvalSnapshots.pending.some(
+                (instance) => scope.kind === "all" || scope.instance === instance,
+            ) ? (
                 <p role="status">Loading pending approvals…</p>
             ) : null}
-            {Object.entries(approvalSnapshots.failures).filter(([instance]) => scope.kind === "all" || scope.instance === instance).map(([instance, failure]) => (
-                <div key={instance}>
-                    <p className="error" role="alert">Could not load approvals for {instance}: {failure}</p>
-                    <button disabled={!interactive || approvalSnapshots.pending.length > 0} onClick={approvalSnapshots.retry} type="button">Retry approvals</button>
-                </div>
-            ))}
+            {Object.entries(approvalSnapshots.failures)
+                .filter(([instance]) => scope.kind === "all" || scope.instance === instance)
+                .map(([instance, failure]) => (
+                    <div key={instance}>
+                        <p className="error" role="alert">
+                            Could not load approvals for {instance}: {failure}
+                        </p>
+                        <button
+                            disabled={!interactive || approvalSnapshots.pending.length > 0}
+                            onClick={approvalSnapshots.retry}
+                            type="button"
+                        >
+                            Retry approvals
+                        </button>
+                    </div>
+                ))}
             {standaloneApprovals.length === 0 ? null : (
                 <section aria-label="Pending approvals" className="audit-approvals-banner">
                     <div className="audit-approvals-header">
@@ -418,19 +495,44 @@ export function Audit({
                     </div>
                     <ol className="feed activity-feed">
                         {standaloneApprovals.map((approval) => (
-                            <li className="activity-record approval-record" key={approvalOperationKey(approval.instance, approval.approvalId)}>
+                            <li
+                                className="activity-record approval-record"
+                                key={approvalOperationKey(approval.instance, approval.approvalId)}
+                            >
                                 <article>
                                     <div className="approval-record-head">
-                                        <h4>{approval.toolName} · {approval.instance}</h4>
-                                        <span className={`approval-risk risk-${approval.riskLevel}`}>
+                                        <h4>
+                                            {approval.toolName} · {approval.instance}
+                                        </h4>
+                                        <span
+                                            className={`approval-risk risk-${approval.riskLevel}`}
+                                        >
                                             {approval.riskLevel} risk
                                         </span>
                                     </div>
-                                    <p className="approval-record-meta">{approval.ctxId === undefined ? "No Context" : approval.ctxId === statelessMcpContextId ? "Stateless" : `ctx ${approval.ctxId}`} · {Format.workspaceName(approval.workspace)}</p>
+                                    <p className="approval-record-meta">
+                                        {approval.ctxId === undefined
+                                            ? "No Context"
+                                            : approval.ctxId === statelessMcpContextId
+                                              ? "Stateless"
+                                              : `ctx ${approval.ctxId}`}{" "}
+                                        · {Format.workspaceName(approval.workspace)}
+                                    </p>
                                     <p className="approval-record-reason">{approval.reason}</p>
                                     <pre>{approval.inputSummary}</pre>
-                                    <ApprovalActions approval={approval} disabled={!interactive}
-                                        pending={storeState.operations[approvalOperationKey(approval.instance, approval.approvalId)] === "pending"} onReview={setReview} />
+                                    <ApprovalActions
+                                        approval={approval}
+                                        disabled={!interactive}
+                                        pending={
+                                            storeState.operations[
+                                                approvalOperationKey(
+                                                    approval.instance,
+                                                    approval.approvalId,
+                                                )
+                                            ] === "pending"
+                                        }
+                                        onReview={setReview}
+                                    />
                                 </article>
                             </li>
                         ))}
@@ -473,70 +575,111 @@ export function Audit({
                 </>
             ) : null}
             {review === undefined ? null : (
-                <ApprovalReview key={approvalOperationKey(review.approval.instance, review.approval.approvalId)}
-                    selection={review} store={store} onClose={() => setReview(undefined)}
-                    available={allApprovals.some((approval) => approval.instance === review.approval.instance && approval.approvalId === review.approval.approvalId)}
+                <ApprovalReview
+                    key={approvalOperationKey(review.approval.instance, review.approval.approvalId)}
+                    selection={review}
+                    store={store}
+                    onClose={() => setReview(undefined)}
+                    available={allApprovals.some(
+                        (approval) =>
+                            approval.instance === review.approval.instance &&
+                            approval.approvalId === review.approval.approvalId,
+                    )}
                     disabled={!interactive}
-                    pending={storeState.operations[approvalOperationKey(review.approval.instance, review.approval.approvalId)] === "pending"} />
+                    pending={
+                        storeState.operations[
+                            approvalOperationKey(
+                                review.approval.instance,
+                                review.approval.approvalId,
+                            )
+                        ] === "pending"
+                    }
+                />
             )}
             <p aria-live="polite" className="hint">
                 {countText}
             </p>
             {failingInstances.map((instance) => (
                 <div key={instance} role="alert">
-                    <p className="error">Could not load Tool Calls from {instance}: {toolCallsState.instances[instance]!.failure!.message}</p>
-                    <button disabled={!interactive} type="button"
-                        onClick={() => void domains.toolCalls.load(instance)}>Retry {instance}</button>
+                    <p className="error">
+                        Could not load Tool Calls from {instance}:{" "}
+                        {toolCallsState.instances[instance]!.failure!.message}
+                    </p>
+                    <button
+                        disabled={!interactive}
+                        type="button"
+                        onClick={() => void domains.toolCalls.load(instance)}
+                    >
+                        Retry {instance}
+                    </button>
                 </div>
             ))}
             {scope.kind === "context" && contextHistory?.failure !== undefined ? (
                 <div role="alert">
-                    <p className="error">Could not load Context Tool Calls: {contextHistory.failure.message}</p>
-                    <button disabled={!interactive} type="button" onClick={() => void domains.toolCalls.loadContext(scope.instance, scope.ctxId)}>Retry Context Audit</button>
+                    <p className="error">
+                        Could not load Context Tool Calls: {contextHistory.failure.message}
+                    </p>
+                    <button
+                        disabled={!interactive}
+                        type="button"
+                        onClick={() =>
+                            void domains.toolCalls.loadContext(scope.instance, scope.ctxId)
+                        }
+                    >
+                        Retry Context Audit
+                    </button>
                 </div>
             ) : null}
             {directError !== undefined ? (
                 <div role="alert">
                     <p className="error">Could not read Tool Call: {directError}</p>
-                    <button disabled={!interactive} type="button" onClick={() => setDetailRetry((value) => value + 1)}>Retry detail</button>
+                    <button
+                        disabled={!interactive}
+                        type="button"
+                        onClick={() => setDetailRetry((value) => value + 1)}
+                    >
+                        Retry detail
+                    </button>
                 </div>
             ) : null}
             {batchDisableOpen ? (
                 <ContextBatchDisableDialog
-                    busy={
-                        storeState.operations["context-disable-batch"] !==
-                        undefined
-                    }
+                    busy={storeState.operations["context-disable-batch"] !== undefined}
                     contexts={contextState.contexts}
                     disabled={!interactive}
                     now={now}
                     onClose={() => setBatchDisableOpen(false)}
-                    onDisable={async (ctxIds) =>
-                        await store.disableContexts(ctxIds)
-                    }
+                    onDisable={async (ctxIds) => await store.disableContexts(ctxIds)}
                 />
             ) : null}
             {server.status === "offline" && allCalls.length === 0 ? (
-                <p className="empty">
-                    Tool calls are unavailable while offline.
-                </p>
+                <p className="empty">Tool calls are unavailable while offline.</p>
             ) : server.status === "connecting" && allCalls.length === 0 ? (
                 <p className="empty">Loading tool calls…</p>
-            ) : route.view === "timeline" && scope.kind === "context" &&
-                (contextHistory === undefined || (contextHistory.loading && contextHistory.calls.length === 0)) ? (
-                <p className="empty">{server.status === "offline"
-                    ? "Context Tool Calls are unavailable while offline."
-                    : "Loading Context Tool Calls…"}</p>
+            ) : route.view === "timeline" &&
+              scope.kind === "context" &&
+              (contextHistory === undefined ||
+                  (contextHistory.loading && contextHistory.calls.length === 0)) ? (
+                <p className="empty">
+                    {server.status === "offline"
+                        ? "Context Tool Calls are unavailable while offline."
+                        : "Loading Context Tool Calls…"}
+                </p>
             ) : directLoading ? (
                 <p className="empty">Loading archived Tool Call…</p>
             ) : directError !== undefined ? null : selection.items.length === 0 ? (
                 <p className="empty">
-                    {failingInstances.length > 0 ? "Tool Call history is incomplete until failed reads recover."
+                    {failingInstances.length > 0
+                        ? "Tool Call history is incomplete until failed reads recover."
                         : route.view === "call"
-                        ? "This Tool Call is unavailable."
-                        : active
-                          ? loadingOlder ? "Searching audit…" : historyComplete ? "No tool calls match these filters." : "No matches found yet."
-                          : "No tool calls are loaded in this scope."}
+                          ? "This Tool Call is unavailable."
+                          : active
+                            ? loadingOlder
+                                ? "Searching audit…"
+                                : historyComplete
+                                  ? "No tool calls match these filters."
+                                  : "No matches found yet."
+                            : "No tool calls are loaded in this scope."}
                 </p>
             ) : (
                 <ol className="feed activity-feed">
@@ -545,28 +688,28 @@ export function Audit({
                             call={call}
                             disabled={!interactive}
                             domains={domains}
-                            initiallyOpen={
-                                route.view === "call" &&
-                                call.callId === route.callId
-                            }
+                            initiallyOpen={route.view === "call" && call.callId === route.callId}
                             key={JSON.stringify([call.instance, call.callId])}
                             now={now}
                             operations={storeState.operations}
-                            approval={allApprovals.find((approval) => approval.instance === call.instance && approval.callId === call.callId)}
+                            approval={allApprovals.find(
+                                (approval) =>
+                                    approval.instance === call.instance &&
+                                    approval.callId === call.callId,
+                            )}
                             onReviewApproval={setReview}
                             onLoadDetail={async () =>
-                                (
-                                    await domains.toolCalls.readDetail(
-                                        call.instance,
-                                        call.callId,
-                                    )
-                                )[0]
+                                (await domains.toolCalls.readDetail(call.instance, call.callId))[0]
                             }
                             onLoadImage={domains.artifactTransport.readImage}
                             onRefresh={async () => {
                                 const epoch = routeEpoch.current;
                                 await store.refreshToolCall(call.instance);
-                                if (epoch === routeEpoch.current && route.view === "call" && inMemoryCall === undefined)
+                                if (
+                                    epoch === routeEpoch.current &&
+                                    route.view === "call" &&
+                                    inMemoryCall === undefined
+                                )
                                     setDetailRetry((value) => value + 1);
                             }}
                         />
@@ -583,18 +726,41 @@ export function Audit({
                     />
                     {(loadingOlder || historyInstances.length > 0 || contextHasOlder) && (
                         <div className="actions">
-                            <button disabled={!interactive || loadingOlder} onClick={() => void loadOlder()} type="button">
-                                {loadingOlder ? active ? "Searching audit…" : "Loading older Tool Calls…" : active ? "Search older Tool Calls" : "Load older Tool Calls"}
+                            <button
+                                disabled={!interactive || loadingOlder}
+                                onClick={() => void loadOlder()}
+                                type="button"
+                            >
+                                {loadingOlder
+                                    ? active
+                                        ? "Searching audit…"
+                                        : "Loading older Tool Calls…"
+                                    : active
+                                      ? "Search older Tool Calls"
+                                      : "Load older Tool Calls"}
                             </button>
-                            {loadingOlder && <button type="button" onClick={() => {
-                                olderRequest.current += 1;
-                                olderController.current?.abort(new Error("Search cancelled."));
-                                olderBusy.current = false;
-                                setLoadingOlder(false);
-                            }}>Cancel</button>}
+                            {loadingOlder && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        olderRequest.current += 1;
+                                        olderController.current?.abort(
+                                            new Error("Search cancelled."),
+                                        );
+                                        olderBusy.current = false;
+                                        setLoadingOlder(false);
+                                    }}
+                                >
+                                    Cancel
+                                </button>
+                            )}
                         </div>
                     )}
-                    {olderError !== undefined && <p className="error" role="alert">Older Tool Calls could not be loaded: {olderError}</p>}
+                    {olderError !== undefined && (
+                        <p className="error" role="alert">
+                            Older Tool Calls could not be loaded: {olderError}
+                        </p>
+                    )}
                 </>
             ) : null}
         </section>
@@ -630,7 +796,11 @@ function ToolCallActivity({
     return (
         <ToolCallEntry
             approval={approval}
-            approvalPending={approval !== undefined && operations[approvalOperationKey(approval.instance, approval.approvalId)] === "pending"}
+            approvalPending={
+                approval !== undefined &&
+                operations[approvalOperationKey(approval.instance, approval.approvalId)] ===
+                    "pending"
+            }
             call={call}
             disabled={disabled}
             initiallyOpen={initiallyOpen}
@@ -721,9 +891,7 @@ function auditScopeOptions(
             )
             .sort(
                 (left, right) =>
-                    (left.workspace ?? "").localeCompare(
-                        right.workspace ?? "",
-                    ) ||
+                    (left.workspace ?? "").localeCompare(right.workspace ?? "") ||
                     left.instance.localeCompare(right.instance) ||
                     left.ctxId.localeCompare(right.ctxId),
             )
@@ -772,16 +940,10 @@ function contextMatchesFilter(
 ): boolean {
     if (filter === "all" || context === undefined) return true;
     if (context.status !== filter) return false;
-    return (
-        filter !== "active" ||
-        Date.parse(context.lastAccessedAt) >= now - activeContextWindowMs
-    );
+    return filter !== "active" || Date.parse(context.lastAccessedAt) >= now - activeContextWindowMs;
 }
 
-function callMatchesScope(
-    call: { ctxId?: string; instance: string },
-    scope: AuditScope,
-): boolean {
+function callMatchesScope(call: { ctxId?: string; instance: string }, scope: AuditScope): boolean {
     if (scope.kind === "all") return true;
     if (call.instance !== scope.instance) return false;
     return scope.kind === "instance" || call.ctxId === scope.ctxId;
@@ -790,8 +952,7 @@ function callMatchesScope(
 function scopeLabel(scope: AuditScope): string {
     if (scope.kind === "all") return "All instances";
     if (scope.kind === "instance") return `Instance · ${scope.instance}`;
-    if (scope.ctxId === statelessMcpContextId)
-        return `Stateless · ${scope.instance}`;
+    if (scope.ctxId === statelessMcpContextId) return `Stateless · ${scope.instance}`;
     return `Context · ${scope.ctxId} · ${scope.instance}`;
 }
 
@@ -809,11 +970,7 @@ function Pagination({
     if (pageCount < 2) return null;
     return (
         <nav aria-label={`${label} pagination`} className="pagination">
-            <button
-                disabled={page === 0}
-                onClick={() => onPageChange(page - 1)}
-                type="button"
-            >
+            <button disabled={page === 0} onClick={() => onPageChange(page - 1)} type="button">
                 Previous page
             </button>
             <span aria-live="polite">

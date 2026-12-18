@@ -52,17 +52,11 @@ test("Audit downgrade v2 to v1 reconstructs compressed Logs without modifying th
             assert.equal(readUserVersion(target), 1);
             assert.deepEqual(
                 (
-                    target
-                        .prepare("PRAGMA table_info(audit_records)")
-                        .all() as Array<{ name: string }>
+                    target.prepare("PRAGMA table_info(audit_records)").all() as Array<{
+                        name: string;
+                    }>
                 ).map((row) => row.name),
-                [
-                    "id",
-                    "collection",
-                    "occurred_at_ms",
-                    "payload_bytes",
-                    "payload",
-                ],
+                ["id", "collection", "occurred_at_ms", "payload_bytes", "payload"],
             );
             const rows = target
                 .prepare(
@@ -82,10 +76,7 @@ test("Audit downgrade v2 to v1 reconstructs compressed Logs without modifying th
                 seq: 1,
                 stream: "stdout",
             });
-            assert.equal(
-                rows[0]!.payloadBytes,
-                Buffer.byteLength(rows[0]!.payload, "utf8"),
-            );
+            assert.equal(rows[0]!.payloadBytes, Buffer.byteLength(rows[0]!.payload, "utf8"));
             assert.deepEqual(JSON.parse(rows[1]!.payload), {
                 callId: "call-tool",
                 inputSummary: "{}",
@@ -132,9 +123,7 @@ test("Audit downgrade rejects unknown newer schemas and never creates an output"
 });
 
 test("Audit downgrade refuses to overwrite an existing output and preserves both files", async () => {
-    const root = await mkdtemp(
-        join(tmpdir(), "devshell-storage-existing-output-"),
-    );
+    const root = await mkdtemp(join(tmpdir(), "devshell-storage-existing-output-"));
     try {
         const source = join(root, "audit.sqlite3");
         const output = join(root, "audit-v1.sqlite3");
@@ -155,9 +144,7 @@ test("Audit downgrade refuses to overwrite an existing output and preserves both
 });
 
 test("Message downgrade v1 exports legacy Context Comments and preserves Reports in the source", async () => {
-    const root = await mkdtemp(
-        join(tmpdir(), "devshell-storage-message-"),
-    );
+    const root = await mkdtemp(join(tmpdir(), "devshell-storage-message-"));
     try {
         const controlWorker = join(root, "alpha", "control-worker");
         await mkdir(controlWorker, { recursive: true });
@@ -222,10 +209,7 @@ test("Storage capability requires owner authority and explicit non-destructive d
             cli(["inspect", source], invocation(undefined, false)),
             /Owner authority/u,
         );
-        const result = await cli(
-            ["inspect", "audit.sqlite3"],
-            invocation(root),
-        );
+        const result = await cli(["inspect", "audit.sqlite3"], invocation(root));
         assert.equal(result.kind, "json");
         assert.deepEqual(result.value, {
             filePath: source,
@@ -233,10 +217,7 @@ test("Storage capability requires owner authority and explicit non-destructive d
             schemaVersion: 2,
         });
         await assert.rejects(
-            cli(
-                ["downgrade", "audit", source, "--to", "1"],
-                invocation(root),
-            ),
+            cli(["downgrade", "audit", source, "--to", "1"], invocation(root)),
             /Invalid arguments/u,
         );
         const downgraded = await cli(
@@ -265,14 +246,29 @@ test("Audit downgrade cleans partial output when a later compressed record is co
         createAuditV2(source);
         const database = openDatabase(source);
         try {
-            database.prepare("INSERT INTO audit_records(id, collection, occurred_at_ms, payload_bytes, payload, body, body_codec) VALUES (?, ?, ?, ?, ?, ?, ?)")
-                .run(3, "logs", 3, 1, JSON.stringify({ callId: "broken" }), Buffer.from("not-zstd"), "zstd");
-        } finally { database.close(); }
+            database
+                .prepare(
+                    "INSERT INTO audit_records(id, collection, occurred_at_ms, payload_bytes, payload, body, body_codec) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                .run(
+                    3,
+                    "logs",
+                    3,
+                    1,
+                    JSON.stringify({ callId: "broken" }),
+                    Buffer.from("not-zstd"),
+                    "zstd",
+                );
+        } finally {
+            database.close();
+        }
         const before = readFileSync(source);
         assert.throws(() => downgradeAuditDatabase({ output, source, toVersion: 1 }));
         assert.deepEqual(readFileSync(source), before);
         assert.throws(() => readFileSync(output), /ENOENT/u);
-    } finally { await rm(root, { force: true, recursive: true }); }
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
 });
 
 test("Audit downgrade honors an abort before opening or publishing a target", async () => {
@@ -284,10 +280,16 @@ test("Audit downgrade honors an abort before opening or publishing a target", as
         const before = readFileSync(source);
         const controller = new AbortController();
         controller.abort(new Error("caller cancelled"));
-        assert.throws(() => downgradeAuditDatabase({ output, source, signal: controller.signal, toVersion: 1 }), /caller cancelled/u);
+        assert.throws(
+            () =>
+                downgradeAuditDatabase({ output, source, signal: controller.signal, toVersion: 1 }),
+            /caller cancelled/u,
+        );
         assert.deepEqual(readFileSync(source), before);
         assert.throws(() => readFileSync(output), /ENOENT/u);
-    } finally { await rm(root, { force: true, recursive: true }); }
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
 });
 
 function createAuditV2(filePath: string): void {
@@ -413,18 +415,13 @@ function createFutureDatabase(filePath: string, version: number): void {
 
 function openDatabase(filePath: string, readOnly = false) {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     return new DatabaseSync(filePath, { readOnly, timeout: 5_000 });
 }
 
 function readUserVersion(database: import("node:sqlite").DatabaseSync): number {
     return Number(
-        Object.values(
-            database.prepare("PRAGMA user_version").get() as Record<
-                string,
-                number
-            >,
-        )[0] ?? 0,
+        Object.values(database.prepare("PRAGMA user_version").get() as Record<string, number>)[0] ??
+            0,
     );
 }

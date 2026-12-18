@@ -37,9 +37,7 @@ export function buildSelectedInstancePageContext(
             (approval) => approval.status === "pending",
         ),
         config: readConfigInstance(reader, instanceName),
-        instance: reader.instances.instances.find(
-            (entry) => entry.name === instanceName,
-        ),
+        instance: reader.instances.instances.find((entry) => entry.name === instanceName),
         logs: runtime.logs,
         snapshot: runtime.snapshot,
         toolCalls: reader.toolCalls.instances[instanceName]?.calls ?? [],
@@ -75,14 +73,12 @@ export function makeBox(
         title: string;
     },
 ): BoxModel {
-    const expandedKey =
-        input.expandedKey ?? currentTuiRouteItemKey(state, input.id);
+    const expandedKey = input.expandedKey ?? currentTuiRouteItemKey(state, input.id);
     const expandable = input.expandable ?? input.detailLines.length > 0;
     const summaryLines = normalizeCollapsedLines(input.summaryLines);
 
     const expanded = expandable && state.ui.expandedBoxes[expandedKey] === true;
-    const selectedDetailLineId =
-        state.interaction.selectedDetailLineIds[expandedKey];
+    const selectedDetailLineId = state.interaction.selectedDetailLineIds[expandedKey];
     const expandedLines = expanded
         ? normalizeExpandedLines(input.id, input.detailLines).map((line) =>
               state.interaction.editor?.editing === true &&
@@ -90,9 +86,7 @@ export function makeBox(
               line.editableValue !== undefined
                   ? {
                         ...line,
-                        cursor:
-                            state.interaction.editor.cursor ??
-                            line.editableValue.value.length,
+                        cursor: state.interaction.editor.cursor ?? line.editableValue.value.length,
                         cursorVisible: state.interaction.redrawNonce % 2 === 0,
                         editing: true,
                     }
@@ -158,9 +152,7 @@ export function readConfigInstance(
       }
     | undefined {
     const configView = reader.config.view;
-    const configEntry = configView?.instances.find(
-        (entry) => entry.name === instanceName,
-    );
+    const configEntry = configView?.instances.find((entry) => entry.name === instanceName);
 
     return {
         authMode: configEntry?.mcp.auth.mode,
@@ -168,9 +160,7 @@ export function readConfigInstance(
     };
 }
 
-export function runtimeStatus(
-    snapshot: InstanceSnapshot | undefined,
-): TuiExpandableBoxStatus {
+export function runtimeStatus(snapshot: InstanceSnapshot | undefined): TuiExpandableBoxStatus {
     if (snapshot?.status === "ready") {
         return "ready";
     }
@@ -207,9 +197,7 @@ export function renderLogLine(entry: TuiLogEntry): string {
     const context = [
         entry.toolName === undefined ? undefined : `tool=${entry.toolName}`,
         entry.callId === undefined ? undefined : `call=${entry.callId}`,
-        entry.requestId === undefined
-            ? undefined
-            : `request=${entry.requestId}`,
+        entry.requestId === undefined ? undefined : `request=${entry.requestId}`,
         entry.ctxId === undefined ? undefined : `session=${entry.ctxId}`,
         entry.source === undefined ? undefined : `source=${entry.source}`,
     ]
@@ -218,9 +206,7 @@ export function renderLogLine(entry: TuiLogEntry): string {
     return `${entry.at} ${entry.stream} #${entry.seq}${context.length === 0 ? "" : ` ${context}`} ${entry.message}`;
 }
 
-function normalizeCollapsedLines(
-    lines: string[],
-): [BoxLine] | [BoxLine, BoxLine] {
+function normalizeCollapsedLines(lines: string[]): [BoxLine] | [BoxLine, BoxLine] {
     const normalized = lines.slice(0, 2).map((line, index) => ({
         text: line,
         tone: collapsedToneFor(line, index),
@@ -251,8 +237,7 @@ function normalizeExpandedLines(
 
     return lines.map((line) => {
         const text = typeof line === "string" ? line : line.text;
-        const requestedId =
-            typeof line === "string" ? stableDetailLineId(text) : line.id;
+        const requestedId = typeof line === "string" ? stableDetailLineId(text) : line.id;
         const occurrence = occurrences.get(requestedId) ?? 0;
         occurrences.set(requestedId, occurrence + 1);
 
@@ -262,18 +247,12 @@ function normalizeExpandedLines(
                     ? `${boxId}:${requestedId}`
                     : `${boxId}:${requestedId}:${occurrence + 1}`,
             text,
-            ...(typeof line === "string" || line.disabled !== true
-                ? {}
-                : { disabled: true }),
-            ...(typeof line === "string" || line.editable !== true
-                ? {}
-                : { editable: true }),
+            ...(typeof line === "string" || line.disabled !== true ? {} : { disabled: true }),
+            ...(typeof line === "string" || line.editable !== true ? {} : { editable: true }),
             ...(typeof line === "string" || line.editableValue === undefined
                 ? {}
                 : { editableValue: line.editableValue }),
-            ...(typeof line === "string" || line.tone === undefined
-                ? {}
-                : { tone: line.tone }),
+            ...(typeof line === "string" || line.tone === undefined ? {} : { tone: line.tone }),
         };
     });
 }

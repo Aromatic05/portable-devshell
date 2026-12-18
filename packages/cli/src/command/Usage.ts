@@ -13,9 +13,7 @@ export type CliHelpTopic =
     | "terminal"
     | "tool";
 
-export function renderCliUsage(
-    commands: readonly CliCommandDescriptor[] = [],
-): string {
+export function renderCliUsage(commands: readonly CliCommandDescriptor[] = []): string {
     const lines = [
         "portable-devshell",
         "",
@@ -70,18 +68,13 @@ export function renderCliUsage(
     if (commands.length > 0) {
         lines.push("", "Installed commands:");
         for (const command of commands) {
-            lines.push(
-                `  ${command.id.padEnd(30)} ${command.summary ?? command.title}`,
-            );
+            lines.push(`  ${command.id.padEnd(30)} ${command.summary ?? command.title}`);
         }
     }
     return lines.join("\n");
 }
 
-export function renderCliTopicUsage(
-    topic: CliHelpTopic,
-    command?: string,
-): string {
+export function renderCliTopicUsage(topic: CliHelpTopic, command?: string): string {
     const usage = (() => {
         switch (topic) {
             case "code":
@@ -208,9 +201,7 @@ export function renderCliTopicUsage(
                 ].join("\n");
         }
     })();
-    return command === undefined
-        ? usage
-        : leafUsage(usage, `devshell ${topic} ${command}`);
+    return command === undefined ? usage : leafUsage(usage, `devshell ${topic} ${command}`);
 }
 
 export function renderInstanceUsage(command?: string): string {
@@ -244,9 +235,7 @@ export function renderInstanceUsage(command?: string): string {
         "  devshell instance migration start <controllerUrl> [--spki-sha256 <pin>]",
         "  devshell instance migration cancel",
     ].join("\n");
-    return command === undefined
-        ? usage
-        : leafUsage(usage, `devshell instance ${command}`);
+    return command === undefined ? usage : leafUsage(usage, `devshell instance ${command}`);
 }
 
 export function renderWatchUsage(command?: string): string {
@@ -255,14 +244,10 @@ export function renderWatchUsage(command?: string): string {
         "  devshell watch status <instance>",
         "  devshell watch logs <instance>",
     ].join("\n");
-    return command === undefined
-        ? usage
-        : leafUsage(usage, `devshell watch ${command}`);
+    return command === undefined ? usage : leafUsage(usage, `devshell watch ${command}`);
 }
 
 function leafUsage(usage: string, prefix: string): string {
-    const matches = usage
-        .split("\n")
-        .filter((line) => line.trimStart().startsWith(prefix));
+    const matches = usage.split("\n").filter((line) => line.trimStart().startsWith(prefix));
     return matches.length === 0 ? usage : ["Usage:", ...matches].join("\n");
 }

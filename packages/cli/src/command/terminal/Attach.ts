@@ -22,9 +22,7 @@ export interface AttachControlTerminalOptions {
     transport: TerminalTransport;
 }
 
-export async function attachControlTerminal(
-    options: AttachControlTerminalOptions,
-): Promise<void> {
+export async function attachControlTerminal(options: AttachControlTerminalOptions): Promise<void> {
     const stdinTty = options.stdin as NodeJS.ReadStream;
     const stdoutTty = options.stdout as NodeJS.WriteStream;
     let session = { ...options.session };
@@ -46,11 +44,7 @@ export async function attachControlTerminal(
 
     const writeTitle = (note?: string) => {
         const pipe = isPipe();
-        const mode = pipe
-            ? "[PIPE]"
-            : controlling
-              ? "[CONTROL]"
-              : "[OBSERVE]";
+        const mode = pipe ? "[PIPE]" : controlling ? "[CONTROL]" : "[OBSERVE]";
         const label =
             session.name !== undefined && session.name.length > 0
                 ? session.name
@@ -63,16 +57,13 @@ export async function attachControlTerminal(
                   ? "Ctrl+] d detach | Ctrl+] t observe"
                   : "read-only | Ctrl+] t takeover | Ctrl+] d detach");
         const size = pipe ? "" : ` (${session.cols}x${session.rows})`;
-        options.stdout.write(
-            `\u001B]0;devshell ${mode} ${label}${size} — ${hint}\u0007`,
-        );
+        options.stdout.write(`\u001B]0;devshell ${mode} ${label}${size} — ${hint}\u0007`);
     };
 
     const enqueue = (operation: () => Promise<void>) => {
         operationTail = operationTail.then(operation).catch((error: unknown) => {
             if (detaching) return;
-            const message =
-                error instanceof Error ? error.message : String(error);
+            const message = error instanceof Error ? error.message : String(error);
             options.stderr.write(`\r\n[terminal] ${message}\r\n`);
         });
     };
@@ -132,8 +123,7 @@ export async function attachControlTerminal(
             } catch (error) {
                 pendingControls.delete(seq);
                 options.stdout.write("\x07");
-                const message =
-                    error instanceof Error ? error.message : String(error);
+                const message = error instanceof Error ? error.message : String(error);
                 writeTitle(message);
             }
         });
@@ -259,10 +249,7 @@ export async function attachControlTerminal(
                     await stream.ack(session, latestSeq);
                     continue;
                 }
-                if (
-                    message.kind === "inputAccepted" ||
-                    message.kind === "resized"
-                ) {
+                if (message.kind === "inputAccepted" || message.kind === "resized") {
                     session = { ...session, version: message.identity.version };
                     if (message.kind === "resized") {
                         session = {
@@ -304,10 +291,7 @@ export async function attachControlTerminal(
                 }
                 if (message.kind === "closed") {
                     for (const pending of pendingControls.values()) {
-                        pending.reject(
-                            message.error ??
-                                new Error("Terminal stream closed."),
-                        );
+                        pending.reject(message.error ?? new Error("Terminal stream closed."));
                     }
                     pendingControls.clear();
                     if (
@@ -350,9 +334,7 @@ export async function attachControlTerminal(
                 session.name !== undefined && session.name.length > 0
                     ? `${session.name} (${session.terminalId})`
                     : session.terminalId;
-            options.stderr.write(
-                `[detached from ${label} — session still running]\n`,
-            );
+            options.stderr.write(`[detached from ${label} — session still running]\n`);
         }
     }
 }

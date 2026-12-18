@@ -46,9 +46,7 @@ test("web oauth2 mode normalizes scopes and preserves resource metadata", () => 
 });
 
 test("web auth=none rejects residual token and oauth2 fields", () => {
-    assert.throws(() =>
-        parseConfigGlobalDraft({ web: { auth: "none", token: strongToken } }),
-    );
+    assert.throws(() => parseConfigGlobalDraft({ web: { auth: "none", token: strongToken } }));
     assert.throws(() =>
         parseConfigGlobalDraft({
             web: { auth: "none", oauth2: { resourceName: "web" } },
@@ -83,9 +81,7 @@ test("web auth=oauth2 requires an oauth2 block and rejects token residual", () =
 });
 
 test("web oauth2 or token configuration without auth mode is rejected", () => {
-    assert.throws(() =>
-        parseConfigGlobalDraft({ web: { token: strongToken } }),
-    );
+    assert.throws(() => parseConfigGlobalDraft({ web: { token: strongToken } }));
 });
 
 test("web oauth2 block rejects unknown residual fields", () => {
@@ -155,9 +151,7 @@ test("config view exposes a flat web auth draft that masks the token", () => {
     assert.equal(view.web.token, MASKED_CONFIG_TOKEN);
     assert.ok(!JSON.stringify(view).includes(strongToken));
 
-    const reparsed = normalizeConfigGlobalDraft(
-        parseConfigGlobalDraft({ web: view.web }),
-    );
+    const reparsed = normalizeConfigGlobalDraft(parseConfigGlobalDraft({ web: view.web }));
     assert.deepEqual(reparsed.web.auth, {
         mode: "token",
         token: MASKED_CONFIG_TOKEN,

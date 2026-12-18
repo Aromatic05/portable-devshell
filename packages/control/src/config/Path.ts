@@ -44,9 +44,7 @@ export function getConfigPathValue(
         }
         current = (current as Record<string, unknown>)[segment];
     }
-    return current === undefined
-        ? undefined
-        : (structuredClone(current) as JsonValue);
+    return current === undefined ? undefined : (structuredClone(current) as JsonValue);
 }
 
 export function setConfigPathValue(
@@ -54,18 +52,11 @@ export function setConfigPathValue(
     segments: readonly string[],
     value: JsonValue,
 ): void {
-    if (segments.length === 0)
-        throw new TypeError("Config path must include a field segment.");
+    if (segments.length === 0) throw new TypeError("Config path must include a field segment.");
     let current = root;
     for (const segment of segments.slice(0, -1)) {
-        const existing = Object.hasOwn(current, segment)
-            ? current[segment]
-            : undefined;
-        if (
-            typeof existing !== "object" ||
-            existing === null ||
-            Array.isArray(existing)
-        ) {
+        const existing = Object.hasOwn(current, segment) ? current[segment] : undefined;
+        if (typeof existing !== "object" || existing === null || Array.isArray(existing)) {
             const nested: Record<string, JsonValue> = {};
             current[segment] = nested;
             current = nested;
@@ -76,19 +67,13 @@ export function setConfigPathValue(
     current[segments.at(-1)!] = structuredClone(value);
 }
 
-export function diffConfigPaths(
-    previous: unknown,
-    next: unknown,
-    prefix: string,
-): string[] {
+export function diffConfigPaths(previous: unknown, next: unknown, prefix: string): string[] {
     if (deepEqual(previous, next)) return [];
     if (!Input.isRecord(previous) || !Input.isRecord(next)) return [prefix];
     const paths: string[] = [];
     const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
     for (const key of [...keys].sort()) {
-        paths.push(
-            ...diffConfigPaths(previous[key], next[key], `${prefix}.${key}`),
-        );
+        paths.push(...diffConfigPaths(previous[key], next[key], `${prefix}.${key}`));
     }
     return paths;
 }
@@ -107,9 +92,7 @@ function deepEqual(left: unknown, right: unknown): boolean {
         return (
             leftKeys.length === rightKeys.length &&
             leftKeys.every(
-                (key, index) =>
-                    key === rightKeys[index] &&
-                    deepEqual(left[key], right[key]),
+                (key, index) => key === rightKeys[index] && deepEqual(left[key], right[key]),
             )
         );
     }

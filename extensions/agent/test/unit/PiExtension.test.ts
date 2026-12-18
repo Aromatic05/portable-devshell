@@ -67,13 +67,7 @@ test("Pi devshell tool forwards Worker progress through Pi onUpdate before the f
                     name: "bash_run",
                 },
             ],
-            async callTool(
-                _toolName,
-                _input,
-                operationId,
-                _signal,
-                onProgress,
-            ) {
+            async callTool(_toolName, _input, operationId, _signal, onProgress) {
                 assert.equal(operationId, "call-stream");
                 onProgress?.({
                     durationMs: 125,
@@ -130,9 +124,7 @@ test("Pi devshell tool forwards Worker progress through Pi onUpdate before the f
 });
 
 async function loadPiAiModule<T>(...relativeParts: string[]): Promise<T> {
-    const codingAgentEntry = fileURLToPath(
-        import.meta.resolve("@earendil-works/pi-coding-agent"),
-    );
+    const codingAgentEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
     const codingAgentRoot = dirname(dirname(codingAgentEntry));
     const modulePath = join(
         dirname(dirname(codingAgentRoot)),
@@ -150,8 +142,7 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
     const modelTools = projectAgentModelTools(
         [
             {
-                description:
-                    "Execute JS. Pass `describe` instead of `source` for docs.",
+                description: "Execute JS. Pass `describe` instead of `source` for docs.",
                 inputSchema: {
                     additionalProperties: false,
                     properties: {
@@ -263,7 +254,9 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
         ): Array<Record<string, unknown>>;
     }>("api", "openai-responses-shared.js");
     const googleShared = await loadPiAiModule<{
-        convertTools(tools: PiToolLike[]): Array<{ functionDeclarations: Array<Record<string, unknown>> }>;
+        convertTools(
+            tools: PiToolLike[],
+        ): Array<{ functionDeclarations: Array<Record<string, unknown>> }>;
     }>("api", "google-shared.js");
     const validation = await loadPiAiModule<{
         validateToolArguments(
@@ -272,18 +265,12 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
         ): Record<string, unknown>;
     }>("utils", "validation.js");
 
-    assert.deepEqual(
-        constrained.resolveGrammarConstrainedSampling(codeEvalTool!, true),
-        {
-            definition: "start: /.+/s",
-            format: "lark",
-            inputProperty: "source",
-        },
-    );
-    assert.equal(
-        constrained.resolveGrammarConstrainedSampling(codeEvalTool!, false),
-        undefined,
-    );
+    assert.deepEqual(constrained.resolveGrammarConstrainedSampling(codeEvalTool!, true), {
+        definition: "start: /.+/s",
+        format: "lark",
+        inputProperty: "source",
+    });
+    assert.equal(constrained.resolveGrammarConstrainedSampling(codeEvalTool!, false), undefined);
 
     const openaiGrammarTools = openaiResponses.convertResponsesTools(
         [codeEvalTool!, fileEditTool!, taskManageTool!],
@@ -301,10 +288,7 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
         (openaiGrammarTools[1]?.format as { syntax?: string; type?: string })?.type,
         "grammar",
     );
-    assert.equal(
-        (openaiGrammarTools[1]?.format as { syntax?: string })?.syntax,
-        "lark",
-    );
+    assert.equal((openaiGrammarTools[1]?.format as { syntax?: string })?.syntax, "lark");
     assert.match(
         (openaiGrammarTools[1]?.format as { definition?: string })?.definition ?? "",
         /\*\*\* Begin Patch[\s\S]*\*\*\* End Patch/u,
@@ -371,10 +355,10 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
         remoteSampling?.variants?.openai_lark ?? "",
         /start:\s*instance_header\?\s*begin_patch/u,
     );
-    const remoteOpenaiTools = openaiResponses.convertResponsesTools(
-        [remoteFileEditTool!],
-        { strict: false, supportsOpenAIGrammarTools: true },
-    );
+    const remoteOpenaiTools = openaiResponses.convertResponsesTools([remoteFileEditTool!], {
+        strict: false,
+        supportsOpenAIGrammarTools: true,
+    });
     assert.equal(remoteOpenaiTools[0]?.type, "custom");
     assert.equal(
         (remoteOpenaiTools[0]?.format as { syntax?: string; type?: string })?.syntax,
@@ -419,7 +403,9 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
             ),
             tools: [],
             async callTool() {
-                throw new Error("local-only file_edit must not dispatch when instance: header is rejected");
+                throw new Error(
+                    "local-only file_edit must not dispatch when instance: header is rejected",
+                );
             },
             close() {},
         },
@@ -440,10 +426,7 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
             ? localOnlyFileEditTool.constrainedSampling
             : undefined;
     assert.notEqual(localOnlySampling, undefined);
-    assert.doesNotMatch(
-        localOnlySampling?.variants?.openai_lark ?? "",
-        /instance_header/u,
-    );
+    assert.doesNotMatch(localOnlySampling?.variants?.openai_lark ?? "", /instance_header/u);
     await assert.rejects(
         () =>
             executePiTool(localOnlyFileEditTool!, "call-local-reject", {
@@ -461,7 +444,8 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
         Object.keys((taskManageParams.properties ?? {}) as Record<string, unknown>).sort(),
         ["command", "cwd", "instance", "name", "task"],
     );
-    const googleDecls = googleShared.convertTools([codeEvalTool!, taskManageTool!])[0]!.functionDeclarations;
+    const googleDecls = googleShared.convertTools([codeEvalTool!, taskManageTool!])[0]!
+        .functionDeclarations;
     assert.equal(googleDecls.length, 2);
 
     assert.deepEqual(
@@ -501,14 +485,11 @@ test("Pi devshell structured tool failures remain errors with model-visible meta
               toolCallId: string;
               toolName: string;
           }) =>
-              | Promise<
-                    | {
-                          content?: Array<{ text: string; type: "text" }>;
-                          details?: unknown;
-                          isError?: boolean;
-                      }
-                    | void
-                >
+              | Promise<{
+                    content?: Array<{ text: string; type: "text" }>;
+                    details?: unknown;
+                    isError?: boolean;
+                } | void>
               | {
                     content?: Array<{ text: string; type: "text" }>;
                     details?: unknown;
@@ -681,8 +662,7 @@ test("Pi devshell workspace context bounds root file_glob lookup to maxDepth 1",
 
 test("Pi devshell remote prompt expansion matches Pi positional and aggregate argument semantics", () => {
     const prompt = {
-        content:
-            "one=$1 all=$ARGUMENTS fallback=${3:-stable} tail=${@:2} pair=${@:2:2}",
+        content: "one=$1 all=$ARGUMENTS fallback=${3:-stable} tail=${@:2} pair=${@:2:2}",
         description: "release",
         filePath: "/repo/.pi/prompts/release.md",
         name: "release",
@@ -745,13 +725,7 @@ test("Pi devshell bridge translates short task handles and manages default curso
             target: { instance: "worker-a", workspace: "/repo" },
             modelTools,
             tools: rawTools,
-            async callTool(
-                name,
-                input,
-                _operationId,
-                _signal,
-                onProgress,
-            ): Promise<JsonValue> {
+            async callTool(name, input, _operationId, _signal, onProgress): Promise<JsonValue> {
                 rawCalls.push({ input, name });
                 if (name === "bash_run") {
                     onProgress?.({
@@ -816,22 +790,17 @@ test("Pi devshell bridge translates short task handles and manages default curso
     assert.match(firstText(bashResult), /^task=1$/mu);
     assert.doesNotMatch(firstText(bashResult), /process-uuid-1|tc3_/u);
 
-    const pollResult = await executePiTool(
-        registered.get("task_input")!,
-        "call-2",
-        { task: 1 },
-    );
+    const pollResult = await executePiTool(registered.get("task_input")!, "call-2", { task: 1 });
     assert.deepEqual(rawCalls[1], {
         input: { cursor: "tc3_after_boot", task: "process-uuid-1" },
         name: "task_input",
     });
     assert.match(firstText(pollResult), /exitCode=0/u);
 
-    const closeResult = await executePiTool(
-        registered.get("task_manage")!,
-        "call-3",
-        { command: "close", task: 1 },
-    );
+    const closeResult = await executePiTool(registered.get("task_manage")!, "call-3", {
+        command: "close",
+        task: 1,
+    });
     assert.deepEqual(rawCalls[2], {
         input: { command: "close", task: "process-uuid-1" },
         name: "task_manage",
@@ -876,7 +845,10 @@ test("buildDevshellPiSystemPrompt preserves focused file guidance and adds code_
     for (const toolName of ["file_read", "file_grep", "file_edit"]) {
         assert.match(corePrompt, new RegExp(`^- ${toolName}:`, "mu"));
     }
-    assert.doesNotMatch(corePrompt, /^- (bash_run|file_glob|task_input|task_inspect|task_manage|code_eval|agent_spawn):/mu);
+    assert.doesNotMatch(
+        corePrompt,
+        /^- (bash_run|file_glob|task_input|task_inspect|task_manage|code_eval|agent_spawn):/mu,
+    );
 
     const codeModePrompt = buildDevshellPiSystemPrompt(
         {
@@ -926,10 +898,7 @@ test("loadDevshellPiWorkspaceResources discovers .agents/skills and ~/.devshell/
         "/home/dev/.devshell/skills/devshell-browser/SKILL.md":
             "1:---\n2:name: devshell-browser\n3:description: Browser workflow\n4:metadata:\n5:  devshell-extension: browser\n6:---\n7:# Browser",
     };
-    const callTool = async (
-        toolName: string,
-        input: JsonValue,
-    ): Promise<JsonValue> => {
+    const callTool = async (toolName: string, input: JsonValue): Promise<JsonValue> => {
         const record = input as Record<string, unknown>;
         if (toolName === "file_read") {
             const reqFiles = (record.files as Array<Record<string, unknown>>) ?? [];
@@ -993,12 +962,10 @@ test("loadDevshellPiWorkspaceResources discovers .agents/skills and ~/.devshell/
         workspace: "/repo",
     };
 
-    const restricted = await loadDevshellPiWorkspaceResources(
-        target,
-        toolNames,
-        callTool,
-        { allowedExtensions: ["instance", "skill"], remoteAccess: false },
-    );
+    const restricted = await loadDevshellPiWorkspaceResources(target, toolNames, callTool, {
+        allowedExtensions: ["instance", "skill"],
+        remoteAccess: false,
+    });
     assert.deepEqual(
         restricted.skills.map((skill) => ({
             description: skill.resource.description,
@@ -1014,15 +981,10 @@ test("loadDevshellPiWorkspaceResources discovers .agents/skills and ~/.devshell/
         ],
     );
 
-    const allowed = await loadDevshellPiWorkspaceResources(
-        target,
-        toolNames,
-        callTool,
-        {
-            allowedExtensions: ["instance", "browser", "skill"],
-            remoteAccess: true,
-        },
-    );
+    const allowed = await loadDevshellPiWorkspaceResources(target, toolNames, callTool, {
+        allowedExtensions: ["instance", "browser", "skill"],
+        remoteAccess: true,
+    });
     assert.deepEqual(
         allowed.skills.map((skill) => ({
             filePath: skill.resource.filePath,
@@ -1047,10 +1009,7 @@ test("loadDevshellPiWorkspaceResources discovers .agents/skills and ~/.devshell/
 
 test("loadDevshellPiWorkspaceResources falls back to Control skill catalog on remote instances without ~/.devshell/skills", async () => {
     const codeEvalSources: string[] = [];
-    const callTool = async (
-        toolName: string,
-        input: JsonValue,
-    ): Promise<JsonValue> => {
+    const callTool = async (toolName: string, input: JsonValue): Promise<JsonValue> => {
         const record = input as Record<string, unknown>;
         if (toolName === "file_read") {
             const reqFiles = (record.files as Array<Record<string, unknown>>) ?? [];
@@ -1091,15 +1050,10 @@ test("loadDevshellPiWorkspaceResources falls back to Control skill catalog on re
         workspace: "/srv/app",
     };
 
-    const resources = await loadDevshellPiWorkspaceResources(
-        target,
-        toolNames,
-        callTool,
-        {
-            allowedExtensions: ["instance", "skill"],
-            remoteAccess: true,
-        },
-    );
+    const resources = await loadDevshellPiWorkspaceResources(target, toolNames, callTool, {
+        allowedExtensions: ["instance", "skill"],
+        remoteAccess: true,
+    });
     assert.equal(codeEvalSources.length, 1);
     assert.deepEqual(
         resources.skills.map((skill) => ({
@@ -1134,15 +1088,10 @@ test("loadDevshellPiWorkspaceResources falls back to Control skill catalog on re
     assert.match(expanded?.text ?? "", /# Remote Guide/u);
 
     // When remoteAccess is false, Control catalog devshell-remote is filtered out too
-    const noRemote = await loadDevshellPiWorkspaceResources(
-        target,
-        toolNames,
-        callTool,
-        {
-            allowedExtensions: ["instance", "skill"],
-            remoteAccess: false,
-        },
-    );
+    const noRemote = await loadDevshellPiWorkspaceResources(target, toolNames, callTool, {
+        allowedExtensions: ["instance", "skill"],
+        remoteAccess: false,
+    });
     assert.deepEqual(noRemote.skills, []);
 });
 
@@ -1153,18 +1102,9 @@ test("buildFileEditLarkGrammar parameterizes optional instance header cleanly", 
     assert.match(localGrammar, /^start: begin_patch operation\+ end_patch$/mu);
     assert.doesNotMatch(localGrammar, /instance_header|INSTANCE/u);
 
-    assert.match(
-        remoteGrammar,
-        /^start: instance_header\? begin_patch operation\+ end_patch$/mu,
-    );
-    assert.match(
-        remoteGrammar,
-        /^instance_header: "instance: " INSTANCE LF$/mu,
-    );
-    assert.match(
-        remoteGrammar,
-        /^INSTANCE: \/\[A-Za-z0-9\]\[A-Za-z0-9\._-\]\*\/$/mu,
-    );
+    assert.match(remoteGrammar, /^start: instance_header\? begin_patch operation\+ end_patch$/mu);
+    assert.match(remoteGrammar, /^instance_header: "instance: " INSTANCE LF$/mu);
+    assert.match(remoteGrammar, /^INSTANCE: \/\[A-Za-z0-9\]\[A-Za-z0-9\._-\]\*\/$/mu);
     // Shared body rules remain identical between local and remote grammars.
     assert.ok(remoteGrammar.includes('begin_patch: "*** Begin Patch" LF'));
     assert.ok(localGrammar.includes('begin_patch: "*** Begin Patch" LF'));
@@ -1179,7 +1119,9 @@ test("loadDevshellPiWorkspaceContext prefers file_read view=raw and falls back t
             if (toolName === "file_glob") {
                 return { entries: [{ path: "./AGENTS.md", type: "file" }] };
             }
-            const req = ((input as Record<string, unknown>).files as Array<Record<string, unknown>>)[0]!;
+            const req = (
+                (input as Record<string, unknown>).files as Array<Record<string, unknown>>
+            )[0]!;
             requestedViews.push(String(req.view));
             return {
                 files: [
@@ -1208,7 +1150,9 @@ test("loadDevshellPiWorkspaceContext prefers file_read view=raw and falls back t
             if (toolName === "file_glob") {
                 return { entries: [{ path: "./AGENTS.md", type: "file" }] };
             }
-            const req = ((input as Record<string, unknown>).files as Array<Record<string, unknown>>)[0]!;
+            const req = (
+                (input as Record<string, unknown>).files as Array<Record<string, unknown>>
+            )[0]!;
             fallbackViews.push(String(req.view));
             if (req.view === "raw") {
                 throw new Error("raw view unsupported by mock");

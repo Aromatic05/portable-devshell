@@ -72,10 +72,7 @@ export class OpenCodeProviderInstaller {
             optionalDependencies?: Record<string, string>;
             version?: unknown;
         };
-        if (
-            manifest.name !== this.#packageName ||
-            manifest.version !== this.#version
-        ) {
+        if (manifest.name !== this.#packageName || manifest.version !== this.#version) {
             throw new Error(
                 "Client-installed OpenCode version mismatch: expected " +
                     this.#packageName +
@@ -90,11 +87,7 @@ export class OpenCodeProviderInstaller {
         }
 
         const optionalDependencies = manifest.optionalDependencies ?? {};
-        if (
-            Object.keys(optionalDependencies).some((name) =>
-                name.startsWith("opencode-"),
-            )
-        ) {
+        if (Object.keys(optionalDependencies).some((name) => name.startsWith("opencode-"))) {
             for (const candidate of platformPackageCandidates()) {
                 if (optionalDependencies[candidate] !== this.#version) continue;
                 const candidateManifest = join(
@@ -105,9 +98,7 @@ export class OpenCodeProviderInstaller {
                 );
                 let candidatePackage: { name?: unknown; version?: unknown };
                 try {
-                    candidatePackage = JSON.parse(
-                        await readFile(candidateManifest, "utf8"),
-                    ) as {
+                    candidatePackage = JSON.parse(await readFile(candidateManifest, "utf8")) as {
                         name?: unknown;
                         version?: unknown;
                     };
@@ -141,10 +132,7 @@ export class OpenCodeProviderInstaller {
             );
         }
 
-        const bin =
-            typeof manifest.bin === "string"
-                ? manifest.bin
-                : manifest.bin?.opencode;
+        const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.opencode;
         if (typeof bin !== "string" || bin.length === 0) {
             throw new Error(
                 "Client-installed OpenCode package does not expose an opencode executable.",
@@ -161,21 +149,13 @@ export class OpenCodeProviderInstaller {
 }
 
 function platformPackageCandidates(): string[] {
-    const platform =
-        process.platform === "win32" ? "windows" : process.platform;
+    const platform = process.platform === "win32" ? "windows" : process.platform;
     const base = "opencode-" + platform + "-" + process.arch;
     if (process.arch !== "x64") {
-        return process.platform === "linux" && isMusl()
-            ? [base + "-musl", base]
-            : [base];
+        return process.platform === "linux" && isMusl() ? [base + "-musl", base] : [base];
     }
     if (process.platform === "linux" && isMusl()) {
-        return [
-            base + "-baseline-musl",
-            base + "-musl",
-            base + "-baseline",
-            base,
-        ];
+        return [base + "-baseline-musl", base + "-musl", base + "-baseline", base];
     }
     return [base + "-baseline", base];
 }
@@ -191,9 +171,7 @@ function isMusl(): boolean {
 async function assertPlainFile(path: string): Promise<void> {
     const metadata = await stat(path);
     if (!metadata.isFile()) {
-        throw new Error(
-            "Client-installed OpenCode executable is not a plain file: " + path,
-        );
+        throw new Error("Client-installed OpenCode executable is not a plain file: " + path);
     }
 }
 

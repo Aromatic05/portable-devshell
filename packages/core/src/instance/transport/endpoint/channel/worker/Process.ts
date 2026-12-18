@@ -1,8 +1,4 @@
-import {
-    spawn,
-    type ChildProcess,
-    type SpawnOptions,
-} from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { homedir } from "node:os";
 import { join, parse } from "node:path";
 
@@ -54,10 +50,7 @@ export class ProcessRunner {
         }
     }
 
-    createChannel(
-        child: ChildProcess,
-        context: ProviderCommandContext,
-    ): Channel {
+    createChannel(child: ChildProcess, context: ProviderCommandContext): Channel {
         const { stdin, stdout, stderr } = child;
         if (stdin === null || stdout === null || stderr === null) {
             try {
@@ -67,9 +60,7 @@ export class ProcessRunner {
             }
             throw this.createError(
                 context,
-                new Error(
-                    "Worker transport process must expose stdin, stdout, and stderr.",
-                ),
+                new Error("Worker transport process must expose stdin, stdout, and stderr."),
             );
         }
 
@@ -143,10 +134,7 @@ export class ProcessRunner {
         }
     }
 
-    async wait(
-        child: ChildProcess,
-        context: ProviderCommandContext,
-    ): Promise<CommandResult> {
+    async wait(child: ChildProcess, context: ProviderCommandContext): Promise<CommandResult> {
         return await waitForCommandResult(child, this.createError, context);
     }
 
@@ -163,10 +151,7 @@ export function resolveStableWorkerProcessWorkingDirectory(
 ): string {
     const environment = env ?? process.env;
     const configuredHome = resolveConfiguredHomeDirectory(environment);
-    const devshellHome = resolveDevshellHomeDirectory(
-        environment,
-        configuredHome,
-    );
+    const devshellHome = resolveDevshellHomeDirectory(environment, configuredHome);
     const candidates: (string | undefined)[] = [];
     if (
         devshellHome !== undefined &&
@@ -178,12 +163,7 @@ export function resolveStableWorkerProcessWorkingDirectory(
     ) {
         candidates.push(join(devshellHome, instance));
     }
-    candidates.push(
-        devshellHome,
-        configuredHome,
-        safeHomeDirectory(),
-        rootWorkingDirectory(),
-    );
+    candidates.push(devshellHome, configuredHome, safeHomeDirectory(), rootWorkingDirectory());
     for (const candidate of candidates) {
         if (candidate !== undefined && Fs.isDirectory(candidate)) {
             return candidate;
@@ -192,14 +172,9 @@ export function resolveStableWorkerProcessWorkingDirectory(
     return rootWorkingDirectory();
 }
 
-function resolveConfiguredHomeDirectory(
-    environment: NodeJS.ProcessEnv,
-): string | undefined {
+function resolveConfiguredHomeDirectory(environment: NodeJS.ProcessEnv): string | undefined {
     if (process.platform === "win32") {
-        if (
-            typeof environment.USERPROFILE === "string" &&
-            environment.USERPROFILE.length > 0
-        ) {
+        if (typeof environment.USERPROFILE === "string" && environment.USERPROFILE.length > 0) {
             return environment.USERPROFILE;
         }
         if (
@@ -217,8 +192,7 @@ function resolveConfiguredHomeDirectory(
     if (typeof environment.HOME === "string" && environment.HOME.length > 0) {
         return environment.HOME;
     }
-    return typeof environment.USERPROFILE === "string" &&
-        environment.USERPROFILE.length > 0
+    return typeof environment.USERPROFILE === "string" && environment.USERPROFILE.length > 0
         ? environment.USERPROFILE
         : undefined;
 }

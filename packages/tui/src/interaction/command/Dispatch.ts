@@ -22,10 +22,7 @@ import { topTuiOverlay } from "../../state/Overlay.js";
 import type { TuiPageId } from "../../state/Ui.js";
 import { currentTuiRoute } from "../../state/route/State.js";
 import type { TuiInteractionProjection } from "../Projection.js";
-import {
-    TuiCommandDispatcherAudit,
-    type TuiArtifactViewImageRequest,
-} from "./action/Audit.js";
+import { TuiCommandDispatcherAudit, type TuiArtifactViewImageRequest } from "./action/Audit.js";
 import { TuiCommandDispatcherDetail } from "./action/Detail.js";
 import { TuiCommandDispatcherEditor } from "./action/Editor.js";
 import { TuiCommandDispatcherReverse } from "./action/Reverse.js";
@@ -56,12 +53,8 @@ export interface TuiCommandDispatcherOptions {
     ): Promise<import("@portable-devshell/shared").ReverseDeviceCodeResult>;
     onRevokeReverseToken?(instance: string): Promise<void>;
     onListReverseInvites?(): Promise<{ invites: ReverseInviteRecord[] }>;
-    onCreateReverseInvite?(
-        input?: ReverseInviteCreateInput,
-    ): Promise<ReverseInviteCreateResult>;
-    onRevokeReverseInvite?(
-        inviteId: string,
-    ): Promise<{ inviteId: string; revoked: true }>;
+    onCreateReverseInvite?(input?: ReverseInviteCreateInput): Promise<ReverseInviteCreateResult>;
+    onRevokeReverseInvite?(inviteId: string): Promise<{ inviteId: string; revoked: true }>;
     onGetReverseMigrationStatus?(): Promise<{
         migration: ReverseMigrationDirective | null;
     }>;
@@ -78,20 +71,9 @@ export interface TuiCommandDispatcherOptions {
     onMessageLoadOlder?(instance: string, ctxId: string): Promise<number>;
     onQuit(): Promise<void>;
     onRedraw(): void;
-    onToolCall(
-        instance: string,
-        toolName: string,
-        input: string,
-    ): Promise<boolean>;
-    onToolCallDetail?(
-        instance: string,
-        callId: string,
-    ): Promise<ToolCallRecord | undefined>;
-    onContextMessage?(
-        instance: string,
-        ctxId: string,
-        text: string,
-    ): Promise<void>;
+    onToolCall(instance: string, toolName: string, input: string): Promise<boolean>;
+    onToolCallDetail?(instance: string, callId: string): Promise<ToolCallRecord | undefined>;
+    onContextMessage?(instance: string, ctxId: string, text: string): Promise<void>;
     onContextDisable?(instance: string, ctxId: string): Promise<void>;
     onContextRenew?(instance: string, ctxId: string): Promise<void>;
     onContextSecrets?(instance: string, ctxId: string): Promise<string>;
@@ -106,19 +88,10 @@ export interface TuiCommandDispatcherOptions {
         action: "disable" | "enable" | "install" | "purge" | "reload" | "remove",
         extensionId: string,
     ): Promise<string | void>;
-    onExtensionPageAction?(
-        pageId: string,
-        actionId: string,
-        itemId?: string,
-    ): Promise<void>;
-    onOAuthApprovalDecision?(
-        approvalId: string,
-        decision: "approve" | "deny",
-    ): Promise<void>;
+    onExtensionPageAction?(pageId: string, actionId: string, itemId?: string): Promise<void>;
+    onOAuthApprovalDecision?(approvalId: string, decision: "approve" | "deny"): Promise<void>;
     onValidateConfigDraft?(draft: ConfigDraft): Promise<void>;
-    onValidateInstanceCreateDraft?(
-        draft: InstanceCreateDraft,
-    ): Promise<InstanceCreateSummary>;
+    onValidateInstanceCreateDraft?(draft: InstanceCreateDraft): Promise<InstanceCreateSummary>;
     projection: TuiInteractionProjection;
     store: TuiAppStore;
 }
@@ -158,13 +131,11 @@ export class TuiCommandDispatcher {
         this.#editor = new TuiCommandDispatcherEditor({
             dispatch: (intent) => this.dispatch(intent),
             onCreateInstance: options.onCreateInstance ?? unavailable,
-            onGetInstanceCreateSchema:
-                options.onGetInstanceCreateSchema ?? unavailable,
+            onGetInstanceCreateSchema: options.onGetInstanceCreateSchema ?? unavailable,
             onInstanceAction: options.onInstanceAction,
             onConfigUpdate: options.onConfigUpdate ?? unavailable,
             onValidateConfigDraft: options.onValidateConfigDraft ?? unavailable,
-            onValidateInstanceCreateDraft:
-                options.onValidateInstanceCreateDraft ?? unavailable,
+            onValidateInstanceCreateDraft: options.onValidateInstanceCreateDraft ?? unavailable,
             projection: options.projection,
             store: this.#store,
             syncMainFocus: () => this.#focus.syncMainFocus(),
@@ -225,34 +196,65 @@ export class TuiCommandDispatcher {
                 const state = this.#store.getState();
                 const route = currentTuiRoute(state);
                 const instance = state.ui.selectedInstance;
-                if (route.page === "messages" && route.view === "thread" &&
-                    this.#options.onMessageLoadOlder !== undefined) {
+                if (
+                    route.page === "messages" &&
+                    route.view === "thread" &&
+                    this.#options.onMessageLoadOlder !== undefined
+                ) {
                     try {
-                        const count = await this.#options.onMessageLoadOlder(route.instance, route.ctxId);
+                        const count = await this.#options.onMessageLoadOlder(
+                            route.instance,
+                            route.ctxId,
+                        );
                         const current = currentTuiRoute(this.#store.getState());
-                        if (current.page === "messages" && current.view === "thread" &&
-                            current.instance === route.instance && current.ctxId === route.ctxId)
-                            this.#store.setScreenStatus("messages", count === 0
-                                ? "No older Comments or Reports remain."
-                                : `Loaded ${count} older Comments and Reports.`);
+                        if (
+                            current.page === "messages" &&
+                            current.view === "thread" &&
+                            current.instance === route.instance &&
+                            current.ctxId === route.ctxId
+                        )
+                            this.#store.setScreenStatus(
+                                "messages",
+                                count === 0
+                                    ? "No older Comments or Reports remain."
+                                    : `Loaded ${count} older Comments and Reports.`,
+                            );
                     } catch (error) {
                         const current = currentTuiRoute(this.#store.getState());
-                        if (current.page === "messages" && current.view === "thread" &&
-                            current.instance === route.instance && current.ctxId === route.ctxId)
-                            this.#store.setScreenStatus("messages", `Could not load older messages: ${error instanceof Error ? error.message : String(error)}`);
+                        if (
+                            current.page === "messages" &&
+                            current.view === "thread" &&
+                            current.instance === route.instance &&
+                            current.ctxId === route.ctxId
+                        )
+                            this.#store.setScreenStatus(
+                                "messages",
+                                `Could not load older messages: ${error instanceof Error ? error.message : String(error)}`,
+                            );
                     }
                     return true;
                 }
-                if (instance === undefined || route.page !== "audit" ||
-                    route.view !== "context" || route.scope !== "context" ||
-                    this.#options.onAuditLoadOlder === undefined) return false;
+                if (
+                    instance === undefined ||
+                    route.page !== "audit" ||
+                    route.view !== "context" ||
+                    route.scope !== "context" ||
+                    this.#options.onAuditLoadOlder === undefined
+                )
+                    return false;
                 try {
                     const count = await this.#options.onAuditLoadOlder(instance, route.ctxId);
-                    this.#store.setScreenStatus("audit", count === 0
-                        ? "No older Context Tool Calls remain."
-                        : `Loaded ${count} older Context Tool Calls.`);
+                    this.#store.setScreenStatus(
+                        "audit",
+                        count === 0
+                            ? "No older Context Tool Calls remain."
+                            : `Loaded ${count} older Context Tool Calls.`,
+                    );
                 } catch (error) {
-                    this.#store.setScreenStatus("audit", `Could not load older Context Tool Calls: ${error instanceof Error ? error.message : String(error)}`);
+                    this.#store.setScreenStatus(
+                        "audit",
+                        `Could not load older Context Tool Calls: ${error instanceof Error ? error.message : String(error)}`,
+                    );
                 }
                 return true;
             }
@@ -282,18 +284,13 @@ export class TuiCommandDispatcher {
                 await this.#options.onInstanceAction("start", intent.instance);
                 return true;
             case "instance.restart":
-                await this.#options.onInstanceAction(
-                    "restart",
-                    intent.instance,
-                );
+                await this.#options.onInstanceAction("restart", intent.instance);
                 return true;
             case "instance.stop":
                 await this.#options.onInstanceAction("stop", intent.instance);
                 return true;
             case "reverse.revokeToken":
-                await (this.#options.onRevokeReverseToken ?? unavailable)(
-                    intent.instance,
-                );
+                await (this.#options.onRevokeReverseToken ?? unavailable)(intent.instance);
                 this.#store.setScreenStatus(
                     "connections",
                     `Credential for ${intent.instance} revoked; the remote Worker must re-enroll.`,
@@ -311,10 +308,7 @@ export class TuiCommandDispatcher {
             case "terminal.requestKill": {
                 const state = this.#store.getState();
                 const instance = state.ui.selectedInstance;
-                if (
-                    state.ui.selectedPage !== "terminal" ||
-                    instance === undefined
-                ) {
+                if (state.ui.selectedPage !== "terminal" || instance === undefined) {
                     return false;
                 }
                 return await this.dispatch({
@@ -326,9 +320,7 @@ export class TuiCommandDispatcher {
                 });
             }
             case "terminal.kill":
-                await (this.#options.onTerminalKill ?? unavailable)(
-                    intent.instance,
-                );
+                await (this.#options.onTerminalKill ?? unavailable)(intent.instance);
                 this.#store.setScreenStatus(
                     "terminal",
                     `Terminal for ${intent.instance} was killed.`,
@@ -341,9 +333,10 @@ export class TuiCommandDispatcher {
                 );
                 return true;
             case "extension.manage": {
-                const customStatus = await (
-                    this.#options.onExtensionManage ?? unavailable
-                )(intent.action, intent.extensionId);
+                const customStatus = await (this.#options.onExtensionManage ?? unavailable)(
+                    intent.action,
+                    intent.extensionId,
+                );
                 const verb =
                     intent.action === "purge"
                         ? "removed and purged"
@@ -364,30 +357,18 @@ export class TuiCommandDispatcher {
                     intent.actionId,
                     intent.itemId,
                 );
-                this.#store.setScreenStatus(
-                    "extensions",
-                    `${intent.actionId} completed.`,
-                );
+                this.#store.setScreenStatus("extensions", `${intent.actionId} completed.`);
                 return true;
             case "context.disable":
                 await (this.#options.onContextDisable ?? unavailable)(
                     intent.instance,
                     intent.ctxId,
                 );
-                this.#store.setScreenStatus(
-                    "audit",
-                    `Context ${intent.ctxId} disabled.`,
-                );
+                this.#store.setScreenStatus("audit", `Context ${intent.ctxId} disabled.`);
                 return true;
             case "context.renew":
-                await (this.#options.onContextRenew ?? unavailable)(
-                    intent.instance,
-                    intent.ctxId,
-                );
-                this.#store.setScreenStatus(
-                    "audit",
-                    `Context ${intent.ctxId} renewed.`,
-                );
+                await (this.#options.onContextRenew ?? unavailable)(intent.instance, intent.ctxId);
+                this.#store.setScreenStatus("audit", `Context ${intent.ctxId} renewed.`);
                 return true;
             case "context.secrets": {
                 const body = await (this.#options.onContextSecrets ?? unavailable)(
@@ -401,18 +382,14 @@ export class TuiCommandDispatcher {
                 });
             }
             case "artifact.revokeShare":
-                await (this.#options.onArtifactRevokeShare ?? unavailable)(
-                    intent.shareId,
-                );
+                await (this.#options.onArtifactRevokeShare ?? unavailable)(intent.shareId);
                 this.#store.setScreenStatus(
                     "instances",
                     `Artifact share ${intent.shareId} revoked.`,
                 );
                 return true;
             case "artifact.cancelTransfer":
-                await (this.#options.onArtifactCancelTransfer ?? unavailable)(
-                    intent.transferId,
-                );
+                await (this.#options.onArtifactCancelTransfer ?? unavailable)(intent.transferId);
                 this.#store.setScreenStatus(
                     "instances",
                     `Artifact transfer ${intent.transferId} cancellation requested.`,
@@ -459,11 +436,7 @@ export class TuiCommandDispatcher {
                 );
                 return true;
             case "approval.confirmDeny":
-                return await this.#decideApproval(
-                    intent.instance,
-                    intent.approvalId,
-                    "deny",
-                );
+                return await this.#decideApproval(intent.instance, intent.approvalId, "deny");
             case "approval.back":
                 this.#audit.returnToPage();
                 return true;
@@ -486,8 +459,7 @@ export class TuiCommandDispatcher {
                 return await this.#submitToolForm();
             case "toolForm.cancel":
                 if (
-                    topTuiOverlay(this.#store.getState().interaction.overlays)
-                        ?.kind !== "tool-form"
+                    topTuiOverlay(this.#store.getState().interaction.overlays)?.kind !== "tool-form"
                 )
                     return false;
                 this.#store.popOverlay();
@@ -498,14 +470,10 @@ export class TuiCommandDispatcher {
                     editing: false,
                     key: intent.key,
                     kind: intent.kind,
-                    ...(intent.schema === undefined
-                        ? {}
-                        : { schema: intent.schema }),
+                    ...(intent.schema === undefined ? {} : { schema: intent.schema }),
                     ...(intent.kind === "create" ? { step: 1 } : {}),
                 });
-                this.#store.setFocusScope(
-                    intent.kind === "create" ? "wizard" : "form",
-                );
+                this.#store.setFocusScope(intent.kind === "create" ? "wizard" : "form");
                 return true;
             case "editor.close":
                 this.#editor.close();
@@ -587,20 +555,14 @@ export class TuiCommandDispatcher {
             }
             const box = this.#options.projection
                 .selectMainScreenModel(this.#store.getState())
-                .boxes.find(
-                    (candidate) =>
-                        candidate.id === this.#store.getState().ui.mainFocusId,
-                );
+                .boxes.find((candidate) => candidate.id === this.#store.getState().ui.mainFocusId);
             if (
                 this.#store.getState().ui.selectedPage === "instances" &&
                 box?.id === "create-instance"
             ) {
                 return await this.#editor.openCreateWizard();
             }
-            if (
-                box?.primaryAction?.kind === "navigate" &&
-                box.disabled !== true
-            ) {
+            if (box?.primaryAction?.kind === "navigate" && box.disabled !== true) {
                 return this.#navigation.openFocusedRoute();
             }
             return await this.dispatch({ type: "screen.toggle" });
@@ -692,13 +654,7 @@ export class TuiCommandDispatcher {
     async #submitToolForm(): Promise<boolean> {
         const form = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (form?.kind !== "tool-form") return false;
-        if (
-            await this.#options.onToolCall(
-                form.instance,
-                form.toolName,
-                form.input,
-            )
-        ) {
+        if (await this.#options.onToolCall(form.instance, form.toolName, form.input)) {
             this.#store.popOverlay();
             this.#focusManager.restore();
         }

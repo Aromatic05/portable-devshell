@@ -13,7 +13,9 @@ for (const boundary of ["version-update", "commit"] as const) {
     test(`Audit ${boundary} failure rolls back one database, migrates its neighbor, and retries without losing rows`, async (t) => {
         const home = await createTestTempDirectory("audit-fault-retry");
         t.after(() => rm(home, { recursive: true, force: true }));
-        const files = ["alpha-local", "beta-local"].map((name) => join(home, ".devshell", name, "control-worker", "audit.sqlite3"));
+        const files = ["alpha-local", "beta-local"].map((name) =>
+            join(home, ".devshell", name, "control-worker", "audit.sqlite3"),
+        );
         for (const file of files) {
             await mkdir(dirname(file), { recursive: true });
             const database = new DatabaseSync(file);
@@ -27,12 +29,21 @@ for (const boundary of ["version-update", "commit"] as const) {
                     CREATE TABLE audit_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
                     PRAGMA user_version = 2;
                 `);
-                database.prepare("INSERT INTO audit_records (collection, occurred_at_ms, payload_bytes, payload, body, body_codec) VALUES (?, ?, ?, ?, ?, ?)")
+                database
+                    .prepare(
+                        "INSERT INTO audit_records (collection, occurred_at_ms, payload_bytes, payload, body, body_codec) VALUES (?, ?, ?, ?, ?, ?)",
+                    )
                     .run("toolcall", 1234, 2, "{}", Buffer.from([0, 255, 1]), "identity");
-                database.prepare("INSERT INTO audit_metadata VALUES (?, ?)").run("retained", "metadata");
-            } finally { database.close(); }
+                database
+                    .prepare("INSERT INTO audit_metadata VALUES (?, ?)")
+                    .run("retained", "metadata");
+            } finally {
+                database.close();
+            }
         }
-        assert.equal(runPersistenceProcess(`
+        assert.equal(
+            runPersistenceProcess(
+                `
             import assert from 'node:assert/strict';
             import { DatabaseSync } from 'node:sqlite';
             const { home, boundary } = JSON.parse(process.argv[1]);
@@ -49,29 +60,62 @@ for (const boundary of ["version-update", "commit"] as const) {
             assert.equal(await migrateAuditState(home), true);
             assert.equal(hits, 1);
             process.stdout.write('fault observed; neighbor migrated');
-        `, { home, boundary }), "fault observed; neighbor migrated");
+        `,
+                { home, boundary },
+            ),
+            "fault observed; neighbor migrated",
+        );
         const versions = files.map((file) => {
             const database = new DatabaseSync(file, { readOnly: true });
-            try { return database.prepare("PRAGMA user_version").get()?.user_version; }
-            finally { database.close(); }
+            try {
+                return database.prepare("PRAGMA user_version").get()?.user_version;
+            } finally {
+                database.close();
+            }
         });
         assert.deepEqual(versions, [2, 3]);
-        assert.deepEqual(await inspectAuditMigration(home), { files, deferredFiles: [], required: true });
+        assert.deepEqual(await inspectAuditMigration(home), {
+            files,
+            deferredFiles: [],
+            required: true,
+        });
         assert.equal(await migrateAuditState(home), true);
         for (const file of files) {
             const database = new DatabaseSync(file, { readOnly: true });
             try {
                 assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 3);
                 assert.equal(database.prepare("PRAGMA quick_check").get()?.quick_check, "ok");
-                assert.deepEqual({ ...database.prepare("SELECT * FROM audit_records").get() }, {
-                    id: 1, collection: "toolcall", occurred_at_ms: 1234, payload_bytes: 2,
-                    payload: "{}", body: new Uint8Array([0, 255, 1]), body_codec: "identity",
-                });
-                assert.equal(database.prepare("SELECT value FROM audit_metadata WHERE key = 'retained'").get()?.value, "metadata");
-                assert.equal(database.prepare("SELECT count(*) AS count FROM state_records").get()?.count, 0);
-            } finally { database.close(); }
+                assert.deepEqual(
+                    { ...database.prepare("SELECT * FROM audit_records").get() },
+                    {
+                        id: 1,
+                        collection: "toolcall",
+                        occurred_at_ms: 1234,
+                        payload_bytes: 2,
+                        payload: "{}",
+                        body: new Uint8Array([0, 255, 1]),
+                        body_codec: "identity",
+                    },
+                );
+                assert.equal(
+                    database
+                        .prepare("SELECT value FROM audit_metadata WHERE key = 'retained'")
+                        .get()?.value,
+                    "metadata",
+                );
+                assert.equal(
+                    database.prepare("SELECT count(*) AS count FROM state_records").get()?.count,
+                    0,
+                );
+            } finally {
+                database.close();
+            }
         }
         assert.equal(await migrateAuditState(home), false);
-        assert.deepEqual(await inspectAuditMigration(home), { files, deferredFiles: [], required: false });
+        assert.deepEqual(await inspectAuditMigration(home), {
+            files,
+            deferredFiles: [],
+            required: false,
+        });
     });
 }

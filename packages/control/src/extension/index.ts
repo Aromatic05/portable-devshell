@@ -2,35 +2,21 @@ import { Errors } from "@portable-devshell/shared";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import type {
-    ExtensionControlPort,
-    ExtensionRuntime,
-} from "./Api.js";
+import type { ExtensionControlPort, ExtensionRuntime } from "./Api.js";
 import type { ConfigRegistry } from "../config/Api.js";
 import type { ExtensionCatalogSnapshot } from "@portable-devshell/shared";
 import { ExtensionObjectCapabilityControl } from "./api/cap/object/index.js";
 import type { InstanceExtensionEnableCheck } from "./api/point/capability/Guard.js";
-import {
-    ExtensionLoader,
-    type ExtensionLoaderOptions,
-} from "./discovery/Loader.js";
-import {
-    ExtensionHost,
-} from "./host/index.js";
+import { ExtensionLoader, type ExtensionLoaderOptions } from "./discovery/Loader.js";
+import { ExtensionHost } from "./host/index.js";
 import { ExtensionInstallService } from "./install/index.js";
 import { ObjectRegistry } from "../object/Public.js";
 import { ExtensionControlService } from "./manager/index.js";
 import { createControlExtensionPointRegistry } from "./registration/Points.js";
-import {
-    ExtensionPathLayout,
-    type ExtensionPathLayoutOptions,
-} from "./state/Layout.js";
+import { ExtensionPathLayout, type ExtensionPathLayoutOptions } from "./state/Layout.js";
 import { createExtensionRegistryPort } from "./state/Model.js";
 
-type ExtensionRuntimeOptions = Omit<
-    ExtensionLoaderOptions,
-    "paths" | "points"
-> & {
+type ExtensionRuntimeOptions = Omit<ExtensionLoaderOptions, "paths" | "points"> & {
     configRegistry?: ConfigRegistry;
     isExtensionEnabled?: InstanceExtensionEnableCheck;
     objectRegistry?: ObjectRegistry;
@@ -44,14 +30,18 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
     readonly #installer: ExtensionInstallService;
     readonly #paths: ExtensionPathLayout;
 
-    constructor(
-        options: ExtensionRuntimeOptions,
-        hostBox: { current?: ExtensionHost },
-    ) {
-        const { configRegistry, isExtensionEnabled, objectRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
-            options;
+    constructor(options: ExtensionRuntimeOptions, hostBox: { current?: ExtensionHost }) {
+        const {
+            configRegistry,
+            isExtensionEnabled,
+            objectRegistry,
+            onPurgeExtension,
+            pathOptions,
+            ...loaderOptions
+        } = options;
         const paths = new ExtensionPathLayout(pathOptions);
-        const registry = objectRegistry ?? new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
+        const registry =
+            objectRegistry ?? new ObjectRegistry(join(dirname(paths.stateRoot), "control.sqlite3"));
         const loader = new ExtensionLoader({
             objectsFactory: ({ allowed, extensionId, manifest }) =>
                 new ExtensionObjectCapabilityControl({
@@ -99,17 +89,12 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
         return this.#paths.generationDirectory(id, generation);
     }
 
-    async installBuiltin(
-        id: string,
-        sourcePath: string,
-    ) {
+    async installBuiltin(id: string, sourcePath: string) {
         return await this.#installer.installBuiltin(id, sourcePath);
     }
 }
 
-export function createExtensionRuntime(
-    options: ExtensionRuntimeOptions,
-): ExtensionRuntime {
+export function createExtensionRuntime(options: ExtensionRuntimeOptions): ExtensionRuntime {
     const hostBox: { current?: ExtensionHost } = {};
     const runtime = new ExtensionRuntimeState(options, hostBox);
     hostBox.current = runtime;

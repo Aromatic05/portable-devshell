@@ -13,7 +13,7 @@ import { createDefaultInstanceDraft } from "../../../state/editor/Instance.js";
 import { editableProviderChoices } from "../../../state/editor/Instance.js";
 import type { TuiAppStore } from "../../../state/store/App.js";
 import {
-        cloneRecord,
+    cloneRecord,
     deletePath,
     editorDraft,
     readPath,
@@ -31,10 +31,7 @@ import {
     tuiEditorRecordsEqual,
 } from "../../../state/editor/Config.js";
 import type { TuiInteractionProjection } from "../../Projection.js";
-import type {
-    TuiEditorState,
-    TuiUiIntent,
-} from "../../../state/Interaction.js";
+import type { TuiEditorState, TuiUiIntent } from "../../../state/Interaction.js";
 
 import {
     nextTuiGraphemeCursor,
@@ -52,9 +49,7 @@ interface CommandEditorOptions {
     ): Promise<void>;
     onConfigUpdate(request: ConfigBatchUpdateRequest): Promise<JsonValue>;
     onValidateConfigDraft(draft: ConfigDraft): Promise<void>;
-    onValidateInstanceCreateDraft(
-        draft: InstanceCreateDraft,
-    ): Promise<InstanceCreateSummary>;
+    onValidateInstanceCreateDraft(draft: InstanceCreateDraft): Promise<InstanceCreateSummary>;
     projection: TuiInteractionProjection;
     store: TuiAppStore;
     syncMainFocus(): void;
@@ -94,11 +89,7 @@ export class TuiCommandDispatcherEditor {
                 );
             }
             this.#store.setMainFocusId("create-wizard");
-            if (
-                this.#store.getState().ui.expandedBoxes[
-                    "instances:all:create-wizard"
-                ] !== true
-            ) {
+            if (this.#store.getState().ui.expandedBoxes["instances:all:create-wizard"] !== true) {
                 this.#store.toggleExpanded("instances:all:create-wizard");
             }
             await this.#options.dispatch({
@@ -126,10 +117,7 @@ export class TuiCommandDispatcherEditor {
         }
         const key = kind === "config" ? `config:${instance!}` : "connector";
         if (state.ui.formDrafts[key] === undefined) {
-            const source =
-                kind === "config"
-                    ? this.#instanceDraft(instance!)
-                    : this.#mcpDraft();
+            const source = kind === "config" ? this.#instanceDraft(instance!) : this.#mcpDraft();
             this.#store.setFormDraft(key, source, false);
         }
         if (kind === "connector" && state.ui.formDrafts["web"] === undefined) {
@@ -141,8 +129,7 @@ export class TuiCommandDispatcherEditor {
         if (box !== undefined && !box.expanded) {
             this.#store.toggleExpanded(box.expandedKey);
         }
-        const actionBoxId =
-            kind === "config" ? "configuration-actions" : "connector-actions";
+        const actionBoxId = kind === "config" ? "configuration-actions" : "connector-actions";
         const actionBox = this.#projection
             .selectMainScreenModel(this.#store.getState())
             .boxes.find((candidate) => candidate.id === actionBoxId);
@@ -163,8 +150,7 @@ export class TuiCommandDispatcherEditor {
         if (editor === undefined || boxId === undefined) {
             return false;
         }
-        const lineId =
-            state.interaction.selectedDetailLineIds[this.#expandedKey(boxId)];
+        const lineId = state.interaction.selectedDetailLineIds[this.#expandedKey(boxId)];
         const action = lineId?.slice(`${boxId}:`.length);
         if (action?.startsWith("button:")) {
             switch (action.slice("button:".length)) {
@@ -215,10 +201,7 @@ export class TuiCommandDispatcherEditor {
                 return true;
             }
             if (typeof current === "boolean") {
-                this.#setEditorDraft(
-                    target,
-                    setPath(draft, target.path, !current),
-                );
+                this.#setEditorDraft(target, setPath(draft, target.path, !current));
                 return true;
             }
             this.#store.setEditor({
@@ -239,9 +222,7 @@ export class TuiCommandDispatcherEditor {
             return false;
         }
         const lineId =
-            this.#store.getState().interaction.selectedDetailLineIds[
-                this.#expandedKey(boxId)
-            ];
+            this.#store.getState().interaction.selectedDetailLineIds[this.#expandedKey(boxId)];
         const action = lineId?.slice(`${boxId}:`.length);
         if (!editor.editing || action?.startsWith("field:") !== true) {
             return false;
@@ -263,9 +244,7 @@ export class TuiCommandDispatcherEditor {
             return false;
         }
         const lineId =
-            this.#store.getState().interaction.selectedDetailLineIds[
-                this.#expandedKey(boxId)
-            ];
+            this.#store.getState().interaction.selectedDetailLineIds[this.#expandedKey(boxId)];
         const action = lineId?.slice(`${boxId}:`.length);
         if (action?.startsWith("field:") !== true) {
             return false;
@@ -276,9 +255,7 @@ export class TuiCommandDispatcherEditor {
         if (choices !== undefined) {
             const draft = this.#editorDraft(target.key, target.fallback);
             const current = readPath(draft, target.path);
-            const currentIndex = choices.findIndex(
-                (choice) => choice === current,
-            );
+            const currentIndex = choices.findIndex((choice) => choice === current);
             const nextIndex =
                 direction === "left"
                     ? (currentIndex - 1 + choices.length) % choices.length
@@ -306,15 +283,9 @@ export class TuiCommandDispatcherEditor {
             return false;
         }
         const text = inputText(
-            readPath(
-                this.#editorDraft(target.key, target.fallback),
-                target.path,
-            ),
+            readPath(this.#editorDraft(target.key, target.fallback), target.path),
         );
-        const cursor = normalizeTuiGraphemeCursor(
-            text,
-            editor.cursor ?? text.length,
-        );
+        const cursor = normalizeTuiGraphemeCursor(text, editor.cursor ?? text.length);
         this.#store.setEditor({
             ...editor,
             cursor:
@@ -325,10 +296,7 @@ export class TuiCommandDispatcherEditor {
         return true;
     }
 
-    #choiceValues(
-        editor: TuiEditorState,
-        field: string,
-    ): readonly JsonValue[] | undefined {
+    #choiceValues(editor: TuiEditorState, field: string): readonly JsonValue[] | undefined {
         if (editor.kind === "create") {
             if (field === "provider") {
                 return editor.schema?.providers;
@@ -340,9 +308,7 @@ export class TuiCommandDispatcherEditor {
                 return editor.schema?.container.modes;
             }
             if (field === "container.preset") {
-                return editor.schema?.container.presets.map(
-                    (entry) => entry.preset,
-                );
+                return editor.schema?.container.presets.map((entry) => entry.preset);
             }
             if (field === "mcp.auth") {
                 return ["none", "token", "oauth2"];
@@ -402,8 +368,7 @@ export class TuiCommandDispatcherEditor {
                 const draft = parseTuiInstanceDraft(
                     this.#editorDraft(editor.key, createDefaultInstanceDraft()),
                 );
-                const summary =
-                    await this.#options.onValidateInstanceCreateDraft(draft);
+                const summary = await this.#options.onValidateInstanceCreateDraft(draft);
                 this.#store.setFormDraft(editor.key, draft);
                 this.#store.setEditor({
                     ...editor,
@@ -451,8 +416,7 @@ export class TuiCommandDispatcherEditor {
             instance === undefined
                 ? undefined
                 : this.#projection.domains.runtime(instance).snapshot;
-        const wasRunning =
-            snapshot?.daemonState === "running" || snapshot?.ready === true;
+        const wasRunning = snapshot?.daemonState === "running" || snapshot?.ready === true;
         if (
             restartInstance &&
             instance !== undefined &&
@@ -471,38 +435,26 @@ export class TuiCommandDispatcherEditor {
                 await this.#options.onInstanceAction("stop", instance);
                 stoppedForRestart = true;
             }
-            const instanceKey =
-                instance === undefined ? undefined : `config:${instance}`;
+            const instanceKey = instance === undefined ? undefined : `config:${instance}`;
             const globalKey = "connector";
             const webKey = "web";
             const instanceDraft =
                 instanceKey === undefined || instance === undefined
                     ? undefined
                     : coerceTuiEditorRecord(
-                          this.#editorDraft(
-                              instanceKey,
-                              this.#instanceDraft(instance),
-                          ),
+                          this.#editorDraft(instanceKey, this.#instanceDraft(instance)),
                       );
             const globalDraft = coerceTuiEditorRecord(
                 this.#editorDraft(globalKey, this.#mcpDraft()),
             );
-            const webDraft = coerceTuiEditorRecord(
-                this.#editorDraft(webKey, this.#webDraft()),
-            );
+            const webDraft = coerceTuiEditorRecord(this.#editorDraft(webKey, this.#webDraft()));
             const instanceDirty =
-                instanceKey !== undefined &&
-                state.ui.dirtyForms[instanceKey] === true;
+                instanceKey !== undefined && state.ui.dirtyForms[instanceKey] === true;
             const globalDirty =
-                editor.kind === "connector" &&
-                state.ui.dirtyForms[globalKey] === true;
-            const webDirty =
-                editor.kind === "connector" &&
-                state.ui.dirtyForms[webKey] === true;
+                editor.kind === "connector" && state.ui.dirtyForms[globalKey] === true;
+            const webDirty = editor.kind === "connector" && state.ui.dirtyForms[webKey] === true;
             const request: ConfigBatchUpdateRequest = {
-                ...(instanceDirty &&
-                instance !== undefined &&
-                instanceDraft !== undefined
+                ...(instanceDirty && instance !== undefined && instanceDraft !== undefined
                     ? {
                           instance: {
                               instanceName: instance,
@@ -517,18 +469,26 @@ export class TuiCommandDispatcherEditor {
                       }
                     : {}),
                 ...(globalDirty
-                    ? { mcp: parseTuiMcpPatch(changedTuiConfigFields(
-                          Input.asRecord(state.ui.formDraftBaselines[globalKey])!,
-                          globalDraft,
-                          "mcp",
-                      )) }
+                    ? {
+                          mcp: parseTuiMcpPatch(
+                              changedTuiConfigFields(
+                                  Input.asRecord(state.ui.formDraftBaselines[globalKey])!,
+                                  globalDraft,
+                                  "mcp",
+                              ),
+                          ),
+                      }
                     : {}),
                 ...(webDirty
-                    ? { web: parseTuiWebPatch(changedTuiConfigFields(
-                          Input.asRecord(state.ui.formDraftBaselines[webKey])!,
-                          webDraft,
-                          "web",
-                      )) }
+                    ? {
+                          web: parseTuiWebPatch(
+                              changedTuiConfigFields(
+                                  Input.asRecord(state.ui.formDraftBaselines[webKey])!,
+                                  webDraft,
+                                  "web",
+                              ),
+                          ),
+                      }
                     : {}),
             };
             const applyResult =
@@ -616,16 +576,11 @@ export class TuiCommandDispatcherEditor {
         }
         try {
             const status = await this.#options.onCreateInstance(
-                parseTuiInstanceDraft(
-                    this.#editorDraft(editor.key, createDefaultInstanceDraft()),
-                ),
+                parseTuiInstanceDraft(this.#editorDraft(editor.key, createDefaultInstanceDraft())),
             );
             this.#store.clearFormDraft(editor.key);
             this.close();
-            this.#store.setScreenStatus(
-                "instances",
-                status ?? "Created through control RPC.",
-            );
+            this.#store.setScreenStatus("instances", status ?? "Created through control RPC.");
             return true;
         } catch (error) {
             this.#store.setEditor({
@@ -675,10 +630,7 @@ export class TuiCommandDispatcherEditor {
         if (editor?.kind !== "create") {
             return false;
         }
-        const step = Math.min(
-            6,
-            Math.max(1, (editor.step ?? 1) + (direction === "next" ? 1 : -1)),
-        );
+        const step = Math.min(6, Math.max(1, (editor.step ?? 1) + (direction === "next" ? 1 : -1)));
         this.#store.setEditor({ ...editor, editing: false, step });
         this.#selectFirstEditorItem();
         return true;
@@ -718,9 +670,7 @@ export class TuiCommandDispatcherEditor {
         }
         if (editor.kind === "connector" && field.startsWith("instance.")) {
             if (instance === undefined) {
-                throw new Error(
-                    "Instance connection settings require a selected instance.",
-                );
+                throw new Error("Instance connection settings require a selected instance.");
             }
             const name = instance;
             return {
@@ -738,18 +688,13 @@ export class TuiCommandDispatcherEditor {
         }
         return {
             fallback:
-                editor.kind === "connector"
-                    ? this.#mcpDraft()
-                    : this.#instanceDraft(instance!),
+                editor.kind === "connector" ? this.#mcpDraft() : this.#instanceDraft(instance!),
             key: editor.key,
             path: field,
         };
     }
 
-    #editorDraft(
-        key: string,
-        fallback: Record<string, JsonValue>,
-    ): Record<string, JsonValue> {
+    #editorDraft(key: string, fallback: Record<string, JsonValue>): Record<string, JsonValue> {
         return editorDraft(this.#store.getState(), key, fallback);
     }
 
@@ -864,12 +809,8 @@ export class TuiCommandDispatcherEditor {
             : [];
         config.instances = instances;
         if (includeGlobal) {
-            config.mcp = coerceTuiEditorRecord(
-                this.#editorDraft("connector", this.#mcpDraft()),
-            );
-            config.web = coerceTuiEditorRecord(
-                this.#editorDraft("web", this.#webDraft()),
-            );
+            config.mcp = coerceTuiEditorRecord(this.#editorDraft("connector", this.#mcpDraft()));
+            config.web = coerceTuiEditorRecord(this.#editorDraft("web", this.#webDraft()));
         }
         return parseTuiConfigDraft(config);
     }
@@ -877,19 +818,15 @@ export class TuiCommandDispatcherEditor {
     #expandedKey(boxId: string): string {
         const state = this.#store.getState();
         return (
-            this.#projection
-                .selectMainScreenModel(state)
-                .boxes.find((box) => box.id === boxId)?.expandedKey ??
-            `${state.ui.selectedPage}:${state.ui.selectedInstance}:${boxId}`
+            this.#projection.selectMainScreenModel(state).boxes.find((box) => box.id === boxId)
+                ?.expandedKey ?? `${state.ui.selectedPage}:${state.ui.selectedInstance}:${boxId}`
         );
     }
 }
 
 function inputText(value: JsonValue | undefined): string {
     if (Array.isArray(value)) {
-        return value.every(
-            (entry) => typeof entry !== "object" || entry === null,
-        )
+        return value.every((entry) => typeof entry !== "object" || entry === null)
             ? value.join(", ")
             : JSON.stringify(value);
     }
@@ -903,8 +840,10 @@ function describeApplyResult(result: JsonValue, restarted: boolean): string {
     const record = Input.asRecord(result);
     const controlRestart = record?.restartControlRequired === true;
     if (record?.cleanupPending === true) {
-        return "Config committed; instance lifecycle cleanup remains pending. Open Instances to check lifecycle status."
-            + (controlRestart ? " Control restart is required for MCP changes." : "");
+        return (
+            "Config committed; instance lifecycle cleanup remains pending. Open Instances to check lifecycle status." +
+            (controlRestart ? " Control restart is required for MCP changes." : "")
+        );
     }
     if (restarted) {
         return controlRestart
@@ -930,12 +869,7 @@ function applyCreateChoice(
     }
     if (field === "provider" && typeof choice === "string") {
         let next = setPath(draft, "provider", choice);
-        for (const path of [
-            "container",
-            "dockerBinary",
-            "podmanBinary",
-            "ssh",
-        ]) {
+        for (const path of ["container", "dockerBinary", "podmanBinary", "ssh"]) {
             next = deletePath(next, path);
         }
         if (choice === "ssh") {
@@ -963,16 +897,10 @@ function applyCreateChoice(
         return next;
     }
     if (field === "container.mode" && typeof choice === "string") {
-        return setPath(
-            draft,
-            "container",
-            defaultContainerDraft(choice, draft, schema),
-        );
+        return setPath(draft, "container", defaultContainerDraft(choice, draft, schema));
     }
     if (field === "container.preset" && typeof choice === "string") {
-        const preset = schema?.container.presets.find(
-            (entry) => entry.preset === choice,
-        );
+        const preset = schema?.container.presets.find((entry) => entry.preset === choice);
         let next = setPath(draft, "container.preset", choice);
         if (preset !== undefined) {
             next = setPath(next, "container.image", preset.image);
@@ -1017,9 +945,7 @@ function defaultContainerDraft(
 
 function defaultContainerName(draft: Record<string, JsonValue>): string {
     const name = readPath(draft, "name");
-    return typeof name === "string" && name.length > 0
-        ? `devshell-${name}`
-        : "devshell-instance";
+    return typeof name === "string" && name.length > 0 ? `devshell-${name}` : "devshell-instance";
 }
 
 function applyAuthModeChoice(
@@ -1031,10 +957,8 @@ function applyAuthModeChoice(
         return setPath(draft, authPath, choice);
     }
 
-    const prefix =
-        authPath === "auth" ? "" : authPath.slice(0, -".auth".length);
-    const sibling = (name: string) =>
-        prefix.length === 0 ? name : `${prefix}.${name}`;
+    const prefix = authPath === "auth" ? "" : authPath.slice(0, -".auth".length);
+    const sibling = (name: string) => (prefix.length === 0 ? name : `${prefix}.${name}`);
     let next = setPath(draft, authPath, choice);
     next = deletePath(next, sibling("token"));
     next = deletePath(next, sibling("oauth2"));

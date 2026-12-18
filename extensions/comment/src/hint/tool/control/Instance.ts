@@ -2,9 +2,7 @@ import type { RemoteErrorBody } from "@portable-devshell/shared";
 import { asRecord, asString } from "../Value.js";
 import { errorHint, type ToolDiagnosticHint } from "../../Hint.js";
 
-export function instanceErrorHints(
-    body: RemoteErrorBody,
-): ToolDiagnosticHint[] {
+export function instanceErrorHints(body: RemoteErrorBody): ToolDiagnosticHint[] {
     switch (body.code) {
         case "control.instanceAlreadyExists":
             return [
@@ -22,15 +20,10 @@ export function instanceErrorHints(
             ];
         case "instance.conflict":
             return [
-                errorHint(
-                    "instance.conflict",
-                    "Run devshell instance status before retrying.",
-                ),
+                errorHint("instance.conflict", "Run devshell instance status before retrying."),
             ];
         case "control.configInvalid":
-            return [
-                errorHint("control.configInvalid", configInvalidDetail(body)),
-            ];
+            return [errorHint("control.configInvalid", configInvalidDetail(body))];
         case "control.configValidationFailed":
             return [
                 errorHint(

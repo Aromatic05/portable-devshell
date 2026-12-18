@@ -44,9 +44,7 @@ export interface MessageDowngradeResult {
     toVersion: 0;
 }
 
-export function inspectStorageDatabase(
-    filePath: string,
-): StorageDatabaseInspection {
+export function inspectStorageDatabase(filePath: string): StorageDatabaseInspection {
     const source = resolve(filePath);
     requireSourceFile(source);
     const database = openReadOnlyDatabase(source);
@@ -54,9 +52,7 @@ export function inspectStorageDatabase(
         const tables = new Set(
             (
                 database
-                    .prepare(
-                        "SELECT name FROM sqlite_master WHERE type = 'table'",
-                    )
+                    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
                     .all() as Array<{ name: string }>
             ).map((row) => row.name),
         );
@@ -64,8 +60,7 @@ export function inspectStorageDatabase(
             filePath: source,
             kind: tables.has("audit_records")
                 ? "audit"
-                : tables.has("message_entries") ||
-                    tables.has("conversation_entries")
+                : tables.has("message_entries") || tables.has("conversation_entries")
                   ? "message"
                   : "unknown",
             schemaVersion: readUserVersion(database),
@@ -96,11 +91,7 @@ export function downgradeAuditDatabase(options: {
     try {
         fromVersion = readUserVersion(input);
         if (fromVersion < 1 || fromVersion > SUPPORTED_AUDIT_SOURCE_VERSION) {
-            throw unsupportedSourceVersion(
-                "Audit",
-                fromVersion,
-                SUPPORTED_AUDIT_SOURCE_VERSION,
-            );
+            throw unsupportedSourceVersion("Audit", fromVersion, SUPPORTED_AUDIT_SOURCE_VERSION);
         }
         const temp = temporaryOutputPath(output);
         mkdirSync(dirname(output), { recursive: true });
@@ -170,9 +161,7 @@ export function downgradeMessageDatabase(options: {
 }): MessageDowngradeResult {
     options.signal?.throwIfAborted();
     if (options.toVersion !== 0)
-        throw new TypeError(
-            "Message downgrade currently supports only --to 0 (legacy JSON).",
-        );
+        throw new TypeError("Message downgrade currently supports only --to 0 (legacy JSON).");
     const source = resolve(options.source);
     const output = resolve(options.output);
     requireSeparateOutput(source, output);
@@ -190,8 +179,7 @@ export function downgradeMessageDatabase(options: {
             );
         }
         const sourceVersion = fromVersion as 1 | 2;
-        const entriesTable =
-            sourceVersion === 1 ? "conversation_entries" : "message_entries";
+        const entriesTable = sourceVersion === 1 ? "conversation_entries" : "message_entries";
         const instance = options.instance ?? inferInstanceName(source);
         const comments = (
             input
@@ -224,17 +212,12 @@ export function downgradeMessageDatabase(options: {
                 text: string;
             }>
         ).map((row) => {
-            if (row.status === null)
-                throw new Error(
-                    `Message Comment ${row.id} has no status.`,
-                );
+            if (row.status === null) throw new Error(`Message Comment ${row.id} has no status.`);
             return {
                 ...(row.callId === null ? {} : { callId: row.callId }),
                 createdAt: row.createdAt,
                 ctxId: row.ctxId,
-                ...(row.deliveredAt === null
-                    ? {}
-                    : { deliveredAt: row.deliveredAt }),
+                ...(row.deliveredAt === null ? {} : { deliveredAt: row.deliveredAt }),
                 ...(row.error === null ? {} : { error: row.error }),
                 ...(row.failedAt === null ? {} : { failedAt: row.failedAt }),
                 id: row.id,
@@ -246,20 +229,17 @@ export function downgradeMessageDatabase(options: {
         const reports = Number(
             (
                 input
-                    .prepare(
-                        `SELECT COUNT(*) AS count FROM ${entriesTable} WHERE kind = 'report'`,
-                    )
+                    .prepare(`SELECT COUNT(*) AS count FROM ${entriesTable} WHERE kind = 'report'`)
                     .get() as { count: number }
             ).count,
         );
         const temp = temporaryOutputPath(output);
         mkdirSync(dirname(output), { recursive: true });
         try {
-            writeFileSync(
-                temp,
-                `${JSON.stringify({ messages: comments, version: 1 })}\n`,
-                { flag: "wx", mode: 0o600 },
-            );
+            writeFileSync(temp, `${JSON.stringify({ messages: comments, version: 1 })}\n`, {
+                flag: "wx",
+                mode: 0o600,
+            });
             finalizeAtomicOutput(temp, output);
         } catch (error) {
             rmSync(temp, { force: true });
@@ -289,10 +269,7 @@ interface AuditRow {
     payload: string;
 }
 
-function readAuditRows(
-    database: DatabaseSync,
-    version: number,
-): Iterable<AuditRow> {
+function readAuditRows(database: DatabaseSync, version: number): Iterable<AuditRow> {
     if (version === 1) {
         return database
             .prepare(
@@ -320,9 +297,7 @@ function readAuditRows(
 function decodeAuditPayload(row: AuditRow): string {
     if (row.body === null) return row.payload;
     if (row.collection !== "logs") {
-        throw new Error(
-            `Audit row ${row.id} has a body outside the logs collection.`,
-        );
+        throw new Error(`Audit row ${row.id} has a body outside the logs collection.`);
     }
     let message: Buffer;
     if (row.bodyCodec === "identity") message = Buffer.from(row.body);
@@ -332,11 +307,7 @@ function decodeAuditPayload(row: AuditRow): string {
             `Audit row ${row.id} uses unsupported body codec ${String(row.bodyCodec)}.`,
         );
     const metadata = JSON.parse(row.payload) as unknown;
-    if (
-        typeof metadata !== "object" ||
-        metadata === null ||
-        Array.isArray(metadata)
-    ) {
+    if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) {
         throw new Error(`Audit row ${row.id} log metadata must be an object.`);
     }
     return JSON.stringify({
@@ -353,42 +324,31 @@ function inferInstanceName(source: string): string {
     }
     const instance = basename(dirname(dirname(source)));
     if (instance.length === 0)
-        throw new TypeError(
-            "Unable to infer the instance name; pass --instance explicitly.",
-        );
+        throw new TypeError("Unable to infer the instance name; pass --instance explicitly.");
     return instance;
 }
 
 function openReadOnlyDatabase(filePath: string): DatabaseSync {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     return new DatabaseSync(filePath, { readOnly: true, timeout: 5_000 });
 }
 
 function openWritableDatabase(filePath: string): DatabaseSync {
     const require = createRequire(import.meta.url);
-    const { DatabaseSync } =
-        require("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     return new DatabaseSync(filePath, { timeout: 5_000 });
 }
 
 function readUserVersion(database: DatabaseSync): number {
     return Number(
-        Object.values(
-            database.prepare("PRAGMA user_version").get() as Record<
-                string,
-                number
-            >,
-        )[0] ?? 0,
+        Object.values(database.prepare("PRAGMA user_version").get() as Record<string, number>)[0] ??
+            0,
     );
 }
 
 function assertQuickCheck(database: DatabaseSync, label: string): void {
-    const row = database.prepare("PRAGMA quick_check").get() as Record<
-        string,
-        string
-    >;
+    const row = database.prepare("PRAGMA quick_check").get() as Record<string, string>;
     if (String(Object.values(row)[0] ?? "") !== "ok")
         throw new Error(`${label} failed PRAGMA quick_check.`);
 }
@@ -401,9 +361,7 @@ function requireSourceFile(filePath: string): void {
 
 function requireOutputAbsent(filePath: string): void {
     if (existsSync(filePath))
-        throw new TypeError(
-            `Refusing to overwrite existing downgrade output: ${filePath}`,
-        );
+        throw new TypeError(`Refusing to overwrite existing downgrade output: ${filePath}`);
 }
 
 function requireSeparateOutput(source: string, output: string): void {
@@ -413,11 +371,7 @@ function requireSeparateOutput(source: string, output: string): void {
         );
 }
 
-function unsupportedSourceVersion(
-    label: string,
-    actual: number,
-    supported: number,
-): Error {
+function unsupportedSourceVersion(label: string, actual: number, supported: number): Error {
     return new Error(
         `${label} database schema version ${actual} is not supported by this Storage Extension (maximum ${supported}). ` +
             "Upgrade portable-devshell and the Storage Extension before converting this database. The source was not modified.",

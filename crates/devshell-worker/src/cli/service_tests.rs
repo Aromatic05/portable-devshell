@@ -17,15 +17,17 @@ fn parses_service_install_uninstall_and_status() {
     let status_json =
         Wrapper::try_parse_from(["service", "status", "--instance", "dev", "--json"]).unwrap();
     assert!(status_json.args.json);
-    assert!(matches!(status_json.args.command, ServiceCommand::Status(_)));
+    assert!(matches!(
+        status_json.args.command,
+        ServiceCommand::Status(_)
+    ));
 
     let start = Wrapper::try_parse_from(["service", "start", "--instance", "dev"]).unwrap();
     assert!(matches!(start.args.command, ServiceCommand::Start(_)));
     let stop = Wrapper::try_parse_from(["service", "stop", "--instance", "dev"]).unwrap();
     assert!(matches!(stop.args.command, ServiceCommand::Stop(_)));
 
-    let uninstall =
-        Wrapper::try_parse_from(["service", "uninstall", "--instance", "dev"]).unwrap();
+    let uninstall = Wrapper::try_parse_from(["service", "uninstall", "--instance", "dev"]).unwrap();
     assert!(matches!(
         uninstall.args.command,
         ServiceCommand::Uninstall(_)
@@ -45,7 +47,9 @@ fn formats_human_readable_service_summary() {
         enabled: true,
         active: true,
         service_name: "devshell-worker-dev-pc.service".to_string(),
-        definition_path: Some("/home/u/.config/systemd/user/devshell-worker-dev-pc.service".to_string()),
+        definition_path: Some(
+            "/home/u/.config/systemd/user/devshell-worker-dev-pc.service".to_string(),
+        ),
         linger: Some(false),
         warning: Some("user lingering is disabled".to_string()),
         next_step: Some("loginctl enable-linger".to_string()),

@@ -5,7 +5,6 @@ import {
     Format,
 } from "@portable-devshell/shared";
 
-
 export interface TuiComponentArtifactActivityDetailLine {
     disabled?: boolean;
     id: string;
@@ -37,34 +36,27 @@ export function buildArtifactActivityView(
     const allInstanceTransfers = transfers
         .filter(
             (transfer) =>
-                transfer.source.instance === instance ||
-                transfer.target.instance === instance,
+                transfer.source.instance === instance || transfer.target.instance === instance,
         )
         .sort((left, right) => {
             const leftActive = isArtifactTransferTerminal(left.status) ? 1 : 0;
-            const rightActive = isArtifactTransferTerminal(right.status)
-                ? 1
-                : 0;
+            const rightActive = isArtifactTransferTerminal(right.status) ? 1 : 0;
             return leftActive - rightActive;
         });
-    const activeShares = allInstanceShares.filter(
-        (share) => share.state === "active",
-    ).length;
+    const activeShares = allInstanceShares.filter((share) => share.state === "active").length;
     const activeTransfers = allInstanceTransfers.filter(
         (transfer) => !isArtifactTransferTerminal(transfer.status),
     ).length;
-    const detailLines: Array<string | TuiComponentArtifactActivityDetailLine> =
-        ["Artifact activity"];
+    const detailLines: Array<string | TuiComponentArtifactActivityDetailLine> = [
+        "Artifact activity",
+    ];
 
     if (allInstanceShares.length === 0 && allInstanceTransfers.length === 0) {
         detailLines.push("No active or recent artifact activity.");
     }
 
     for (const share of allInstanceShares) {
-        const remainingSeconds = Math.max(
-            0,
-            Math.ceil((share.expiresAtMs - nowMs) / 1000),
-        );
+        const remainingSeconds = Math.max(0, Math.ceil((share.expiresAtMs - nowMs) / 1000));
         const downloadsPart =
             share.maxDownloads !== undefined
                 ? `  downloads=${share.downloadCount ?? 0}/${share.maxDownloads}  remaining=${Math.max(0, share.maxDownloads - (share.downloadCount ?? 0))}`
@@ -73,9 +65,13 @@ export function buildArtifactActivityView(
             `share ${Format.shortId(share.shareId)}  ${share.downloadName}  ${share.state}  expires=${Format.duration(remainingSeconds)}${downloadsPart}  source=${artifactSourceLabel(share.source)}`,
         );
         if (share.state === "active") {
-            if (share.expiresAtMs > nowMs && share.url.length > 0 &&
+            if (
+                share.expiresAtMs > nowMs &&
+                share.url.length > 0 &&
                 share.url !== "[redacted]" &&
-                (share.maxDownloads === undefined || (share.downloadCount ?? 0) < share.maxDownloads)) {
+                (share.maxDownloads === undefined ||
+                    (share.downloadCount ?? 0) < share.maxDownloads)
+            ) {
                 detailLines.push({
                     id: `button:artifact-share-url:${share.shareId}`,
                     text: `[ Reveal link ${Format.shortId(share.shareId)} ]`,
@@ -99,10 +95,7 @@ export function buildArtifactActivityView(
         detailLines.push(
             `transfer ${Format.shortId(transfer.transferId)}  source=${artifactSourceLabel(transfer.source)} -> target=${artifactTargetLabel(transfer.target)}  ${transfer.status}  ${progress}`,
         );
-        if (
-            !isArtifactTransferTerminal(transfer.status) &&
-            transfer.status !== "cancelling"
-        ) {
+        if (!isArtifactTransferTerminal(transfer.status) && transfer.status !== "cancelling") {
             detailLines.push({
                 id: `button:artifact-cancel:${transfer.transferId}`,
                 text: `[ Cancel transfer ${Format.shortId(transfer.transferId)} ]`,

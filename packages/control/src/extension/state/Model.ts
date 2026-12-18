@@ -8,9 +8,7 @@ export interface ExtensionRegistryPort {
 
 const EXTENSION_REGISTRY_PATH = "/extensions/registry";
 
-export function createExtensionRegistryPort(
-    objectRegistry: ObjectRegistry,
-): ExtensionRegistryPort {
+export function createExtensionRegistryPort(objectRegistry: ObjectRegistry): ExtensionRegistryPort {
     const ensureState = () =>
         objectRegistry.ensureState<ExtensionRegistrySnapshot>(
             EXTENSION_REGISTRY_PATH,
@@ -44,11 +42,8 @@ export function emptyExtensionRegistry(): ExtensionRegistrySnapshot {
     return { extensions: {}, schemaVersion: EXTENSION_REGISTRY_SCHEMA_VERSION };
 }
 
-export function parseExtensionRegistry(
-    value: unknown,
-): ExtensionRegistrySnapshot {
-    if (!Input.isRecord(value))
-        throw new TypeError("Extension registry must be an object.");
+export function parseExtensionRegistry(value: unknown): ExtensionRegistrySnapshot {
+    if (!Input.isRecord(value)) throw new TypeError("Extension registry must be an object.");
     Input.onlyKeys(value, ["extensions", "schemaVersion"], "Extension registry");
     if (value.schemaVersion !== EXTENSION_REGISTRY_SCHEMA_VERSION) {
         throw new TypeError(
@@ -62,36 +57,26 @@ export function parseExtensionRegistry(
     for (const [id, rawEntry] of Object.entries(value.extensions)) {
         assertExtensionId(id);
         if (!Input.isRecord(rawEntry))
-            throw new TypeError(
-                `Extension registry entry ${id} must be an object.`,
-            );
+            throw new TypeError(`Extension registry entry ${id} must be an object.`);
         Input.onlyKeys(
             rawEntry,
             ["enabled", "lastKnownGoodGeneration", "selectedGeneration"],
             `Extension registry entry ${id}`,
         );
         if (typeof rawEntry.enabled !== "boolean") {
-            throw new TypeError(
-                `Extension registry entry ${id}.enabled must be boolean.`,
-            );
+            throw new TypeError(`Extension registry entry ${id}.enabled must be boolean.`);
         }
         extensions[id] = {
             enabled: rawEntry.enabled,
             ...(rawEntry.lastKnownGoodGeneration === undefined
                 ? {}
                 : {
-                      lastKnownGoodGeneration: readGeneration(
-                          rawEntry.lastKnownGoodGeneration,
-                          id,
-                      ),
+                      lastKnownGoodGeneration: readGeneration(rawEntry.lastKnownGoodGeneration, id),
                   }),
             ...(rawEntry.selectedGeneration === undefined
                 ? {}
                 : {
-                      selectedGeneration: readGeneration(
-                          rawEntry.selectedGeneration,
-                          id,
-                      ),
+                      selectedGeneration: readGeneration(rawEntry.selectedGeneration, id),
                   }),
         };
     }
@@ -103,10 +88,7 @@ export function cloneExtensionRegistry(
 ): ExtensionRegistrySnapshot {
     return {
         extensions: Object.fromEntries(
-            Object.entries(snapshot.extensions).map(([id, entry]) => [
-                id,
-                { ...entry },
-            ]),
+            Object.entries(snapshot.extensions).map(([id, entry]) => [id, { ...entry }]),
         ),
         schemaVersion: snapshot.schemaVersion,
     };
@@ -126,9 +108,7 @@ export function assertExtensionGeneration(generation: string): void {
 
 function readGeneration(value: unknown, id: string): string {
     if (typeof value !== "string") {
-        throw new TypeError(
-            `Extension registry generation for ${id} must be a string.`,
-        );
+        throw new TypeError(`Extension registry generation for ${id} must be a string.`);
     }
     assertExtensionGeneration(value);
     return value;

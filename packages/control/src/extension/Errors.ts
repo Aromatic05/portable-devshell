@@ -1,17 +1,10 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
-import {
-    controlErrorCodes,
-    createRemoteError,
-    toRemoteErrorBody,
-} from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, toRemoteErrorBody } from "@portable-devshell/shared";
 
 export class ExtensionCandidatePublicationError extends Error {
     constructor(generation: string, cause: unknown) {
         const detail = cause instanceof Error ? cause.message : String(cause);
-        super(
-            `Extension generation ${generation} failed before publication: ${detail}`,
-            { cause },
-        );
+        super(`Extension generation ${generation} failed before publication: ${detail}`, { cause });
         this.name = "ExtensionCandidatePublicationError";
     }
 }
@@ -78,9 +71,7 @@ export function extensionDependencyUnavailable(
         details: {
             extensionId,
             reason,
-            ...(options?.serviceId === undefined
-                ? {}
-                : { serviceId: options.serviceId }),
+            ...(options?.serviceId === undefined ? {} : { serviceId: options.serviceId }),
         },
         message: `Extension dependency ${extensionId} is unavailable: ${reason}.`,
         retryable: options?.retryable ?? false,

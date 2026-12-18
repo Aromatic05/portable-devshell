@@ -37,7 +37,8 @@ impl RootfsDir {
         for seg in segments {
             let c_seg = CString::new(seg.as_bytes())
                 .map_err(|_| format!("invalid path segment in {rel}"))?;
-            let mk = unsafe { libc::mkdirat(current.as_raw_fd(), c_seg.as_ptr(), mode as libc::mode_t) };
+            let mk =
+                unsafe { libc::mkdirat(current.as_raw_fd(), c_seg.as_ptr(), mode as libc::mode_t) };
             if mk != 0 {
                 let err = io::Error::last_os_error();
                 if err.raw_os_error() != Some(libc::EEXIST) {
@@ -91,8 +92,8 @@ impl RootfsDir {
         let Some(parent_fd) = self.open_existing_dir(&parents, rel)? else {
             return Ok(false);
         };
-        let c_name = CString::new(name.as_bytes())
-            .map_err(|_| format!("invalid file name in {rel}"))?;
+        let c_name =
+            CString::new(name.as_bytes()).map_err(|_| format!("invalid file name in {rel}"))?;
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
         let rc = unsafe {
             libc::fstatat(
@@ -121,7 +122,15 @@ impl RootfsDir {
         };
         let name = CString::new(name).map_err(|_| format!("invalid file name in {rel}"))?;
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstatat(parent.as_raw_fd(), name.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        if unsafe {
+            libc::fstatat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::NotFound {
                 return Ok(false);
@@ -136,8 +145,8 @@ impl RootfsDir {
         let Some(parent_fd) = self.open_existing_dir(&parents, rel)? else {
             return Ok(None);
         };
-        let c_name = CString::new(name.as_bytes())
-            .map_err(|_| format!("invalid file name in {rel}"))?;
+        let c_name =
+            CString::new(name.as_bytes()).map_err(|_| format!("invalid file name in {rel}"))?;
         let raw = unsafe {
             libc::openat(
                 parent_fd.as_raw_fd(),
@@ -155,7 +164,10 @@ impl RootfsDir {
         let owned = unsafe { OwnedFd::from_raw_fd(raw) };
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstat(owned.as_raw_fd(), &mut stat) } != 0 {
-            return Err(format!("fstat {rel} failed: {}", io::Error::last_os_error()));
+            return Err(format!(
+                "fstat {rel} failed: {}",
+                io::Error::last_os_error()
+            ));
         }
         if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
             return Err(format!("refusing to read non-regular file {rel}"));
@@ -204,8 +216,8 @@ impl RootfsDir {
     /// Atomically copy a host file into a relative destination inside the rootfs
     /// without following symlinks in any component of the destination path.
     pub fn copy_file_atomic(&self, src: &Path, rel_dst: &str, mode: u32) -> Result<(), String> {
-        let mut input = File::open(src)
-            .map_err(|err| format!("failed to open {}: {err}", src.display()))?;
+        let mut input =
+            File::open(src).map_err(|err| format!("failed to open {}: {err}", src.display()))?;
         let (parents, name) = split_parent_and_name(rel_dst)?;
         let parent_rel = parents.join("/");
         let parent_fd = if parent_rel.is_empty() {
@@ -215,9 +227,8 @@ impl RootfsDir {
         };
         let (tmp_name, mut output) = create_temp_file_in_dir(&parent_fd, name, mode)?;
         let copy_res = (|| -> Result<(), String> {
-            io::copy(&mut input, &mut output).map_err(|err| {
-                format!("failed to copy {} -> {rel_dst}: {err}", src.display())
-            })?;
+            io::copy(&mut input, &mut output)
+                .map_err(|err| format!("failed to copy {} -> {rel_dst}: {err}", src.display()))?;
             let _ = output.sync_all();
             let rc = unsafe { libc::fchmod(output.as_raw_fd(), (mode & 0o7777) as libc::mode_t) };
             if rc != 0 {
@@ -251,7 +262,11 @@ fn dup_dir_fd(fd: &OwnedFd) -> Result<OwnedFd, String> {
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 }
 
-fn open_child_dir_nofollow(parent: &OwnedFd, c_seg: &CString, label: &str) -> Result<OwnedFd, String> {
+fn open_child_dir_nofollow(
+    parent: &OwnedFd,
+    c_seg: &CString,
+    label: &str,
+) -> Result<OwnedFd, String> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let raw = unsafe { libc::openat(parent.as_raw_fd(), c_seg.as_ptr(), flags) };
     if raw < 0 {
@@ -301,7 +316,8 @@ fn create_temp_file_in_dir(
         let tmp_name = format!(".{target_name}.tmp.{pid}.{attempt}");
         let c_tmp = CString::new(tmp_name.as_bytes())
             .map_err(|_| format!("invalid temp name for {target_name}"))?;
-        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         let raw = unsafe {
             libc::openat(
                 parent.as_raw_fd(),
@@ -327,7 +343,10 @@ fn unlink_in_dir(parent: &OwnedFd, name: &str) -> Result<(), String> {
     let c_name = CString::new(name.as_bytes()).map_err(|_| "invalid name".to_string())?;
     let rc = unsafe { libc::unlinkat(parent.as_raw_fd(), c_name.as_ptr(), 0) };
     if rc != 0 {
-        return Err(format!("unlinkat {name} failed: {}", io::Error::last_os_error()));
+        return Err(format!(
+            "unlinkat {name} failed: {}",
+            io::Error::last_os_error()
+        ));
     }
     Ok(())
 }

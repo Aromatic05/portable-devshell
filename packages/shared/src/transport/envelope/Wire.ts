@@ -24,44 +24,57 @@ export class EnvelopeSizeError extends Error {
 
 export type SecurePacket =
     | {
-        readonly protocol: "secure";
-        readonly kind: "init";
-        readonly sessionId: Uint8Array;
-        readonly senderKey: Uint8Array;
-        readonly encapsulatedKey: Uint8Array;
-        readonly ciphertext: Uint8Array;
-        readonly hops: number;
-    }
+          readonly protocol: "secure";
+          readonly kind: "init";
+          readonly sessionId: Uint8Array;
+          readonly senderKey: Uint8Array;
+          readonly encapsulatedKey: Uint8Array;
+          readonly ciphertext: Uint8Array;
+          readonly hops: number;
+      }
     | {
-        readonly protocol: "secure";
-        readonly kind: "record";
-        readonly sessionId: Uint8Array;
-        readonly sequence: number;
-        readonly ciphertext: Uint8Array;
-        readonly hops: number;
-    };
+          readonly protocol: "secure";
+          readonly kind: "record";
+          readonly sessionId: Uint8Array;
+          readonly sequence: number;
+          readonly ciphertext: Uint8Array;
+          readonly hops: number;
+      };
 
 export function isSecurePacket(packet: Packet): packet is SecurePacket {
-    return typeof packet === "object" && packet !== null &&
-        (packet as { protocol?: unknown }).protocol === "secure";
+    return (
+        typeof packet === "object" &&
+        packet !== null &&
+        (packet as { protocol?: unknown }).protocol === "secure"
+    );
 }
 
 export function encodeSecureInitPayload(credential: string, envelope: Envelope): Uint8Array {
     return protobuf.Writer.create()
-        .uint32(10).string(credential)
-        .uint32(18).bytes(encodeWireEnvelope(envelope))
+        .uint32(10)
+        .string(credential)
+        .uint32(18)
+        .bytes(encodeWireEnvelope(envelope))
         .finish();
 }
 
-export function decodeSecureInitPayload(bytes: Uint8Array): { credential: string; envelope: Envelope } {
+export function decodeSecureInitPayload(bytes: Uint8Array): {
+    credential: string;
+    envelope: Envelope;
+} {
     const reader = protobuf.Reader.create(bytes);
     let credential: unknown, envelopeBytes: Uint8Array | undefined;
     while (reader.pos < reader.len) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
-            case 1: credential = reader.string(); break;
-            case 2: envelopeBytes = reader.bytes(); break;
-            default: reader.skipType(tag & 7);
+            case 1:
+                credential = reader.string();
+                break;
+            case 2:
+                envelopeBytes = reader.bytes();
+                break;
+            default:
+                reader.skipType(tag & 7);
         }
     }
     const decoded = envelopeBytes && decodeWireEnvelope(envelopeBytes);
@@ -72,22 +85,28 @@ export function decodeSecureInitPayload(bytes: Uint8Array): { credential: string
 
 export function encodeSecureRecordPayload(envelope?: Envelope, credential?: string): Uint8Array {
     const writer = protobuf.Writer.create();
-    if (envelope !== undefined)
-        writer.uint32(10).bytes(encodeWireEnvelope(envelope));
-    if (credential !== undefined && credential.length > 0)
-        writer.uint32(18).string(credential);
+    if (envelope !== undefined) writer.uint32(10).bytes(encodeWireEnvelope(envelope));
+    if (credential !== undefined && credential.length > 0) writer.uint32(18).string(credential);
     return writer.finish();
 }
 
-export function decodeSecureRecordPayload(bytes: Uint8Array): { envelope?: Envelope; credential?: string } {
+export function decodeSecureRecordPayload(bytes: Uint8Array): {
+    envelope?: Envelope;
+    credential?: string;
+} {
     const reader = protobuf.Reader.create(bytes);
     let envelopeBytes: Uint8Array | undefined, credential: string | undefined;
     while (reader.pos < reader.len) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
-            case 1: envelopeBytes = reader.bytes(); break;
-            case 2: credential = reader.string(); break;
-            default: reader.skipType(tag & 7);
+            case 1:
+                envelopeBytes = reader.bytes();
+                break;
+            case 2:
+                credential = reader.string();
+                break;
+            default:
+                reader.skipType(tag & 7);
         }
     }
     let envelope: Envelope | undefined;
@@ -107,8 +126,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 
 export function encodeWireEnvelope(envelope: Envelope): Uint8Array {
     const writer = encodeEnvelope(protobuf.Writer.create().fork(), envelope);
-    if (writer.len > ENVELOPE_MAX_SIZE)
-        throw new EnvelopeSizeError(writer.len);
+    if (writer.len > ENVELOPE_MAX_SIZE) throw new EnvelopeSizeError(writer.len);
     return writer.ldelim().finish();
 }
 
@@ -123,8 +141,7 @@ export function decodeWireEnvelope(
         if (error instanceof RangeError) return undefined;
         throw error;
     }
-    if (length > ENVELOPE_MAX_SIZE)
-        throw new EnvelopeSizeError(length);
+    if (length > ENVELOPE_MAX_SIZE) throw new EnvelopeSizeError(length);
     if (reader.len - reader.pos < length) return undefined;
     const end = reader.pos + length;
     const value = decodeEnvelope(reader, end);
@@ -138,10 +155,7 @@ export function decodeWireEnvelope(
     };
 }
 
-function encodeEnvelope(
-    writer: protobuf.Writer,
-    value: Envelope,
-): protobuf.Writer {
+function encodeEnvelope(writer: protobuf.Writer, value: Envelope): protobuf.Writer {
     encodeAddress(writer.uint32(10).fork(), value.source).ldelim();
     encodeAddress(writer.uint32(18).fork(), value.dest).ldelim();
     encodePacket(writer.uint32(26).fork(), value.packet).ldelim();
@@ -178,15 +192,9 @@ function encodePacket(writer: protobuf.Writer, value: Packet): protobuf.Writer {
         return writer;
     }
     const packet = Input.record(value, "Packet");
-    if (
-        packet.protocol === "stream" &&
-        packet.type === "data" &&
-        packet.bytes !== undefined
-    ) {
+    if (packet.protocol === "stream" && packet.type === "data" && packet.bytes !== undefined) {
         if (packet.message !== undefined)
-            throw new Error(
-                "Stream DATA cannot contain both bytes and message.",
-            );
+            throw new Error("Stream DATA cannot contain both bytes and message.");
         const stream = writer.uint32(18).fork();
         stream.uint32(10).string(requiredString(packet.id, "Stream id"));
         stream.uint32(16).uint64(requiredInteger(packet.seq, "Stream seq"));
@@ -202,10 +210,7 @@ function encodePacket(writer: protobuf.Writer, value: Packet): protobuf.Writer {
     return writer;
 }
 
-function decodeEnvelope(
-    reader: protobuf.Reader,
-    end: number,
-): Record<string, unknown> {
+function decodeEnvelope(reader: protobuf.Reader, end: number): Record<string, unknown> {
     const value: Record<string, unknown> = {};
     while (reader.pos < end) {
         const tag = reader.uint32();
@@ -226,10 +231,7 @@ function decodeEnvelope(
     return value;
 }
 
-function decodeWireAddress(
-    reader: protobuf.Reader,
-    end: number,
-): Record<string, unknown> {
+function decodeWireAddress(reader: protobuf.Reader, end: number): Record<string, unknown> {
     const value: Record<string, unknown> = {};
     while (reader.pos < end) {
         const tag = reader.uint32();
@@ -247,10 +249,7 @@ function decodeWireAddress(
     return value;
 }
 
-function decodePacketMessage(
-    reader: protobuf.Reader,
-    end: number,
-): Record<string, unknown> {
+function decodePacketMessage(reader: protobuf.Reader, end: number): Record<string, unknown> {
     const value: Record<string, unknown> = {};
     while (reader.pos < end) {
         const tag = reader.uint32();
@@ -279,7 +278,9 @@ function decodeSecurePacket(reader: protobuf.Reader, end: number): Record<string
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
-            case 1: value.hops = reader.uint32(); break;
+            case 1:
+                value.hops = reader.uint32();
+                break;
             case 2:
                 value.init = decodeSecureInit(reader, readEnd(reader));
                 value.body = "init";
@@ -288,7 +289,8 @@ function decodeSecurePacket(reader: protobuf.Reader, end: number): Record<string
                 value.record = decodeSecureRecord(reader, readEnd(reader));
                 value.body = "record";
                 break;
-            default: reader.skipType(tag & 7);
+            default:
+                reader.skipType(tag & 7);
         }
     }
     return value;
@@ -299,11 +301,20 @@ function decodeSecureInit(reader: protobuf.Reader, end: number): Record<string, 
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
-            case 1: value.sessionId = reader.bytes(); break;
-            case 2: value.senderKey = reader.bytes(); break;
-            case 3: value.encapsulatedKey = reader.bytes(); break;
-            case 4: value.ciphertext = reader.bytes(); break;
-            default: reader.skipType(tag & 7);
+            case 1:
+                value.sessionId = reader.bytes();
+                break;
+            case 2:
+                value.senderKey = reader.bytes();
+                break;
+            case 3:
+                value.encapsulatedKey = reader.bytes();
+                break;
+            case 4:
+                value.ciphertext = reader.bytes();
+                break;
+            default:
+                reader.skipType(tag & 7);
         }
     }
     return value;
@@ -314,19 +325,23 @@ function decodeSecureRecord(reader: protobuf.Reader, end: number): Record<string
     while (reader.pos < end) {
         const tag = reader.uint32();
         switch (tag >>> 3) {
-            case 1: value.sessionId = reader.bytes(); break;
-            case 2: value.sequence = uint64Number(reader.uint64()); break;
-            case 3: value.ciphertext = reader.bytes(); break;
-            default: reader.skipType(tag & 7);
+            case 1:
+                value.sessionId = reader.bytes();
+                break;
+            case 2:
+                value.sequence = uint64Number(reader.uint64());
+                break;
+            case 3:
+                value.ciphertext = reader.bytes();
+                break;
+            default:
+                reader.skipType(tag & 7);
         }
     }
     return value;
 }
 
-function decodeStreamData(
-    reader: protobuf.Reader,
-    end: number,
-): Record<string, unknown> {
+function decodeStreamData(reader: protobuf.Reader, end: number): Record<string, unknown> {
     const value: Record<string, unknown> = {};
     while (reader.pos < end) {
         const tag = reader.uint32();
@@ -428,7 +443,6 @@ function requiredInteger(value: unknown, name: string): number {
 }
 
 function requiredBytes(value: unknown, name: string): Uint8Array {
-    if (!(value instanceof Uint8Array))
-        throw new Error(`${name} must be bytes.`);
+    if (!(value instanceof Uint8Array)) throw new Error(`${name} must be bytes.`);
     return value;
 }

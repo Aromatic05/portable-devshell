@@ -53,9 +53,7 @@ async function runCommandStream(
     const protocol = new Stream(await endpoint.connect("@control", "extension"));
     const stream = await protocol.open("cliCommandStream", {
         argv: [...argv],
-        ...(options.asSpace === undefined
-            ? {}
-            : { asSpace: options.asSpace }),
+        ...(options.asSpace === undefined ? {} : { asSpace: options.asSpace }),
         commandId,
         ...(options.defaultInstance === undefined
             ? {}
@@ -66,7 +64,9 @@ async function runCommandStream(
     });
     let relay: InputRelay | undefined;
     const aborted = () =>
-        void stream.cancel({ message: Errors.abort(options.signal!, "CLI command was aborted.").message });
+        void stream.cancel({
+            message: Errors.abort(options.signal!, "CLI command was aborted.").message,
+        });
     options.signal?.addEventListener("abort", aborted, { once: true });
     try {
         while (true) {
@@ -82,16 +82,14 @@ async function runCommandStream(
                 const payload = Input.asRecord(event.payload);
                 if (typeof payload?.chunk !== "string")
                     throw new Error(`Invalid ${event.name} payload.`);
-                (event.name === "stdout"
-                    ? options.relay?.stdout
-                    : options.relay?.stderr
-                )?.write(payload.chunk);
+                (event.name === "stdout" ? options.relay?.stdout : options.relay?.stderr)?.write(
+                    payload.chunk,
+                );
                 continue;
             }
             if (event.name === "terminal") {
                 const payload = Input.asRecord(event.payload);
-                if (typeof payload?.raw !== "boolean")
-                    throw new Error("Invalid terminal payload.");
+                if (typeof payload?.raw !== "boolean") throw new Error("Invalid terminal payload.");
                 if (relay === undefined && options.relay !== undefined)
                     relay = attachInput(options.relay.input, stream, payload.raw);
             }

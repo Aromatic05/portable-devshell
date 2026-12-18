@@ -5,10 +5,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import ts from "typescript";
 
-const configDirectory = resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "../../../../src/config",
-);
+const configDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../src/config");
 const projectRoot = resolve(configDirectory, "../../../..");
 
 test("Config relative module references resolve", async () => {
@@ -42,9 +39,7 @@ test("Config relative module references resolve", async () => {
                     ts.sys,
                 );
                 if (resolution.resolvedModule === undefined) {
-                    unresolved.push(
-                        `${relative(configDirectory, sourceFilePath)} -> ${specifier}`,
-                    );
+                    unresolved.push(`${relative(configDirectory, sourceFilePath)} -> ${specifier}`);
                 }
             }
             ts.forEachChild(node, visit);

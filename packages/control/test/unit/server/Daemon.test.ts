@@ -57,10 +57,7 @@ test("a daemon tears down a started server when pid publication fails", async ()
         } as never,
     });
 
-    await assert.rejects(
-        daemon.start(),
-        (error: unknown) => error === publicationFailure,
-    );
+    await assert.rejects(daemon.start(), (error: unknown) => error === publicationFailure);
 
     assert.equal(stopCalls, 1);
 });
@@ -125,9 +122,7 @@ test("a failed daemon stop never logs that the server stopped", async () => {
     await daemon.start();
     await assert.rejects(
         daemon.stop(),
-        (error: unknown) =>
-            error instanceof AggregateError &&
-            error.errors.includes(stopFailure),
+        (error: unknown) => error instanceof AggregateError && error.errors.includes(stopFailure),
     );
     assert.equal(logs.includes("control server stopped"), false);
 });

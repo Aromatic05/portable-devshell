@@ -53,13 +53,16 @@ export class CommentService {
             ctxId = await this.#store.handoffRecipient(id, candidate);
             if (ctxId === undefined) throw new Error("Terminal handoff recipient was not recorded");
         }
-        await this.queue({ ctxId, text }, {
-            instance: this.#instanceName,
-            ctxId,
-            workspace: "terminal.handoff",
-            mailId: id,
-            kind: "terminal.handoff",
-        });
+        await this.queue(
+            { ctxId, text },
+            {
+                instance: this.#instanceName,
+                ctxId,
+                workspace: "terminal.handoff",
+                mailId: id,
+                kind: "terminal.handoff",
+            },
+        );
     }
 
     async queue(
@@ -72,16 +75,11 @@ export class CommentService {
                 this.#instanceName,
                 input,
             ).record;
-            const previousControlState = await this.#store.readControlState(
-                record.ctxId,
-            );
+            const previousControlState = await this.#store.readControlState(record.ctxId);
             const admission = await this.#store.insertComment(record, identity);
             if (!admission.queuedEventPending) return admission.record;
             try {
-                await this.#appendEvent(
-                    "context.message.queued",
-                    eventData(admission.record),
-                );
+                await this.#appendEvent("context.message.queued", eventData(admission.record));
                 if (identity !== undefined) await this.#store.acknowledgeQueuedEvent(identity);
                 return admission.record;
             } catch (error) {
@@ -89,18 +87,13 @@ export class CommentService {
                 // Preserve them and retry the wakeup with the same ID on replay.
                 if (identity !== undefined) throw error;
                 await this.#markFailed([record], error);
-                await this.#store.writeControlState(
-                    record.ctxId,
-                    previousControlState,
-                );
+                await this.#store.writeControlState(record.ctxId, previousControlState);
                 throw error;
             }
         });
     }
 
-    async list(
-        input: ContextMessageListInput | string = {},
-    ): Promise<ContextMessageRecord[]> {
+    async list(input: ContextMessageListInput | string = {}): Promise<ContextMessageRecord[]> {
         return await this.#runExclusive(async () => {
             const query = typeof input === "string" ? { ctxId: input } : input;
             return await this.#store.listComments(query);
@@ -135,9 +128,7 @@ export class CommentService {
                     );
                     await this.#recordDelivered(delivered);
                     state = await this.#store.readControlState(ctxId);
-                    const comment = delivered
-                        .map((record) => record.text)
-                        .join("\n\n");
+                    const comment = delivered.map((record) => record.text).join("\n\n");
                     if (state.stoppedByCommentId !== undefined) {
                         return {
                             ...(comment.length === 0 ? {} : { comment }),
@@ -149,8 +140,7 @@ export class CommentService {
                         .reverse()
                         .find(
                             (record) =>
-                                parseContextMessageDirective(record.text)
-                                    .directive === "resume",
+                                parseContextMessageDirective(record.text).directive === "resume",
                         );
                     if (resume !== undefined) {
                         return {
@@ -165,20 +155,13 @@ export class CommentService {
                 }
                 return { commentId: stoppedByCommentId, kind: "stop" };
             }
-            if (
-                toolName === "progress_report" ||
-                state.pendingPushCommentId === undefined
-            ) {
+            if (toolName === "progress_report" || state.pendingPushCommentId === undefined) {
                 return { kind: "allow" };
             }
-            const remaining =
-                state.pushToolCallsRemaining ??
-                CONTEXT_MESSAGE_PUSH_TOOL_BUDGET;
+            const remaining = state.pushToolCallsRemaining ?? CONTEXT_MESSAGE_PUSH_TOOL_BUDGET;
             if (remaining <= 0) {
                 if (state.pushMessage === undefined) {
-                    throw new Error(
-                        "Message Push deadline has no push message.",
-                    );
+                    throw new Error("Message Push deadline has no push message.");
                 }
                 return {
                     comment: state.pushMessage,
@@ -205,8 +188,7 @@ export class CommentService {
                 throw new Error("Message Push state is incomplete.");
             }
             const push =
-                state.pendingPushCommentId === undefined ||
-                state.pushMessage === undefined
+                state.pendingPushCommentId === undefined || state.pushMessage === undefined
                     ? undefined
                     : {
                           commentId: state.pendingPushCommentId,
@@ -222,9 +204,7 @@ export class CommentService {
     }
 
     async failAllPending(reason: string): Promise<ContextMessageRecord[]> {
-        return await this.#runExclusive(
-            async () => await this.#failAllPending(reason),
-        );
+        return await this.#runExclusive(async () => await this.#failAllPending(reason));
     }
 
     retire(reason?: string): Promise<void> {
@@ -236,34 +216,23 @@ export class CommentService {
         return this.#retirement;
     }
 
-    async failPending(
-        ctxId: string,
-        reason: string,
-    ): Promise<ContextMessageRecord[]> {
+    async failPending(ctxId: string, reason: string): Promise<ContextMessageRecord[]> {
         return await this.#runExclusive(async () => {
             const records = await this.#store.pendingComments(ctxId);
             if (records.length > 0) await this.#markFailed(records, reason);
             await this.#store.writeControlState(ctxId, {});
             if (records.length === 0) return [];
             const ids = new Set(records.map((record) => record.id));
-            return (await this.#store.listComments({ ctxId })).filter(
-                (message) => ids.has(message.id),
+            return (await this.#store.listComments({ ctxId })).filter((message) =>
+                ids.has(message.id),
             );
         });
     }
 
-    async consumePending(
-        ctxId: string,
-        callId: string,
-    ): Promise<ContextMessageReadResult> {
+    async consumePending(ctxId: string, callId: string): Promise<ContextMessageReadResult> {
         const delivered = await this.#runExclusive(async () => {
-            if ((await this.#store.pendingComments(ctxId)).length === 0)
-                return [];
-            return await this.#store.deliverComments(
-                ctxId,
-                callId,
-                new Date().toISOString(),
-            );
+            if ((await this.#store.pendingComments(ctxId)).length === 0) return [];
+            return await this.#store.deliverComments(ctxId, callId, new Date().toISOString());
         });
         const comment = delivered.map((message) => message.text).join("\n\n");
         if (delivered.length > 0) {
@@ -271,8 +240,7 @@ export class CommentService {
                 callId,
                 comment,
                 ctxId,
-                deliveredAt:
-                    delivered[0]?.deliveredAt ?? new Date().toISOString(),
+                deliveredAt: delivered[0]?.deliveredAt ?? new Date().toISOString(),
                 ids: delivered.map((message) => message.id),
                 status: "delivered",
             }).catch(() => undefined);
@@ -288,9 +256,7 @@ export class CommentService {
         };
     }
 
-    async #recordDelivered(
-        records: readonly ContextMessageRecord[],
-    ): Promise<void> {
+    async #recordDelivered(records: readonly ContextMessageRecord[]): Promise<void> {
         if (records.length === 0) return;
         const first = records[0]!;
         await this.#appendEvent("context.message.delivered", {
@@ -303,10 +269,7 @@ export class CommentService {
         }).catch(() => undefined);
     }
 
-    async #markFailed(
-        records: readonly ContextMessageRecord[],
-        error: unknown,
-    ): Promise<void> {
+    async #markFailed(records: readonly ContextMessageRecord[], error: unknown): Promise<void> {
         const message = error instanceof Error ? error.message : String(error);
         const ids = new Set(records.map((record) => record.id));
         await this.#store.failComments(ids, message, new Date().toISOString());
@@ -325,17 +288,11 @@ export class CommentService {
         await this.#store.clearAllControlStates();
         if (records.length === 0) return [];
         const ids = new Set(records.map((record) => record.id));
-        return (await this.#store.listComments()).filter((message) =>
-            ids.has(message.id),
-        );
+        return (await this.#store.listComments()).filter((message) => ids.has(message.id));
     }
 
-    async #runExclusive<T>(
-        operation: () => Promise<T>,
-        allowRetired = false,
-    ): Promise<T> {
-        if (this.#retired && !allowRetired)
-            throw retiredCommentService(this.#instanceName);
+    async #runExclusive<T>(operation: () => Promise<T>, allowRetired = false): Promise<T> {
+        if (this.#retired && !allowRetired) throw retiredCommentService(this.#instanceName);
         const previous = this.#operation;
         let release!: () => void;
         this.#operation = new Promise<void>((resolve) => {

@@ -1,8 +1,5 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
-import {
-    entries,
-    type SkillEntryBinding,
-} from "@portable-devshell/extension/skill";
+import { entries, type SkillEntryBinding } from "@portable-devshell/extension/skill";
 
 import type {
     ExtensionPointSandboxBridge,
@@ -10,41 +7,36 @@ import type {
 } from "../../../registration/PointRegistry.js";
 import type { ExtensionSandboxPointCodec } from "../../../sandbox/bridge/PointCodec.js";
 
-export const skillEntriesSandboxCodec: ExtensionSandboxPointCodec =
-    Object.freeze({
-        describeBinding(
-            binding: unknown,
-            context: ExtensionPointValidationContext,
-        ): ExtensionJsonValue {
-            validateSkillEntryBinding(binding, context);
-            return Object.freeze({
-                directory: binding.directory,
-                kind: "directory",
-            });
-        },
-        id: entries.id,
-        async invokeBinding(
-            _binding: unknown,
-            _input: ExtensionJsonValue | undefined,
-            _signal: AbortSignal,
-            context: ExtensionPointValidationContext,
-        ): Promise<unknown> {
-            throw new TypeError(
-                `Extension ${context.extensionId} ${entries.id}/${context.id} does not support sandbox invocation.`,
-            );
-        },
-    });
+export const skillEntriesSandboxCodec: ExtensionSandboxPointCodec = Object.freeze({
+    describeBinding(
+        binding: unknown,
+        context: ExtensionPointValidationContext,
+    ): ExtensionJsonValue {
+        validateSkillEntryBinding(binding, context);
+        return Object.freeze({
+            directory: binding.directory,
+            kind: "directory",
+        });
+    },
+    id: entries.id,
+    async invokeBinding(
+        _binding: unknown,
+        _input: ExtensionJsonValue | undefined,
+        _signal: AbortSignal,
+        context: ExtensionPointValidationContext,
+    ): Promise<unknown> {
+        throw new TypeError(
+            `Extension ${context.extensionId} ${entries.id}/${context.id} does not support sandbox invocation.`,
+        );
+    },
+});
 
 export function createSkillEntrySandboxBinding(
     descriptor: ExtensionJsonValue,
     context: ExtensionPointValidationContext,
     _bridge: ExtensionPointSandboxBridge,
 ): SkillEntryBinding {
-    if (
-        typeof descriptor !== "object" ||
-        descriptor === null ||
-        Array.isArray(descriptor)
-    ) {
+    if (typeof descriptor !== "object" || descriptor === null || Array.isArray(descriptor)) {
         throw new TypeError(
             `Extension ${context.extensionId} ${entries.id}/${context.id} sandbox descriptor is invalid.`,
         );
@@ -52,9 +44,7 @@ export function createSkillEntrySandboxBinding(
     const record = descriptor as Record<string, ExtensionJsonValue>;
     if (
         record.kind !== "directory" ||
-        Object.keys(record).some(
-            (key) => key !== "directory" && key !== "kind",
-        ) ||
+        Object.keys(record).some((key) => key !== "directory" && key !== "kind") ||
         typeof record.directory !== "string" ||
         record.directory.length === 0
     ) {

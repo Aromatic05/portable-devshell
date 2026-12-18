@@ -32,14 +32,8 @@ export function negotiateControlProtocol(
         });
     }
     if (
-        Protocol.compareVersion(
-            request.protocolRange.min,
-            CONTROL_PROTOCOL_VERSION,
-        ) > 0 ||
-        Protocol.compareVersion(
-            request.protocolRange.max,
-            CONTROL_PROTOCOL_VERSION,
-        ) < 0
+        Protocol.compareVersion(request.protocolRange.min, CONTROL_PROTOCOL_VERSION) > 0 ||
+        Protocol.compareVersion(request.protocolRange.max, CONTROL_PROTOCOL_VERSION) < 0
     ) {
         throw createRemoteError({
             code: TRANSPORT_PROTOCOL_VERSION_UNSUPPORTED_CODE,
@@ -58,35 +52,20 @@ export function negotiateControlProtocol(
     };
 }
 
-export function readControlHelloRequest(
-    payload: JsonValue | undefined,
-): ControlHelloRequest {
-    if (
-        typeof payload !== "object" ||
-        payload === null ||
-        Array.isArray(payload)
-    )
+export function readControlHelloRequest(payload: JsonValue | undefined): ControlHelloRequest {
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload))
         throw invalidHello("server.hello requires an object payload.");
     const clientKind = payload.clientKind;
     if (clientKind !== "cli" && clientKind !== "tui" && clientKind !== "web")
-        throw invalidHello(
-            "server.hello clientKind must be cli, tui, or web.",
-        );
-    if (
-        payload.clientVersion !== undefined &&
-        typeof payload.clientVersion !== "string"
-    )
+        throw invalidHello("server.hello clientKind must be cli, tui, or web.");
+    if (payload.clientVersion !== undefined && typeof payload.clientVersion !== "string")
         throw invalidHello("server.hello clientVersion must be a string.");
     const base: Pick<ControlHelloRequest, "clientKind" | "clientVersion"> = {
         clientKind,
-        ...(payload.clientVersion === undefined
-            ? {}
-            : { clientVersion: payload.clientVersion }),
+        ...(payload.clientVersion === undefined ? {} : { clientVersion: payload.clientVersion }),
     };
     if (payload.protocolRange === undefined)
-        throw invalidHello(
-            "server.hello requires protocolRange with semantic versions.",
-        );
+        throw invalidHello("server.hello requires protocolRange with semantic versions.");
     return {
         ...base,
         protocolRange: readProtocolRange(payload.protocolRange),
@@ -99,17 +78,13 @@ function readProtocolRange(value: JsonValue): { max: string; min: string } {
     const min = value.min;
     const max = value.max;
     if (typeof min !== "string" || typeof max !== "string")
-        throw invalidHello(
-            "server.hello protocolRange min and max must be semantic versions.",
-        );
+        throw invalidHello("server.hello protocolRange min and max must be semantic versions.");
     if (Protocol.parseVersion(min) === undefined)
         throw Errors.invalidTarget(`Invalid Control protocol version ${min}.`);
     if (Protocol.parseVersion(max) === undefined)
         throw Errors.invalidTarget(`Invalid Control protocol version ${max}.`);
     if (Protocol.compareVersion(min, max) > 0)
-        throw Errors.invalidTarget(
-            "server.hello protocolRange min must not exceed max.",
-        );
+        throw Errors.invalidTarget("server.hello protocolRange min must not exceed max.");
     return { max, min };
 }
 

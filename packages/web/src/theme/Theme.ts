@@ -59,11 +59,8 @@ function applyThemeToDocument(theme: ThemePreference): void {
     const root = document.documentElement;
     root.dataset.themeMode = theme.mode;
     root.dataset.themePalette = theme.palette;
-    const metaColor =
-        THEME_META_COLORS[`${theme.palette}:${theme.mode}`] ?? "#0f1218";
-    const meta = document.querySelector<HTMLMetaElement>(
-        'meta[name="theme-color"]',
-    );
+    const metaColor = THEME_META_COLORS[`${theme.palette}:${theme.mode}`] ?? "#0f1218";
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (meta !== null) {
         meta.content = metaColor;
     }
@@ -84,10 +81,7 @@ export function setTheme(next: Partial<ThemePreference>): ThemePreference {
         mode: next.mode ?? currentTheme.mode,
         palette: next.palette ?? currentTheme.palette,
     });
-    if (
-        merged.mode === currentTheme.mode &&
-        merged.palette === currentTheme.palette
-    ) {
+    if (merged.mode === currentTheme.mode && merged.palette === currentTheme.palette) {
         return currentTheme;
     }
     currentTheme = merged;

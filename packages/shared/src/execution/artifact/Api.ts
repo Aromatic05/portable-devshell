@@ -6,12 +6,8 @@ import type {
 } from "./Model.js";
 
 export interface WorkerArtifactApi {
-    commitDirectory(
-        input: ArtifactDirectoryCommitInput,
-    ): Promise<ArtifactDirectoryRecord>;
-    inspectDirectory(
-        artifactId: string,
-    ): Promise<ArtifactDirectoryRecord | undefined>;
+    commitDirectory(input: ArtifactDirectoryCommitInput): Promise<ArtifactDirectoryRecord>;
+    inspectDirectory(artifactId: string): Promise<ArtifactDirectoryRecord | undefined>;
     listDirectories(): Promise<readonly ArtifactDirectoryRecord[]>;
     retainText(text: string): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }>;
     openArtifactPayload(

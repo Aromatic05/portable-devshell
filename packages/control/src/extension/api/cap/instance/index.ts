@@ -52,7 +52,10 @@ export interface ExtensionInstanceObserveCapabilityControlOptions {
     listEnvs?(): Promise<readonly ExtensionWorkspaceEnvRecord[]>;
     listConfigured(): readonly ExtensionConfiguredInstance[];
     process(name: string): ProcessTransport;
-    resolveEnv?(instance: string, workspace: string): Promise<ExtensionWorkspaceEnvRecord | undefined>;
+    resolveEnv?(
+        instance: string,
+        workspace: string,
+    ): Promise<ExtensionWorkspaceEnvRecord | undefined>;
     runtime(name: string): InstanceRuntimeTransport;
 }
 
@@ -69,9 +72,14 @@ export class ExtensionInstanceObserveCapabilityControl implements ExtensionInsta
         return this.#options.listEnvs === undefined ? [] : await this.#options.listEnvs();
     }
 
-    async resolveEnv(instance: string, workspace: string): Promise<ExtensionWorkspaceEnvRecord | undefined> {
+    async resolveEnv(
+        instance: string,
+        workspace: string,
+    ): Promise<ExtensionWorkspaceEnvRecord | undefined> {
         this.#assertAllowed();
-        return this.#options.resolveEnv === undefined ? undefined : await this.#options.resolveEnv(requireName(instance), workspace);
+        return this.#options.resolveEnv === undefined
+            ? undefined
+            : await this.#options.resolveEnv(requireName(instance), workspace);
     }
 
     async snapshot(name: string): Promise<ExtensionInstanceSnapshot> {
@@ -84,29 +92,38 @@ export class ExtensionInstanceObserveCapabilityControl implements ExtensionInsta
         return toSnapshot((await this.#options.process(name).refresh()).snapshot);
     }
 
-    async readLogs(name: string, query?: ExtensionInstanceLogQuery): Promise<readonly ExtensionInstanceLogEntry[]> {
+    async readLogs(
+        name: string,
+        query?: ExtensionInstanceLogQuery,
+    ): Promise<readonly ExtensionInstanceLogEntry[]> {
         this.#assertAllowed();
         return (await this.#options.process(name).readLogs(query)).map(toLogEntry);
     }
 
     async list(): Promise<readonly ExtensionInstanceRecord[]> {
         this.#assertAllowed();
-        return await Promise.all(this.#options.listConfigured().map(async (configured) => {
-            const snapshot = configured.enabled
-                ? await this.#options.process(configured.name).snapshot().then((v) => toSnapshot(v.snapshot)).catch(() => undefined)
-                : undefined;
-            return {
-                ...Input.compact({
-                    description: configured.description,
-                    snapshot,
-                    tags: configured.tags?.length ? [...configured.tags] : undefined,
-                }),
-                enabled: configured.enabled,
-                mcpEnabled: configured.mcpEnabled,
-                name: configured.name,
-                provider: configured.provider,
-            };
-        }));
+        return await Promise.all(
+            this.#options.listConfigured().map(async (configured) => {
+                const snapshot = configured.enabled
+                    ? await this.#options
+                          .process(configured.name)
+                          .snapshot()
+                          .then((v) => toSnapshot(v.snapshot))
+                          .catch(() => undefined)
+                    : undefined;
+                return {
+                    ...Input.compact({
+                        description: configured.description,
+                        snapshot,
+                        tags: configured.tags?.length ? [...configured.tags] : undefined,
+                    }),
+                    enabled: configured.enabled,
+                    mcpEnabled: configured.mcpEnabled,
+                    name: configured.name,
+                    provider: configured.provider,
+                };
+            }),
+        );
     }
 
     async watchEvents(name: string, watch: ExtensionInstanceEventWatch): Promise<void> {
@@ -123,12 +140,23 @@ export class ExtensionInstanceObserveCapabilityControl implements ExtensionInsta
             if (seed.kind === "gap") {
                 throw createRemoteError({
                     code: STREAM_GAP_CODE,
-                    details: { instance: name, latestSeq: seed.lastSeq, oldestAvailableSeq: seed.nextSeq, requestedFromSeq: fromSeq },
-                    message: "Requested event sequence is no longer available. Pull a fresh snapshot.",
+                    details: {
+                        instance: name,
+                        latestSeq: seed.lastSeq,
+                        oldestAvailableSeq: seed.nextSeq,
+                        requestedFromSeq: fromSeq,
+                    },
+                    message:
+                        "Requested event sequence is no longer available. Pull a fresh snapshot.",
                     retryable: true,
                 });
             }
-            await watch.onSeed({ events: seed.events.filter((e) => types === undefined || types.has(e.type)).map(toEvent), lastSeq: seed.lastSeq });
+            await watch.onSeed({
+                events: seed.events
+                    .filter((e) => types === undefined || types.has(e.type))
+                    .map(toEvent),
+                lastSeq: seed.lastSeq,
+            });
             fromSeq = seed.lastSeq + 1;
         }
         if (watch.signal.aborted) return;
@@ -144,10 +172,14 @@ export class ExtensionInstanceObserveCapabilityControl implements ExtensionInsta
                     return;
                 }
                 if (message.kind === "gap") {
-                    await watch.onGap?.({ lastSeq: message.gap.lastSeq, nextSeq: message.gap.nextSeq });
+                    await watch.onGap?.({
+                        lastSeq: message.gap.lastSeq,
+                        nextSeq: message.gap.nextSeq,
+                    });
                     continue;
                 }
-                if (types === undefined || types.has(message.event.type)) await watch.onEvent(toEvent(message.event));
+                if (types === undefined || types.has(message.event.type))
+                    await watch.onEvent(toEvent(message.event));
             }
         } finally {
             watch.signal.removeEventListener("abort", abort);
@@ -156,7 +188,10 @@ export class ExtensionInstanceObserveCapabilityControl implements ExtensionInsta
     }
 
     #assertAllowed(): void {
-        if (!this.#options.allowed) throw new Error(`Extension ${this.#options.extensionId} did not declare the instance.observe capability.`);
+        if (!this.#options.allowed)
+            throw new Error(
+                `Extension ${this.#options.extensionId} did not declare the instance.observe capability.`,
+            );
     }
 }
 
@@ -190,7 +225,10 @@ export class ExtensionInstanceManageCapabilityControl implements ExtensionInstan
         this.#assertAllowed();
         const v = await this.#options.create.createInstance(draft as JsonValue);
         return {
-            ...Input.compact({ mcpPath: v.mcpPath, snapshot: v.snapshot === undefined ? undefined : toSnapshot(v.snapshot) }),
+            ...Input.compact({
+                mcpPath: v.mcpPath,
+                snapshot: v.snapshot === undefined ? undefined : toSnapshot(v.snapshot),
+            }),
             enabled: v.enabled,
             name: v.name,
         };
@@ -222,18 +260,31 @@ export class ExtensionInstanceManageCapabilityControl implements ExtensionInstan
     }
 
     #assertAllowed(): void {
-        if (!this.#options.allowed) throw new Error(`Extension ${this.#options.extensionId} did not declare the instance.manage capability.`);
+        if (!this.#options.allowed)
+            throw new Error(
+                `Extension ${this.#options.extensionId} did not declare the instance.manage capability.`,
+            );
     }
 }
 
 export class ExtensionInstanceEventPublishCapabilityControl implements ExtensionInstanceEventPublishCapability {
-    constructor(private readonly options: { allowed: boolean; extensionId: string; runtime(name: string): InstanceRuntimeTransport }) {}
+    constructor(
+        private readonly options: {
+            allowed: boolean;
+            extensionId: string;
+            runtime(name: string): InstanceRuntimeTransport;
+        },
+    ) {}
 
     async appendEvent(name: string, type: string, data?: ExtensionJsonValue): Promise<void> {
         if (!this.options.allowed) {
-            throw new Error(`Extension ${this.options.extensionId} did not declare the instance.events.publish capability.`);
+            throw new Error(
+                `Extension ${this.options.extensionId} did not declare the instance.events.publish capability.`,
+            );
         }
-        await this.options.runtime(requireName(name)).appendEvent(requireEventType(type), data as JsonValue | undefined);
+        await this.options
+            .runtime(requireName(name))
+            .appendEvent(requireEventType(type), data as JsonValue | undefined);
     }
 }
 
@@ -267,7 +318,13 @@ function toSnapshot(v: {
 
 function toLogEntry(v: InstanceLogEntry): ExtensionInstanceLogEntry {
     return {
-        ...Input.compact({ callId: v.callId, ctxId: v.ctxId, requestId: v.requestId, source: v.source, toolName: v.toolName }),
+        ...Input.compact({
+            callId: v.callId,
+            ctxId: v.ctxId,
+            requestId: v.requestId,
+            source: v.source,
+            toolName: v.toolName,
+        }),
         at: v.at,
         instanceName: v.instanceName,
         message: v.message,
@@ -276,7 +333,13 @@ function toLogEntry(v: InstanceLogEntry): ExtensionInstanceLogEntry {
     };
 }
 
-function toEvent(v: { at: string; data?: JsonValue; instanceName: string; seq: number; type: string }): ExtensionInstanceEvent {
+function toEvent(v: {
+    at: string;
+    data?: JsonValue;
+    instanceName: string;
+    seq: number;
+    type: string;
+}): ExtensionInstanceEvent {
     return {
         ...Input.compact({ data: v.data as ExtensionJsonValue | undefined }),
         at: v.at,

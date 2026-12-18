@@ -7,9 +7,7 @@ import type { ConfigEngine } from "../../config/engine/index.js";
 import type { InstanceMcpRuntimePort } from "../Mcp.js";
 
 export interface InstanceEditorCoordinatorOptions {
-    createRuntimeInstance(
-        config: ControlConfig["instances"][number],
-    ): Instance;
+    createRuntimeInstance(config: ControlConfig["instances"][number]): Instance;
     detachContextInstance?: (instance: string) => Promise<void>;
     engine: ConfigEngine;
     objectRegistry: ObjectRegistry;

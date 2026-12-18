@@ -6,8 +6,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tungstenite::stream::MaybeTlsStream;
 use tungstenite::WebSocket;
+use tungstenite::stream::MaybeTlsStream;
 use url::Url;
 
 use devshell_worker_core::log::append_log;
@@ -113,7 +113,10 @@ impl MigrationController {
             return Some(migrated);
         }
         // Bound by WSS_ATTEMPT_TIMEOUT (15s) + DIRECT_CANDIDATE_READY_TIMEOUT (20s) + margin.
-        let deadline = Instant::now() + WSS_ATTEMPT_TIMEOUT + DIRECT_CANDIDATE_READY_TIMEOUT + Duration::from_secs(5);
+        let deadline = Instant::now()
+            + WSS_ATTEMPT_TIMEOUT
+            + DIRECT_CANDIDATE_READY_TIMEOUT
+            + Duration::from_secs(5);
         while self.in_flight.load(Ordering::SeqCst)
             && !bridge.is_stopping()
             && Instant::now() < deadline
@@ -155,7 +158,10 @@ impl MigrationController {
             }
             let _ = append_log(
                 &connector.paths,
-                &format!("reverse endpoint migration cancelled id={}", cancel.migration_id),
+                &format!(
+                    "reverse endpoint migration cancelled id={}",
+                    cancel.migration_id
+                ),
             );
             return true;
         }
@@ -221,7 +227,11 @@ impl ReverseConnector {
         migration_in_flight: Arc<AtomicBool>,
         cancel_flag: Arc<AtomicBool>,
     ) {
-        let target_url = directive.controller_url.trim().trim_end_matches('/').to_string();
+        let target_url = directive
+            .controller_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         let current_url = self
             .config
             .controller_url
@@ -350,7 +360,8 @@ impl ReverseConnector {
             || reverse.spki_sha256 != self.config.spki_sha256
         {
             return Err(
-                "local Reverse identity or controller trust settings changed during migration".to_string(),
+                "local Reverse identity or controller trust settings changed during migration"
+                    .to_string(),
             );
         }
         let receipt = devshell_worker_core::instance::config::MigrationReceipt {
@@ -384,7 +395,8 @@ impl ReverseConnector {
     }
 
     fn deliver_persisted_migration_receipts(&self) {
-        let Ok(config) = devshell_worker_core::instance::read_config(&self.paths, &self.instance) else {
+        let Ok(config) = devshell_worker_core::instance::read_config(&self.paths, &self.instance)
+        else {
             return;
         };
         let Some(reverse) = config.reverse else {
@@ -417,10 +429,13 @@ impl ReverseConnector {
                     continue;
                 }
             }
-            let Ok(_lock) = devshell_worker_core::instance::InstanceLock::acquire(&self.paths) else {
+            let Ok(_lock) = devshell_worker_core::instance::InstanceLock::acquire(&self.paths)
+            else {
                 continue;
             };
-            let Ok(mut config) = devshell_worker_core::instance::read_config(&self.paths, &self.instance) else {
+            let Ok(mut config) =
+                devshell_worker_core::instance::read_config(&self.paths, &self.instance)
+            else {
                 continue;
             };
             let Some(ref mut current) = config.reverse else {
@@ -633,7 +648,13 @@ fn persist_pending_migration_ack_entry(
     let safe_id: String = ack
         .migration_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let target = dir.join(format!("{safe_id}.json"));
     let seq = ACK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);

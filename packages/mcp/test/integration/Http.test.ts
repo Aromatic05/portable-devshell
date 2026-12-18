@@ -3,22 +3,19 @@ import { readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import type {
-    ToolCallApi,
-    ToolCallHookValue,
-    ToolDefinition,
-} from "@portable-devshell/shared";
+import type { ToolCallApi, ToolCallHookValue, ToolDefinition } from "@portable-devshell/shared";
 import { asInstanceName } from "@portable-devshell/shared";
 
-import {
-    requireTcpPort,
-    startLoopbackHttpProxy,
-} from "../../../../test/TestHttpSupport.ts";
+import { requireTcpPort, startLoopbackHttpProxy } from "../../../../test/TestHttpSupport.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 import { parseMcpHttpResponse } from "../TestMcpHttpResponse.ts";
 
 import { TestMcpHost as McpHost, type TestMcpHostInstanceConfig } from "../ContextRuntime.ts";
-import { mcpAppResourceUri, mcpAppInteractionResourceUri, mcpAppToolCallResourceUri } from "@portable-devshell/mcp/testing";
+import {
+    mcpAppResourceUri,
+    mcpAppInteractionResourceUri,
+    mcpAppToolCallResourceUri,
+} from "@portable-devshell/mcp/testing";
 import type { McpAuthConfig } from "@portable-devshell/mcp";
 import { McpOAuthApprovalService } from "../../src/oauth/interaction/Approval.ts";
 import { McpOAuthProviderRuntime } from "../../src/oauth/provider/Provider.ts";
@@ -30,17 +27,8 @@ import {
     modernRpcRequest,
 } from "./ModernProtocol.ts";
 
-const fixturesDirectory = resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "../fixtures",
-);
-type JsonValue =
-    | boolean
-    | number
-    | null
-    | string
-    | JsonValue[]
-    | { [key: string]: JsonValue };
+const fixturesDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "../fixtures");
+type JsonValue = boolean | number | null | string | JsonValue[] | { [key: string]: JsonValue };
 
 test("missing instance returns 404", async () => {
     const host = createHost();
@@ -110,7 +98,10 @@ test("published handshake revisions initialize, list and call tools alongside mo
             const listing = parseMcpHttpResponse<{ result?: { tools?: Array<{ name: string }> } }>(
                 await legacyTools.text(),
             );
-            assert.equal(listing.result?.tools?.some((tool) => tool.name === "bash_run"), true);
+            assert.equal(
+                listing.result?.tools?.some((tool) => tool.name === "bash_run"),
+                true,
+            );
 
             const legacyCall = await fetch(endpoint, {
                 method: "POST",
@@ -120,7 +111,9 @@ test("published handshake revisions initialize, list and call tools alongside mo
                     "mcp-protocol-version": protocolVersion,
                 },
                 body: JSON.stringify({
-                    jsonrpc: "2.0", id: 3, method: "tools/call",
+                    jsonrpc: "2.0",
+                    id: 3,
+                    method: "tools/call",
                     params: { name: "environ_info", arguments: { workspace: "/workspace" } },
                 }),
             });
@@ -138,10 +131,7 @@ test("published handshake revisions initialize, list and call tools alongside mo
         const payload = parseMcpHttpResponse<{
             result?: { supportedVersions?: string[] };
         }>(await discovery.text());
-        assert.equal(
-            payload.result?.supportedVersions?.includes("2026-07-28"),
-            true,
-        );
+        assert.equal(payload.result?.supportedVersions?.includes("2026-07-28"), true);
         assert.equal(discovery.headers.get("mcp-session-id"), null);
     } finally {
         await host.stop();
@@ -205,7 +195,12 @@ test("legacy clients explicitly select Context by URL without activating OpenAI 
     await host.start();
     try {
         const endpoint = `http://127.0.0.1:${requireTcpPort(host.server.address)}/demo/mcp/explicit`;
-        const legacyRpc = async (id: number, method: string, params: Record<string, unknown>, url = endpoint) => {
+        const legacyRpc = async (
+            id: number,
+            method: string,
+            params: Record<string, unknown>,
+            url = endpoint,
+        ) => {
             const response = await fetch(url, {
                 method: "POST",
                 headers: {
@@ -216,17 +211,27 @@ test("legacy clients explicitly select Context by URL without activating OpenAI 
                 body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
             });
             assert.equal(response.status, 200, method);
-            return parseMcpHttpResponse<{ error?: { message?: string }; result?: {
-                capabilities?: Record<string, unknown>;
-                content?: Array<{ type?: string; text?: string }>;
-                structuredContent?: { ctxId?: string };
-                tools?: Array<{ name: string; inputSchema?: {
-                    required?: string[]; properties?: Record<string, unknown>;
-                }; outputSchema?: { properties?: Record<string, unknown> }; _meta?: Record<string, unknown> }>;
-            } }>(await response.text());
+            return parseMcpHttpResponse<{
+                error?: { message?: string };
+                result?: {
+                    capabilities?: Record<string, unknown>;
+                    content?: Array<{ type?: string; text?: string }>;
+                    structuredContent?: { ctxId?: string };
+                    tools?: Array<{
+                        name: string;
+                        inputSchema?: {
+                            required?: string[];
+                            properties?: Record<string, unknown>;
+                        };
+                        outputSchema?: { properties?: Record<string, unknown> };
+                        _meta?: Record<string, unknown>;
+                    }>;
+                };
+            }>(await response.text());
         };
         const init = await legacyRpc(1, "initialize", {
-            protocolVersion: "2025-11-25", capabilities: {},
+            protocolVersion: "2025-11-25",
+            capabilities: {},
             clientInfo: { name: "standard-mcp", version: "1" },
         });
         assert.equal(init.result?.capabilities?.extensions, undefined);
@@ -241,19 +246,26 @@ test("legacy clients explicitly select Context by URL without activating OpenAI 
             assert.notEqual(bootstrap?.inputSchema?.required?.includes("ctxId"), true);
         }
         assert.equal(
-            listed.result?.tools?.find((tool) => tool.name === "environ_info")
-                ?.outputSchema,
+            listed.result?.tools?.find((tool) => tool.name === "environ_info")?.outputSchema,
             undefined,
         );
         assert.equal(bash?._meta?.["openai/outputTemplate"], undefined);
-        assert.equal(listed.result?.tools?.some((tool) => tool.name === "mcpapp_open"), false);
-        assert.equal(listed.result?.tools?.some((tool) => tool.name === "workspace_goal"), false);
+        assert.equal(
+            listed.result?.tools?.some((tool) => tool.name === "mcpapp_open"),
+            false,
+        );
+        assert.equal(
+            listed.result?.tools?.some((tool) => tool.name === "workspace_goal"),
+            false,
+        );
         const remoteHelp = await legacyRpc(30, "tools/call", {
-            name: "environ_remote", arguments: { command: "help" },
+            name: "environ_remote",
+            arguments: { command: "help" },
         });
         assert.equal(remoteHelp.error, undefined);
         const info = await legacyRpc(3, "tools/call", {
-            name: "environ_info", arguments: { workspace },
+            name: "environ_info",
+            arguments: { workspace },
         });
         const infoText = info.result?.content?.[0]?.text ?? "";
         const ctxId = infoText.match(/^ctxId=([^\s]+)$/mu)?.[1];
@@ -261,18 +273,21 @@ test("legacy clients explicitly select Context by URL without activating OpenAI 
         assert.match(ctxId, /^ctx-/u);
         assert.equal(info.result?.structuredContent, undefined);
         const missingWorkspace = await legacyRpc(4, "tools/call", {
-            name: "environ_info", arguments: { ctxId },
+            name: "environ_info",
+            arguments: { ctxId },
         });
         assert.equal(missingWorkspace.error?.message, "workspace is required.");
         const executed = await legacyRpc(5, "tools/call", {
-            name: "bash_run", arguments: { ctxId, command: "pwd" },
+            name: "bash_run",
+            arguments: { ctxId, command: "pwd" },
         });
         assert.equal(executed.error, undefined);
         assert.match(executed.result?.content?.[0]?.text ?? "", /stdout:\nok/u);
         const remote = await host.contexts.registry.referenceInstance(ctxId, "remote-test");
         assert.ok(remote);
         const masked = await legacyRpc(31, "tools/call", {
-            name: "environ_remote", arguments: { command: "mask", handle: remote.handle },
+            name: "environ_remote",
+            arguments: { command: "mask", handle: remote.handle },
         });
         assert.equal(masked.error, undefined, JSON.stringify(masked));
         assert.match(masked.result?.content?.[0]?.text ?? "", new RegExp(`ctxId=${ctxId}`, "u"));
@@ -281,7 +296,12 @@ test("legacy clients explicitly select Context by URL without activating OpenAI 
             _meta: { "openai/session": "must-not-select-other-mode" },
         });
         assert.deepEqual(foreignMetadata.result?.tools, listed.result?.tools);
-        const openAiList = await legacyRpc(7, "tools/list", {}, new URL("./openai-session", endpoint).href);
+        const openAiList = await legacyRpc(
+            7,
+            "tools/list",
+            {},
+            new URL("./openai-session", endpoint).href,
+        );
         assert.equal(openAiList.error, undefined);
         const openAiBash = openAiList.result?.tools?.find((tool) => tool.name === "bash_run");
         assert.ok(openAiBash);
@@ -296,14 +316,27 @@ test("legacy clients explicitly select Context by URL without activating OpenAI 
 test("automatic route schemas stay fixed without session metadata and only bind the owning client ID", async (t) => {
     const workspace = await createTestTempDirectory("mcp-session-routes");
     const host = createHost({ contextTools: true });
-    t.after(async () => { await host.stop(); await rm(workspace, { recursive: true, force: true }); });
+    t.after(async () => {
+        await host.stop();
+        await rm(workspace, { recursive: true, force: true });
+    });
     await host.start();
     const url = `http://127.0.0.1:${requireTcpPort(host.server.address)}/demo/mcp`;
     type Schema = { properties?: Record<string, unknown>; required?: string[] };
-    type Tool = { name: string; inputSchema: Schema; outputSchema?: Schema; _meta?: Record<string, unknown> };
-    type Payload = { error?: { message?: string }; result?: {
-        tools?: Tool[]; structuredContent?: { ctxId?: string; stdout?: string }; content?: Array<{ text?: string }>;
-    } };
+    type Tool = {
+        name: string;
+        inputSchema: Schema;
+        outputSchema?: Schema;
+        _meta?: Record<string, unknown>;
+    };
+    type Payload = {
+        error?: { message?: string };
+        result?: {
+            tools?: Tool[];
+            structuredContent?: { ctxId?: string; stdout?: string };
+            content?: Array<{ text?: string }>;
+        };
+    };
     const rpc = async (suffix: string, method: string, params: Record<string, unknown> = {}) => {
         const response = await postModern(`${url}${suffix}`, method, method, params);
         assert.equal(response.status, 200, method);
@@ -312,13 +345,20 @@ test("automatic route schemas stay fixed without session metadata and only bind 
     const openai = "openai/session";
     const agy = "antigravity.google/conversation_id";
     const list = async (suffix: string, metadata?: Record<string, string>) => {
-        const listed = await rpc(suffix, "tools/list", metadata === undefined ? {} : { _meta: metadata });
+        const listed = await rpc(
+            suffix,
+            "tools/list",
+            metadata === undefined ? {} : { _meta: metadata },
+        );
         assert.equal(listed.error, undefined);
         assert.ok(listed.result?.tools);
         return listed.result.tools;
     };
     assert.deepEqual(await list(""), await list("/openai-session", { [openai]: "chat" }));
-    for (const [suffix, key, wrongKey] of [["", openai, agy], ["/agy-session", agy, openai]] as const) {
+    for (const [suffix, key, wrongKey] of [
+        ["", openai, agy],
+        ["/agy-session", agy, openai],
+    ] as const) {
         const first = await list(suffix);
         assert.deepEqual(await list(suffix, { [key]: "chat" }), first);
         const environment = first.find((entry) => entry.name === "environ_info");
@@ -332,12 +372,15 @@ test("automatic route schemas stay fixed without session metadata and only bind 
         }
         const before = await host.contexts.registry.list();
         const missing = await rpc(suffix, "tools/call", {
-            name: "environ_info", arguments: { workspace }, _meta: { [wrongKey]: "chat" },
+            name: "environ_info",
+            arguments: { workspace },
+            _meta: { [wrongKey]: "chat" },
         });
         assert.ok(missing.error?.message?.includes(key));
         assert.deepEqual(await host.contexts.registry.list(), before);
         const bound = await rpc(suffix, "tools/call", {
-            name: "environ_info", arguments: { workspace, ctxId: "must-not-select-context" },
+            name: "environ_info",
+            arguments: { workspace, ctxId: "must-not-select-context" },
             _meta: { [key]: "chat" },
         });
         assert.equal(bound.error, undefined);
@@ -349,11 +392,14 @@ test("automatic route schemas stay fixed without session metadata and only bind 
             assert.doesNotMatch(bound.result?.content?.[0]?.text ?? "", /ctxId=/u);
         }
         const missingWorkspace = await rpc(suffix, "tools/call", {
-            name: "environ_info", arguments: {}, _meta: { [key]: "chat" },
+            name: "environ_info",
+            arguments: {},
+            _meta: { [key]: "chat" },
         });
         assert.equal(missingWorkspace.error?.message, "workspace is required.");
         const call = await rpc(suffix === "" ? "/openai-session" : suffix, "tools/call", {
-            name: "bash_run", arguments: { command: "pwd", ctxId: "must-not-select-context" },
+            name: "bash_run",
+            arguments: { command: "pwd", ctxId: "must-not-select-context" },
             _meta: { [key]: "chat" },
         });
         assert.equal(call.error, undefined);
@@ -369,28 +415,53 @@ test("automatic route schemas stay fixed without session metadata and only bind 
     const agyParams = { arguments: { command: "pwd" }, _meta: { [agy]: "chat" } };
     const text = await rpc("/agy-session", "tools/call", { name: "bash_run", ...agyParams });
     assert.match(text.result?.content?.[0]?.text ?? "", /stdout:\nok/u);
-    assert.equal((await list("/agy-session")).some((tool) => tool.name.startsWith("mcpapp_")), false);
-    const app = await rpc("/agy-session", "tools/call", { name: "mcpapp_open", arguments: {}, _meta: agyParams._meta });
+    assert.equal(
+        (await list("/agy-session")).some((tool) => tool.name.startsWith("mcpapp_")),
+        false,
+    );
+    const app = await rpc("/agy-session", "tools/call", {
+        name: "mcpapp_open",
+        arguments: {},
+        _meta: agyParams._meta,
+    });
     assert.match(app.error?.message ?? "", /not exposed/u);
-    const bindings = await Promise.all([openai, agy].map((kind) =>
-        host.contexts.registry.lookupExternal({ kind, value: "chat" }, { principal: "local" })));
+    const bindings = await Promise.all(
+        [openai, agy].map((kind) =>
+            host.contexts.registry.lookupExternal({ kind, value: "chat" }, { principal: "local" }),
+        ),
+    );
     assert.ok(bindings[0]);
     assert.ok(bindings[1]);
     assert.notEqual(bindings[0].ctxId, bindings[1].ctxId);
     assert.equal((await host.contexts.registry.list()).length, 2);
-    for (const [suffix, key, old] of [["", openai, bindings[0]], ["/agy-session", agy, bindings[1]]] as const) {
+    for (const [suffix, key, old] of [
+        ["", openai, bindings[0]],
+        ["/agy-session", agy, bindings[1]],
+    ] as const) {
         await host.contexts.disable(old.ctxId);
         const metadata = { [key]: "chat" };
         const restarted = await rpc(suffix, "tools/call", {
-            name: "environ_info", arguments: { workspace }, _meta: metadata,
+            name: "environ_info",
+            arguments: { workspace },
+            _meta: metadata,
         });
         assert.equal(restarted.error, undefined);
         assert.equal(restarted.result?.structuredContent?.ctxId, undefined);
-        const current = await host.contexts.registry.lookupExternal({ kind: key, value: "chat" }, { principal: "local" });
+        const current = await host.contexts.registry.lookupExternal(
+            { kind: key, value: "chat" },
+            { principal: "local" },
+        );
         assert.ok(current);
         assert.notEqual(current.ctxId, old.ctxId);
-        assert.equal((await host.contexts.registry.lookup(old.ctxId, { principal: "local" })).status, "disabled");
-        const call = await rpc(suffix, "tools/call", { name: "bash_run", arguments: { command: "pwd" }, _meta: metadata });
+        assert.equal(
+            (await host.contexts.registry.lookup(old.ctxId, { principal: "local" })).status,
+            "disabled",
+        );
+        const call = await rpc(suffix, "tools/call", {
+            name: "bash_run",
+            arguments: { command: "pwd" },
+            _meta: metadata,
+        });
         assert.equal(call.error, undefined);
         if (suffix === "") {
             assert.equal(call.result?.structuredContent?.stdout, "ok\n");
@@ -403,8 +474,12 @@ test("automatic route schemas stay fixed without session metadata and only bind 
 test("quiet ToolCall keeps the HTTP connection live before the Worker finishes", async () => {
     let entered!: () => void;
     let resume!: () => void;
-    const started = new Promise<void>((resolve) => { entered = resolve; });
-    const gate = new Promise<void>((resolve) => { resume = resolve; });
+    const started = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+        resume = resolve;
+    });
     const base = createHttpToolCallApi();
     const tools: ToolCallApi = {
         async call(...args) {
@@ -426,23 +501,27 @@ test("quiet ToolCall keeps the HTTP connection live before the Worker finishes",
             name: "bash_run",
             arguments: { command: "quiet long-running operation", ctxId },
         });
-        await Promise.race([started, new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("slow call never entered ToolCall API")), 3_000),
-        )]);
+        await Promise.race([
+            started,
+            new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error("slow call never entered ToolCall API")), 3_000),
+            ),
+        ]);
         const response = await Promise.race([
             pending,
-            new Promise<never>((_, reject) => setTimeout(
-                () => reject(new Error("quiet SSE call never sent a heartbeat")),
-                3_000,
-            )),
+            new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error("quiet SSE call never sent a heartbeat")), 3_000),
+            ),
         ]);
         assert.equal(response.status, 200);
         assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream\b/iu);
         resume();
-        const result = parseMcpHttpResponse<{ result?: {
-            content?: Array<{ text?: string }>;
-            structuredContent?: { stdout?: string };
-        } }>(await response.text());
+        const result = parseMcpHttpResponse<{
+            result?: {
+                content?: Array<{ text?: string }>;
+                structuredContent?: { stdout?: string };
+            };
+        }>(await response.text());
         assert.match(result.result?.content?.[0]?.text ?? "", /stdout:\nok/u);
         const short = await postModern(endpoint, "short-call", "tools/call", {
             name: "environ_info",
@@ -514,14 +593,21 @@ test("tools/call forwards Worker progress updates as MCP notifications/progress 
         const messages = body
             .split(/\r?\n/u)
             .filter((line) => line.startsWith("data:"))
-            .map((line) => JSON.parse(line.slice(5).trim()) as {
-                method?: string;
-                params?: { progressToken?: string | number; progress?: number; message?: string };
-                result?: {
-                    content?: Array<{ text?: string }>;
-                    structuredContent?: { stdout?: string };
-                };
-            });
+            .map(
+                (line) =>
+                    JSON.parse(line.slice(5).trim()) as {
+                        method?: string;
+                        params?: {
+                            progressToken?: string | number;
+                            progress?: number;
+                            message?: string;
+                        };
+                        result?: {
+                            content?: Array<{ text?: string }>;
+                            structuredContent?: { stdout?: string };
+                        };
+                    },
+            );
         const progressEvents = messages.filter(
             (message) => message.method === "notifications/progress",
         );
@@ -561,16 +647,38 @@ test("production MCP host advertises MCP App resources only on OpenAI", async ()
             return parseMcpHttpResponse<{
                 result?: {
                     resources?: Array<{ uri: string; mimeType: string }>;
-                    contents?: Array<{ uri: string; mimeType: string; text: string;
-                        _meta?: { "openai/ui"?: { availableDisplayModes: string[] } } }>;
+                    contents?: Array<{
+                        uri: string;
+                        mimeType: string;
+                        text: string;
+                        _meta?: { "openai/ui"?: { availableDisplayModes: string[] } };
+                    }>;
                     tools?: Array<{ name: string; _meta?: { ui?: { resourceUri?: string } } }>;
                 };
             }>(await response.text());
         };
         const listed = await request("resources/list");
-        assert.ok(listed.result?.resources?.some((entry) => entry.uri === mcpAppResourceUri && entry.mimeType === "text/html;profile=mcp-app"));
-        assert.ok(listed.result?.resources?.some((entry) => entry.uri === mcpAppInteractionResourceUri && entry.mimeType === "text/html;profile=mcp-app"));
-        assert.ok(listed.result?.resources?.some((entry) => entry.uri === mcpAppToolCallResourceUri && entry.mimeType === "text/html;profile=mcp-app"));
+        assert.ok(
+            listed.result?.resources?.some(
+                (entry) =>
+                    entry.uri === mcpAppResourceUri &&
+                    entry.mimeType === "text/html;profile=mcp-app",
+            ),
+        );
+        assert.ok(
+            listed.result?.resources?.some(
+                (entry) =>
+                    entry.uri === mcpAppInteractionResourceUri &&
+                    entry.mimeType === "text/html;profile=mcp-app",
+            ),
+        );
+        assert.ok(
+            listed.result?.resources?.some(
+                (entry) =>
+                    entry.uri === mcpAppToolCallResourceUri &&
+                    entry.mimeType === "text/html;profile=mcp-app",
+            ),
+        );
         for (const suffix of ["/explicit", "/agy-session", "/stateless"]) {
             const modeEndpoint = `${endpoint}${suffix}`;
             const discovery = await discoverModern(modeEndpoint);
@@ -580,7 +688,9 @@ test("production MCP host advertises MCP App resources only on OpenAI", async ()
             assert.equal(resources.status, 404);
             await resources.text();
             const tools = await postModern(modeEndpoint, "mode-tools", "tools/list");
-            const listed = parseMcpHttpResponse<{ result?: { tools: Array<{ name: string; _meta?: Record<string, unknown> }> } }>(await tools.text());
+            const listed = parseMcpHttpResponse<{
+                result?: { tools: Array<{ name: string; _meta?: Record<string, unknown> }> };
+            }>(await tools.text());
             assert.ok(listed.result?.tools.length);
             for (const tool of listed.result.tools) {
                 assert.equal(tool.name.startsWith("mcpapp_"), false);
@@ -590,20 +700,36 @@ test("production MCP host advertises MCP App resources only on OpenAI", async ()
         }
         const read = await request("resources/read", { uri: mcpAppResourceUri });
         assert.equal(read.result?.contents?.[0]?.mimeType, "text/html;profile=mcp-app");
-        assert.deepEqual(read.result?.contents?.[0]?._meta?.["openai/ui"]?.availableDisplayModes, ["fullscreen"]);
+        assert.deepEqual(read.result?.contents?.[0]?._meta?.["openai/ui"]?.availableDisplayModes, [
+            "fullscreen",
+        ]);
         const readInline = await request("resources/read", { uri: mcpAppInteractionResourceUri });
         assert.equal(readInline.result?.contents?.[0]?.mimeType, "text/html;profile=mcp-app");
-        assert.deepEqual(readInline.result?.contents?.[0]?._meta?.["openai/ui"]?.availableDisplayModes, ["inline"]);
-        assert.match(readInline.result?.contents?.[0]?.text ?? "", /data-mcpapp-view="interaction"/u);
+        assert.deepEqual(
+            readInline.result?.contents?.[0]?._meta?.["openai/ui"]?.availableDisplayModes,
+            ["inline"],
+        );
+        assert.match(
+            readInline.result?.contents?.[0]?.text ?? "",
+            /data-mcpapp-view="interaction"/u,
+        );
         const readToolCall = await request("resources/read", { uri: mcpAppToolCallResourceUri });
         assert.equal(readToolCall.result?.contents?.[0]?.mimeType, "text/html;profile=mcp-app");
-        assert.deepEqual(readToolCall.result?.contents?.[0]?._meta?.["openai/ui"]?.availableDisplayModes, ["inline"]);
-        assert.match(readToolCall.result?.contents?.[0]?.text ?? "", /data-mcpapp-view="toolcall"/u);
+        assert.deepEqual(
+            readToolCall.result?.contents?.[0]?._meta?.["openai/ui"]?.availableDisplayModes,
+            ["inline"],
+        );
+        assert.match(
+            readToolCall.result?.contents?.[0]?.text ?? "",
+            /data-mcpapp-view="toolcall"/u,
+        );
         const html = read.result?.contents?.[0]?.text ?? "";
         assert.match(html, /<html\b/u);
         assert.equal(html.includes("<script>"), false);
-        const assets = Array.from(html.matchAll(/(?:src|href)="([^"]+)"/gu), (match) => match[1]!)
-            .filter((path) => path.startsWith("/mcpapp/assets/"));
+        const assets = Array.from(
+            html.matchAll(/(?:src|href)="([^"]+)"/gu),
+            (match) => match[1]!,
+        ).filter((path) => path.startsWith("/mcpapp/assets/"));
         assert.ok(assets.some((path) => path.endsWith(".js")));
         assert.ok(assets.some((path) => path.endsWith(".css")));
         for (const path of assets) {
@@ -618,7 +744,10 @@ test("production MCP host advertises MCP App resources only on OpenAI", async ()
         assert.equal(bootstrap?._meta?.ui?.resourceUri, undefined);
         // This minimal HTTP host only registers environ_info. The full MCP
         // catalog's model-facing open binding is verified separately.
-        assert.equal(tools.result?.tools?.some((tool) => tool.name === "mcpapp_open"), false);
+        assert.equal(
+            tools.result?.tools?.some((tool) => tool.name === "mcpapp_open"),
+            false,
+        );
     } finally {
         await host.stop();
     }
@@ -630,9 +759,7 @@ test("a namespace with no auth remains runnable behind a public MCP URL", async 
 
     try {
         const port = requireTcpPort(host.server.address);
-        const response = await discoverModern(
-            `http://127.0.0.1:${port}/demo/mcp`,
-        );
+        const response = await discoverModern(`http://127.0.0.1:${port}/demo/mcp`);
 
         assert.equal(response.status, 200);
     } finally {
@@ -731,16 +858,13 @@ test("oauth2 emits HTTPS endpoints behind a loopback reverse proxy", async () =>
     try {
         const port = requireTcpPort(host.server.address);
 
-        const response = await fetch(
-            `http://127.0.0.1:${port}/.well-known/openid-configuration`,
-            {
-                headers: {
-                    host: "mcp.example.com",
-                    "x-forwarded-host": "mcp.example.com",
-                    "x-forwarded-proto": "https",
-                },
+        const response = await fetch(`http://127.0.0.1:${port}/.well-known/openid-configuration`, {
+            headers: {
+                host: "mcp.example.com",
+                "x-forwarded-host": "mcp.example.com",
+                "x-forwarded-proto": "https",
             },
-        );
+        });
         assert.equal(response.status, 200);
         const metadata = (await response.json()) as {
             authorization_endpoint: string;
@@ -749,10 +873,7 @@ test("oauth2 emits HTTPS endpoints behind a loopback reverse proxy", async () =>
         };
 
         assert.equal(metadata.issuer, "https://mcp.example.com");
-        assert.equal(
-            metadata.authorization_endpoint,
-            "https://mcp.example.com/authorize",
-        );
+        assert.equal(metadata.authorization_endpoint, "https://mcp.example.com/authorize");
         assert.equal(metadata.token_endpoint, "https://mcp.example.com/token");
     } finally {
         await host.stop();
@@ -768,15 +889,27 @@ test("OAuth carries the public prefix and does not reuse existing bare-route tok
     const basePath = "/devshell/demo/mcp";
     const publicBaseUrl = `${origin}/devshell`;
     const legacyIssuer = new McpOAuthProviderRuntime({
-        approvals: new McpOAuthApprovalService(storageDir), config, publicBaseUrl, storageDir,
+        approvals: new McpOAuthApprovalService(storageDir),
+        config,
+        publicBaseUrl,
+        storageDir,
     });
     const release = legacyIssuer.registerResource(new URL(`${origin}${basePath}`), config);
     await legacyIssuer.warmup();
     const now = Math.floor(Date.now() / 1000);
-    await legacyIssuer.provider.AccessToken.adapter.upsert("existing-bare-token", {
-        aud: `${origin}${basePath}`, clientId: "existing-client", exp: now + 3600,
-        grantId: "existing-grant", iat: now, kind: "AccessToken", scope: "mcp",
-    }, 3600);
+    await legacyIssuer.provider.AccessToken.adapter.upsert(
+        "existing-bare-token",
+        {
+            aud: `${origin}${basePath}`,
+            clientId: "existing-client",
+            exp: now + 3600,
+            grantId: "existing-grant",
+            iat: now,
+            kind: "AccessToken",
+            scope: "mcp",
+        },
+        3600,
+    );
     release();
     const host = createHost({
         auth: {
@@ -794,13 +927,21 @@ test("OAuth carries the public prefix and does not reuse existing bare-route tok
     try {
         for (const suffix of ["", "/openai-session", "/explicit", "/agy-session", "/stateless"]) {
             const resourcePath = `${basePath}${suffix}`;
-            const protectedMetadata = await fetch(`${origin}/.well-known/oauth-protected-resource${resourcePath}`);
+            const protectedMetadata = await fetch(
+                `${origin}/.well-known/oauth-protected-resource${resourcePath}`,
+            );
             assert.equal(protectedMetadata.status, 200, resourcePath);
-            const resource = await protectedMetadata.json() as { authorization_servers: string[]; resource: string };
+            const resource = (await protectedMetadata.json()) as {
+                authorization_servers: string[];
+                resource: string;
+            };
             assert.deepEqual(resource.authorization_servers, [origin]);
             assert.equal(resource.resource, `${origin}${resourcePath}`);
 
-            const init = modernRequestInit("tools/list", modernRpcRequest("oauth-audience", "tools/list"));
+            const init = modernRequestInit(
+                "tools/list",
+                modernRpcRequest("oauth-audience", "tools/list"),
+            );
             const headers = new Headers(init.headers);
             headers.set("authorization", "Bearer existing-bare-token");
             const response = await fetch(`${origin}${resourcePath}`, { ...init, headers });
@@ -808,9 +949,7 @@ test("OAuth carries the public prefix and does not reuse existing bare-route tok
             await response.text();
         }
 
-        const authorizationMetadata = await fetch(
-            `${origin}/.well-known/openid-configuration`,
-        );
+        const authorizationMetadata = await fetch(`${origin}/.well-known/openid-configuration`);
         assert.equal(authorizationMetadata.status, 200);
         const issuer = (await authorizationMetadata.json()) as {
             authorization_endpoint: string;
@@ -988,11 +1127,15 @@ test("OAuth simultaneously serves bound local loopback origin, publicBaseUrl, an
         assert.equal(localChallenge.status, 401);
         assert.match(
             localChallenge.headers.get("www-authenticate") ?? "",
-            new RegExp(`resource_metadata="${localOrigin.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/\\.well-known/oauth-protected-resource${routePath}"`, "u"),
+            new RegExp(
+                `resource_metadata="${localOrigin.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/\\.well-known/oauth-protected-resource${routePath}"`,
+                "u",
+            ),
         );
 
         const publicChallengeHeaders = new Headers(
-            modernRequestInit("tools/list", modernRpcRequest("challenge-public", "tools/list")).headers,
+            modernRequestInit("tools/list", modernRpcRequest("challenge-public", "tools/list"))
+                .headers,
         );
         publicChallengeHeaders.set("x-forwarded-for", "203.0.113.20");
         publicChallengeHeaders.set("x-forwarded-host", "dev.example.test");
@@ -1004,14 +1147,14 @@ test("OAuth simultaneously serves bound local loopback origin, publicBaseUrl, an
         assert.equal(publicChallenge.status, 401);
         assert.match(
             publicChallenge.headers.get("www-authenticate") ?? "",
-            new RegExp(`resource_metadata="${publicOrigin.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/\\.well-known/oauth-protected-resource${routePath}"`, "u"),
+            new RegExp(
+                `resource_metadata="${publicOrigin.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/\\.well-known/oauth-protected-resource${routePath}"`,
+                "u",
+            ),
         );
 
         // 6. Strict audience isolation across origins
-        const callToolsList = async (
-            token: string,
-            extraHeaders?: Record<string, string>,
-        ) => {
+        const callToolsList = async (token: string, extraHeaders?: Record<string, string>) => {
             const init = modernRequestInit("tools/list", modernRpcRequest("call", "tools/list"));
             const headers = new Headers(init.headers);
             headers.set("authorization", `Bearer ${token}`);
@@ -1136,9 +1279,7 @@ async function callMcpTool(
 }
 
 async function readFixture(name: string): Promise<JsonValue> {
-    return JSON.parse(
-        await readFile(resolve(fixturesDirectory, name), "utf8"),
-    ) as JsonValue;
+    return JSON.parse(await readFile(resolve(fixturesDirectory, name), "utf8")) as JsonValue;
 }
 
 function createHost(overrides?: {
@@ -1157,31 +1298,38 @@ function createHost(overrides?: {
             : { additionalBaseUrls: overrides.additionalBaseUrls }),
         listenHost: "127.0.0.1",
         listenPort: overrides?.listenPort ?? 0,
-        tools: overrides?.contextTools === true ? undefined : overrides?.tools ?? createHttpToolCallApi(),
-        ...(overrides?.contextTools !== true ? {} : {
-            resolveTarget: () => ({
-                async dispatch(request) {
-                    if (request.execute !== undefined)
-                        return await request.execute(
-                            request.callId, request.value.payload, request.value, request.signal,
-                        ) as JsonValue;
-                    return { exitCode: 0, stderr: "", stdout: "ok\n" };
-                },
-            }),
-        }),
+        tools:
+            overrides?.contextTools === true
+                ? undefined
+                : (overrides?.tools ?? createHttpToolCallApi()),
+        ...(overrides?.contextTools !== true
+            ? {}
+            : {
+                  resolveTarget: () => ({
+                      async dispatch(request) {
+                          if (request.execute !== undefined)
+                              return (await request.execute(
+                                  request.callId,
+                                  request.value.payload,
+                                  request.value,
+                                  request.signal,
+                              )) as JsonValue;
+                          return { exitCode: 0, stderr: "", stdout: "ok\n" };
+                      },
+                  }),
+              }),
         publicBaseUrl: overrides?.publicBaseUrl,
         requestLogger: overrides?.requestLogger,
         storageDir: overrides?.storageDir,
-        instances: [{
-            ...createInstance("demo", overrides?.auth ?? { enabled: false, provider: "none" }),
-        }],
+        instances: [
+            {
+                ...createInstance("demo", overrides?.auth ?? { enabled: false, provider: "none" }),
+            },
+        ],
     });
 }
 
-function createInstance(
-    name: string,
-    auth: McpAuthConfig,
-): TestMcpHostInstanceConfig {
+function createInstance(name: string, auth: McpAuthConfig): TestMcpHostInstanceConfig {
     return {
         auth,
         name,
@@ -1207,11 +1355,7 @@ function createInstance(
                     },
                 ];
             },
-            async callTool(
-                _toolName: string,
-                _input: unknown,
-                _context: { source: "mcp" },
-            ) {
+            async callTool(_toolName: string, _input: unknown, _context: { source: "mcp" }) {
                 return { exitCode: 0, stderr: "", stdout: "ok\n" };
             },
             async prepareWorkspace(workspace: string) {
@@ -1229,15 +1373,7 @@ function createInstance(
 
 function createHttpToolCallApi(): ToolCallApi {
     return {
-        async call(
-            instance,
-            toolName,
-            input,
-            context,
-            _signal,
-            transformResult,
-            invocationInput,
-        ) {
+        async call(instance, toolName, input, context, _signal, transformResult, invocationInput) {
             const callId = "http-test-call";
             const finalValue: ToolCallHookValue = {
                 kind: "call",
@@ -1245,9 +1381,9 @@ function createHttpToolCallApi(): ToolCallApi {
                 payload: input,
                 context: { ...context, instance: asInstanceName(instance) },
             };
-            const prepared = await invocationInput?.(input, callId, finalValue) ?? input;
+            const prepared = (await invocationInput?.(input, callId, finalValue)) ?? input;
             const result = { exitCode: 0, stderr: "", stdout: "ok\n" };
-            return await transformResult?.(result, callId) ?? result;
+            return (await transformResult?.(result, callId)) ?? result;
         },
     };
 }

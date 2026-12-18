@@ -29,17 +29,14 @@ export function renderToolResult(result: JsonValue): string {
     return `${sections.join("\n")}\n`;
 }
 
-function isCommandResult(
-    value: JsonValue,
-): value is JsonValue & CommandResultLike {
+function isCommandResult(value: JsonValue): value is JsonValue & CommandResultLike {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
         return false;
     }
 
     const candidate = value as Record<string, JsonValue>;
     return (
-        (typeof candidate.exitCode === "number" ||
-            candidate.exitCode === null) &&
+        (typeof candidate.exitCode === "number" || candidate.exitCode === null) &&
         typeof candidate.stdout === "string" &&
         typeof candidate.stderr === "string"
     );
@@ -49,9 +46,7 @@ import { CliRenderError } from "../../app/Failure.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { renderCliTopicUsage } from "../Usage.js";
 
-export function parseApprovalCommand(
-    argv: readonly string[],
-): CliParsedCommand {
+export function parseApprovalCommand(argv: readonly string[]): CliParsedCommand {
     switch (argv[0]) {
         case "help":
         case "--help":
@@ -61,9 +56,7 @@ export function parseApprovalCommand(
             return expectApprovalInstance(argv, "approval.list");
         case "show":
             if (argv.length !== 3)
-                throw CliRenderError.usage(
-                    "approval show requires <instance> <approvalId>",
-                );
+                throw CliRenderError.usage("approval show requires <instance> <approvalId>");
             return {
                 approvalId: CliArgs.required(argv[2], "approvalId is required"),
                 instance: CliArgs.required(argv[1], "instance name is required"),
@@ -72,9 +65,7 @@ export function parseApprovalCommand(
         case "approve":
         case "deny":
             if (argv.length < 3)
-                throw CliRenderError.usage(
-                    `approval ${argv[0]} requires <instance> <approvalId>`,
-                );
+                throw CliRenderError.usage(`approval ${argv[0]} requires <instance> <approvalId>`);
             return {
                 approvalId: CliArgs.required(argv[2], "approvalId is required"),
                 decision: argv[0],
@@ -105,9 +96,7 @@ export function parseToolCommand(argv: readonly string[]): CliParsedCommand {
     const options = parseToolCallOptions(argv.slice(offset));
     if (
         callId !== undefined &&
-        (options.after !== undefined ||
-            options.before !== undefined ||
-            options.limit !== undefined)
+        (options.after !== undefined || options.before !== undefined || options.limit !== undefined)
     )
         throw CliRenderError.usage(
             "tool calls does not accept pagination options with an exact callId",
@@ -130,23 +119,18 @@ function parseToolCallOptions(argv: readonly string[]): {
             value = argv[i + 1];
         if (
             value === undefined ||
-            (option !== "--after" &&
-                option !== "--before" &&
-                option !== "--limit")
+            (option !== "--after" && option !== "--before" && option !== "--limit")
         )
             throw CliRenderError.usage(
                 "tool calls options are --limit <n>, --before <callId>, or --after <callId>",
             );
-        if (option === "--after")
-            after = CliArgs.required(value, "after callId is required");
+        if (option === "--after") after = CliArgs.required(value, "after callId is required");
         else if (option === "--before")
             before = CliArgs.required(value, "before callId is required");
         else {
             const parsed = Number(value);
             if (!Number.isSafeInteger(parsed) || parsed < 1)
-                throw CliRenderError.usage(
-                    "tool calls --limit requires a positive integer",
-                );
+                throw CliRenderError.usage("tool calls --limit requires a positive integer");
             limit = parsed;
         }
     }
@@ -171,20 +155,12 @@ function parseApprovalOptions(argv: readonly string[]): {
             continue;
         }
         const value = argv[i + 1];
-        if (
-            (option !== "--reason" && option !== "--policy-patch") ||
-            value === undefined
-        )
+        if ((option !== "--reason" && option !== "--policy-patch") || value === undefined)
             throw CliRenderError.usage(
                 "approval options are --reason <text>, --remember, or --policy-patch <json>",
             );
-        if (option === "--reason")
-            reason = CliArgs.required(value, "reason is required");
-        else
-            policyPatchSource = CliArgs.required(
-                value,
-                "policy patch source is required",
-            );
+        if (option === "--reason") reason = CliArgs.required(value, "reason is required");
+        else policyPatchSource = CliArgs.required(value, "policy patch source is required");
         i += 1;
     }
     return {
@@ -193,12 +169,8 @@ function parseApprovalOptions(argv: readonly string[]): {
         ...(remember ? { remember: true } : {}),
     };
 }
-function expectApprovalInstance(
-    argv: readonly string[],
-    kind: "approval.list",
-): CliParsedCommand {
-    if (argv.length !== 2)
-        throw CliRenderError.usage("list requires <instance>");
+function expectApprovalInstance(argv: readonly string[], kind: "approval.list"): CliParsedCommand {
+    if (argv.length !== 2) throw CliRenderError.usage("list requires <instance>");
     return { instance: CliArgs.required(argv[1], "instance name is required"), kind };
 }
 import type { CliDispatchContext } from "../Dispatch.js";
@@ -208,9 +180,7 @@ export async function executeToolCommand(
 ): Promise<boolean> {
     switch (command.kind) {
         case "approval.list":
-            context.writeJson(
-                await context.clients.approval(command.instance).list(),
-            );
+            context.writeJson(await context.clients.approval(command.instance).list());
             return true;
         case "approval.show":
             context.writeJson(
@@ -221,24 +191,15 @@ export async function executeToolCommand(
             const policyPatch =
                 command.policyPatchSource === undefined
                     ? undefined
-                    : await context.readJson(
-                          command.policyPatchSource,
-                          "approval policy patch",
-                      );
+                    : await context.readJson(command.policyPatchSource, "approval policy patch");
             context.writeJson(
-                await context.clients.approval(command.instance).decide(
-                    command.approvalId,
-                    command.decision,
-                    {
+                await context.clients
+                    .approval(command.instance)
+                    .decide(command.approvalId, command.decision, {
                         ...(policyPatch === undefined ? {} : { policyPatch }),
-                        ...(command.reason === undefined
-                            ? {}
-                            : { reason: command.reason }),
-                        ...(command.remember === undefined
-                            ? {}
-                            : { remember: command.remember }),
-                    },
-                ),
+                        ...(command.reason === undefined ? {} : { reason: command.reason }),
+                        ...(command.remember === undefined ? {} : { remember: command.remember }),
+                    }),
             );
             return true;
         }
@@ -247,12 +208,8 @@ export async function executeToolCommand(
                 await context.clients.tool(command.instance).listCalls(
                     command.callId === undefined
                         ? {
-                              ...(command.after === undefined
-                                  ? {}
-                                  : { after: command.after }),
-                              ...(command.before === undefined
-                                  ? {}
-                                  : { before: command.before }),
+                              ...(command.after === undefined ? {} : { after: command.after }),
+                              ...(command.before === undefined ? {} : { before: command.before }),
                               limit: command.limit ?? 200,
                           }
                         : { callIds: [command.callId], limit: 1 },
@@ -260,19 +217,13 @@ export async function executeToolCommand(
             );
             return true;
         case "instance.call": {
-            const input = await context.readJson(
-                command.inputSource,
-                "tool input",
-            );
-            const result = await context.clients.tool(command.instance).call(
-                command.toolName,
-                input,
-                command.workspace,
-            );
+            const input = await context.readJson(command.inputSource, "tool input");
+            const result = await context.clients
+                .tool(command.instance)
+                .call(command.toolName, input, command.workspace);
             context.writeValue(
                 result,
-                renderToolCall(command.instance, command.toolName) +
-                    renderToolResult(result),
+                renderToolCall(command.instance, command.toolName) + renderToolResult(result),
             );
             return true;
         }

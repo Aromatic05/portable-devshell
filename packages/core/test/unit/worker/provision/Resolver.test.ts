@@ -6,8 +6,16 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { WorkerAssetResolver } from "../../../../src/instance/runtime/provision/Asset.ts";
-import { getWorkerTargetByKey, mapUnameWorkerTarget, probeLocalWorkerTarget, supportedWorkerTargets } from "../../../../src/instance/runtime/provision/Target.ts";
-import { resolveWorkerDevshellHomeDirectory, resolveWorkerHomeDirectory } from "../../../../src/instance/runtime/provision/Home.ts";
+import {
+    getWorkerTargetByKey,
+    mapUnameWorkerTarget,
+    probeLocalWorkerTarget,
+    supportedWorkerTargets,
+} from "../../../../src/instance/runtime/provision/Target.ts";
+import {
+    resolveWorkerDevshellHomeDirectory,
+    resolveWorkerHomeDirectory,
+} from "../../../../src/instance/runtime/provision/Home.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
 test("WorkerTargetMapper maps supported uname values to canonical keys", () => {
@@ -48,23 +56,19 @@ test("WorkerTargetMapper maps supported uname values to canonical keys", () => {
         "darwin-x64",
     );
     assert.equal(
-        probeLocalWorkerTarget("local", "resolveExecutable", "win32", "x64")
-            .key,
+        probeLocalWorkerTarget("local", "resolveExecutable", "win32", "x64").key,
         "windows-x64",
     );
     assert.equal(
-        probeLocalWorkerTarget("local", "resolveExecutable", "win32", "arm64")
-            .key,
+        probeLocalWorkerTarget("local", "resolveExecutable", "win32", "arm64").key,
         "windows-arm64",
     );
     assert.equal(
-        probeLocalWorkerTarget("local", "resolveExecutable", "android", "arm64")
-            .key,
+        probeLocalWorkerTarget("local", "resolveExecutable", "android", "arm64").key,
         "android-arm64",
     );
     assert.equal(
-        probeLocalWorkerTarget("local", "resolveExecutable", "android", "x64")
-            .key,
+        probeLocalWorkerTarget("local", "resolveExecutable", "android", "x64").key,
         "android-x64",
     );
 });
@@ -80,13 +84,9 @@ test("WorkerTargetMapper rejects unsupported uname values with structured error"
             }),
         (error: unknown) => {
             assert.ok(typeof error === "object" && error !== null);
-            assert.equal(
-                (error as { code?: string }).code,
-                "core.workerTargetUnsupported",
-            );
+            assert.equal((error as { code?: string }).code, "core.workerTargetUnsupported");
             assert.deepEqual(
-                (error as { details?: { supportedTargets?: string[] } }).details
-                    ?.supportedTargets,
+                (error as { details?: { supportedTargets?: string[] } }).details?.supportedTargets,
                 [
                     "linux-x64",
                     "linux-arm64",
@@ -133,10 +133,7 @@ test("WorkerAssetResolver resolves release asset from configured release base ur
     const releaseBaseUrl = "https://example.test/releases/download";
     process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_BASE_URL = releaseBaseUrl;
     process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_TAG = "v9.9.9";
-    process.env.PORTABLE_DEVSHELL_WORKER_CACHE_DIR = join(
-        fixture.root,
-        "cache",
-    );
+    process.env.PORTABLE_DEVSHELL_WORKER_CACHE_DIR = join(fixture.root, "cache");
 
     globalThis.fetch = async (input) => {
         const url = String(input);
@@ -198,10 +195,7 @@ test("WorkerAssetResolver resolves the same uncached release asset concurrently"
     const releaseBaseUrl = "https://example.test/releases/download";
     process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_BASE_URL = releaseBaseUrl;
     process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_TAG = "v9.9.10";
-    process.env.PORTABLE_DEVSHELL_WORKER_CACHE_DIR = join(
-        fixture.root,
-        "cache",
-    );
+    process.env.PORTABLE_DEVSHELL_WORKER_CACHE_DIR = join(fixture.root, "cache");
 
     globalThis.fetch = async (input) => {
         const url = String(input);
@@ -216,9 +210,7 @@ test("WorkerAssetResolver resolves the same uncached release asset concurrently"
     };
 
     const assets = await Promise.all(
-        Array.from({ length: 16 }, () =>
-            new WorkerAssetResolver().resolve(target),
-        ),
+        Array.from({ length: 16 }, () => new WorkerAssetResolver().resolve(target)),
     );
     const paths = new Set(assets.map((asset) => asset.binaryPath));
 
@@ -232,17 +224,10 @@ test("WorkerAssetResolver allows host target to use dev fallback", async (t) => 
     t.after(fixture.cleanup);
 
     const hostTarget = probeLocalWorkerTarget();
-    const hostBinaryName =
-        hostTarget.os === "windows" ? "devshell-worker.exe" : "devshell-worker";
+    const hostBinaryName = hostTarget.os === "windows" ? "devshell-worker.exe" : "devshell-worker";
     const fallbackPath =
         hostTarget.os === "linux"
-            ? join(
-                  fixture.root,
-                  "target",
-                  hostTarget.rustTarget,
-                  "debug",
-                  hostBinaryName,
-              )
+            ? join(fixture.root, "target", hostTarget.rustTarget, "debug", hostBinaryName)
             : join(fixture.root, "target", "debug", hostBinaryName);
     await writeExecutable(fallbackPath, "#!/bin/sh\necho host\n");
 
@@ -258,15 +243,8 @@ test("WorkerAssetResolver chooses the newest host dev build across profiles", as
     t.after(fixture.cleanup);
 
     const hostTarget = probeLocalWorkerTarget();
-    const hostBinaryName =
-        hostTarget.os === "windows" ? "devshell-worker.exe" : "devshell-worker";
-    const debugPath = join(
-        fixture.root,
-        "target",
-        hostTarget.rustTarget,
-        "debug",
-        hostBinaryName,
-    );
+    const hostBinaryName = hostTarget.os === "windows" ? "devshell-worker.exe" : "devshell-worker";
+    const debugPath = join(fixture.root, "target", hostTarget.rustTarget, "debug", hostBinaryName);
     const releasePath = join(
         fixture.root,
         "target",
@@ -332,9 +310,7 @@ test("WorkerAssetResolver discovers a host dev worker through pnpm's nested modu
     await writeExecutable(devPath, "dev-worker");
     await writeExecutable(installedPath, "installed-worker");
 
-    const asset = await new WorkerAssetResolver(
-        pathToFileURL(modulePath).href,
-    ).resolve(hostTarget);
+    const asset = await new WorkerAssetResolver(pathToFileURL(modulePath).href).resolve(hostTarget);
 
     assert.equal(asset.binaryPath, devPath);
     assert.equal(asset.source, "dev");
@@ -345,22 +321,13 @@ test("WorkerAssetResolver does not use host dev fallback for non-host target", a
     t.after(fixture.cleanup);
 
     const hostTarget = probeLocalWorkerTarget();
-    const nonHostTarget = supportedWorkerTargets.find(
-        (target) => target.key !== hostTarget.key,
-    );
+    const nonHostTarget = supportedWorkerTargets.find((target) => target.key !== hostTarget.key);
     assert.notEqual(nonHostTarget, undefined);
     process.env.PORTABLE_DEVSHELL_WORKER_RELEASE_TAG = "v0.2.2";
 
-    const hostBinaryName =
-        hostTarget.os === "windows" ? "devshell-worker.exe" : "devshell-worker";
+    const hostBinaryName = hostTarget.os === "windows" ? "devshell-worker.exe" : "devshell-worker";
     const hostFallbackPaths = [
-        join(
-            fixture.root,
-            "target",
-            hostTarget.rustTarget,
-            "debug",
-            hostBinaryName,
-        ),
+        join(fixture.root, "target", hostTarget.rustTarget, "debug", hostBinaryName),
         ...(hostTarget.os === "linux"
             ? []
             : [join(fixture.root, "target", "debug", hostBinaryName)]),
@@ -368,25 +335,18 @@ test("WorkerAssetResolver does not use host dev fallback for non-host target", a
     await writeExecutable(hostFallbackPaths[0]!, "#!/bin/sh\necho host\n");
     globalThis.fetch = async () => new Response("missing", { status: 404 });
 
-    await assert.rejects(
-        fixture.resolver.resolve(nonHostTarget!),
-        (error: unknown) => {
-            assert.ok(typeof error === "object" && error !== null);
-            assert.equal(
-                (error as { code?: string }).code,
-                "core.workerAssetUnavailable",
-            );
-            const details = (error as { details?: Record<string, unknown> })
-                .details;
-            assert.equal(details?.targetKey, nonHostTarget?.key);
-            assert.equal(Array.isArray(details?.searchedPaths), true);
-            const searchedPaths = details?.searchedPaths as string[];
-            for (const hostFallbackPath of hostFallbackPaths) {
-                assert.equal(searchedPaths.includes(hostFallbackPath), false);
-            }
-            return true;
-        },
-    );
+    await assert.rejects(fixture.resolver.resolve(nonHostTarget!), (error: unknown) => {
+        assert.ok(typeof error === "object" && error !== null);
+        assert.equal((error as { code?: string }).code, "core.workerAssetUnavailable");
+        const details = (error as { details?: Record<string, unknown> }).details;
+        assert.equal(details?.targetKey, nonHostTarget?.key);
+        assert.equal(Array.isArray(details?.searchedPaths), true);
+        const searchedPaths = details?.searchedPaths as string[];
+        for (const hostFallbackPath of hostFallbackPaths) {
+            assert.equal(searchedPaths.includes(hostFallbackPath), false);
+        }
+        return true;
+    });
 });
 
 async function createResolverFixture(): Promise<{
@@ -410,9 +370,7 @@ async function createResolverFixture(): Promise<{
                 `PORTABLE_DEVSHELL_WORKER_${target.key.replaceAll("-", "_").toUpperCase()}_PATH`,
         ),
     ] as const;
-    const previousEnvironment = new Map(
-        environmentNames.map((name) => [name, process.env[name]]),
-    );
+    const previousEnvironment = new Map(environmentNames.map((name) => [name, process.env[name]]));
 
     for (const name of environmentNames) {
         delete process.env[name];
@@ -445,10 +403,7 @@ async function writeExecutable(path: string, contents: string): Promise<void> {
     await writeFile(path, contents, { mode: 0o755 });
 }
 
-function restoreEnv(
-    name: keyof NodeJS.ProcessEnv,
-    value: string | undefined,
-): void {
+function restoreEnv(name: keyof NodeJS.ProcessEnv, value: string | undefined): void {
     if (value === undefined) {
         delete process.env[name];
         return;
@@ -473,9 +428,7 @@ test("WorkerAssetResolver uses an installed target worker before release lookup"
     await writeExecutable(installedPath, "#!/bin/sh\necho installed\n");
 
     globalThis.fetch = async () => {
-        throw new Error(
-            "release lookup should not run for an installed worker",
-        );
+        throw new Error("release lookup should not run for an installed worker");
     };
 
     const asset = await fixture.resolver.resolve(target);
@@ -506,9 +459,7 @@ test("WorkerAssetResolver uses the exact release directory recorded by the insta
         "PORTABLE_DEVSHELL_WORKER_RELEASE_TAG",
         "PORTABLE_DEVSHELL_WORKER_CACHE_DIR",
     ] as const;
-    const previousEnvironment = new Map(
-        environmentNames.map((name) => [name, process.env[name]]),
-    );
+    const previousEnvironment = new Map(environmentNames.map((name) => [name, process.env[name]]));
     const previousFetch = globalThis.fetch;
     const requestUrls: string[] = [];
 
@@ -531,8 +482,7 @@ test("WorkerAssetResolver uses the exact release directory recorded by the insta
         join(appRoot, "portable-devshell-install.json"),
         JSON.stringify({
             version: "7.8.9",
-            workerReleaseDirectoryUrl:
-                "https://mirror.example.test/portable-devshell/7.8.9",
+            workerReleaseDirectoryUrl: "https://mirror.example.test/portable-devshell/7.8.9",
         }),
         "utf8",
     );
@@ -547,10 +497,7 @@ test("WorkerAssetResolver uses the exact release directory recorded by the insta
 
     await assert.rejects(resolver.resolve(target), (error: unknown) => {
         assert.ok(typeof error === "object" && error !== null);
-        assert.equal(
-            (error as { code?: string }).code,
-            "core.workerAssetUnavailable",
-        );
+        assert.equal((error as { code?: string }).code, "core.workerAssetUnavailable");
         return true;
     });
     assert.equal(
@@ -584,10 +531,7 @@ test("worker home keeps USERPROFILE precedence on Windows", () => {
 
 test("worker home reconstructs HOMEDRIVE and HOMEPATH on Windows", () => {
     assert.equal(
-        resolveWorkerHomeDirectory(
-            { HOMEDRIVE: "D:", HOMEPATH: "\\Users\\alice" },
-            "win32",
-        ),
+        resolveWorkerHomeDirectory({ HOMEDRIVE: "D:", HOMEPATH: "\\Users\\alice" }, "win32"),
         "D:\\Users\\alice",
     );
 });
@@ -604,10 +548,7 @@ test("worker devshell home honors PORTABLE_DEVSHELL_HOME", () => {
 
 test("worker devshell home uses target-platform path semantics", () => {
     assert.equal(
-        resolveWorkerDevshellHomeDirectory(
-            { USERPROFILE: "C:\\Users\\alice" },
-            "win32",
-        ),
+        resolveWorkerDevshellHomeDirectory({ USERPROFILE: "C:\\Users\\alice" }, "win32"),
         "C:\\Users\\alice\\.devshell",
     );
     assert.equal(

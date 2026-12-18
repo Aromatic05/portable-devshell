@@ -1,14 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import {
-    access,
-    chmod,
-    mkdir,
-    readFile,
-    rename,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { access, chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -45,35 +37,24 @@ export class AccessBinaryManager {
     readonly #fetch?: typeof globalThis.fetch;
     readonly #platform: NodeJS.Platform;
     readonly #processes?: ExtensionProcessCapability;
-    readonly #resolveManagedAsset: NonNullable<
-        AccessBinaryManagerOptions["resolveManagedAsset"]
-    >;
+    readonly #resolveManagedAsset: NonNullable<AccessBinaryManagerOptions["resolveManagedAsset"]>;
     readonly #resolving = new Map<string, Promise<string>>();
 
-    constructor(
-        dataDirectory: string,
-        options: AccessBinaryManagerOptions = {},
-    ) {
+    constructor(dataDirectory: string, options: AccessBinaryManagerOptions = {}) {
         this.#arch = options.arch ?? process.arch;
         this.#binDirectory = join(dataDirectory, "bin");
         this.#fetch = options.fetch;
         this.#platform = options.platform ?? process.platform;
         this.#processes = options.processes;
-        this.#resolveManagedAsset =
-            options.resolveManagedAsset ?? resolvePinnedManagedAsset;
+        this.#resolveManagedAsset = options.resolveManagedAsset ?? resolvePinnedManagedAsset;
     }
 
-    async resolve(
-        kind: AccessProviderKind,
-        override?: string,
-    ): Promise<string> {
+    async resolve(kind: AccessProviderKind, override?: string): Promise<string> {
         if (override !== undefined) return override;
         if (kind === "ssh") return "ssh";
         let resolving = this.#resolving.get(kind);
         if (resolving === undefined) {
-            resolving = this.#resolveManaged(kind).finally(() =>
-                this.#resolving.delete(kind),
-            );
+            resolving = this.#resolveManaged(kind).finally(() => this.#resolving.delete(kind));
             this.#resolving.set(kind, resolving);
         }
         return await resolving;
@@ -81,11 +62,7 @@ export class AccessBinaryManager {
 
     async #resolveManaged(kind: "cloudflared" | "frp"): Promise<string> {
         await mkdir(this.#binDirectory, { mode: 0o700, recursive: true });
-        const asset = this.#resolveManagedAsset(
-            kind,
-            this.#platform,
-            this.#arch,
-        );
+        const asset = this.#resolveManagedAsset(kind, this.#platform, this.#arch);
         assertManagedBinaryVersion(asset.version);
         const executableName = kind === "frp" ? "frpc" : "cloudflared";
         const executable = join(
@@ -94,10 +71,7 @@ export class AccessBinaryManager {
         );
         if (await isExecutable(executable, this.#platform)) return executable;
 
-        const downloaded = await this.#download(
-            asset.url,
-            `Failed to download ${kind} binary`,
-        );
+        const downloaded = await this.#download(asset.url, `Failed to download ${kind} binary`);
         verifySha256(downloaded, asset.sha256, `${kind} ${asset.version}`);
         const bytes =
             asset.archive === "tar.gz"
@@ -135,23 +109,14 @@ export class AccessBinaryManager {
                 { cause: error },
             );
         }
-        if (!response.ok)
-            throw new Error(`${message}: HTTP ${response.status}.`);
+        if (!response.ok) throw new Error(`${message}: HTTP ${response.status}.`);
         return Buffer.from(await response.arrayBuffer());
     }
 
-    async #downloadWithManagedProcess(
-        url: string,
-        message: string,
-    ): Promise<Buffer> {
-        const temporary = join(
-            this.#binDirectory,
-            `.download-${randomUUID()}.tmp`,
-        );
+    async #downloadWithManagedProcess(url: string, message: string): Promise<Buffer> {
+        const temporary = join(this.#binDirectory, `.download-${randomUUID()}.tmp`);
         let stderr = "";
-        const worker = fileURLToPath(
-            new URL("./DownloadWorker.js", import.meta.url),
-        );
+        const worker = fileURLToPath(new URL("./DownloadWorker.js", import.meta.url));
         try {
             const child = await this.#processes!.start({
                 args: [worker, url, temporary],
@@ -196,9 +161,7 @@ function resolvePinnedManagedAsset(
             version: pin.version,
         };
     }
-    throw new Error(
-        `Access managed ${kind} ${pin.version} does not support ${platform}/${arch}.`,
-    );
+    throw new Error(`Access managed ${kind} ${pin.version} does not support ${platform}/${arch}.`);
 }
 
 type PinnedAsset = Pick<AccessManagedBinaryAsset, "archive" | "sha256"> & {
@@ -285,12 +248,9 @@ function platformArch(
               : platform === "linux"
                 ? "linux"
                 : undefined;
-    const normalizedArch =
-        arch === "x64" ? "amd64" : arch === "arm64" ? "arm64" : undefined;
+    const normalizedArch = arch === "x64" ? "amd64" : arch === "arm64" ? "arm64" : undefined;
     if (os === undefined || normalizedArch === undefined) {
-        throw new Error(
-            `Access binary download does not support ${platform}/${arch}.`,
-        );
+        throw new Error(`Access binary download does not support ${platform}/${arch}.`);
     }
     return { arch: normalizedArch, os };
 }
@@ -313,15 +273,9 @@ function verifySha256(bytes: Buffer, expected: string, label: string): void {
     }
 }
 
-async function isExecutable(
-    path: string,
-    platform: NodeJS.Platform,
-): Promise<boolean> {
+async function isExecutable(path: string, platform: NodeJS.Platform): Promise<boolean> {
     try {
-        await access(
-            path,
-            platform === "win32" ? constants.F_OK : constants.X_OK,
-        );
+        await access(path, platform === "win32" ? constants.F_OK : constants.X_OK);
         return true;
     } catch {
         return false;
@@ -340,23 +294,15 @@ async function extractExecutableFromTarGz(
         const name = readTarString(header, 0, 100);
         const prefix = readTarString(header, 345, 155);
         const path = prefix.length === 0 ? name : `${prefix}/${name}`;
-        const sizeText = readTarString(header, 124, 12)
-            .replace(/\0.*$/u, "")
-            .trim();
+        const sizeText = readTarString(header, 124, 12).replace(/\0.*$/u, "").trim();
         const size = sizeText.length === 0 ? 0 : Number.parseInt(sizeText, 8);
         if (!Number.isSafeInteger(size) || size < 0)
-            throw new TypeError(
-                "Downloaded tar archive contains an invalid entry size.",
-            );
+            throw new TypeError("Downloaded tar archive contains an invalid entry size.");
         const bodyOffset = offset + 512;
         const bodyEnd = bodyOffset + size;
-        if (bodyEnd > archive.length)
-            throw new TypeError("Downloaded tar archive is truncated.");
+        if (bodyEnd > archive.length) throw new TypeError("Downloaded tar archive is truncated.");
         const type = String.fromCharCode(header[156] ?? 0);
-        if (
-            (type === "0" || type === "\0") &&
-            basename(path) === executableName
-        )
+        if ((type === "0" || type === "\0") && basename(path) === executableName)
             return Buffer.from(archive.subarray(bodyOffset, bodyEnd));
         offset = bodyOffset + Math.ceil(size / 512) * 512;
     }

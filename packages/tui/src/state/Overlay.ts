@@ -63,11 +63,7 @@ export interface TuiReverseMigrationOverlay {
     readonly status?: string;
 }
 
-export type TuiReverseInviteStatus =
-    | "active"
-    | "revoked"
-    | "expired"
-    | "exhausted";
+export type TuiReverseInviteStatus = "active" | "revoked" | "expired" | "exhausted";
 
 export function reverseInviteStatus(
     invite: ReverseInviteRecord,
@@ -132,16 +128,11 @@ export interface TuiToolFormOverlay {
     readonly toolName: string;
 }
 
-export function topTuiOverlay(
-    overlays: readonly TuiOverlay[],
-): TuiOverlay | undefined {
+export function topTuiOverlay(overlays: readonly TuiOverlay[]): TuiOverlay | undefined {
     return overlays.at(-1);
 }
 
-export function pushTuiOverlay(
-    state: TuiAppState,
-    overlay: TuiOverlay,
-): TuiAppState {
+export function pushTuiOverlay(state: TuiAppState, overlay: TuiOverlay): TuiAppState {
     return {
         ...state,
         interaction: {
@@ -151,12 +142,8 @@ export function pushTuiOverlay(
     };
 }
 
-export function replaceTopTuiOverlay(
-    state: TuiAppState,
-    overlay: TuiOverlay,
-): TuiAppState {
-    if (state.interaction.overlays.length === 0)
-        return pushTuiOverlay(state, overlay);
+export function replaceTopTuiOverlay(state: TuiAppState, overlay: TuiOverlay): TuiAppState {
+    if (state.interaction.overlays.length === 0) return pushTuiOverlay(state, overlay);
     return {
         ...state,
         interaction: {
@@ -193,9 +180,7 @@ export function findTuiOverlayByKind<K extends TuiOverlay["kind"]>(
 export function updateTuiOverlayByKind<K extends TuiOverlay["kind"]>(
     state: TuiAppState,
     kind: K,
-    update: (
-        overlay: Extract<TuiOverlay, { kind: K }>,
-    ) => Extract<TuiOverlay, { kind: K }>,
+    update: (overlay: Extract<TuiOverlay, { kind: K }>) => Extract<TuiOverlay, { kind: K }>,
 ): TuiAppState {
     const overlays = state.interaction.overlays;
     for (let index = overlays.length - 1; index >= 0; index -= 1) {

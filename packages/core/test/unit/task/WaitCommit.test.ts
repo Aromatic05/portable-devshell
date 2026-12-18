@@ -21,7 +21,10 @@ const input = {
     workspace: "/repo",
 };
 
-async function fixture(t: TestContext, appendEvent: (type: string) => Promise<void> = async () => undefined) {
+async function fixture(
+    t: TestContext,
+    appendEvent: (type: string) => Promise<void> = async () => undefined,
+) {
     const root = await createTestTempDirectory("wait-commit-");
     const filePath = join(root, "waits.json");
     const monitored: string[] = [];
@@ -32,7 +35,10 @@ async function fixture(t: TestContext, appendEvent: (type: string) => Promise<vo
             async invoke(_tool, payload, _context, signal) {
                 monitored.push((payload as { task: string }).task);
                 return await new Promise<JsonValue>((resolve) =>
-                    signal?.addEventListener("abort", () => resolve({ waitReason: "timeout" }), { once: true }));
+                    signal?.addEventListener("abort", () => resolve({ waitReason: "timeout" }), {
+                        once: true,
+                    }),
+                );
             },
         },
     });
@@ -46,7 +52,9 @@ async function fixture(t: TestContext, appendEvent: (type: string) => Promise<vo
 
 test("a failed Wait rename does not publish a phantom detached record", async (t) => {
     const f = await fixture(t);
-    t.mock.method(fs.promises, "rename", async () => { throw eio(); });
+    t.mock.method(fs.promises, "rename", async () => {
+        throw eio();
+    });
     syncBuiltinESMExports();
     await assert.rejects(f.service.detach(input), { code: "EIO" });
     assert.deepEqual(await f.service.list(), []);
@@ -55,15 +63,23 @@ test("a failed Wait rename does not publish a phantom detached record", async (t
     syncBuiltinESMExports();
     await f.service.detach(input);
     assert.deepEqual(f.monitored, ["task-a"]);
-    assert.equal((await new WaitService({
-        filePath: f.filePath, appendEvent: async () => undefined,
-        invoke: { invoke: async () => null },
-    }).list()).length, 1);
+    assert.equal(
+        (
+            await new WaitService({
+                filePath: f.filePath,
+                appendEvent: async () => undefined,
+                invoke: { invoke: async () => null },
+            }).list()
+        ).length,
+        1,
+    );
 });
 
 test("a started bash task remains recoverable when Wait registration fails", async (t) => {
     const events: string[] = [];
-    const f = await fixture(t, async (type) => { events.push(type); });
+    const f = await fixture(t, async (type) => {
+        events.push(type);
+    });
     const target = await round4Target();
     t.after(() => target.close());
     installWaitToolCallRewrite(target.runtime.hooks, f.service);
@@ -90,14 +106,17 @@ test("a started bash task remains recoverable when Wait registration fails", asy
     syncBuiltinESMExports();
 
     const result = await target.runtime.api.call(
-        target.instanceName, "bash_run", { command: "long-running", waitMs: WAIT_HANDOFF_MS },
+        target.instanceName,
+        "bash_run",
+        { command: "long-running", waitMs: WAIT_HANDOFF_MS },
         { source: "mcp", ctxId: "ctx-a" },
     );
     const expected = {
         ...running,
         waitError: {
             code: "wait.registrationFailed",
-            message: "Durable Wait registration was not confirmed. Continue with task_input using the returned task ID and cursor; do not repeat the original call.",
+            message:
+                "Durable Wait registration was not confirmed. Continue with task_input using the returned task ID and cursor; do not repeat the original call.",
         },
     };
     assert.deepEqual(result, expected);
@@ -108,16 +127,30 @@ test("a started bash task remains recoverable when Wait registration fails", asy
 
     t.mock.restoreAll();
     syncBuiltinESMExports();
-    const observation = { ...running, cursor: "tc2_observed", waitMs: WAIT_SYNC_MS, untilExit: true };
+    const observation = {
+        ...running,
+        cursor: "tc2_observed",
+        waitMs: WAIT_SYNC_MS,
+        untilExit: true,
+    };
     target.runtime.hooks.registerExecute("task_input", async (_callId, input) => {
-        assert.deepEqual(input, { task: running.task.id, cursor: running.cursor, waitMs: WAIT_SYNC_MS, untilExit: true });
+        assert.deepEqual(input, {
+            task: running.task.id,
+            cursor: running.cursor,
+            waitMs: WAIT_SYNC_MS,
+            untilExit: true,
+        });
         return observation;
     });
-    assert.deepEqual(await target.runtime.api.call(
-        target.instanceName, "task_input",
-        { task: result.task.id, cursor: result.cursor, waitMs: WAIT_SYNC_MS, untilExit: true },
-        { source: "mcp", ctxId: "ctx-a" },
-    ), { ...observation, detached: true });
+    assert.deepEqual(
+        await target.runtime.api.call(
+            target.instanceName,
+            "task_input",
+            { task: result.task.id, cursor: result.cursor, waitMs: WAIT_SYNC_MS, untilExit: true },
+            { source: "mcp", ctxId: "ctx-a" },
+        ),
+        { ...observation, detached: true },
+    );
     assert.equal((await f.service.list())[0]?.targetId, running.task.id);
     assert.deepEqual(f.monitored, [running.task.id]);
     assert.deepEqual(events, ["wait.detached"]);
@@ -125,7 +158,10 @@ test("a started bash task remains recoverable when Wait registration fails", asy
 
 test("Wait monitors start even if event publication fails", async (t) => {
     const events: string[] = [];
-    const f = await fixture(t, async (type) => { events.push(type); throw eio(); });
+    const f = await fixture(t, async (type) => {
+        events.push(type);
+        throw eio();
+    });
     await f.service.detach(input);
     assert.deepEqual(f.monitored, ["task-a"]);
     assert.deepEqual(events, ["wait.detached"]);
@@ -140,31 +176,44 @@ test("a committed rename that throws still starts the Wait monitor without retry
         throw eio();
     });
     syncBuiltinESMExports();
-    await assert.rejects(f.service.detach(input), { code: "wait.commitDurabilityUnconfirmed", retryable: false });
+    await assert.rejects(f.service.detach(input), {
+        code: "wait.commitDurabilityUnconfirmed",
+        retryable: false,
+    });
     assert.deepEqual(f.monitored, ["task-a"]);
     const first = (await f.service.list())[0]!;
     assert.equal((await f.service.detach(input)).waitId, first.waitId);
     assert.deepEqual(f.monitored, ["task-a"]);
-    assert.equal((await new WaitService({
-        filePath: f.filePath, appendEvent: async () => undefined,
-        invoke: { invoke: async () => null },
-    }).list())[0]?.waitId, first.waitId);
+    assert.equal(
+        (
+            await new WaitService({
+                filePath: f.filePath,
+                appendEvent: async () => undefined,
+                invoke: { invoke: async () => null },
+            }).list()
+        )[0]?.waitId,
+        first.waitId,
+    );
 });
 
-test("Wait directory sync failure reports uncertainty but retains a usable monitor", {
-    skip: process.platform === "win32",
-}, async (t) => {
-    const f = await fixture(t);
-    const original = fs.promises.open;
-    t.mock.method(fs.promises, "open", async (...args: Parameters<typeof fs.promises.open>) => {
-        if (args[0] === f.root && args[1] === "r") throw eio();
-        return await original(...args);
-    });
-    syncBuiltinESMExports();
-    await assert.rejects(f.service.detach(input), { code: "wait.commitDurabilityUnconfirmed" });
-    assert.deepEqual(f.monitored, ["task-a"]);
-    assert.equal((await f.service.list())[0]?.targetId, "task-a");
-});
+test(
+    "Wait directory sync failure reports uncertainty but retains a usable monitor",
+    {
+        skip: process.platform === "win32",
+    },
+    async (t) => {
+        const f = await fixture(t);
+        const original = fs.promises.open;
+        t.mock.method(fs.promises, "open", async (...args: Parameters<typeof fs.promises.open>) => {
+            if (args[0] === f.root && args[1] === "r") throw eio();
+            return await original(...args);
+        });
+        syncBuiltinESMExports();
+        await assert.rejects(f.service.detach(input), { code: "wait.commitDurabilityUnconfirmed" });
+        assert.deepEqual(f.monitored, ["task-a"]);
+        assert.equal((await f.service.list())[0]?.targetId, "task-a");
+    },
+);
 
 test("unknown Wait rename blocks stale snapshots until disk is readable", async (t) => {
     const f = await fixture(t);
@@ -181,7 +230,10 @@ test("unknown Wait rename blocks stale snapshots until disk is readable", async 
         return originalRead(...args);
     });
     syncBuiltinESMExports();
-    await assert.rejects(f.service.detach(input), { code: "wait.commitUncertain", retryable: false });
+    await assert.rejects(f.service.detach(input), {
+        code: "wait.commitUncertain",
+        retryable: false,
+    });
     await assert.rejects(f.service.list(), { code: "EIO" });
     assert.deepEqual(f.monitored, []);
     t.mock.restoreAll();
@@ -198,8 +250,14 @@ test("concurrent detached Wait commits serialize without losing either record", 
     ]);
     assert.notEqual(a.waitId, b.waitId);
     assert.equal((await f.service.list()).length, 2);
-    assert.equal((await new WaitService({
-        filePath: f.filePath, appendEvent: async () => undefined,
-        invoke: { invoke: async () => null },
-    }).list()).length, 2);
+    assert.equal(
+        (
+            await new WaitService({
+                filePath: f.filePath,
+                appendEvent: async () => undefined,
+                invoke: { invoke: async () => null },
+            }).list()
+        ).length,
+        2,
+    );
 });

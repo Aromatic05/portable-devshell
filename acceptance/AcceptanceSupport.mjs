@@ -16,14 +16,7 @@ export const sourceLoader = resolve(
     "test",
     "RegisterWorkspacePackages.mjs",
 );
-export const cliEntry = resolve(
-    repoRoot,
-    "packages",
-    "cli",
-    "src",
-    "app",
-    "Entry.ts",
-);
+export const cliEntry = resolve(repoRoot, "packages", "cli", "src", "app", "Entry.ts");
 
 export function resolvePreparedWorker() {
     const configured = process.env.PORTABLE_DEVSHELL_TEST_WORKER_PATH;
@@ -47,14 +40,10 @@ export function resolvePreparedWorker() {
     return path;
 }
 
-export function workerEnvironmentName(
-    platform = process.platform,
-    arch = process.arch,
-) {
+export function workerEnvironmentName(platform = process.platform, arch = process.arch) {
     const os = { darwin: "DARWIN", linux: "LINUX", win32: "WINDOWS" }[platform];
     const cpu = { arm64: "ARM64", x64: "X64" }[arch];
-    if (!os || !cpu)
-        throw new Error(`unsupported acceptance host: ${platform}-${arch}`);
+    if (!os || !cpu) throw new Error(`unsupported acceptance host: ${platform}-${arch}`);
     return `PORTABLE_DEVSHELL_WORKER_${os}_${cpu}_PATH`;
 }
 
@@ -118,11 +107,7 @@ export async function createAcceptanceFixture() {
         "eventBufferSize = 50",
         "",
     ].join("\n");
-    await writeFile(
-        join(home, ".devshell", "control", "config.toml"),
-        globalConfig,
-        "utf8",
-    );
+    await writeFile(join(home, ".devshell", "control", "config.toml"), globalConfig, "utf8");
     await writeFile(
         join(home, ".devshell", "control", "instances", "aromatic-pc.toml"),
         instanceConfig,
@@ -137,9 +122,7 @@ export async function createAcceptanceFixture() {
         PORTABLE_DEVSHELL_HOME: join(home, ".devshell"),
         USERPROFILE: home,
         XDG_RUNTIME_DIR: runtime,
-        ...(process.platform === "win32"
-            ? { USERNAME: `portable-devshell-${process.pid}` }
-            : {}),
+        ...(process.platform === "win32" ? { USERNAME: `portable-devshell-${process.pid}` } : {}),
         [workerEnvironmentName()]: worker,
     };
     return {
@@ -156,7 +139,10 @@ export async function createAcceptanceFixture() {
                 allowFailure: true,
             });
             runCli(["stop"], env, { allowFailure: true });
-            const retired = spawnSync(worker, ["retire", "--instance", "aromatic-pc"], { env, encoding: "utf8" });
+            const retired = spawnSync(worker, ["retire", "--instance", "aromatic-pc"], {
+                env,
+                encoding: "utf8",
+            });
             assert.equal(retired.status, 0, retired.stderr || retired.error?.message);
             await rm(root, { force: true, recursive: true });
         },
@@ -166,14 +152,7 @@ export async function createAcceptanceFixture() {
 export function runCli(args, env, options = {}) {
     const result = spawnSync(
         process.execPath,
-        [
-            "--import",
-            "tsx",
-            "--import",
-            pathToFileURL(sourceLoader).href,
-            cliEntry,
-            ...args,
-        ],
+        ["--import", "tsx", "--import", pathToFileURL(sourceLoader).href, cliEntry, ...args],
         {
             cwd: repoRoot,
             encoding: "utf8",
@@ -205,16 +184,9 @@ export function commandAvailable(command, args = []) {
 
 export function runCommand(command, args, options = {}) {
     const windowsPnpm = process.platform === "win32" && command === "pnpm";
-    const executable = windowsPnpm
-        ? (process.env.ComSpec ?? "cmd.exe")
-        : command;
+    const executable = windowsPnpm ? (process.env.ComSpec ?? "cmd.exe") : command;
     const commandArgs = windowsPnpm
-        ? [
-              "/d",
-              "/s",
-              "/c",
-              ["pnpm", ...args].map(quoteWindowsCommandArgument).join(" "),
-          ]
+        ? ["/d", "/s", "/c", ["pnpm", ...args].map(quoteWindowsCommandArgument).join(" ")]
         : args;
     const result = spawnSync(executable, commandArgs, {
         cwd: options.cwd ?? repoRoot,
@@ -246,12 +218,7 @@ export function readAuditCollections(path) {
     const require = createRequire(import.meta.url);
     const originalEmitWarning = process.emitWarning;
     process.emitWarning = (warning, ...args) => {
-        if (
-            String(
-                warning instanceof Error ? warning.message : warning,
-            ).includes("SQLite")
-        )
-            return;
+        if (String(warning instanceof Error ? warning.message : warning).includes("SQLite")) return;
         Reflect.apply(originalEmitWarning, process, [warning, ...args]);
     };
     const { DatabaseSync } = require("node:sqlite");
@@ -259,9 +226,7 @@ export function readAuditCollections(path) {
     const database = new DatabaseSync(path, { readOnly: true });
     try {
         return database
-            .prepare(
-                "SELECT collection, payload FROM audit_records ORDER BY id ASC",
-            )
+            .prepare("SELECT collection, payload FROM audit_records ORDER BY id ASC")
             .all();
     } finally {
         database.close();
@@ -269,10 +234,7 @@ export function readAuditCollections(path) {
 }
 
 export async function assertControlLog(home) {
-    const log = await readFile(
-        join(home, ".devshell", "control", "logs", "control.log"),
-        "utf8",
-    );
+    const log = await readFile(join(home, ".devshell", "control", "logs", "control.log"), "utf8");
     assert.match(log, /control server started/u);
 }
 
@@ -284,9 +246,7 @@ async function reservePort() {
     });
     const address = server.address();
     await new Promise((resolvePromise, rejectPromise) => {
-        server.close((error) =>
-            error ? rejectPromise(error) : resolvePromise(),
-        );
+        server.close((error) => (error ? rejectPromise(error) : resolvePromise()));
     });
     if (!address || typeof address === "string")
         throw new Error("failed to reserve acceptance TCP port");

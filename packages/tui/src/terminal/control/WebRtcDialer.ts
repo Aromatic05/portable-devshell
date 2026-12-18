@@ -33,9 +33,7 @@ export interface TuiWebRtcOfferSignalerInput extends TerminalAttachInput {
 export interface TuiWebRtcDialerOptions {
     readonly homeDirectory?: string;
     readonly instance: string;
-    readonly signalOffer: (
-        input: TuiWebRtcOfferSignalerInput,
-    ) => Promise<{ readonly sdp: string }>;
+    readonly signalOffer: (input: TuiWebRtcOfferSignalerInput) => Promise<{ readonly sdp: string }>;
     readonly stunServers?: readonly string[];
     readonly workerExecutable?: string;
 }
@@ -84,10 +82,7 @@ class BridgeDataChannel extends ChannelBase {
     readonly #pendingIncoming: Uint8Array[] = [];
     #hasDataListener = false;
 
-    constructor(
-        sendData: (data: Uint8Array) => Promise<void>,
-        onCloseTransport: () => void,
-    ) {
+    constructor(sendData: (data: Uint8Array) => Promise<void>, onCloseTransport: () => void) {
         super();
         this.#sendData = sendData;
         this.#onCloseTransport = onCloseTransport;
@@ -146,10 +141,7 @@ interface SpawnedBridgeSession {
     cleanup(): void;
 }
 
-function spawnBridgeSession(
-    executable: string,
-    signal?: AbortSignal,
-): SpawnedBridgeSession {
+function spawnBridgeSession(executable: string, signal?: AbortSignal): SpawnedBridgeSession {
     const sessionId = randomUUID();
     const child = spawn(executable, ["_webrtc-bridge"], {
         stdio: ["pipe", "pipe", "ignore"],
@@ -270,19 +262,16 @@ function spawnBridgeSession(
                     // Dial phase is complete: detach the dial-phase AbortSignal so
                     // aborting a single caller/terminal later never kills an active channel.
                     signal?.removeEventListener("abort", onAbort);
-                    channel = new BridgeDataChannel(
-                        async (data) => {
-                            const idBuf = Buffer.from(sessionId, "utf8");
-                            const header = Buffer.alloc(2);
-                            header.writeUInt16BE(idBuf.length, 0);
-                            writeBridgeFrame(
-                                child,
-                                KIND_DATA,
-                                Buffer.concat([header, idBuf, Buffer.from(data)]),
-                            );
-                        },
-                        cleanup,
-                    );
+                    channel = new BridgeDataChannel(async (data) => {
+                        const idBuf = Buffer.from(sessionId, "utf8");
+                        const header = Buffer.alloc(2);
+                        header.writeUInt16BE(idBuf.length, 0);
+                        writeBridgeFrame(
+                            child,
+                            KIND_DATA,
+                            Buffer.concat([header, idBuf, Buffer.from(data)]),
+                        );
+                    }, cleanup);
                     resolveOpen(channel);
                 } else if (event.event === "error") {
                     failAll(new Error(event.message ?? "WebRTC bridge error."));
@@ -332,9 +321,7 @@ export function createWorkerBridgePeerDialer(
     return {
         async createOffer(callOptions): Promise<PeerDialSession> {
             const session = spawnBridgeSession(executable, callOptions?.signal);
-            const stunServers = [
-                ...(callOptions?.stunServers ?? options.stunServers ?? []),
-            ];
+            const stunServers = [...(callOptions?.stunServers ?? options.stunServers ?? [])];
             let offerSdp: string;
             try {
                 writeBridgeFrame(
@@ -387,9 +374,7 @@ export function createWorkerBridgePeerDialer(
         },
         async acceptOffer(offerSdp, callOptions): Promise<PeerAcceptSession> {
             const session = spawnBridgeSession(executable, callOptions?.signal);
-            const stunServers = [
-                ...(callOptions?.stunServers ?? options.stunServers ?? []),
-            ];
+            const stunServers = [...(callOptions?.stunServers ?? options.stunServers ?? [])];
             let answerSdp: string;
             try {
                 writeBridgeFrame(
@@ -441,7 +426,9 @@ function attachLease(
     let expiresAt = lease.expiresAt;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let rejectFailure!: (error: unknown) => void;
-    const failure = new Promise<never>((_, reject) => { rejectFailure = reject; });
+    const failure = new Promise<never>((_, reject) => {
+        rejectFailure = reject;
+    });
     void failure.catch(() => undefined);
     const close = () => {
         if (lifetime.signal.aborted) return;
@@ -471,12 +458,20 @@ function attachLease(
         timer = setTimeout(async () => {
             if (lifetime.signal.aborted) return;
             try {
-                expiresAt = await lease.refresh(AbortSignal.any([lifetime.signal,
-                    AbortSignal.timeout(Math.max(1, Math.min(5000, expiresAt - Date.now())))]));
+                expiresAt = await lease.refresh(
+                    AbortSignal.any([
+                        lifetime.signal,
+                        AbortSignal.timeout(Math.max(1, Math.min(5000, expiresAt - Date.now()))),
+                    ]),
+                );
                 if (!lifetime.signal.aborted) schedule();
             } catch (error) {
                 if (!lifetime.signal.aborted) {
-                    rejectFailure(new Error("Terminal authorization expired or was revoked.", { cause: error }));
+                    rejectFailure(
+                        new Error("Terminal authorization expired or was revoked.", {
+                            cause: error,
+                        }),
+                    );
                     close();
                 }
             }
@@ -488,9 +483,13 @@ function attachLease(
         ack: (...args) => attachment.ack(...args),
         sendInput: (...args) => attachment.sendInput(...args),
         sendResize: (...args) => attachment.sendResize(...args),
-        ...(attachment.sendControl === undefined ? {} : {
-            sendControl: (...args: Parameters<NonNullable<TerminalAttachment["sendControl"]>>) => attachment.sendControl!(...args),
-        }),
+        ...(attachment.sendControl === undefined
+            ? {}
+            : {
+                  sendControl: (
+                      ...args: Parameters<NonNullable<TerminalAttachment["sendControl"]>>
+                  ) => attachment.sendControl!(...args),
+              }),
         close,
         async next() {
             try {
@@ -510,13 +509,17 @@ export function createPeerRoutedTerminalDialer(
 ): TuiDirectDialer {
     const targetHost = options.targetHost ?? options.instance;
     return async (input) => {
-        if (!options.resolveTerminalScope) throw new Error("Secure terminal credential is unavailable.");
-        const scope = await options.resolveTerminalScope({
-            targetHost,
-            terminalId: input.terminalId,
-            generation: input.generation,
-            ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
-        }, input.signal);
+        if (!options.resolveTerminalScope)
+            throw new Error("Secure terminal credential is unavailable.");
+        const scope = await options.resolveTerminalScope(
+            {
+                targetHost,
+                terminalId: input.terminalId,
+                generation: input.generation,
+                ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
+            },
+            input.signal,
+        );
         try {
             // A credential authorizes the operation, not the link. Reuse any
             // direct link, with the secure gateway as the ordinary fallback.
@@ -542,7 +545,10 @@ export function createPeerRoutedTerminalDialer(
                     seqOffset: scope.seqOffset,
                     takeover: input.takeover,
                     terminalId: input.terminalId,
-                }), input.signal, "Peer-routed terminal attach aborted.");
+                }),
+                input.signal,
+                "Peer-routed terminal attach aborted.",
+            );
             const wrapped = scope.lease ? attachLease(attachment, scope.lease) : attachment;
             return {
                 attachment: wrapped,
@@ -560,9 +566,7 @@ export function createPeerRoutedTerminalDialer(
  * and `terminal.directOffer`, now reusing `createWorkerBridgePeerDialer` and
  * `Endpoint.registerPeerChannel` instead of duplicating bridge framing.
  */
-export function createTuiWebRtcDialer(
-    options: TuiWebRtcDialerOptions,
-): TuiDirectDialer {
+export function createTuiWebRtcDialer(options: TuiWebRtcDialerOptions): TuiDirectDialer {
     const peerDialer = createWorkerBridgePeerDialer({
         homeDirectory: options.homeDirectory,
         stunServers: options.stunServers,
@@ -581,10 +585,7 @@ export function createTuiWebRtcDialer(
                 sdp: dialSession.offerSdp,
                 sessionId,
             });
-            const openChannel = await dialSession.completeAnswer(
-                answerSdp,
-                input.signal,
-            );
+            const openChannel = await dialSession.completeAnswer(answerSdp, input.signal);
             endpoint = new Endpoint();
             await endpoint.registerPeerChannel(options.instance, openChannel, {
                 role: "opener",
@@ -615,8 +616,7 @@ export function createTuiWebRtcDialer(
                               attachment.sendControl!(takeover, command),
                       }),
                 sendInput: (data, command) => attachment.sendInput(data, command),
-                sendResize: (cols, rows, command) =>
-                    attachment.sendResize(cols, rows, command),
+                sendResize: (cols, rows, command) => attachment.sendResize(cols, rows, command),
             };
         } catch (error) {
             endpoint?.close();

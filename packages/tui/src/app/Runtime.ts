@@ -5,10 +5,7 @@ import type { ReadStream, WriteStream } from "node:tty";
 import React from "react";
 import { render, type Instance as InkInstance } from "ink";
 
-import {
-    createTuiDomainSession,
-    type TuiDomainSession,
-} from "./control/Client.js";
+import { createTuiDomainSession, type TuiDomainSession } from "./control/Client.js";
 import { TuiCommandDispatcher } from "../interaction/command/Dispatch.js";
 import { TuiControlSession } from "./control/Session.js";
 import { TuiFocusManager } from "../interaction/focus/Manager.js";
@@ -17,17 +14,11 @@ import { TuiRenderScheduler, type TuiRenderSource } from "./Render.js";
 import { buildFocusGraphForState } from "../view/shell/Router.js";
 import { TuiAppStore } from "../state/store/App.js";
 import { topTuiOverlay } from "../state/Overlay.js";
-import {
-    createTuiViewProjection,
-    selectErrorMessage,
-} from "../view/projection/View.js";
+import { createTuiViewProjection, selectErrorMessage } from "../view/projection/View.js";
 import { TuiDomainReader } from "./control/Reader.js";
 import type { TuiInteractionProjection } from "../interaction/Projection.js";
 import type { TuiTerminalTab } from "../state/route/Model.js";
-import {
-    currentTuiRoute,
-    tuiRouteContextKey,
-} from "../state/route/State.js";
+import { currentTuiRoute, tuiRouteContextKey } from "../state/route/State.js";
 import { TuiApp } from "../view/shell/App.js";
 import type { TuiAppKey } from "../view/shell/App.js";
 import {
@@ -123,10 +114,7 @@ export class TuiRuntime {
     #stopped = false;
     #reconcilingFocus = false;
 
-    constructor(
-        options: TuiRuntimeOptions = {},
-        dependencies: TuiRuntimeDependencies = {},
-    ) {
+    constructor(options: TuiRuntimeOptions = {}, dependencies: TuiRuntimeDependencies = {}) {
         this.#stdin = options.stdin ?? process.stdin;
         const stdout = options.stdout ?? process.stdout;
         this.viewport = new TuiViewport({
@@ -157,12 +145,8 @@ export class TuiRuntime {
                 ...(options.controlToken === undefined
                     ? {}
                     : { controlToken: options.controlToken }),
-                ...(options.controlUrl === undefined
-                    ? {}
-                    : { controlUrl: options.controlUrl }),
-                ...(options.environment === undefined
-                    ? {}
-                    : { environment: options.environment }),
+                ...(options.controlUrl === undefined ? {} : { controlUrl: options.controlUrl }),
+                ...(options.environment === undefined ? {} : { environment: options.environment }),
                 xdgRuntimeDir: options.xdgRuntimeDir,
             });
         this.domains = domains;
@@ -193,17 +177,14 @@ export class TuiRuntime {
         this.scheduler = scheduler;
         for (const binding of pending) {
             pending.delete(binding);
-            if (!binding.detached)
-                binding.detach = scheduler.attach(binding.source);
+            if (!binding.detached) binding.detach = scheduler.attach(binding.source);
         }
         this.projection = createTuiViewProjection(this.reader);
         this.focusManager = new TuiFocusManager(this.store, {
             boxIdForLine: (lineId) =>
                 this.projection
                     .selectMainScreenModel(this.store.getState())
-                    .boxes.find((box) =>
-                        box.expandedLines.some((line) => line.id === lineId),
-                    )?.id,
+                    .boxes.find((box) => box.expandedLines.some((line) => line.id === lineId))?.id,
             currentPage: () => this.store.getState().ui.selectedPage,
             expandedKeyFor: (boxId) =>
                 this.projection
@@ -228,22 +209,18 @@ export class TuiRuntime {
         });
         this.keyDispatcher = new TuiKeyDispatcher();
         if (dependencies.terminal === undefined) {
-            const domainEndpoint =
-                "endpoint" in domains ? domains.endpoint : undefined;
-            const domainPeerManager =
-                "peerManager" in domains ? domains.peerManager : undefined;
+            const domainEndpoint = "endpoint" in domains ? domains.endpoint : undefined;
+            const domainPeerManager = "peerManager" in domains ? domains.peerManager : undefined;
             this.#controlTerminalPty = new TuiControlTerminalPtyFactory({
                 client: (instance) => domains.terminalTransport(instance),
                 direct: {
-                    ...(domainEndpoint === undefined ||
-                    domainPeerManager === undefined
+                    ...(domainEndpoint === undefined || domainPeerManager === undefined
                         ? {}
                         : {
                               endpoint: domainEndpoint,
                               peerManager: domainPeerManager,
                               ...("resolveTerminalPeerScope" in domains &&
-                              typeof domains.resolveTerminalPeerScope ===
-                                  "function"
+                              typeof domains.resolveTerminalPeerScope === "function"
                                   ? {
                                         resolveTerminalScope: (
                                             input: {
@@ -253,22 +230,14 @@ export class TuiRuntime {
                                                 readonly takeover?: boolean;
                                             },
                                             signal?: AbortSignal,
-                                        ) =>
-                                            domains.resolveTerminalPeerScope(
-                                                input,
-                                                signal,
-                                            ),
+                                        ) => domains.resolveTerminalPeerScope(input, signal),
                                     }
                                   : {}),
-                              targetHostForInstance: (instance: string) =>
-                                  `${instance}-worker`,
+                              targetHostForInstance: (instance: string) => `${instance}-worker`,
                           }),
-                    stunServers: () =>
-                        domains.config.state.view?.network
-                            ?.stunServers ?? [],
+                    stunServers: () => domains.config.state.view?.network?.stunServers ?? [],
                 },
-                workspaceForInstance: (instance) =>
-                    this.#requireInstanceHome(instance),
+                workspaceForInstance: (instance) => this.#requireInstanceHome(instance),
             });
             this.terminal = new TuiTerminalSession({
                 ptyFactory: this.#controlTerminalPty.create(),
@@ -296,8 +265,7 @@ export class TuiRuntime {
             store: this.store,
         });
         this.sharedTerminals = new TuiSharedTerminalList({
-            kill: (instance, identity) =>
-                domains.terminalTransport(instance).kill(identity),
+            kill: (instance, identity) => domains.terminalTransport(instance).kill(identity),
             list: (instance) => domains.terminalTransport(instance).list(),
             open: (instance, input) =>
                 domains.terminalTransport(instance).open({
@@ -314,11 +282,7 @@ export class TuiRuntime {
                 if (this.#controlTerminalPty === undefined) {
                     throw new Error("Control terminal transport is unavailable.");
                 }
-                await this.#controlTerminalPty.setControl(
-                    instance,
-                    terminalId,
-                    takeover,
-                );
+                await this.#controlTerminalPty.setControl(instance, terminalId, takeover);
             },
             stdout: this.#stdout,
             store: this.store,
@@ -349,10 +313,8 @@ export class TuiRuntime {
         });
         this.commandDispatcher = new TuiCommandDispatcher({
             focusManager: this.focusManager,
-            mainBoxInnerColumns: () =>
-                tuiMainLayoutMetrics(this.columns, this.rows).boxInnerWidth,
-            mainContentColumns: () =>
-                tuiMainLayoutMetrics(this.columns, this.rows).contentWidth,
+            mainBoxInnerColumns: () => tuiMainLayoutMetrics(this.columns, this.rows).boxInnerWidth,
+            mainContentColumns: () => tuiMainLayoutMetrics(this.columns, this.rows).contentWidth,
             mainViewportRows: () => {
                 const geometry = tuiMainLayoutMetrics(this.columns, this.rows);
                 const state = this.store.getState();
@@ -364,11 +326,7 @@ export class TuiRuntime {
                 );
             },
             onApprovalDecision: async (instance, approvalId, decision) => {
-                await this.#operations.decideApproval(
-                    instance,
-                    approvalId,
-                    decision,
-                );
+                await this.#operations.decideApproval(instance, approvalId, decision);
             },
             onArtifactCancelTransfer: async (transferId) => {
                 await this.#operations.cancelArtifactTransfer(transferId);
@@ -378,9 +336,7 @@ export class TuiRuntime {
             },
             onArtifactViewImage: async (instance, input) => {
                 if ("imageRef" in input) {
-                    const stored = await domains.artifactTransport.readImage(
-                        input.imageRef,
-                    );
+                    const stored = await domains.artifactTransport.readImage(input.imageRef);
                     return {
                         ...stored,
                         name: input.name,
@@ -389,28 +345,17 @@ export class TuiRuntime {
                 }
                 if ("path" in input) {
                     return await domains.artifactTransport.viewImage(instance, {
-                        ...(input.instance === undefined
-                            ? {}
-                            : { instance: input.instance }),
+                        ...(input.instance === undefined ? {} : { instance: input.instance }),
                         path: input.path,
                         workspace:
                             input.workspace ??
-                            this.#requireInstanceHome(
-                                input.instance ?? instance,
-                            ),
+                            this.#requireInstanceHome(input.instance ?? instance),
                     });
                 }
-                return await domains.artifactTransport.viewImage(
-                    instance,
-                    input,
-                );
+                return await domains.artifactTransport.viewImage(instance, input);
             },
             onContextMessage: async (instance, ctxId, text) => {
-                await this.#operations.queueContextMessage(
-                    instance,
-                    ctxId,
-                    text,
-                );
+                await this.#operations.queueContextMessage(instance, ctxId, text);
             },
             onContextDisable: async (instance, ctxId) => {
                 await this.#operations.disableContext(instance, ctxId);
@@ -450,9 +395,7 @@ export class TuiRuntime {
             onTerminalKill: async (instance) => {
                 const killed = await this.#controlTerminalPty?.kill(instance);
                 if (killed === undefined) {
-                    throw new Error(
-                        `No running persistent terminal is available for ${instance}.`,
-                    );
+                    throw new Error(`No running persistent terminal is available for ${instance}.`);
                 }
             },
             onControlRestart: async () => {
@@ -515,10 +458,9 @@ export class TuiRuntime {
                         await domains.extension.remove(extensionId, true);
                         return;
                     case "install": {
-                        const result =
-                            await domains.extension.installFromCatalog(
-                                extensionId as import("@portable-devshell/shared").OfficialExtensionId,
-                            );
+                        const result = await domains.extension.installFromCatalog(
+                            extensionId as import("@portable-devshell/shared").OfficialExtensionId,
+                        );
                         const runtime = result.runtimeInstall;
                         if (runtime?.status === "skipped") {
                             return `Installed "${extensionId}", but runtime was skipped (${runtime.reason ?? "unknown error"}). ${runtime.hint ?? ""}`.trim();
@@ -540,10 +482,7 @@ export class TuiRuntime {
                 await this.#operations.setInstanceEnabled(instance, enabled);
             },
             onOAuthApprovalDecision: async (approvalId, decision) => {
-                await this.#operations.decideOAuthApproval(
-                    approvalId,
-                    decision,
-                );
+                await this.#operations.decideOAuthApproval(approvalId, decision);
             },
             onPageReload: async (page, instance) => {
                 if (page === "terminal") {
@@ -571,25 +510,17 @@ export class TuiRuntime {
                 this.redraw();
             },
             onToolCall: async (instance, toolName, input) => {
-                return await this.#operations.callTool(
-                    instance,
-                    toolName,
-                    input,
-                );
+                return await this.#operations.callTool(instance, toolName, input);
             },
             onToolCallDetail: async (instance, callId) => {
-                return (
-                    await domains.toolCalls.readDetail(instance, callId)
-                )[0];
+                return (await domains.toolCalls.readDetail(instance, callId))[0];
             },
             onValidateConfigDraft: async (draft) => {
                 await this.#operations.validateConfigDraft(draft);
             },
             projection: this.projection,
             onValidateInstanceCreateDraft: async (draft) => {
-                return await this.#operations.validateInstanceCreateDraft(
-                    draft,
-                );
+                return await this.#operations.validateInstanceCreateDraft(draft);
             },
             store: this.store,
         });
@@ -672,11 +603,7 @@ export class TuiRuntime {
             await this.commandDispatcher.dispatchMany(intents);
         });
     }
-    async openTerminal(
-        instance: string | undefined,
-        columns: number,
-        rows: number,
-    ): Promise<void> {
+    async openTerminal(instance: string | undefined, columns: number, rows: number): Promise<void> {
         await this.#terminalController.open(instance, columns, rows);
     }
     selectTerminalTab(tab: TuiTerminalTab): void {
@@ -684,10 +611,7 @@ export class TuiRuntime {
     }
 
     subscribeTerminalLinkMode(listener: () => void): () => void {
-        return (
-            this.#controlTerminalPty?.subscribeLinkMode(listener) ??
-            (() => undefined)
-        );
+        return this.#controlTerminalPty?.subscribeLinkMode(listener) ?? (() => undefined);
     }
 
     terminalLinkMode(instance?: string): "relay" | "direct" | undefined {
@@ -736,17 +660,9 @@ export class TuiRuntime {
     }
 
     renderTextDetailImage(visible: boolean): void {
-        const detail = topTuiOverlay(
-            this.store.getState().interaction.overlays,
-        );
-        if (
-            !visible ||
-            detail?.kind !== "text-detail" ||
-            detail.image === undefined
-        ) {
-            const clear = terminalImageClearSequence(
-                this.#terminalImageSupport,
-            );
+        const detail = topTuiOverlay(this.store.getState().interaction.overlays);
+        if (!visible || detail?.kind !== "text-detail" || detail.image === undefined) {
+            const clear = terminalImageClearSequence(this.#terminalImageSupport);
             if (clear.length > 0) {
                 this.#stdout.write(clear);
             }
@@ -849,21 +765,14 @@ export class TuiRuntime {
                     if (action.type === "data" && action.data !== "\u001B") {
                         let data = action.data;
                         while (index + 1 < frames.length) {
-                            const next = projectTuiTerminalInputFrame(
-                                frames[index + 1]!,
-                            );
-                            if (
-                                next.type !== "data" ||
-                                next.data === "\u001B"
-                            ) {
+                            const next = projectTuiTerminalInputFrame(frames[index + 1]!);
+                            if (next.type !== "data" || next.data === "\u001B") {
                                 break;
                             }
                             data += next.data;
                             index += 1;
                         }
-                        this.#terminalController.dispatchInputActions([
-                            { data, type: "data" },
-                        ]);
+                        this.#terminalController.dispatchInputActions([{ data, type: "data" }]);
                     } else {
                         this.#terminalController.dispatchInputActions([action]);
                     }
@@ -871,9 +780,7 @@ export class TuiRuntime {
                     continue;
                 }
                 if (frame.type === "mouse") {
-                    await this.#enqueueInput(
-                        async () => await this.#handleMouse(frame),
-                    );
+                    await this.#enqueueInput(async () => await this.#handleMouse(frame));
                     continue;
                 }
                 if (frame.type === "paste") {
@@ -919,9 +826,7 @@ export class TuiRuntime {
         );
         const selectedCtxId = this.#selectedContextId(instance);
         if (selectedCtxId !== undefined) {
-            const selected = activeContexts.find(
-                (context) => context.ctxId === selectedCtxId,
-            );
+            const selected = activeContexts.find((context) => context.ctxId === selectedCtxId);
             const workspace = selected?.environments.find(
                 (env) => env.instance === instance,
             )?.workspace;
@@ -957,8 +862,7 @@ export class TuiRuntime {
         ) {
             return cursor.id;
         }
-        const auditRoute =
-            state.ui.routeStacks[tuiRouteContextKey("audit", instance)]?.at(-1);
+        const auditRoute = state.ui.routeStacks[tuiRouteContextKey("audit", instance)]?.at(-1);
         if (
             auditRoute?.page === "audit" &&
             auditRoute.view !== "contexts" &&
@@ -967,9 +871,7 @@ export class TuiRuntime {
             return auditRoute.ctxId;
         }
         const messagesRoute =
-            state.ui.routeStacks[
-                tuiRouteContextKey("messages", undefined)
-            ]?.at(-1);
+            state.ui.routeStacks[tuiRouteContextKey("messages", undefined)]?.at(-1);
         if (
             messagesRoute?.page === "messages" &&
             messagesRoute.view === "thread" &&
@@ -985,9 +887,7 @@ export class TuiRuntime {
             (entry) => entry.name === instance,
         )?.homeDirectory;
         if (home !== undefined && home.length > 0) return home;
-        throw new Error(
-            `Worker home directory is unavailable for ${instance}.`,
-        );
+        throw new Error(`Worker home directory is unavailable for ${instance}.`);
     }
 
     #copyText(text: string): void {
@@ -1086,8 +986,7 @@ export class TuiRuntime {
         if (gesture === undefined) {
             return;
         }
-        const moved =
-            event.x !== gesture.anchor.x || event.y !== gesture.anchor.y;
+        const moved = event.x !== gesture.anchor.x || event.y !== gesture.anchor.y;
         if ((motion || event.kind === "release") && moved) {
             if (!gesture.selecting) {
                 await this.selection.beginSelection(
@@ -1231,10 +1130,7 @@ function sameTuiHitTarget(
         case "instance":
             return right.kind === left.kind && right.id === left.id;
         case "overviewInstance":
-            return (
-                right.kind === "overviewInstance" &&
-                right.instance === left.instance
-            );
+            return right.kind === "overviewInstance" && right.instance === left.instance;
         case "messagesViewport":
             return right.kind === "messagesViewport";
         case "terminalTab":

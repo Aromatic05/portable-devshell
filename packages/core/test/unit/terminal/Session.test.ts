@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type {
-    TerminalProcess,
-    TerminalProcessExit,
-} from "../../../src/terminal/Api.ts";
+import type { TerminalProcess, TerminalProcessExit } from "../../../src/terminal/Api.ts";
 import { TerminalSessionService } from "../../../src/terminal/Service.ts";
 
 class FakeTerminalProcess implements TerminalProcess {
@@ -153,8 +150,7 @@ test("terminal attach rejects stale identity and reports replay overflow as a ga
                 onOutput() {},
                 terminalId: opened.terminalId,
             }),
-        (error: unknown) =>
-            (error as { code?: string }).code === "instance.conflict",
+        (error: unknown) => (error as { code?: string }).code === "instance.conflict",
     );
 });
 
@@ -258,11 +254,7 @@ test("explicit terminal kill wins when process exit arrives before kill resolves
         terminalId: opened.terminalId,
     });
 
-    const killed = await service.kill(
-        opened.terminalId,
-        opened.generation,
-        opened.version,
-    );
+    const killed = await service.kill(opened.terminalId, opened.generation, opened.version);
 
     assert.equal(killed.state, "killed");
     assert.equal(service.get(opened.terminalId).state, "killed");
@@ -289,8 +281,7 @@ test("closing terminal service fences a pending open and cleans the late process
 
     await assert.rejects(
         request,
-        (error: unknown) =>
-            (error as { code?: string }).code === "instance.conflict",
+        (error: unknown) => (error as { code?: string }).code === "instance.conflict",
     );
     assert.equal(process.killed, true);
     assert.equal(process.disposed, true);
@@ -384,8 +375,7 @@ test("closing an instance fences a pending open from its replaced backend", asyn
 
     await assert.rejects(
         request,
-        (error: unknown) =>
-            (error as { code?: string }).code === "instance.conflict",
+        (error: unknown) => (error as { code?: string }).code === "instance.conflict",
     );
     assert.equal(process.killed, true);
     assert.equal(process.disposed, true);
@@ -503,12 +493,7 @@ test("recovered session anchored at snapshot seq serves both resuming clients an
 
 test("terminal session propagates rich metadata and fires onControlReleased once on handoff", async () => {
     const metadataListeners = new Set<
-        (update: {
-            cols?: number;
-            humanControl?: boolean;
-            rows?: number;
-            version?: number;
-        }) => void
+        (update: { cols?: number; humanControl?: boolean; rows?: number; version?: number }) => void
     >();
     const released: Array<{
         cols: number;
@@ -686,8 +671,7 @@ test("terminal session forwards shell on open, propagates pty=false, and rejects
     await assert.rejects(
         () => attachment.takeControl(),
         (error: unknown) =>
-            (error as { code?: string; message?: string }).code ===
-                "control.invalidTarget" &&
+            (error as { code?: string; message?: string }).code === "control.invalidTarget" &&
             (error as { message?: string }).message ===
                 "Pipe tasks are read-only and do not support control takeover.",
     );

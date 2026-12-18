@@ -3,7 +3,8 @@ use super::*;
 #[test]
 fn ipc_fatal_exit_shuts_down_cloned_reader_while_peer_stays_silent() {
     let _root = devshell_worker_core::testing::temp_dir();
-    let context = crate::endpoint::EndpointContext::new("test", crate::reverse::tests::test_router());
+    let context =
+        crate::endpoint::EndpointContext::new("test", crate::reverse::tests::test_router());
     let (mut peer, socket) = UnixStream::pair().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let serving = std::thread::spawn(move || {

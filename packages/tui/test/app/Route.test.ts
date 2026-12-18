@@ -40,21 +40,9 @@ import { TuiRouteLifecycleController } from "../../src/app/control/Route.ts";
         await flush();
         controller.stop();
 
-        assert.deepEqual(entered, [
-            "instances/list",
-            "audit/contexts",
-            "audit/context",
-        ]);
-        assert.deepEqual(aborted, [
-            "instances/list",
-            "audit/contexts",
-            "audit/context",
-        ]);
-        assert.deepEqual(cleaned, [
-            "instances/list",
-            "audit/contexts",
-            "audit/context",
-        ]);
+        assert.deepEqual(entered, ["instances/list", "audit/contexts", "audit/context"]);
+        assert.deepEqual(aborted, ["instances/list", "audit/contexts", "audit/context"]);
+        assert.deepEqual(cleaned, ["instances/list", "audit/contexts", "audit/context"]);
     });
 
     test("route lifecycle discards cleanup returned by a load that finishes after its route was left", async () => {

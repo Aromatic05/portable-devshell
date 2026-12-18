@@ -174,10 +174,7 @@ export interface ToolCallProvenanceRecord {
 
 export interface ToolCallProvenanceApi {
     record(record: ToolCallProvenanceRecord): Promise<void>;
-    decorate(
-        instance: string,
-        records: readonly ToolCallRecord[],
-    ): Promise<ToolCallRecord[]>;
+    decorate(instance: string, records: readonly ToolCallRecord[]): Promise<ToolCallRecord[]>;
     warmup(): Promise<void>;
     flush(): Promise<void>;
 }

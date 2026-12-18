@@ -30,9 +30,7 @@ test("concurrent test temp directories never collide", async (t) => {
     );
     t.after(async () => {
         await Promise.all(
-            directories.map((directory) =>
-                rm(directory, { force: true, recursive: true }),
-            ),
+            directories.map((directory) => rm(directory, { force: true, recursive: true })),
         );
     });
 
@@ -79,9 +77,7 @@ test("process cleanup removes every directory registered by the helper", async (
     await assert.rejects(stat(second));
     assert.equal((await stat(namespace)).isDirectory(), true);
 
-    const subsequent = await createTestTempDirectory(
-        "process-cleanup-subsequent",
-    );
+    const subsequent = await createTestTempDirectory("process-cleanup-subsequent");
     await writeFile(`${subsequent}/marker.txt`, "subsequent", "utf8");
     assert.equal((await stat(`${subsequent}/marker.txt`)).isFile(), true);
     await rm(subsequent, { force: true, recursive: true });

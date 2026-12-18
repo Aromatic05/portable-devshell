@@ -31,10 +31,7 @@ test("Provider runtime dependencies install on the client and are reused until u
     await h.installer.install(h.runtime, spec);
     assert.equal(await h.installer.isInstalled(h.runtime, spec), true);
     assert.equal(h.starts.length, 1);
-    assert.equal(
-        h.starts[0]?.command,
-        process.platform === "win32" ? "npm.cmd" : "npm",
-    );
+    assert.equal(h.starts[0]?.command, process.platform === "win32" ? "npm.cmd" : "npm");
     assert.deepEqual(h.starts[0]?.args, [
         "install",
         "--ignore-scripts",
@@ -65,10 +62,7 @@ test("failed Provider dependency install does not publish a partial runtime", as
     assert.equal(await h.installer.isInstalled(h.runtime, spec), false);
 });
 
-async function harness(
-    t: test.TestContext,
-    options: { failNext?: boolean } = {},
-) {
+async function harness(t: test.TestContext, options: { failNext?: boolean } = {}) {
     const root = await createTestTempDirectory("agent-provider-package");
     t.after(async () => await rm(root, { force: true, recursive: true }));
     const starts: ExtensionProcessStartInput[] = [];
@@ -94,17 +88,13 @@ async function harness(
 }
 
 async function materializeDeclaredPackages(root: string): Promise<void> {
-    const manifest = JSON.parse(
-        await readFile(join(root, "package.json"), "utf8"),
-    ) as { dependencies: Record<string, string> };
+    const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
+        dependencies: Record<string, string>;
+    };
     for (const [name, version] of Object.entries(manifest.dependencies)) {
         const directory = join(root, "node_modules", ...name.split("/"));
         await mkdir(directory, { recursive: true });
-        await writeFile(
-            join(directory, "package.json"),
-            JSON.stringify({ name, version }),
-            "utf8",
-        );
+        await writeFile(join(directory, "package.json"), JSON.stringify({ name, version }), "utf8");
     }
 }
 

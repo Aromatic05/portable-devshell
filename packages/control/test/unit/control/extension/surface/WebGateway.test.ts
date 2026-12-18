@@ -1,9 +1,5 @@
 import assert from "node:assert/strict";
-import {
-    createServer,
-    request as httpRequest,
-    type IncomingMessage,
-} from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -69,8 +65,7 @@ test("Extension Web proxy authenticates one generic namespace, strips credential
     });
     upstreamWebSockets.on("connection", (socket, request) => {
         websocketConnections += 1;
-        if (websocketConnections === 2)
-            socket.once("close", resolveAbruptUpstreamClosed);
+        if (websocketConnections === 2) socket.once("close", resolveAbruptUpstreamClosed);
         observedUpgrade = {
             ...(typeof request.headers.authorization === "string"
                 ? { authorization: request.headers.authorization }
@@ -83,9 +78,7 @@ test("Extension Web proxy authenticates one generic namespace, strips credential
                 ? { prefix: request.headers["x-forwarded-prefix"] }
                 : {}),
         };
-        socket.on("message", (message) =>
-            socket.send(`echo:${message.toString()}`),
-        );
+        socket.on("message", (message) => socket.send(`echo:${message.toString()}`));
     });
     await new Promise<void>((resolve, reject) => {
         upstreamServer.once("error", reject);
@@ -99,9 +92,7 @@ test("Extension Web proxy authenticates one generic namespace, strips credential
     const extensions = {
         listDeclarations(pointId: string) {
             assert.equal(pointId, "web.applications");
-            return [
-                { extensionId: "example", generation: "g1", id: "example" },
-            ];
+            return [{ extensionId: "example", generation: "g1", id: "example" }];
         },
         acquireRegistration(pointId: string, id: string) {
             assert.equal(pointId, "web.applications");
@@ -151,22 +142,16 @@ test("Extension Web proxy authenticates one generic namespace, strips credential
         assert.ok(typeof address === "object" && address !== null);
         const baseUrl = `http://127.0.0.1:${address.port}`;
 
-        const entry = await fetch(
-            `${baseUrl}/web/extensions/example/?view=one`,
-            { redirect: "manual" },
-        );
+        const entry = await fetch(`${baseUrl}/web/extensions/example/?view=one`, {
+            redirect: "manual",
+        });
         assert.equal(entry.status, 302);
         const login = new URL(entry.headers.get("location")!, baseUrl);
         assert.equal(login.pathname, "/web/");
-        assert.equal(
-            login.searchParams.get("returnTo"),
-            "/web/extensions/example/?view=one",
-        );
+        assert.equal(login.searchParams.get("returnTo"), "/web/extensions/example/?view=one");
         assert.equal(leases, 0);
 
-        const unauthorized = await fetch(
-            `${baseUrl}/web/extensions/example/api/sessions`,
-        );
+        const unauthorized = await fetch(`${baseUrl}/web/extensions/example/api/sessions`);
         assert.equal(unauthorized.status, 401);
         assert.equal(leases, 0);
 
@@ -176,15 +161,12 @@ test("Extension Web proxy authenticates one generic namespace, strips credential
         assert.equal(sessionResponse.status, 200);
         const cookie = sessionCookie(sessionResponse.headers.get("set-cookie"));
 
-        const proxied = await fetch(
-            `${baseUrl}/web/extensions/example/api/sessions?view=full`,
-            {
-                headers: {
-                    authorization: "Bearer must-not-reach-extension",
-                    cookie,
-                },
+        const proxied = await fetch(`${baseUrl}/web/extensions/example/api/sessions?view=full`, {
+            headers: {
+                authorization: "Bearer must-not-reach-extension",
+                cookie,
             },
-        );
+        });
         assert.equal(proxied.status, 200);
         assert.equal(proxied.headers.get("set-cookie"), null);
         assert.deepEqual(await proxied.json(), {
@@ -233,9 +215,7 @@ test("Extension Web proxy authenticates one generic namespace, strips credential
             prefix: "/web/extensions/example",
         });
         assert.equal(leases, 1);
-        const closed = new Promise<void>((resolve) =>
-            socket.once("close", () => resolve()),
-        );
+        const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
         socket.close();
         await closed;
         await waitFor(() => leases === 0);
@@ -260,9 +240,7 @@ test("Extension Web proxy authenticates one generic namespace, strips credential
         await http.stop();
         upstreamWebSockets.close();
         await new Promise<void>((resolve, reject) =>
-            upstreamServer.close((error) =>
-                error ? reject(error) : resolve(),
-            ),
+            upstreamServer.close((error) => (error ? reject(error) : resolve())),
         );
     }
 });
@@ -277,9 +255,7 @@ for (const revocation of [
 ] as const) {
     test(`Extension WebSocket ${revocation} closes only the revoked session and releases its generation`, async () => {
         const racing =
-            revocation === "acquire" ||
-            revocation === "resolve" ||
-            revocation === "upstream";
+            revocation === "acquire" || revocation === "resolve" || revocation === "upstream";
         let unblock!: () => void;
         const blocked = new Promise<void>((resolve) => {
             unblock = resolve;
@@ -305,14 +281,9 @@ for (const revocation of [
                 socket.resume();
                 await blocked;
             }
-            upstreamWebSockets.handleUpgrade(
-                request,
-                socket,
-                head,
-                (webSocket) => {
-                    upstreamWebSockets.emit("connection", webSocket, request);
-                },
-            );
+            upstreamWebSockets.handleUpgrade(request, socket, head, (webSocket) => {
+                upstreamWebSockets.emit("connection", webSocket, request);
+            });
         });
         const received: string[] = [];
         const upstreamSockets: WebSocket[] = [];
@@ -323,13 +294,9 @@ for (const revocation of [
                 socket.send(`echo:${message.toString()}`);
             });
         });
-        await new Promise<void>((resolve) =>
-            upstreamServer.listen(0, "127.0.0.1", resolve),
-        );
+        await new Promise<void>((resolve) => upstreamServer.listen(0, "127.0.0.1", resolve));
         const upstreamAddress = upstreamServer.address();
-        assert.ok(
-            typeof upstreamAddress === "object" && upstreamAddress !== null,
-        );
+        assert.ok(typeof upstreamAddress === "object" && upstreamAddress !== null);
         let leases = 0;
         let releases = 0;
         const extensions = {
@@ -359,9 +326,7 @@ for (const revocation of [
                                         reached = true;
                                         await blocked;
                                     }
-                                    return new URL(
-                                        `http://127.0.0.1:${upstreamAddress.port}/`,
-                                    );
+                                    return new URL(`http://127.0.0.1:${upstreamAddress.port}/`);
                                 },
                             },
                         },
@@ -422,9 +387,7 @@ for (const revocation of [
                     headers: { cookie: cookieA },
                 });
                 assert.equal(response.status, 204);
-                await waitFor(
-                    () => clients[0]?.readyState === WebSocket.CLOSED,
-                );
+                await waitFor(() => clients[0]?.readyState === WebSocket.CLOSED);
                 if (revocation === "resolve" || revocation === "upstream") {
                     // Downstream close must release A's lease before the blocked work resumes.
                     await waitFor(() => leases === 1);
@@ -453,10 +416,7 @@ for (const revocation of [
                         401,
                     );
                 }
-                assert.equal(
-                    await echoMessage(b, "NEW-independent-B"),
-                    "echo:NEW-independent-B",
-                );
+                assert.equal(await echoMessage(b, "NEW-independent-B"), "echo:NEW-independent-B");
                 assert.equal(upstreamSockets.length, 1);
                 if (revocation === "upstream")
                     assert.equal(received.includes("NEW-after-upstream"), false);
@@ -466,8 +426,7 @@ for (const revocation of [
             }
             const a = await connect(cookieA);
             assert.equal(await echoMessage(a, "before-A"), "echo:before-A");
-            if (revocation === "expiry")
-                await new Promise((resolve) => setTimeout(resolve, 900));
+            if (revocation === "expiry") await new Promise((resolve) => setTimeout(resolve, 900));
             const b = await connect(await createSession());
             assert.equal(await echoMessage(b, "before-B"), "echo:before-B");
             assert.equal(leases, 2);
@@ -487,27 +446,19 @@ for (const revocation of [
             }
             await revoked;
             const nonce = `NEW-after-${revocation}`;
-            await new Promise<void>((resolve) =>
-                a.send(nonce, () => resolve()),
-            );
+            await new Promise<void>((resolve) => a.send(nonce, () => resolve()));
             // A round trip through B also gives the upstream a chance to observe stray A data.
             assert.equal(await echoMessage(b, nonce + "-B"), `echo:${nonce}-B`);
             assert.equal(received.includes(nonce), false);
             await waitFor(() => a.readyState === WebSocket.CLOSED);
             await waitFor(
-                () =>
-                    upstreamSockets[0]?.readyState === WebSocket.CLOSED &&
-                    leases === 1,
+                () => upstreamSockets[0]?.readyState === WebSocket.CLOSED && leases === 1,
             );
             assert.equal(releases, 1);
             assert.equal(upstreamSockets[1]?.readyState, WebSocket.OPEN);
             assert.equal(
-                (
-                    await requestUpgradeFailure(
-                        `${baseUrl}/web/extensions/example/socket`,
-                        cookieA,
-                    )
-                ).statusCode,
+                (await requestUpgradeFailure(`${baseUrl}/web/extensions/example/socket`, cookieA))
+                    .statusCode,
                 401,
             );
             b.terminate();
@@ -523,9 +474,7 @@ for (const revocation of [
             removeSessions();
             await http.stop();
             upstreamWebSockets.close();
-            await new Promise<void>((resolve) =>
-                upstreamServer.close(() => resolve()),
-            );
+            await new Promise<void>((resolve) => upstreamServer.close(() => resolve()));
         }
     });
 }
@@ -558,9 +507,7 @@ test("Extension Web proxy follows a mounted upstream's trailing-slash redirect o
     await upstream.start();
     const upstreamAddress = upstream.address;
     assert.ok(upstreamAddress && typeof upstreamAddress !== "string");
-    const upstreamUrl = new URL(
-        `http://127.0.0.1:${upstreamAddress.port}${mountPath}/`,
-    );
+    const upstreamUrl = new URL(`http://127.0.0.1:${upstreamAddress.port}${mountPath}/`);
 
     const server = new ControlHttpServer();
     t.after(() => server.close());
@@ -623,11 +570,7 @@ test("Extension static Web contribution serves only files contained by the immut
     });
     const codeDirectory = paths.generationDirectory("example", "g1");
     await mkdir(join(codeDirectory, "web", "assets"), { recursive: true });
-    await writeFile(
-        join(codeDirectory, "web", "index.html"),
-        "<main>extension</main>\n",
-        "utf8",
-    );
+    await writeFile(join(codeDirectory, "web", "index.html"), "<main>extension</main>\n", "utf8");
     await writeFile(
         join(codeDirectory, "web", "assets", "app.js"),
         "console.log('extension');\n",
@@ -638,9 +581,7 @@ test("Extension static Web contribution serves only files contained by the immut
     const extensions = {
         listDeclarations(pointId: string) {
             assert.equal(pointId, "web.applications");
-            return [
-                { extensionId: "example", generation: "g1", id: "example" },
-            ];
+            return [{ extensionId: "example", generation: "g1", id: "example" }];
         },
         acquireRegistration(pointId: string, id: string) {
             assert.equal(pointId, "web.applications");
@@ -697,26 +638,18 @@ test("Extension static Web contribution serves only files contained by the immut
         });
         assert.equal(index.status, 200);
         assert.equal(await index.text(), "<main>extension</main>\n");
-        assert.match(
-            index.headers.get("content-security-policy") ?? "",
-            /default-src 'self'/u,
-        );
+        assert.match(index.headers.get("content-security-policy") ?? "", /default-src 'self'/u);
         assert.equal(index.headers.get("cache-control"), "no-cache");
 
-        const asset = await fetch(
-            `${baseUrl}/web/extensions/example/assets/app.js`,
-            { headers: { cookie } },
-        );
+        const asset = await fetch(`${baseUrl}/web/extensions/example/assets/app.js`, {
+            headers: { cookie },
+        });
         assert.equal(asset.status, 200);
-        assert.equal(
-            asset.headers.get("cache-control"),
-            "public, max-age=31536000, immutable",
-        );
+        assert.equal(asset.headers.get("cache-control"), "public, max-age=31536000, immutable");
 
-        const escape = await fetch(
-            `${baseUrl}/web/extensions/example/%2e%2e/outside.txt`,
-            { headers: { cookie } },
-        );
+        const escape = await fetch(`${baseUrl}/web/extensions/example/%2e%2e/outside.txt`, {
+            headers: { cookie },
+        });
         assert.equal(escape.status, 404);
         assert.equal(leases, 0);
     } finally {
@@ -730,11 +663,7 @@ test("Extension Web gateway owns 404/502/503 semantics without leaking host or u
     const unavailableUpstream = await unusedLoopbackUrl();
     let leases = 0;
     let releases = 0;
-    const published = [
-        "activation-fails",
-        "source-fails",
-        "upstream-fails",
-    ] as const;
+    const published = ["activation-fails", "source-fails", "upstream-fails"] as const;
     const extensions = {
         listDeclarations(pointId: string) {
             assert.equal(pointId, "web.applications");
@@ -770,9 +699,7 @@ test("Extension Web gateway owns 404/502/503 semantics without leaking host or u
                             resolve:
                                 id === "source-fails"
                                     ? () => {
-                                          throw new Error(
-                                              "SOURCE_SECRET /private/provider/socket",
-                                          );
+                                          throw new Error("SOURCE_SECRET /private/provider/socket");
                                       }
                                     : () => unavailableUpstream,
                         },
@@ -814,43 +741,28 @@ test("Extension Web gateway owns 404/502/503 semantics without leaking host or u
             error: "Extension WebUI not found",
         });
 
-        const activation = await fetch(
-            `${baseUrl}/web/extensions/activation-fails/api`,
-            { headers: { cookie } },
-        );
+        const activation = await fetch(`${baseUrl}/web/extensions/activation-fails/api`, {
+            headers: { cookie },
+        });
         assert.equal(activation.status, 503);
         const activationBody = await activation.text();
-        assert.equal(
-            activationBody,
-            JSON.stringify({ error: "Extension WebUI unavailable" }),
-        );
-        assert.doesNotMatch(
-            activationBody,
-            /ACTIVATION_SECRET|private\/generation/u,
-        );
+        assert.equal(activationBody, JSON.stringify({ error: "Extension WebUI unavailable" }));
+        assert.doesNotMatch(activationBody, /ACTIVATION_SECRET|private\/generation/u);
 
-        const source = await fetch(
-            `${baseUrl}/web/extensions/source-fails/api`,
-            { headers: { cookie } },
-        );
+        const source = await fetch(`${baseUrl}/web/extensions/source-fails/api`, {
+            headers: { cookie },
+        });
         assert.equal(source.status, 503);
         const sourceBody = await source.text();
-        assert.equal(
-            sourceBody,
-            JSON.stringify({ error: "Extension WebUI unavailable" }),
-        );
+        assert.equal(sourceBody, JSON.stringify({ error: "Extension WebUI unavailable" }));
         assert.doesNotMatch(sourceBody, /SOURCE_SECRET|private\/provider/u);
 
-        const upstream = await fetch(
-            `${baseUrl}/web/extensions/upstream-fails/api`,
-            { headers: { cookie } },
-        );
+        const upstream = await fetch(`${baseUrl}/web/extensions/upstream-fails/api`, {
+            headers: { cookie },
+        });
         assert.equal(upstream.status, 502);
         const upstreamBody = await upstream.text();
-        assert.equal(
-            upstreamBody,
-            JSON.stringify({ error: "Extension WebUI upstream failed" }),
-        );
+        assert.equal(upstreamBody, JSON.stringify({ error: "Extension WebUI upstream failed" }));
         assert.doesNotMatch(upstreamBody, /ECONNREFUSED|127\.0\.0\.1:\d+/u);
 
         const sourceUpgrade = await requestUpgradeFailure(
@@ -859,24 +771,15 @@ test("Extension Web gateway owns 404/502/503 semantics without leaking host or u
         );
         assert.equal(sourceUpgrade.statusCode, 503);
         assert.equal(sourceUpgrade.body, "Extension WebSocket unavailable\n");
-        assert.doesNotMatch(
-            sourceUpgrade.body,
-            /SOURCE_SECRET|private\/provider/u,
-        );
+        assert.doesNotMatch(sourceUpgrade.body, /SOURCE_SECRET|private\/provider/u);
 
         const upstreamUpgrade = await requestUpgradeFailure(
             `${baseUrl}/web/extensions/upstream-fails/socket`,
             cookie,
         );
         assert.equal(upstreamUpgrade.statusCode, 502);
-        assert.equal(
-            upstreamUpgrade.body,
-            "Extension WebSocket upstream failed\n",
-        );
-        assert.doesNotMatch(
-            upstreamUpgrade.body,
-            /ECONNREFUSED|127\.0\.0\.1:\d+/u,
-        );
+        assert.equal(upstreamUpgrade.body, "Extension WebSocket upstream failed\n");
+        assert.doesNotMatch(upstreamUpgrade.body, /ECONNREFUSED|127\.0\.0\.1:\d+/u);
 
         assert.equal(leases, 0);
         assert.equal(releases, 4);
@@ -901,22 +804,15 @@ async function waitFor(predicate: () => boolean): Promise<void> {
     throw new Error("Timed out waiting for Extension Web lease release.");
 }
 
-async function openStreamingResponse(
-    url: string,
-    cookie: string,
-): Promise<IncomingMessage> {
+async function openStreamingResponse(url: string, cookie: string): Promise<IncomingMessage> {
     return await new Promise<IncomingMessage>((resolve, reject) => {
-        const request = httpRequest(
-            url,
-            { headers: { cookie } },
-            (response) => {
-                response.once("error", reject);
-                response.once("data", () => {
-                    response.pause();
-                    resolve(response);
-                });
-            },
-        );
+        const request = httpRequest(url, { headers: { cookie } }, (response) => {
+            response.once("error", reject);
+            response.once("data", () => {
+                response.pause();
+                resolve(response);
+            });
+        });
         request.once("error", reject);
         request.end();
     });

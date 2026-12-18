@@ -6,10 +6,7 @@ import type {
 } from "../../registration/PointRegistry.js";
 
 export interface ExtensionSandboxPointCodec {
-    describeBinding(
-        binding: unknown,
-        context: ExtensionPointValidationContext,
-    ): ExtensionJsonValue;
+    describeBinding(binding: unknown, context: ExtensionPointValidationContext): ExtensionJsonValue;
     readonly id: string;
     invokeBinding(
         binding: unknown,
@@ -26,9 +23,7 @@ export class ExtensionSandboxPointCodecRegistry {
     constructor(codecs: readonly ExtensionSandboxPointCodec[]) {
         for (const codec of codecs) {
             if (!/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u.test(codec.id)) {
-                throw new TypeError(
-                    `Extension sandbox point id is invalid: ${codec.id}.`,
-                );
+                throw new TypeError(`Extension sandbox point id is invalid: ${codec.id}.`);
             }
             if (this.#codecs.has(codec.id)) {
                 throw new TypeError(
@@ -48,10 +43,7 @@ export class ExtensionSandboxPointCodecRegistry {
         binding: unknown,
         context: ExtensionPointValidationContext,
     ): ExtensionJsonValue {
-        return this.#require(pointId, context.extensionId).describeBinding(
-            binding,
-            context,
-        );
+        return this.#require(pointId, context.extensionId).describeBinding(binding, context);
     }
 
     async invokeBinding(

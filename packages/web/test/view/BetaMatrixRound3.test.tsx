@@ -5,14 +5,17 @@ import { withWebDomains } from "../support/DomainHarness.js";
 import { deferred, setupAudit, setupConfig } from "../support/BetaMatrixHarness.js";
 
 function restartChange() {
-    fireEvent.change(screen.getByRole("spinbutton", { name: "Log retention days" }),
-        { target: { value: "30" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Log retention days" }), {
+        target: { value: "30" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Save & Restart" }));
 }
 
 it("round3: validation failure stops the restart chain before touching the worker", async () => {
     const { domains } = setupConfig();
-    const validate = vi.spyOn(domains.config, "validate").mockRejectedValue(new Error("Invalid retention policy"));
+    const validate = vi
+        .spyOn(domains.config, "validate")
+        .mockRejectedValue(new Error("Invalid retention policy"));
     const stop = vi.spyOn(domains.runtime("alpha"), "stop");
     const update = vi.spyOn(domains.config, "update");
     const start = vi.spyOn(domains.runtime("alpha"), "start");
@@ -36,20 +39,17 @@ it("round3: failed worker stop prevents both persistence and a spurious start", 
     expect(start).not.toHaveBeenCalled();
 });
 
-
-
 it("round3: restart failure after persistence reports the failure without claiming success", async () => {
     const { domains } = setupConfig();
     const update = vi.spyOn(domains.config, "update");
-    vi.spyOn(domains.runtime("alpha"), "start").mockRejectedValue(new Error("Worker startup failed"));
+    vi.spyOn(domains.runtime("alpha"), "start").mockRejectedValue(
+        new Error("Worker startup failed"),
+    );
     restartChange();
     expect(await screen.findByRole("alert")).toHaveTextContent("Worker startup failed");
     expect(update).toHaveBeenCalledOnce();
     expect(screen.queryByText("Configuration saved and worker restarted.")).not.toBeInTheDocument();
 });
-
-
-
 
 it("round3: Audit approval remains actionable without a Context registry entry and serializes the pending decision", async () => {
     const { domains } = setupAudit();
@@ -65,7 +65,14 @@ it("round3: Audit approval remains actionable without a Context registry entry a
     expect(approve).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("button", { name: "Approving…" }));
     fireEvent.keyDown(dialog, { key: "Escape" });
-    await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith("approval-alpha", "approve", undefined, expect.any(AbortSignal)));
+    await waitFor(() =>
+        expect(decide).toHaveBeenCalledExactlyOnceWith(
+            "approval-alpha",
+            "approve",
+            undefined,
+            expect.any(AbortSignal),
+        ),
+    );
     const signal = decide.mock.calls[0]![3] as AbortSignal;
     expect(signal.aborted).toBe(false);
     expect(dialog).toHaveAttribute("aria-busy", "true");
@@ -73,8 +80,6 @@ it("round3: Audit approval remains actionable without a Context registry entry a
     expect(signal.aborted).toBe(false);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
-
-
 
 it("round3: removing a pending approval while its confirmation is open removes the obsolete action", () => {
     const { domains } = setupAudit();
@@ -86,14 +91,20 @@ it("round3: removing a pending approval while its confirmation is open removes t
     expect(decide).not.toHaveBeenCalled();
 });
 
-
 it("round3: real Instances navigation remounts Config and contains a late save from the previous instance", async () => {
     const { domains, store, unmount } = setupConfig();
     unmount();
     const pending = deferred<unknown>();
     const update = vi.spyOn(domains.config, "update").mockReturnValue(pending.promise);
-    const view = (instance: string) => withWebDomains(domains,
-        <Instances navigate={() => undefined} route={{ page: "instances", instance, view: "config" }} store={store} />);
+    const view = (instance: string) =>
+        withWebDomains(
+            domains,
+            <Instances
+                navigate={() => undefined}
+                route={{ page: "instances", instance, view: "config" }}
+                store={store}
+            />,
+        );
     const mounted = render(view("alpha"));
     fireEvent.click(screen.getByRole("checkbox", { name: "Workspace enabled" }));
     fireEvent.click(screen.getByRole("button", { name: "Save Only" }));
@@ -102,7 +113,10 @@ it("round3: real Instances navigation remounts Config and contains a late save f
     expect(screen.getByRole("spinbutton", { name: "Log retention days" })).toHaveValue(14);
     await act(async () => pending.resolve({}));
     expect(screen.getByRole("spinbutton", { name: "Log retention days" })).toHaveValue(14);
-    const draft = JSON.parse((screen.getByRole("textbox", { name: "Advanced instance JSON" }) as HTMLTextAreaElement).value);
+    const draft = JSON.parse(
+        (screen.getByRole("textbox", { name: "Advanced instance JSON" }) as HTMLTextAreaElement)
+            .value,
+    );
     expect(draft.name).toBe("beta");
     expect(update).toHaveBeenCalledOnce();
 });

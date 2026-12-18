@@ -24,7 +24,9 @@ const CLOSE_TIMEOUT_MS = 8_000;
 
 function abortError(signal: AbortSignal): Error {
     if (signal.reason instanceof Error) return signal.reason;
-    const error = new Error(signal.reason !== undefined ? String(signal.reason) : "Browser request was aborted.");
+    const error = new Error(
+        signal.reason !== undefined ? String(signal.reason) : "Browser request was aborted.",
+    );
     error.name = "AbortError";
     return error;
 }
@@ -69,27 +71,41 @@ export class BrowserSession {
     ) {
         this.#requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
         this.#maxQueuedRequests = options.maxQueuedRequests ?? DEFAULT_MAX_QUEUED_REQUESTS;
-        if (typeof this.#requestTimeoutMs !== "number" || Number.isNaN(this.#requestTimeoutMs) || this.#requestTimeoutMs < 0) {
+        if (
+            typeof this.#requestTimeoutMs !== "number" ||
+            Number.isNaN(this.#requestTimeoutMs) ||
+            this.#requestTimeoutMs < 0
+        ) {
             throw new RangeError("Browser request timeout must be a non-negative number.");
         }
         if (!Number.isInteger(this.#maxQueuedRequests) || this.#maxQueuedRequests < 0) {
             throw new RangeError("Browser request queue capacity must be a non-negative integer.");
         }
-        this.#reader = this.#read().catch(error => {
-            this.onFailure(error);
-            this.#end(error instanceof Error ? error : new Error(String(error)));
-        }).finally(() => this.process.close());
+        this.#reader = this.#read()
+            .catch((error) => {
+                this.onFailure(error);
+                this.#end(error instanceof Error ? error : new Error(String(error)));
+            })
+            .finally(() => this.process.close());
     }
 
-    get closed() { return this.#closed; }
+    get closed() {
+        return this.#closed;
+    }
 
-    request(op: string, args: ExtensionJsonValue = null, options?: BrowserRequestOptions): Promise<ExtensionJsonValue> {
+    request(
+        op: string,
+        args: ExtensionJsonValue = null,
+        options?: BrowserRequestOptions,
+    ): Promise<ExtensionJsonValue> {
         if (this.#closed) return Promise.reject(new Error("Browser session is closed."));
         const signal = options?.signal;
         if (signal?.aborted) return Promise.reject(abortError(signal));
         const timeoutMs = options?.timeoutMs ?? this.#requestTimeoutMs;
         if (typeof timeoutMs !== "number" || Number.isNaN(timeoutMs) || timeoutMs < 0) {
-            return Promise.reject(new RangeError("Browser request timeout must be a non-negative number."));
+            return Promise.reject(
+                new RangeError("Browser request timeout must be a non-negative number."),
+            );
         }
         const id = ++this.#id;
         let dispatched = false;
@@ -98,11 +114,13 @@ export class BrowserSession {
             if (cancellationSent || this.#closed) return;
             cancellationSent = true;
             const packet = encodeMessage({ id: ++this.#id, op: "cancel", args: { id } });
-            this.#writes = this.#writes.then(async () => {
-                if (!this.#closed) await this.process.write(packet);
-            }).catch(error => {
-                this.#end(error instanceof Error ? error : new Error(String(error)));
-            });
+            this.#writes = this.#writes
+                .then(async () => {
+                    if (!this.#closed) await this.process.write(packet);
+                })
+                .catch((error) => {
+                    this.#end(error instanceof Error ? error : new Error(String(error)));
+                });
         };
         const result = new Promise<ExtensionJsonValue>((resolve, reject) => {
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -128,11 +146,11 @@ export class BrowserSession {
                 }
             };
             this.#pending.set(id, {
-                resolve: value => {
+                resolve: (value) => {
                     cleanup();
                     resolve(value);
                 },
-                reject: reason => {
+                reject: (reason) => {
                     cleanup();
                     reject(reason);
                 },
@@ -140,20 +158,30 @@ export class BrowserSession {
             if (Number.isFinite(timeoutMs)) {
                 timer = setTimeout(() => {
                     if (dispatched) cancelRemote();
-                    const uncertainty = dispatched ? " Worker outcome is unconfirmed; do not blindly retry." : "";
-                    settle(() => reject(new Error(`Browser request "${op}" timed out after ${timeoutMs}ms.${uncertainty}`)));
+                    const uncertainty = dispatched
+                        ? " Worker outcome is unconfirmed; do not blindly retry."
+                        : "";
+                    settle(() =>
+                        reject(
+                            new Error(
+                                `Browser request "${op}" timed out after ${timeoutMs}ms.${uncertainty}`,
+                            ),
+                        ),
+                    );
                 }, timeoutMs);
             }
             signal?.addEventListener("abort", onAbort, { once: true });
         });
         const packet = encodeMessage({ id, op, args });
-        this.#writes = this.#writes.then(async () => {
-            if (!this.#pending.has(id) || this.#closed) return;
-            dispatched = true;
-            await this.process.write(packet);
-        }).catch(error => {
-            this.#end(error instanceof Error ? error : new Error(String(error)));
-        });
+        this.#writes = this.#writes
+            .then(async () => {
+                if (!this.#pending.has(id) || this.#closed) return;
+                dispatched = true;
+                await this.process.write(packet);
+            })
+            .catch((error) => {
+                this.#end(error instanceof Error ? error : new Error(String(error)));
+            });
         return result;
     }
 
@@ -163,8 +191,15 @@ export class BrowserSession {
             const onAbort = () => resolve();
             signal.addEventListener("abort", onAbort, { once: true });
             this.#cast.then(
-                () => { signal.removeEventListener("abort", onAbort); resolve(); },
-                error => { signal.removeEventListener("abort", onAbort); if (signal.aborted || this.#closed) resolve(); else reject(error); },
+                () => {
+                    signal.removeEventListener("abort", onAbort);
+                    resolve();
+                },
+                (error) => {
+                    signal.removeEventListener("abort", onAbort);
+                    if (signal.aborted || this.#closed) resolve();
+                    else reject(error);
+                },
             );
         });
     }
@@ -173,15 +208,17 @@ export class BrowserSession {
         signal.throwIfAborted();
         this.#viewers++;
         if (this.#viewers === 1) {
-            this.#cast = this.#cast.catch(() => null).then(async () => {
-                const value = await this.request("cast", true);
-                if (this.#viewers === 0) {
-                    if (!this.#closed) await this.request("cast", false).catch(() => undefined);
+            this.#cast = this.#cast
+                .catch(() => null)
+                .then(async () => {
+                    const value = await this.request("cast", true);
+                    if (this.#viewers === 0) {
+                        if (!this.#closed) await this.request("cast", false).catch(() => undefined);
+                        return value;
+                    }
+                    this.#castActive = true;
                     return value;
-                }
-                this.#castActive = true;
-                return value;
-            });
+                });
         }
         try {
             await this.#awaitCast(signal);
@@ -191,7 +228,7 @@ export class BrowserSession {
                     sequence = this.#frame.sequence;
                     yield this.#frame.bytes;
                 } else {
-                    await new Promise<void>(resolve => {
+                    await new Promise<void>((resolve) => {
                         const done = () => {
                             this.#waiters.delete(done);
                             signal.removeEventListener("abort", done);
@@ -199,7 +236,12 @@ export class BrowserSession {
                         };
                         this.#waiters.add(done);
                         signal.addEventListener("abort", done, { once: true });
-                        if (signal.aborted || this.#closed || (this.#frame?.sequence ?? 0) > sequence) done();
+                        if (
+                            signal.aborted ||
+                            this.#closed ||
+                            (this.#frame?.sequence ?? 0) > sequence
+                        )
+                            done();
                     });
                 }
             }
@@ -208,7 +250,9 @@ export class BrowserSession {
                 this.#frame = undefined;
                 if (this.#castActive && !this.#closed) {
                     this.#castActive = false;
-                    const stopCast = this.#cast.catch(() => null).then(() => this.request("cast", false));
+                    const stopCast = this.#cast
+                        .catch(() => null)
+                        .then(() => this.request("cast", false));
                     this.#cast = stopCast;
                     try {
                         await stopCast;
@@ -223,7 +267,9 @@ export class BrowserSession {
     async close(): Promise<void> {
         if (!this.#closed) {
             try {
-                await this.request("close", null, { timeoutMs: CLOSE_TIMEOUT_MS }).catch(() => undefined);
+                await this.request("close", null, { timeoutMs: CLOSE_TIMEOUT_MS }).catch(
+                    () => undefined,
+                );
             } finally {
                 await this.process.close();
             }
@@ -242,13 +288,25 @@ export class BrowserSession {
             for (const record of decoder.push(bytes)) {
                 if (record.kind === WireKind.frame) {
                     if (this.#viewers === 0) continue;
-                    this.#frame = { sequence: ++this.#frameSequence, bytes: encodeRecord(record.kind, record.data) };
+                    this.#frame = {
+                        sequence: ++this.#frameSequence,
+                        bytes: encodeRecord(record.kind, record.data),
+                    };
                     for (const wake of this.#waiters) wake();
                     continue;
                 }
                 const reply = decodeMessage(record) as Reply;
-                if (reply.event === "request" && reply.method !== undefined && reply.url !== undefined && reply.status !== undefined) {
-                    this.#enqueueRequest({ method: reply.method, url: reply.url, status: reply.status });
+                if (
+                    reply.event === "request" &&
+                    reply.method !== undefined &&
+                    reply.url !== undefined &&
+                    reply.status !== undefined
+                ) {
+                    this.#enqueueRequest({
+                        method: reply.method,
+                        url: reply.url,
+                        status: reply.status,
+                    });
                 } else if (reply.id !== undefined) {
                     const pending = this.#pending.get(reply.id);
                     this.#pending.delete(reply.id);

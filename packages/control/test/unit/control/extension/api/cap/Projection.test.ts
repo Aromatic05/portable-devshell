@@ -34,10 +34,7 @@ test("Extension capability projection maps every canonical grant to one runtime 
         never
     > = {};
     const calls: string[] = [];
-    const projected = projectExtensionCapabilities(
-        EXTENSION_CAPABILITY_IDS,
-        factories(calls),
-    );
+    const projected = projectExtensionCapabilities(EXTENSION_CAPABILITY_IDS, factories(calls));
     const runtimeKeys = Object.values(EXTENSION_CAPABILITY_CONTEXT_KEYS);
 
     assert.deepEqual(uncovered, {});
@@ -53,9 +50,6 @@ test("Extension capability projection does not construct undeclared runtime auth
         factories(calls),
     );
 
-    assert.deepEqual(Object.keys(projected).sort(), [
-        "contextObserve",
-        "workerDelegate",
-    ]);
+    assert.deepEqual(Object.keys(projected).sort(), ["contextObserve", "workerDelegate"]);
     assert.deepEqual(calls.sort(), ["contextObserve", "workerDelegate"]);
 });

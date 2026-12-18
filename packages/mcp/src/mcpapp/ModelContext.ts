@@ -1,9 +1,6 @@
 import { Input } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
-import type {
-    McpAppHostModelContext,
-    McpAppSnapshot,
-} from "./model/Contract.js";
+import type { McpAppHostModelContext, McpAppSnapshot } from "./model/Contract.js";
 
 export function mcpAppModelContext(
     snapshot: McpAppSnapshot,

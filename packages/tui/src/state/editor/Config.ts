@@ -16,46 +16,30 @@ import {
 
 import { cloneRecord } from "./Draft.js";
 
-export function coerceTuiEditorRecord(
-    value: Record<string, JsonValue>,
-): Record<string, JsonValue> {
+export function coerceTuiEditorRecord(value: Record<string, JsonValue>): Record<string, JsonValue> {
     return coerceRecord(value);
 }
 
-export function parseTuiConfigDraft(
-    value: Record<string, JsonValue>,
-): ConfigDraft {
+export function parseTuiConfigDraft(value: Record<string, JsonValue>): ConfigDraft {
     const { restartControlRequired: _restartControlRequired, ...draft } =
         coerceTuiEditorRecord(value);
     return parseConfigDraft(draft);
 }
 
-export function parseTuiInstanceDraft(
-    value: Record<string, JsonValue>,
-): ConfigInstanceDraft {
-    return parseConfigInstanceDraft(
-        stripDerivedInstanceFields(coerceTuiEditorRecord(value)),
-    );
+export function parseTuiInstanceDraft(value: Record<string, JsonValue>): ConfigInstanceDraft {
+    return parseConfigInstanceDraft(stripDerivedInstanceFields(coerceTuiEditorRecord(value)));
 }
 
-export function parseTuiInstancePatch(
-    value: Record<string, JsonValue>,
-): ConfigInstancePatch {
-    const { name: _name, ...patch } = stripDerivedInstanceFields(
-        coerceTuiEditorRecord(value),
-    );
+export function parseTuiInstancePatch(value: Record<string, JsonValue>): ConfigInstancePatch {
+    const { name: _name, ...patch } = stripDerivedInstanceFields(coerceTuiEditorRecord(value));
     return parseConfigInstancePatch(patch);
 }
 
-export function parseTuiMcpPatch(
-    value: Record<string, JsonValue>,
-): ConfigMcpPatch {
+export function parseTuiMcpPatch(value: Record<string, JsonValue>): ConfigMcpPatch {
     return parseConfigMcpPatch(coerceTuiEditorRecord(value));
 }
 
-export function parseTuiWebPatch(
-    value: Record<string, JsonValue>,
-): ConfigWebPatch {
+export function parseTuiWebPatch(value: Record<string, JsonValue>): ConfigWebPatch {
     return parseConfigWebPatch(coerceTuiEditorRecord(value));
 }
 
@@ -76,20 +60,15 @@ export function tuiEditorRecordsEqual(
     next: Record<string, JsonValue>,
     instance = false,
 ): boolean {
-    const normalize = instance
-        ? normalizeTuiInstanceEditorRecord
-        : coerceTuiEditorRecord;
+    const normalize = instance ? normalizeTuiInstanceEditorRecord : coerceTuiEditorRecord;
     return semanticJson(normalize(previous)) === semanticJson(normalize(next));
 }
 
-function stripDerivedInstanceFields(
-    value: Record<string, JsonValue>,
-): Record<string, JsonValue> {
+function stripDerivedInstanceFields(value: Record<string, JsonValue>): Record<string, JsonValue> {
     const draft = cloneRecord(value);
     const security = Input.asRecord(draft.security);
     if (security !== undefined) {
-        const { effectiveMode: _effectiveMode, ...persistedSecurity } =
-            security;
+        const { effectiveMode: _effectiveMode, ...persistedSecurity } = security;
         draft.security = persistedSecurity;
     }
     return draft;
@@ -102,10 +81,7 @@ function semanticJson(value: JsonValue): string {
     if (typeof value === "object" && value !== null) {
         return `{${Object.entries(value)
             .sort(([left], [right]) => left.localeCompare(right))
-            .map(
-                ([key, entry]) =>
-                    `${JSON.stringify(key)}:${semanticJson(entry)}`,
-            )
+            .map(([key, entry]) => `${JSON.stringify(key)}:${semanticJson(entry)}`)
             .join(",")}}`;
     }
     return JSON.stringify(value);
@@ -120,11 +96,7 @@ function coerceRecord(
     }
     const result: Record<string, JsonValue> = {};
     for (const [key, entry] of Object.entries(value)) {
-        if (
-            parentKey === undefined &&
-            key === "description" &&
-            typeof entry === "string"
-        ) {
+        if (parentKey === undefined && key === "description" && typeof entry === "string") {
             const trimmed = entry.trim();
             if (trimmed.length === 0) continue;
             result[key] = trimmed;
@@ -140,19 +112,13 @@ function coerceRecord(
             result[key] = coerceSecurityRemote(entry);
             continue;
         }
-        if (
-            (parentKey === undefined || parentKey === "mcp") &&
-            key === "modelOutput"
-        ) {
+        if ((parentKey === undefined || parentKey === "mcp") && key === "modelOutput") {
             const budget = coerceModelOutput(entry);
             if (budget === undefined) continue;
             result[key] = budget;
             continue;
         }
-        if (
-            (parentKey === undefined || parentKey === "mcp") &&
-            key === "additionalBaseUrls"
-        ) {
+        if ((parentKey === undefined || parentKey === "mcp") && key === "additionalBaseUrls") {
             const urls = coerceTagList(entry);
             if (urls === undefined) continue;
             result[key] = urls;
@@ -180,8 +146,7 @@ function coerceValue(key: string, value: JsonValue): JsonValue {
         return value;
     }
 
-    const normalizedMode =
-        key === "mode" ? containerModeValue(value) : undefined;
+    const normalizedMode = key === "mode" ? containerModeValue(value) : undefined;
     if (normalizedMode !== undefined) {
         return normalizedMode;
     }
@@ -223,9 +188,7 @@ function coerceTagList(value: JsonValue): JsonValue | undefined {
             return value;
         }
         const items = Format.dedupeStrings(
-            value
-                .map((item) => item.trim())
-                .filter((item) => item.length > 0),
+            value.map((item) => item.trim()).filter((item) => item.length > 0),
         );
         return items.length === 0 ? undefined : items;
     }
@@ -253,9 +216,7 @@ function coerceSecurityRemote(value: JsonValue): JsonValue {
             return value;
         }
         const items = Format.dedupeStrings(
-            value
-                .map((item) => item.trim())
-                .filter((item) => item.length > 0),
+            value.map((item) => item.trim()).filter((item) => item.length > 0),
         );
         return items.includes("*") ? ["*"] : items;
     }
@@ -328,26 +289,31 @@ export function changedTuiConfigFields(
     next: Record<string, JsonValue>,
     kind: "instance" | "mcp" | "web",
 ): Record<string, JsonValue> {
-    const before = kind === "instance"
-        ? normalizeTuiInstanceEditorRecord(previous)
-        : coerceTuiEditorRecord(previous);
-    const after = kind === "instance"
-        ? normalizeTuiInstanceEditorRecord(next)
-        : coerceTuiEditorRecord(next);
-    const merged = kind === "instance"
-        ? new Set(["mcp", "security", "workspace"])
-        : new Set(kind === "mcp" ? ["oauth2"] : []);
+    const before =
+        kind === "instance"
+            ? normalizeTuiInstanceEditorRecord(previous)
+            : coerceTuiEditorRecord(previous);
+    const after =
+        kind === "instance" ? normalizeTuiInstanceEditorRecord(next) : coerceTuiEditorRecord(next);
+    const merged =
+        kind === "instance"
+            ? new Set(["mcp", "security", "workspace"])
+            : new Set(kind === "mcp" ? ["oauth2"] : []);
     const patch: Record<string, JsonValue> = {};
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
         if (semanticJson(before[key] ?? null) === semanticJson(after[key] ?? null)) continue;
         const oldRecord = Input.asRecord(before[key]);
         const newRecord = Input.asRecord(after[key]);
-        patch[key] = merged.has(key) && oldRecord !== undefined && newRecord !== undefined
-            ? changedTuiConfigFields(oldRecord, newRecord, "web")
-            : after[key] ?? null;
+        patch[key] =
+            merged.has(key) && oldRecord !== undefined && newRecord !== undefined
+                ? changedTuiConfigFields(oldRecord, newRecord, "web")
+                : (after[key] ?? null);
     }
     // Auth is a single replacement unit; credentials alone are not an auth patch.
-    if (["auth", "token", "oauth2"].some((key) => Object.hasOwn(patch, key)) && after.auth !== undefined) {
+    if (
+        ["auth", "token", "oauth2"].some((key) => Object.hasOwn(patch, key)) &&
+        after.auth !== undefined
+    ) {
         for (const key of ["auth", "token", "oauth2"]) {
             delete patch[key];
             if (after[key] !== undefined) patch[key] = after[key]!;

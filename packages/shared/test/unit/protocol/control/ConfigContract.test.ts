@@ -90,7 +90,6 @@ test("MCP URLs, not instance configuration, select Context mode", () => {
     );
 });
 
-
 test("Workspace switch defaults disabled without restoring persistent workspace path authority", () => {
     const instance = normalizeConfigInstanceDraft({
         name: "local-one",
@@ -107,25 +106,29 @@ test("Workspace switch defaults disabled without restoring persistent workspace 
             },
         ],
     });
-    assert.equal(
-        normalizeConfigDraft(parsed).instances[0]?.workspace.enabled,
-        false,
-    );
+    assert.equal(normalizeConfigDraft(parsed).instances[0]?.workspace.enabled, false);
     const patched = applyConfigInstancePatch(instance, {
         workspace: { enabled: false },
     });
-    assert.equal(
-        normalizeConfigInstanceDraft(patched).workspace.enabled,
-        false,
-    );
+    assert.equal(normalizeConfigInstanceDraft(patched).workspace.enabled, false);
     const optedIn = parseConfigDraft({
-        instances: [{ name: "inline-allowed", provider: "local",
-            workspace: { enabled: true, inlineToolCalls: true } }],
+        instances: [
+            {
+                name: "inline-allowed",
+                provider: "local",
+                workspace: { enabled: true, inlineToolCalls: true },
+            },
+        ],
     });
     assert.equal(normalizeConfigDraft(optedIn).instances[0]?.workspace.inlineToolCalls, true);
-    assert.equal(normalizeConfigInstanceDraft(applyConfigInstancePatch(instance, {
-        workspace: { inlineToolCalls: true },
-    })).workspace.inlineToolCalls, true);
+    assert.equal(
+        normalizeConfigInstanceDraft(
+            applyConfigInstancePatch(instance, {
+                workspace: { inlineToolCalls: true },
+            }),
+        ).workspace.inlineToolCalls,
+        true,
+    );
     assertConfigIssue(
         () =>
             parseConfigDraft({
@@ -280,8 +283,6 @@ test("instance token auth requires a non-trivial configured secret", () => {
     );
 });
 
-
-
 test("config normalization preserves per-instance extension toggles and omits empty maps", () => {
     const config = normalizeConfigDraft({
         instances: [
@@ -334,23 +335,32 @@ test("config normalization preserves per-instance extension toggles and omits em
 });
 
 test("execution config parses, clones, and sorts environment entries by order", () => {
-    const parsed = parseConfigInstancePatch({ execution: {
-        environment: [
-            { order: 9, name: "late", content: { value: [1, true] }, phase: "process" },
-            { order: 2, name: "early", content: "export PATH=/bin" },
-        ],
-        sandbox: { name: "policy", content: { enabled: true } },
-    } });
+    const parsed = parseConfigInstancePatch({
+        execution: {
+            environment: [
+                { order: 9, name: "late", content: { value: [1, true] }, phase: "process" },
+                { order: 2, name: "early", content: "export PATH=/bin" },
+            ],
+            sandbox: { name: "policy", content: { enabled: true } },
+        },
+    });
     const normalized = normalizeConfigInstanceDraft({
         name: "execution-config",
         provider: "local",
         execution: parsed.execution ?? undefined,
     });
-    assert.deepEqual(normalized.execution?.environment?.map(({ order }) => order), [2, 9]);
-    assert.deepEqual(normalized.execution?.sandbox, { name: "policy", content: { enabled: true } });
-    assert.equal(configInstanceRequiresRestart({}, { execution: normalized.execution as never }), true);
     assert.deepEqual(
-        normalizeConfigInstanceDraft(applyConfigInstancePatch(normalized, { execution: null })).execution,
+        normalized.execution?.environment?.map(({ order }) => order),
+        [2, 9],
+    );
+    assert.deepEqual(normalized.execution?.sandbox, { name: "policy", content: { enabled: true } });
+    assert.equal(
+        configInstanceRequiresRestart({}, { execution: normalized.execution as never }),
+        true,
+    );
+    assert.deepEqual(
+        normalizeConfigInstanceDraft(applyConfigInstancePatch(normalized, { execution: null }))
+            .execution,
         undefined,
     );
 });
@@ -371,15 +381,22 @@ test("execution accepts empty JSON content for parameterless providers", () => {
 test("execution config rejects invalid order, duplicate order, and invalid names", () => {
     for (const environment of [
         [{ order: 0, name: "good", content: "x" }],
-        [{ order: 1, name: "good", content: "x" }, { order: 1, name: "also-good", content: "y" }],
+        [
+            { order: 1, name: "good", content: "x" },
+            { order: 1, name: "also-good", content: "y" },
+        ],
         [{ order: 1, name: "Bad_Name", content: "x" }],
         [{ order: 1, name: "good", content: "" }],
     ]) {
-        assert.throws(() => normalizeConfigInstanceDraft({
-            name: "invalid-execution",
-            provider: "local",
-            execution: { environment },
-        }), ConfigInputError);
+        assert.throws(
+            () =>
+                normalizeConfigInstanceDraft({
+                    name: "invalid-execution",
+                    provider: "local",
+                    execution: { environment },
+                }),
+            ConfigInputError,
+        );
     }
 });
 
@@ -410,11 +427,15 @@ test("execution config validates built-in declarative sandbox content eagerly", 
         { name: "landlock", content: { failClosed: "yes" } },
         { name: "bubblewrap", content: { args: [123] } },
     ]) {
-        assert.throws(() => normalizeConfigInstanceDraft({
-            name: "sandbox-invalid",
-            provider: "local",
-            execution: { sandbox: sandbox as never },
-        }), ConfigInputError);
+        assert.throws(
+            () =>
+                normalizeConfigInstanceDraft({
+                    name: "sandbox-invalid",
+                    provider: "local",
+                    execution: { sandbox: sandbox as never },
+                }),
+            ConfigInputError,
+        );
     }
 });
 
@@ -615,24 +636,41 @@ test("instance config change semantics distinguish hot and restart-bound fields"
         logs: { retentionDays: 30 },
     };
 
-    assert.deepEqual(configInstanceChangedPaths(previous, hot), [
-        "workspace.enabled",
-    ]);
+    assert.deepEqual(configInstanceChangedPaths(previous, hot), ["workspace.enabled"]);
     assert.equal(configInstanceRequiresRestart(previous, hot), false);
-    assert.deepEqual(configInstanceChangedPaths(previous, restart), [
-        "logs.retentionDays",
-    ]);
+    assert.deepEqual(configInstanceChangedPaths(previous, restart), ["logs.retentionDays"]);
     assert.equal(configInstanceRequiresRestart(previous, restart), true);
 });
 
 test("worker rebuilds track startup inputs but not remote ACL or reverse execution settings", () => {
     const previous = { provider: "local", security: { mode: "disabled" } };
-    assert.equal(configInstanceRequiresRestart(previous, { ...previous, security: { mode: "workspace" } }), true);
-    assert.equal(configInstanceRequiresRestart(previous, { ...previous, security: { ...previous.security, remote: [] } }), false);
-    assert.equal(configInstanceRequiresRestart(previous, { ...previous, env: { PATH: "/bin" } }), true);
-    assert.equal(configInstanceRequiresRestart(previous, { ...previous, alerts: { intervalMs: 2000 } }), true);
+    assert.equal(
+        configInstanceRequiresRestart(previous, { ...previous, security: { mode: "workspace" } }),
+        true,
+    );
+    assert.equal(
+        configInstanceRequiresRestart(previous, {
+            ...previous,
+            security: { ...previous.security, remote: [] },
+        }),
+        false,
+    );
+    assert.equal(
+        configInstanceRequiresRestart(previous, { ...previous, env: { PATH: "/bin" } }),
+        true,
+    );
+    assert.equal(
+        configInstanceRequiresRestart(previous, { ...previous, alerts: { intervalMs: 2000 } }),
+        true,
+    );
     const reverse = { ...previous, provider: "reverse" };
-    assert.equal(configInstanceRequiresRestart(reverse, { ...reverse, execution: { sandbox: { name: "test" } } }), false);
+    assert.equal(
+        configInstanceRequiresRestart(reverse, {
+            ...reverse,
+            execution: { sandbox: { name: "test" } },
+        }),
+        false,
+    );
 });
 
 test("security.remote parses wildcard or array, normalizes defaults, validates entries, and drives ACL helpers", () => {
@@ -769,10 +807,7 @@ test("security.remote parses wildcard or array, normalizes defaults, validates e
     const clearedPatch = parseConfigInstancePatch({
         security: { control: null },
     });
-    const cleared = applyConfigInstancePatch(
-        normalizedControl.instances[0]!,
-        clearedPatch,
-    );
+    const cleared = applyConfigInstancePatch(normalizedControl.instances[0]!, clearedPatch);
     assert.equal(cleared.security?.control, undefined);
     assertConfigIssue(
         () =>

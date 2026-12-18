@@ -19,55 +19,31 @@ export function createEmptyMessagePreferences(): MessagePreferencesSnapshot {
     };
 }
 
-export function parseMessagePreferencesPatch(
-    value: unknown,
-): MessagePreferencesPatch {
+export function parseMessagePreferencesPatch(value: unknown): MessagePreferencesPatch {
     const record = object(value, "Message preferences patch");
-    only(record, [
-        "hiddenContexts",
-        "ifMissing",
-        "orderByWorkspace",
-        "titles",
-        "workspaceOrder",
-    ]);
+    only(record, ["hiddenContexts", "ifMissing", "orderByWorkspace", "titles", "workspaceOrder"]);
     if (record.ifMissing !== undefined && typeof record.ifMissing !== "boolean")
-        throw new TypeError(
-            "Message preferences ifMissing must be a boolean.",
-        );
+        throw new TypeError("Message preferences ifMissing must be a boolean.");
     return {
         ...(record.hiddenContexts === undefined
             ? {}
             : { hiddenContexts: hidden(record.hiddenContexts, true) }),
-        ...(record.ifMissing === undefined
-            ? {}
-            : { ifMissing: record.ifMissing }),
+        ...(record.ifMissing === undefined ? {} : { ifMissing: record.ifMissing }),
         ...(record.orderByWorkspace === undefined
             ? {}
             : { orderByWorkspace: orders(record.orderByWorkspace) }),
-        ...(record.titles === undefined
-            ? {}
-            : { titles: titles(record.titles, true) }),
+        ...(record.titles === undefined ? {} : { titles: titles(record.titles, true) }),
         ...(record.workspaceOrder === undefined
             ? {}
             : { workspaceOrder: list(record.workspaceOrder, "workspaceOrder") }),
     };
 }
 
-export function parseMessagePreferencesSnapshot(
-    value: unknown,
-): MessagePreferencesSnapshot {
+export function parseMessagePreferencesSnapshot(value: unknown): MessagePreferencesSnapshot {
     const record = object(value, "Message preferences");
-    only(record, [
-        "hiddenContexts",
-        "orderByWorkspace",
-        "titles",
-        "version",
-        "workspaceOrder",
-    ]);
+    only(record, ["hiddenContexts", "orderByWorkspace", "titles", "version", "workspaceOrder"]);
     if (record.version !== MESSAGE_PREFERENCES_VERSION)
-        throw new TypeError(
-            `Unsupported Message preferences version: ${String(record.version)}.`,
-        );
+        throw new TypeError(`Unsupported Message preferences version: ${String(record.version)}.`);
     return {
         hiddenContexts:
             record.hiddenContexts === undefined
@@ -98,9 +74,7 @@ export function applyPatch(
         else nextTitles[key] = value;
     }
     const orderByWorkspace = { ...current.orderByWorkspace };
-    for (const [workspace, order] of Object.entries(
-        patch.orderByWorkspace ?? {},
-    )) {
+    for (const [workspace, order] of Object.entries(patch.orderByWorkspace ?? {})) {
         const existing = current.orderByWorkspace[workspace];
         orderByWorkspace[workspace] =
             missing && existing !== undefined
@@ -127,9 +101,7 @@ export function applyPatch(
     };
 }
 
-export function clonePreferences(
-    value: MessagePreferencesSnapshot,
-): MessagePreferencesSnapshot {
+export function clonePreferences(value: MessagePreferencesSnapshot): MessagePreferencesSnapshot {
     return structuredClone(value);
 }
 
@@ -147,9 +119,7 @@ function hidden(value: unknown, nullable: boolean): Record<string, true | null> 
             keyOf(key, "Context id");
             if (nullable && item === null) return [key, null];
             if (item !== true)
-                throw new TypeError(
-                    "Message hidden Context values must be true or null.",
-                );
+                throw new TypeError("Message hidden Context values must be true or null.");
             return [key, true];
         }),
     );
@@ -157,34 +127,20 @@ function hidden(value: unknown, nullable: boolean): Record<string, true | null> 
 
 function orders(value: unknown): Record<string, string[]> {
     return Object.fromEntries(
-        entries(value, "Message preferences orderByWorkspace").map(
-            ([workspace, order]) => {
-                keyOf(workspace, "workspace");
-                return [
-                    workspace,
-                    list(order, `orderByWorkspace.${workspace}`),
-                ];
-            },
-        ),
+        entries(value, "Message preferences orderByWorkspace").map(([workspace, order]) => {
+            keyOf(workspace, "workspace");
+            return [workspace, list(order, `orderByWorkspace.${workspace}`)];
+        }),
     );
 }
 
-function titles(
-    value: unknown,
-    nullable: boolean,
-): Record<string, string | null> {
+function titles(value: unknown, nullable: boolean): Record<string, string | null> {
     return Object.fromEntries(
         entries(value, "Message preferences titles").map(([key, title]) => {
             keyOf(key, "message key");
             if (nullable && title === null) return [key, null];
-            if (
-                typeof title !== "string" ||
-                title.length < 1 ||
-                title.length > MAX_TITLE_LENGTH
-            )
-                throw new TypeError(
-                    `Message title must contain 1-${MAX_TITLE_LENGTH} characters.`,
-                );
+            if (typeof title !== "string" || title.length < 1 || title.length > MAX_TITLE_LENGTH)
+                throw new TypeError(`Message title must contain 1-${MAX_TITLE_LENGTH} characters.`);
             return [key, title];
         }),
     );
@@ -198,9 +154,7 @@ function list(value: unknown, label: string): string[] {
     const output: string[] = [];
     for (const item of value) {
         if (typeof item !== "string")
-            throw new TypeError(
-                `Message preferences ${label} items must be strings.`,
-            );
+            throw new TypeError(`Message preferences ${label} items must be strings.`);
         keyOf(item, label);
         if (!output.includes(item)) output.push(item);
     }
@@ -209,8 +163,7 @@ function list(value: unknown, label: string): string[] {
 
 function entries(value: unknown, label: string): [string, unknown][] {
     const result = Object.entries(object(value, label));
-    if (result.length > MAX_KEYS)
-        throw new TypeError(`${label} contains too many entries.`);
+    if (result.length > MAX_KEYS) throw new TypeError(`${label} contains too many entries.`);
     return result;
 }
 
@@ -230,7 +183,5 @@ function keyOf(value: string, label: string): void {
 function only(record: Record<string, unknown>, allowed: readonly string[]): void {
     const unknown = Object.keys(record).find((key) => !allowed.includes(key));
     if (unknown !== undefined)
-        throw new TypeError(
-            `Unknown Message preferences field: ${unknown}.`,
-        );
+        throw new TypeError(`Unknown Message preferences field: ${unknown}.`);
 }

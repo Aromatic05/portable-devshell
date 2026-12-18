@@ -2,18 +2,28 @@ import type { RemoteBrowser, Target } from "./RemoteBrowser.js";
 import { browserChannels, type BrowserSource } from "../src/Source.js";
 import { icon } from "./Icons.js";
 
-export interface Instance { instance: string; ready: boolean; installed: boolean }
-export const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+export interface Instance {
+    instance: string;
+    ready: boolean;
+    installed: boolean;
+}
+export const get = <T extends HTMLElement = HTMLElement>(id: string) =>
+    document.getElementById(id) as T;
 export function options(select: HTMLSelectElement, values: { value: string; label: string }[]) {
     const current = select.value;
-    select.replaceChildren(...values.map(value => new Option(value.label, value.value)));
-    if (values.some(value => value.value === current)) select.value = current;
+    select.replaceChildren(...values.map((value) => new Option(value.label, value.value)));
+    if (values.some((value) => value.value === current)) select.value = current;
 }
 
 export class Management {
     private pendingConfirm?: { target: Target; resolve(confirmed: boolean): void };
 
-    constructor(private api: RemoteBrowser, private selection: () => Target, private refresh: (preferredProfile?: string) => Promise<void>, private detach: () => void) {
+    constructor(
+        private api: RemoteBrowser,
+        private selection: () => Target,
+        private refresh: (preferredProfile?: string) => Promise<void>,
+        private detach: () => void,
+    ) {
         this.bind("settings", async () => {
             this.resolveConfirm(false);
             get<HTMLDialogElement>("management").showModal();
@@ -27,14 +37,21 @@ export class Management {
             this.resolveConfirm(false);
             get<HTMLDialogElement>("management").close();
         });
-        get<HTMLDialogElement>("management").addEventListener("close", () => this.resolveConfirm(false));
-        get<HTMLButtonElement>("management-confirm-ok").addEventListener("click", () => this.resolveConfirm(true));
-        get<HTMLButtonElement>("management-confirm-cancel").addEventListener("click", () => this.resolveConfirm(false));
+        get<HTMLDialogElement>("management").addEventListener("close", () =>
+            this.resolveConfirm(false),
+        );
+        get<HTMLButtonElement>("management-confirm-ok").addEventListener("click", () =>
+            this.resolveConfirm(true),
+        );
+        get<HTMLButtonElement>("management-confirm-cancel").addEventListener("click", () =>
+            this.resolveConfirm(false),
+        );
         this.bind("runtime-use", async () => {
             const generation = get<HTMLSelectElement>("bundles").value;
             if (!generation) throw new Error("Import a runtime directory first.");
             await this.api.request("runtime-use", this.selection(), generation);
-            await this.refresh(); await this.load();
+            await this.refresh();
+            await this.load();
         });
         this.bind("create", async () => {
             this.resolveConfirm(false);
@@ -48,22 +65,47 @@ export class Management {
         });
         const kind = get<HTMLSelectElement>("profile-source-kind");
         const channel = get<HTMLSelectElement>("profile-source-channel");
-        options(channel, browserChannels.map(value => ({ value, label: value.startsWith("msedge") ? "Edge" + value.slice(6) : "Chrome" + value.slice(6) })));
+        options(
+            channel,
+            browserChannels.map((value) => ({
+                value,
+                label: value.startsWith("msedge")
+                    ? "Edge" + value.slice(6)
+                    : "Chrome" + value.slice(6),
+            })),
+        );
         kind.addEventListener("change", () => this.sourceFields());
         this.bind("profile-source-save", async () => {
             const directory = get<HTMLInputElement>("profile-source-directory").value.trim();
-            const source = kind.value === "extension" ? {
-                kind: "extension", channel: channel.value, ...(directory ? { profileDirectory: directory } : {}),
-            } : { kind: "managed" };
+            const source =
+                kind.value === "extension"
+                    ? {
+                          kind: "extension",
+                          channel: channel.value,
+                          ...(directory ? { profileDirectory: directory } : {}),
+                      }
+                    : { kind: "managed" };
             await this.api.request("profile-source-set", this.selection(), source);
-            await this.refresh(); await this.load();
+            await this.refresh();
+            await this.load();
             get("management-status").textContent = "Browser source saved.";
         });
         this.bind("delete-profile", async () => {
             const target = this.selection();
-            if (!(await this.confirmInline(target, "Delete DevShell profile " + target.profile + ", its managed data and credentials? External browser data is kept.", "Delete"))) return;
-            this.detach(); await this.api.request("profile-delete", target);
-            await this.refresh(); await this.load();
+            if (
+                !(await this.confirmInline(
+                    target,
+                    "Delete DevShell profile " +
+                        target.profile +
+                        ", its managed data and credentials? External browser data is kept.",
+                    "Delete",
+                ))
+            )
+                return;
+            this.detach();
+            await this.api.request("profile-delete", target);
+            await this.refresh();
+            await this.load();
         });
         this.bind("credential-import", async () => {
             const input = get<HTMLInputElement>("credential-file");
@@ -71,13 +113,28 @@ export class Management {
             if (!file) throw new Error("Choose a dotenv file.");
             if (file.size > 65536) throw new Error("Credential file exceeds 64 KiB.");
             const target = this.selection();
-            if (!(await this.confirmInline(target, `Replace stored credentials for ${target.instance} / ${target.profile}?`, "Replace"))) return;
+            if (
+                !(await this.confirmInline(
+                    target,
+                    `Replace stored credentials for ${target.instance} / ${target.profile}?`,
+                    "Replace",
+                ))
+            )
+                return;
             await this.api.request("credentials-import", target, await file.text());
-            input.value = ""; await this.load();
+            input.value = "";
+            await this.load();
         });
         this.bind("credential-clear", async () => {
             const target = this.selection();
-            if (!(await this.confirmInline(target, `Clear stored credentials for ${target.instance} / ${target.profile}?`, "Clear"))) return;
+            if (
+                !(await this.confirmInline(
+                    target,
+                    `Clear stored credentials for ${target.instance} / ${target.profile}?`,
+                    "Clear",
+                ))
+            )
+                return;
             await this.api.request("credentials-clear", target);
             await this.load();
         });
@@ -105,7 +162,11 @@ export class Management {
         this.pendingConfirm = undefined;
         if (!pending) return;
         const current = this.selection();
-        pending.resolve(confirmed && current.instance === pending.target.instance && current.profile === pending.target.profile);
+        pending.resolve(
+            confirmed &&
+                current.instance === pending.target.instance &&
+                current.profile === pending.target.profile,
+        );
     }
 
     private section(id: string) {
@@ -127,24 +188,30 @@ export class Management {
 
     private showCredentials(names: string[]) {
         get("credential-count").textContent = String(names.length);
-        if (!names.length) { this.empty("credentials", "No stored credentials"); return; }
-        get("credentials").replaceChildren(...names.map(name => {
-            const row = document.createElement("div");
-            row.className = "credential-row";
-            const label = document.createElement("code");
-            label.textContent = name;
-            const hidden = document.createElement("span");
-            hidden.className = "credential-hidden";
-            hidden.textContent = "••••••";
-            hidden.title = "Credential value is not displayed";
-            hidden.setAttribute("aria-hidden", "true");
-            row.append(icon("key"), label, hidden);
-            return row;
-        }));
+        if (!names.length) {
+            this.empty("credentials", "No stored credentials");
+            return;
+        }
+        get("credentials").replaceChildren(
+            ...names.map((name) => {
+                const row = document.createElement("div");
+                row.className = "credential-row";
+                const label = document.createElement("code");
+                label.textContent = name;
+                const hidden = document.createElement("span");
+                hidden.className = "credential-hidden";
+                hidden.textContent = "••••••";
+                hidden.title = "Credential value is not displayed";
+                hidden.setAttribute("aria-hidden", "true");
+                row.append(icon("key"), label, hidden);
+                return row;
+            }),
+        );
     }
 
     private sourceFields() {
-        get("profile-source-extension").hidden = get<HTMLSelectElement>("profile-source-kind").value !== "extension";
+        get("profile-source-extension").hidden =
+            get<HTMLSelectElement>("profile-source-kind").value !== "extension";
     }
 
     async load() {
@@ -157,14 +224,19 @@ export class Management {
             this.api.request<string[]>("credentials", target),
             this.api.request<BrowserSource>("profile-source", target),
         ]);
-        const instance = instances.find(item => item.instance === target.instance);
+        const instance = instances.find((item) => item.instance === target.instance);
         const runtimeStatus = get("runtime-status");
         runtimeStatus.textContent = instance?.installed ? "Installed" : "Not installed";
         runtimeStatus.dataset.installed = String(instance?.installed ?? false);
-        options(get<HTMLSelectElement>("bundles"), bundles.map(value => ({ value, label: value.slice(0, 16) })));
+        options(
+            get<HTMLSelectElement>("bundles"),
+            bundles.map((value) => ({ value, label: value.slice(0, 16) })),
+        );
         get<HTMLSelectElement>("profile-source-kind").value = source.kind;
-        get<HTMLSelectElement>("profile-source-channel").value = source.kind === "extension" ? source.channel : "chrome";
-        get<HTMLInputElement>("profile-source-directory").value = source.kind === "extension" ? source.profileDirectory ?? "" : "";
+        get<HTMLSelectElement>("profile-source-channel").value =
+            source.kind === "extension" ? source.channel : "chrome";
+        get<HTMLInputElement>("profile-source-directory").value =
+            source.kind === "extension" ? (source.profileDirectory ?? "") : "";
         this.sourceFields();
         this.showCredentials(names);
         this.empty("files", "Refresh to load files.");
@@ -175,40 +247,67 @@ export class Management {
     private bind(id: string, action: () => Promise<void>) {
         get<HTMLButtonElement>(id).addEventListener("click", () => {
             const button = get<HTMLButtonElement>(id);
-            button.disabled = true; get("management-status").textContent = "";
-            void action().catch(error => { get("management-status").textContent = String(error); })
-                .finally(() => { button.disabled = false; });
+            button.disabled = true;
+            get("management-status").textContent = "";
+            void action()
+                .catch((error) => {
+                    get("management-status").textContent = String(error);
+                })
+                .finally(() => {
+                    button.disabled = false;
+                });
         });
     }
 
     private async files() {
         const target = this.selection();
         const entries = await this.api.request<{ path: string; bytes: number }[]>("files", target);
-        const root = get("files"); root.replaceChildren();
+        const root = get("files");
+        root.replaceChildren();
         for (const file of entries) {
-            const row = document.createElement("div"); row.className = "file-row";
-            const name = document.createElement("span"); name.textContent = file.path + " (" + file.bytes + " bytes)";
-            const download = document.createElement("button"); download.className = "button";
+            const row = document.createElement("div");
+            row.className = "file-row";
+            const name = document.createElement("span");
+            name.textContent = file.path + " (" + file.bytes + " bytes)";
+            const download = document.createElement("button");
+            download.className = "button";
             download.append(icon("download"), "Download");
             download.addEventListener("click", () => {
-                void this.api.request<{ url: string; name: string }>("file-share", target, file.path).then(result => {
-                    const link = document.createElement("a"); link.href = result.url; link.download = result.name; link.click();
-                }).catch(error => { get("management-status").textContent = String(error); });
+                void this.api
+                    .request<{ url: string; name: string }>("file-share", target, file.path)
+                    .then((result) => {
+                        const link = document.createElement("a");
+                        link.href = result.url;
+                        link.download = result.name;
+                        link.click();
+                    })
+                    .catch((error) => {
+                        get("management-status").textContent = String(error);
+                    });
             });
-            row.append(name, download); root.append(row);
+            row.append(name, download);
+            root.append(row);
         }
         if (!entries.length) this.empty("files", "No browser output files.");
     }
 
     private async activity(op: "actions" | "requests") {
-        const values = await this.api.request<Record<string, string | number | null>[]>(op, this.selection());
-        for (const id of ["actions", "requests"]) get(id).setAttribute("aria-pressed", String(id === op));
-        const root = get("activity"); root.replaceChildren();
+        const values = await this.api.request<Record<string, string | number | null>[]>(
+            op,
+            this.selection(),
+        );
+        for (const id of ["actions", "requests"])
+            get(id).setAttribute("aria-pressed", String(id === op));
+        const root = get("activity");
+        root.replaceChildren();
         for (const value of values) {
-            const row = document.createElement("div"); row.className = "activity-row";
+            const row = document.createElement("div");
+            row.className = "activity-row";
             const time = new Date(Number(value.at)).toLocaleString();
-            row.textContent = op === "actions" ? time + " · " + value.action + " · " + (value.ok ? "OK" : "Failed")
-                : time + " · " + value.method + " " + value.status + " " + value.url;
+            row.textContent =
+                op === "actions"
+                    ? time + " · " + value.action + " · " + (value.ok ? "OK" : "Failed")
+                    : time + " · " + value.method + " " + value.status + " " + value.url;
             root.append(row);
         }
         if (!values.length) this.empty("activity", "No records.");

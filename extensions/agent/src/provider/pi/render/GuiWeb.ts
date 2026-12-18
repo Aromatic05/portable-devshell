@@ -31,10 +31,7 @@ interface PiGuiServerLike {
 }
 
 interface PiGuiHttpModule {
-    createServer(options?: {
-        port?: number;
-        stayAlive?: boolean;
-    }): PiGuiServerLike;
+    createServer(options?: { port?: number; stayAlive?: boolean }): PiGuiServerLike;
 }
 
 interface PiGuiHubModule {
@@ -148,15 +145,12 @@ async function proxyPiGuiRequest(
                 port: options.rawPort,
             },
             (upstreamResponse) => {
-                const contentType = String(
-                    upstreamResponse.headers["content-type"] ?? "",
-                );
+                const contentType = String(upstreamResponse.headers["content-type"] ?? "");
                 if (shouldRewrite(contentType)) {
-                    void rewriteResponse(
-                        upstreamResponse,
-                        response,
-                        rewriteBasePath,
-                    ).then(resolve, reject);
+                    void rewriteResponse(upstreamResponse, response, rewriteBasePath).then(
+                        resolve,
+                        reject,
+                    );
                     return;
                 }
                 response.statusCode = upstreamResponse.statusCode ?? 502;
@@ -172,16 +166,10 @@ async function proxyPiGuiRequest(
     }).catch((error) => {
         if (!response.headersSent) {
             response.statusCode = 502;
-            response.setHeader(
-                "content-type",
-                "application/json; charset=utf-8",
-            );
+            response.setHeader("content-type", "application/json; charset=utf-8");
             response.end(
                 JSON.stringify({
-                    error:
-                        error instanceof Error
-                            ? error.message
-                            : "Pi GUI upstream failed",
+                    error: error instanceof Error ? error.message : "Pi GUI upstream failed",
                 }),
             );
             return;
@@ -200,14 +188,10 @@ async function rewriteResponse(
     for await (const chunk of upstream) {
         const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         size += data.length;
-        if (size > MAX_REWRITE_BYTES)
-            throw new Error("Pi GUI asset exceeds rewrite limit.");
+        if (size > MAX_REWRITE_BYTES) throw new Error("Pi GUI asset exceeds rewrite limit.");
         chunks.push(data);
     }
-    const body = rewritePiGuiAsset(
-        Buffer.concat(chunks).toString("utf8"),
-        basePath,
-    );
+    const body = rewritePiGuiAsset(Buffer.concat(chunks).toString("utf8"), basePath);
     response.statusCode = upstream.statusCode ?? 200;
     copyHeaders(
         upstream.headers,
@@ -237,10 +221,7 @@ export function rewritePiGuiAsset(source: string, basePath: string): string {
     return output;
 }
 
-export function isManagedPiGuiRequest(
-    method: string,
-    pathname: string,
-): boolean {
+export function isManagedPiGuiRequest(method: string, pathname: string): boolean {
     const normalizedMethod = method.toUpperCase();
     if (!pathname.startsWith("/api"))
         return normalizedMethod === "GET" || normalizedMethod === "HEAD";
@@ -262,8 +243,7 @@ export function isManagedPiGuiRequest(
     const match = /^\/api\/sessions\/([^/]+)(?:\/([^/]+))?$/u.exec(pathname);
     if (match === null) return false;
     const action = match[2];
-    if (action === undefined)
-        return normalizedMethod === "GET" || normalizedMethod === "PATCH";
+    if (action === undefined) return normalizedMethod === "GET" || normalizedMethod === "PATCH";
 
     if (normalizedMethod === "GET") {
         return new Set([
@@ -297,23 +277,16 @@ export function isManagedPiGuiRequest(
 
 function normalizeBasePath(value: string): string {
     const trimmed = value.trim();
-    if (!trimmed.startsWith("/"))
-        throw new TypeError("Pi GUI base path must be absolute.");
+    if (!trimmed.startsWith("/")) throw new TypeError("Pi GUI base path must be absolute.");
     return `${trimmed.replace(/\/+$/u, "")}/`;
 }
 
-function forwardedBasePath(
-    value: string | string[] | undefined,
-    fallback: string,
-): string {
+function forwardedBasePath(value: string | string[] | undefined, fallback: string): string {
     const forwarded = Array.isArray(value) ? value[0] : value;
     return normalizeBasePath(forwarded ?? fallback);
 }
 
-function proxyRequestHeaders(
-    headers: IncomingHttpHeaders,
-    port: number,
-): IncomingHttpHeaders {
+function proxyRequestHeaders(headers: IncomingHttpHeaders, port: number): IncomingHttpHeaders {
     const next = { ...headers };
     delete next["accept-encoding"];
     delete next.host;
@@ -412,10 +385,7 @@ async function importModule(specifier: string): Promise<unknown> {
 }
 
 function escapeTemplate(value: string): string {
-    return value
-        .replaceAll("\\", "\\\\")
-        .replaceAll("`", "\\`")
-        .replaceAll("${", "\\${");
+    return value.replaceAll("\\", "\\\\").replaceAll("`", "\\`").replaceAll("${", "\\${");
 }
 
 function escapeDoubleQuoted(value: string): string {

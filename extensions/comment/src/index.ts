@@ -100,17 +100,18 @@ export interface CommentInstanceSource {
 }
 
 export interface CommentPort {
-    queue(instance: string, ctxId: string, text: string, identity?: MailingNotificationIdentity): Promise<void>;
+    queue(
+        instance: string,
+        ctxId: string,
+        text: string,
+        identity?: MailingNotificationIdentity,
+    ): Promise<void>;
     consumePending(
         instance: string,
         ctxId: string,
         callId: string,
     ): Promise<ContextMessageReadResult>;
-    failPending(
-        instance: string,
-        ctxId: string,
-        reason: string,
-    ): Promise<ContextMessageRecord[]>;
+    failPending(instance: string, ctxId: string, reason: string): Promise<ContextMessageRecord[]>;
     pendingReport(
         instance: string,
         ctxId: string,
@@ -118,12 +119,7 @@ export interface CommentPort {
         push?: { commentId: string; message: string };
         replyCommentId?: string;
     }>;
-    reportProgress(
-        instance: string,
-        ctxId: string,
-        message: string,
-        callId: string,
-    ): Promise<void>;
+    reportProgress(instance: string, ctxId: string, message: string, callId: string): Promise<void>;
     reviewToolCall(
         instance: string,
         ctxId: string,
@@ -146,7 +142,6 @@ export interface MessageHistoryPort {
         },
     ): Promise<void>;
 }
-
 
 interface CommentExtensionInstanceState {
     readonly comment: CommentService;
@@ -175,48 +170,29 @@ export class CommentExtension {
     }) {
         this.#source = options.instances;
         this.#database = options.database;
-        const preferences = new MessagePreferenceStore(
-            options.preferencesFile,
-            options.database,
-        );
+        const preferences = new MessagePreferenceStore(options.preferencesFile, options.database);
         this.#preferences = preferences;
         const comment: CommentPort = {
             queue: async (instance, ctxId, text, identity) => {
                 await this.#require(instance).comment.queue({ ctxId, text }, identity);
             },
             consumePending: async (instance, ctxId, callId) =>
-                await this.#require(instance).comment.consumePending(
-                    ctxId,
-                    callId,
-                ),
+                await this.#require(instance).comment.consumePending(ctxId, callId),
             failPending: async (instance, ctxId, reason) =>
-                await this.#require(instance).comment.failPending(
-                    ctxId,
-                    reason,
-                ),
+                await this.#require(instance).comment.failPending(ctxId, reason),
             pendingReport: async (instance, ctxId) =>
                 await this.#require(instance).comment.pendingReport(ctxId),
             reportProgress: async (instance, ctxId, message, callId) =>
-                await this.#require(instance).report.report(
-                    ctxId,
-                    message,
-                    callId,
-                ),
+                await this.#require(instance).report.report(ctxId, message, callId),
             reviewToolCall: async (instance, ctxId, toolName, requestId) =>
-                await this.#require(instance).comment.reviewToolCall(
-                    ctxId,
-                    toolName,
-                    requestId,
-                ),
+                await this.#require(instance).comment.reviewToolCall(ctxId, toolName, requestId),
         };
         this.comment = Object.freeze(comment);
         const messageHistory: MessageHistoryPort = {
             list: async (instance, input = {}) =>
                 await this.#require(instance).messageHistory.list(input),
             recordReport: async (instance, input) =>
-                await this.#require(instance).messageHistory.recordReport(
-                    input,
-                ),
+                await this.#require(instance).messageHistory.recordReport(input),
         };
         this.messageHistory = Object.freeze(messageHistory);
         this.#sync();
@@ -255,18 +231,23 @@ export class CommentExtension {
     }
 
     readonly handoff = {
-        readCursor: async (instance: string) => await this.#require(instance).store.readHandoffCursor(),
-        writeCursor: async (instance: string, seq: number) => await this.#require(instance).store.writeHandoffCursor(seq),
-        queue: async (instance: string, id: string, text: string, selectRecipient: () => Promise<string | undefined>) =>
-            await this.#require(instance).comment.queueHandoff(id, text, selectRecipient),
+        readCursor: async (instance: string) =>
+            await this.#require(instance).store.readHandoffCursor(),
+        writeCursor: async (instance: string, seq: number) =>
+            await this.#require(instance).store.writeHandoffCursor(seq),
+        queue: async (
+            instance: string,
+            id: string,
+            text: string,
+            selectRecipient: () => Promise<string | undefined>,
+        ) => await this.#require(instance).comment.queueHandoff(id, text, selectRecipient),
     };
 
     async retireInstance(instance: string, reason: string): Promise<void> {
         const state = this.#instances.get(instance);
         if (state === undefined) return;
         state.enabled = false;
-        if (this.#instances.get(instance) === state)
-            this.#instances.delete(instance);
+        if (this.#instances.get(instance) === state) this.#instances.delete(instance);
         await this.#retireState(state, reason);
     }
 
@@ -276,22 +257,13 @@ export class CommentExtension {
         for (const state of states) state.enabled = false;
         this.#instances.clear();
         for (const state of states) this.#retireState(state);
-        const settled = await Promise.allSettled([
-            ...this.#retirements,
-            this.#preferences.close(),
-        ]);
+        const settled = await Promise.allSettled([...this.#retirements, this.#preferences.close()]);
         const failures = settled
-            .filter(
-                (result): result is PromiseRejectedResult =>
-                    result.status === "rejected",
-            )
+            .filter((result): result is PromiseRejectedResult => result.status === "rejected")
             .map((result) => result.reason);
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1)
-            throw new AggregateError(
-                failures,
-                "Comment shutdown was incomplete.",
-            );
+            throw new AggregateError(failures, "Comment shutdown was incomplete.");
     }
 
     #sync(): void {
@@ -311,9 +283,7 @@ export class CommentExtension {
                 filePath: instance.messageDatabaseFile,
                 openDatabase: () =>
                     this.#database.open(
-                        "instances/" +
-                            encodeURIComponent(instance.name) +
-                            "/message",
+                        "instances/" + encodeURIComponent(instance.name) + "/message",
                     ),
                 instanceName: instance.name,
             });
@@ -365,10 +335,7 @@ export class CommentExtension {
         });
     }
 
-    #retireState(
-        state: CommentExtensionInstanceState,
-        reason?: string,
-    ): Promise<void> {
+    #retireState(state: CommentExtensionInstanceState, reason?: string): Promise<void> {
         if (state.retirement !== undefined) return state.retirement;
         state.enabled = false;
         const comment = state.comment.retire(reason);
@@ -376,10 +343,7 @@ export class CommentExtension {
         const retirement = (async () => {
             const settled = await Promise.allSettled([comment, messageHistory]);
             const failures = settled
-                .filter(
-                    (result): result is PromiseRejectedResult =>
-                        result.status === "rejected",
-                )
+                .filter((result): result is PromiseRejectedResult => result.status === "rejected")
                 .map((result) => result.reason);
             try {
                 await state.messageHistory.close();
@@ -388,10 +352,7 @@ export class CommentExtension {
             }
             if (failures.length === 1) throw failures[0];
             if (failures.length > 1)
-                throw new AggregateError(
-                    failures,
-                    "Comment instance retirement was incomplete.",
-                );
+                throw new AggregateError(failures, "Comment instance retirement was incomplete.");
         })();
         state.retirement = retirement;
         this.#retirements.add(retirement);
@@ -414,23 +375,18 @@ interface BuiltinCommentRuntime {
 let builtinRuntime: BuiltinCommentRuntime | undefined;
 
 export async function activate(context: ExtensionContext): Promise<void> {
-    if (builtinRuntime !== undefined)
-        throw new Error("Comment Extension is already active.");
+    if (builtinRuntime !== undefined) throw new Error("Comment Extension is already active.");
     const database = context.capabilities.database;
     if (database === undefined) {
         throw new Error("Comment Extension requires the database capability.");
     }
     const instanceObserve = context.capabilities.instanceObserve;
     if (instanceObserve === undefined) {
-        throw new Error(
-            "Comment Extension requires the instanceObserve capability.",
-        );
+        throw new Error("Comment Extension requires the instanceObserve capability.");
     }
     const instanceEventPublish = context.capabilities.instanceEventPublish;
     if (instanceEventPublish === undefined) {
-        throw new Error(
-            "Comment Extension requires the instanceEventPublish capability.",
-        );
+        throw new Error("Comment Extension requires the instanceEventPublish capability.");
     }
     const source = new BuiltinCommentInstanceSource(
         instanceObserve,
@@ -441,13 +397,11 @@ export async function activate(context: ExtensionContext): Promise<void> {
     const comment = new CommentExtension({
         instances: source,
         database,
-        preferencesFile: join(
-            context.paths.stateDirectory,
-            "message-preferences.json",
-        ),
+        preferencesFile: join(context.paths.stateDirectory, "message-preferences.json"),
     });
     const mailing = createMailingService(context, {
-        queue: async (instance, ctxId, text, identity) => await comment.comment.queue(instance, ctxId, text, identity),
+        queue: async (instance, ctxId, text, identity) =>
+            await comment.comment.queue(instance, ctxId, text, identity),
     });
     const handoff = new TerminalHandoffWatcher({
         contextObserve: context.capabilities.contextObserve,
@@ -465,7 +419,8 @@ export async function activate(context: ExtensionContext): Promise<void> {
     const delivery = createCommentDelivery(comment.comment);
     const advice = createCommentAdvice();
     const retention = createCommentRetention((instance, text) =>
-        context.capabilities.artifacts!.retainText(instance, text));
+        context.capabilities.artifacts!.retainText(instance, text),
+    );
     context.register(review, "toolcall-gate", async (input, invocation) => {
         await source.refresh();
         return await gate(input, invocation);
@@ -521,11 +476,7 @@ export async function contextEnvironmentRetired(
     await runtime.comment.comment.failPending(
         input.instance,
         input.ctxId,
-        "Context " +
-            input.ctxId +
-            " was " +
-            input.reason +
-            " before Comment delivery.",
+        "Context " + input.ctxId + " was " + input.reason + " before Comment delivery.",
     );
 }
 
@@ -541,9 +492,7 @@ export async function deactivate(): Promise<void> {
 export function createCommentToolCallGate(
     comment: Pick<CommentPort, "reviewToolCall">,
 ): ToolCallReviewBinding {
-    return async (
-        input: ToolCallReviewInvocation,
-    ): Promise<ToolCallReviewResult> => {
+    return async (input: ToolCallReviewInvocation): Promise<ToolCallReviewResult> => {
         if (
             input.direction !== "inbound" ||
             input.value.kind !== "call" ||
@@ -588,9 +537,7 @@ export function createCommentDelivery(
             ? input.value
             : {
                   ...input.value,
-                  payload: appendOutputComments(input.value.payload, [
-                      delivered.comment,
-                  ]),
+                  payload: appendOutputComments(input.value.payload, [delivered.comment]),
               };
     };
 }
@@ -610,11 +557,16 @@ export function createCommentAdvice(): ToolCallRewriteBinding {
 const INLINE_COMMENT_LIMIT = 2_000;
 
 export function createCommentRetention(
-    retainText: (instance: string, text: string) => Promise<{ path: string; sourceBytes: number; expiresAtMs: number }>,
+    retainText: (
+        instance: string,
+        text: string,
+    ) => Promise<{ path: string; sourceBytes: number; expiresAtMs: number }>,
 ): ToolCallRewriteBinding {
     return async (input: ToolCallRewriteInvocation) => {
-        if (input.direction !== "outbound" ||
-            (input.value.kind !== "result" && input.value.kind !== "error"))
+        if (
+            input.direction !== "outbound" ||
+            (input.value.kind !== "result" && input.value.kind !== "error")
+        )
             return input.value;
         const payload = input.value.payload;
         const output = commentOutput(payload);
@@ -655,12 +607,17 @@ function isCancelledToolCall(value: ToolCallRewriteInvocation["value"]): boolean
     return body.code === runtimeErrorCodes.toolCallCancelled || body.code === "tool.cancelled";
 }
 
-function commentOutput(payload: ExtensionJsonValue): Record<string, ExtensionJsonValue> | undefined {
+function commentOutput(
+    payload: ExtensionJsonValue,
+): Record<string, ExtensionJsonValue> | undefined {
     if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-    if (Array.isArray(payload.content) &&
+    if (
+        Array.isArray(payload.content) &&
         payload.structuredContent !== null &&
         typeof payload.structuredContent === "object" &&
-        !Array.isArray(payload.structuredContent)) return payload.structuredContent;
+        !Array.isArray(payload.structuredContent)
+    )
+        return payload.structuredContent;
     return payload;
 }
 
@@ -669,7 +626,9 @@ function replaceCommentOutput(
     output: Record<string, ExtensionJsonValue>,
     replacement: Record<string, ExtensionJsonValue>,
 ): ExtensionJsonValue {
-    return payload === output ? replacement : { ...(payload as Record<string, ExtensionJsonValue>), structuredContent: replacement };
+    return payload === output
+        ? replacement
+        : { ...(payload as Record<string, ExtensionJsonValue>), structuredContent: replacement };
 }
 
 function appendOutputComments(
@@ -678,14 +637,11 @@ function appendOutputComments(
 ): ExtensionJsonValue {
     const output = commentOutput(payload);
     if (output === undefined) {
-        throw new TypeError(
-            "ToolCall result must be an object when Comment delivery is pending.",
-        );
+        throw new TypeError("ToolCall result must be an object when Comment delivery is pending.");
     }
     const existing = Array.isArray(output.comment)
         ? output.comment.filter(
-              (entry): entry is string =>
-                  typeof entry === "string" && entry.length > 0,
+              (entry): entry is string => typeof entry === "string" && entry.length > 0,
           )
         : [];
     return replaceCommentOutput(payload, output, {
@@ -702,37 +658,63 @@ function registerCommentRoutes(
     const observe = context.capabilities.instanceObserve!;
     const subscribe = createMessageSubscriptionBinding(observe);
     context.register(capabilityObjects, "message", {
-        async invoke(method: string, input: ExtensionJsonValue, invocation: CodeObjectInvocationContext) {
+        async invoke(
+            method: string,
+            input: ExtensionJsonValue,
+            invocation: CodeObjectInvocationContext,
+        ) {
             await source.refresh();
-            const body = input && typeof input === "object" && !Array.isArray(input)
-                ? (input as Record<string, ExtensionJsonValue>)
-                : {};
+            const body =
+                input && typeof input === "object" && !Array.isArray(input)
+                    ? (input as Record<string, ExtensionJsonValue>)
+                    : {};
             const isPreference = method === "preferences" || method === "updatePreferences";
             const destination = isPreference
                 ? "@control"
-                : (typeof body.instance === "string" && body.instance.length > 0 ? body.instance : invocation.instance);
+                : typeof body.instance === "string" && body.instance.length > 0
+                  ? body.instance
+                  : invocation.instance;
             if (!destination) {
-                throw new ExtensionError({ code: "control.invalidTarget", message: `Comment ${method} requires an instance.`, retryable: false });
+                throw new ExtensionError({
+                    code: "control.invalidTarget",
+                    message: `Comment ${method} requires an instance.`,
+                    retryable: false,
+                });
             }
-            const listOperation = method === "listContextMessages" || method === "listMessageEntries";
-            const lastSeq = listOperation ? (await observe.snapshot(destination)).lastSeq : undefined;
+            const listOperation =
+                method === "listContextMessages" || method === "listMessageEntries";
+            const lastSeq = listOperation
+                ? (await observe.snapshot(destination)).lastSeq
+                : undefined;
             const { instance: _ignored, ...payload } = body;
             let result: ExtensionJsonValue | undefined;
             switch (method) {
                 case "listContextMessages":
-                    result = await comment.listContextMessages(destination, readMessageListInput(payload)) as unknown as ExtensionJsonValue;
+                    result = (await comment.listContextMessages(
+                        destination,
+                        readMessageListInput(payload),
+                    )) as unknown as ExtensionJsonValue;
                     break;
                 case "queueContextMessage":
-                    result = await comment.queueContextMessage(destination, readContextMessageQueueInput(payload)) as unknown as ExtensionJsonValue;
+                    result = (await comment.queueContextMessage(
+                        destination,
+                        readContextMessageQueueInput(payload),
+                    )) as unknown as ExtensionJsonValue;
                     break;
                 case "listMessageEntries":
-                    result = await comment.listMessageEntries(destination, readMessageListInput(payload)) as unknown as ExtensionJsonValue;
+                    result = (await comment.listMessageEntries(
+                        destination,
+                        readMessageListInput(payload),
+                    )) as unknown as ExtensionJsonValue;
                     break;
                 case "preferences":
-                    result = await comment.readMessagePreferences() as unknown as ExtensionJsonValue;
+                    result =
+                        (await comment.readMessagePreferences()) as unknown as ExtensionJsonValue;
                     break;
                 case "updatePreferences":
-                    result = await comment.updateMessagePreferences(readMessagePreferencesPatch(payload)) as unknown as ExtensionJsonValue;
+                    result = (await comment.updateMessagePreferences(
+                        readMessagePreferencesPatch(payload),
+                    )) as unknown as ExtensionJsonValue;
                     break;
                 default:
                     throw new ExtensionError({
@@ -775,9 +757,7 @@ function readContextMessageQueueInput(value: JsonValue): ContextMessageQueueInpu
 function readMessageListInput(value: JsonValue): MessageListInput {
     if (
         !isRecord(value) ||
-        Object.keys(value).some(
-            (key) => !["before", "ctxId", "limit", "maxBytes"].includes(key),
-        )
+        Object.keys(value).some((key) => !["before", "ctxId", "limit", "maxBytes"].includes(key))
     ) {
         throw invalidRouteInput(
             "message list operations accept only before, ctxId, limit, and maxBytes.",
@@ -801,7 +781,9 @@ function readMessageListInput(value: JsonValue): MessageListInput {
         ...(value.before === undefined ? {} : { before: value.before }),
         ...(value.ctxId === undefined ? {} : { ctxId: value.ctxId }),
         ...(value.limit === undefined ? {} : { limit: Math.min(Math.max(value.limit, 1), 1_000) }),
-        ...(value.maxBytes === undefined ? {} : { maxBytes: Math.min(Math.max(value.maxBytes, 1), 1024 * 1024) }),
+        ...(value.maxBytes === undefined
+            ? {}
+            : { maxBytes: Math.min(Math.max(value.maxBytes, 1), 1024 * 1024) }),
     };
 }
 
@@ -908,10 +890,7 @@ class BuiltinCommentInstanceSource implements CommentInstanceSource {
         }
         for (const record of next) this.#requireKey(record.name);
         this.#records = next;
-        if (
-            renewInstance !== undefined ||
-            previousSignature !== instanceSignature(next)
-        ) {
+        if (renewInstance !== undefined || previousSignature !== instanceSignature(next)) {
             for (const listener of [...this.#listeners]) listener();
         }
     }
@@ -926,9 +905,7 @@ class BuiltinCommentInstanceSource implements CommentInstanceSource {
     }
 }
 
-function reviewDecision(
-    decision: CommentControlDecision,
-): ToolCallReviewResult {
+function reviewDecision(decision: CommentControlDecision): ToolCallReviewResult {
     switch (decision.kind) {
         case "allow":
             return { decision: "continue" };
@@ -973,9 +950,7 @@ function reviewDecision(
     }
 }
 
-function instanceSignature(
-    records: readonly { enabled: boolean; name: string }[],
-): string {
+function instanceSignature(records: readonly { enabled: boolean; name: string }[]): string {
     return records
         .map((record) => `${record.name}\u0000${record.enabled ? "1" : "0"}`)
         .join("\u0001");

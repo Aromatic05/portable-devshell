@@ -1,17 +1,6 @@
-import {
-    act,
-    fireEvent,
-    render,
-    screen,
-    waitFor,
-    within,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import {
-    asInstanceName,
-    parseConfigMcpPatch,
-    type ConfigView,
-} from "@portable-devshell/shared";
+import { asInstanceName, parseConfigMcpPatch, type ConfigView } from "@portable-devshell/shared";
 
 import { deferred } from "../../support/BetaMatrixHarness.js";
 import { Connections } from "../../../src/view/page/Connections.js";
@@ -53,16 +42,9 @@ function setup({
     return { domains, store };
 }
 
-function renderConnections(
-    store: WebStore,
-    domains: WebTestDomains,
-    instance?: string,
-) {
+function renderConnections(store: WebStore, domains: WebTestDomains, instance?: string) {
     return render(
-        withWebDomains(
-            domains,
-            <Connections disabled={false} instance={instance} store={store} />,
-        ),
+        withWebDomains(domains, <Connections disabled={false} instance={instance} store={store} />),
     );
 }
 
@@ -82,17 +64,23 @@ describe("Web Connections", () => {
         renderConnections(store, domains);
         fireEvent.click(screen.getByRole("button", { name: "Manage migration" }));
         await screen.findByText("No active migration.");
-        fireEvent.change(screen.getByLabelText("New Control URL"), { target: { value: directive.controllerUrl } });
+        fireEvent.change(screen.getByLabelText("New Control URL"), {
+            target: { value: directive.controllerUrl },
+        });
         fireEvent.click(screen.getByRole("button", { name: "Start migration" }));
         expect(start).not.toHaveBeenCalled();
-        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Start migration" }));
+        fireEvent.click(
+            within(screen.getByRole("dialog")).getByRole("button", { name: "Start migration" }),
+        );
         await screen.findByText("Awaiting confirmation: offline-worker");
         expect(start).toHaveBeenCalledWith({ controllerUrl: directive.controllerUrl });
         expect(screen.getByText("Confirmed: online-worker")).toBeInTheDocument();
         expect(screen.getByText("failed-worker: TLS timeout")).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Cancel migration" }));
         expect(cancel).not.toHaveBeenCalled();
-        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel migration" }));
+        fireEvent.click(
+            within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel migration" }),
+        );
         await screen.findByText("No active migration.");
         expect(cancel).toHaveBeenCalledOnce();
     });
@@ -119,9 +107,7 @@ describe("Web Connections", () => {
                 }),
             ),
         );
-        expect(
-            screen.getByRole("button", { name: "Restart Control" }),
-        ).toBeEnabled();
+        expect(screen.getByRole("button", { name: "Restart Control" })).toBeEnabled();
     });
 
     it("locks all connection fields throughout Save validation and persists exactly the validated draft", async () => {
@@ -141,7 +127,9 @@ describe("Web Connections", () => {
         expect(update).not.toHaveBeenCalled();
         await act(async () => validation.resolve(true));
         await waitFor(() => expect(update).toHaveBeenCalledOnce());
-        expect(validate.mock.calls[0]![0].mcp).toEqual(expect.objectContaining({ listenPort: 3200 }));
+        expect(validate.mock.calls[0]![0].mcp).toEqual(
+            expect.objectContaining({ listenPort: 3200 }),
+        );
         expect(update.mock.calls[0]![0].mcp).toEqual(expect.objectContaining({ listenPort: 3200 }));
         expect(port).toBeDisabled();
         expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
@@ -202,7 +190,9 @@ describe("Web Connections", () => {
         renderConnections(store, domains);
         const card = screen.getByRole("heading", { name: "[Global] Web UI" }).parentElement!;
         fireEvent.change(within(card).getByLabelText("Auth"), { target: { value: "oauth2" } });
-        fireEvent.change(within(card).getByLabelText("OAuth resource"), { target: { value: "web" } });
+        fireEvent.change(within(card).getByLabelText("OAuth resource"), {
+            target: { value: "web" },
+        });
         const scopes = within(card).getByLabelText("OAuth scopes");
         fireEvent.change(scopes, { target: { value: "read" } });
         fireEvent.change(scopes, { target: { value: "read," } });
@@ -211,9 +201,15 @@ describe("Web Connections", () => {
         fireEvent.blur(scopes);
         expect(scopes).toHaveValue("read, write");
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
-        await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
-            web: expect.objectContaining({ oauth2: expect.objectContaining({ requiredScopes: ["read", "write"] }) }),
-        })));
+        await waitFor(() =>
+            expect(update).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    web: expect.objectContaining({
+                        oauth2: expect.objectContaining({ requiredScopes: ["read", "write"] }),
+                    }),
+                }),
+            ),
+        );
     });
 
     it("keeps OAuth approval controls out of Connections and exposes reverse enrollment and token actions", async () => {
@@ -225,38 +221,30 @@ describe("Web Connections", () => {
 
         expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
         expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
-        expect(
-            screen.queryByRole("link", { name: /approval/iu }),
-        ).not.toBeInTheDocument();
+        expect(screen.queryByRole("link", { name: /approval/iu })).not.toBeInTheDocument();
 
-        fireEvent.click(
-            screen.getByRole("button", { name: "Generate enrollment code" }),
-        );
+        fireEvent.click(screen.getByRole("button", { name: "Generate enrollment code" }));
         await waitFor(() =>
-            expect(
-                screen.getByText(/devshell-worker enroll/u),
-            ).toBeInTheDocument(),
+            expect(screen.getByText(/devshell-worker enroll/u)).toBeInTheDocument(),
         );
         expect(createReverseCode).toHaveBeenCalledWith("reverse-one");
 
-        expect(
-            screen.queryByRole("button", { name: "Rotate device token" }),
-        ).toBeNull();
-        expect(
-            screen.getByText(/instance does not need to be recreated/iu),
-        ).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Rotate device token" })).toBeNull();
+        expect(screen.getByText(/instance does not need to be recreated/iu)).toBeInTheDocument();
     });
 
     it("copies only the enrollment command and shows code expiry", async () => {
         const { domains, store } = setup();
-        const command = "devshell-worker enroll --controller https://controller.test --device-code issued";
+        const command =
+            "devshell-worker enroll --controller https://controller.test --device-code issued";
         vi.spyOn(store, "createReverseCode").mockResolvedValue(
             `${command}\nCode expires: 2099-01-01T00:00:00.000Z`,
         );
         const writeText = vi.fn(async () => undefined);
         const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
         Object.defineProperty(navigator, "clipboard", {
-            configurable: true, value: { writeText },
+            configurable: true,
+            value: { writeText },
         });
         try {
             renderConnections(store, domains, "reverse-one");
@@ -294,9 +282,7 @@ describe("Web Connections", () => {
         expect(patch?.oauth2?.approval).toBe("token");
         expect(patch?.oauth2?.token).toMatch(/^ds_[0-9a-f]{64}$/u);
         await waitFor(() =>
-            expect(
-                within(oauth).getByText(/^ds_[0-9a-f]{64}$/u),
-            ).toBeInTheDocument(),
+            expect(within(oauth).getByText(/^ds_[0-9a-f]{64}$/u)).toBeInTheDocument(),
         );
     });
 
@@ -306,18 +292,10 @@ describe("Web Connections", () => {
         const updateConfig = vi.spyOn(store, "updateConfig");
         renderConnections(store, domains);
 
-        expect(
-            screen.getByRole("heading", { name: "[Global] MCP listener" }),
-        ).toBeInTheDocument();
-        expect(
-            screen.getByRole("heading", { name: "[Global] Web UI" }),
-        ).toBeInTheDocument();
-        expect(
-            screen.getByRole("heading", { name: "OAuth runtime" }),
-        ).toBeInTheDocument();
-        expect(
-            screen.queryByRole("heading", { name: "[Instance] MCP" }),
-        ).toBeNull();
+        expect(screen.getByRole("heading", { name: "[Global] MCP listener" })).toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "[Global] Web UI" })).toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "OAuth runtime" })).toBeInTheDocument();
+        expect(screen.queryByRole("heading", { name: "[Instance] MCP" })).toBeNull();
 
         const mcpCard = screen.getByRole("heading", {
             name: "[Global] MCP listener",
@@ -353,12 +331,8 @@ describe("Web Connections", () => {
         const mcpCard = screen.getByRole("heading", {
             name: "[Global] MCP listener",
         }).parentElement!;
-        const defaultInput = within(mcpCard).getByLabelText(
-            "Model output default tokens",
-        );
-        const maxInput = within(mcpCard).getByLabelText(
-            "Model output max tokens",
-        );
+        const defaultInput = within(mcpCard).getByLabelText("Model output default tokens");
+        const maxInput = within(mcpCard).getByLabelText("Model output max tokens");
         expect(defaultInput).toHaveValue(2000);
         expect(maxInput).toHaveValue(8000);
 
@@ -394,14 +368,12 @@ describe("Web Connections", () => {
         const mcpCard = screen.getByRole("heading", {
             name: "[Global] MCP listener",
         }).parentElement!;
-        fireEvent.change(
-            within(mcpCard).getByLabelText("Model output default tokens"),
-            { target: { value: "" } },
-        );
-        fireEvent.change(
-            within(mcpCard).getByLabelText("Model output max tokens"),
-            { target: { value: "" } },
-        );
+        fireEvent.change(within(mcpCard).getByLabelText("Model output default tokens"), {
+            target: { value: "" },
+        });
+        fireEvent.change(within(mcpCard).getByLabelText("Model output max tokens"), {
+            target: { value: "" },
+        });
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
         await waitFor(() => expect(updateConfig).toHaveBeenCalledOnce());
@@ -469,12 +441,15 @@ function connectionView(): ConfigView {
     };
 }
 
-
 it("separates saved addresses, unsaved preview and restart-pending configuration", () => {
     const { domains, store } = setup();
     renderConnections(store, domains, "reverse-one");
-    const saved = screen.getByRole("heading", { name: "Saved connection configuration" }).closest("article")!;
-    const listener = screen.getByRole("heading", { name: "[Global] MCP listener" }).closest("article")!;
+    const saved = screen
+        .getByRole("heading", { name: "Saved connection configuration" })
+        .closest("article")!;
+    const listener = screen
+        .getByRole("heading", { name: "[Global] MCP listener" })
+        .closest("article")!;
     expect(saved).toHaveTextContent(":3100");
     for (const suffix of ["/explicit", "/agy-session", "/stateless"]) {
         expect(saved).toHaveTextContent("http://127.0.0.1:3100/reverse-one/mcp" + suffix);
@@ -483,10 +458,16 @@ it("separates saved addresses, unsaved preview and restart-pending configuration
     fireEvent.change(within(listener).getByLabelText("Listen port"), { target: { value: "3200" } });
     expect(saved).toHaveTextContent(":3100");
     expect(saved).not.toHaveTextContent(":3200");
-    expect(screen.getByRole("heading", { name: "Unsaved endpoint preview" }).closest("article")).toHaveTextContent(":3200");
+    expect(
+        screen.getByRole("heading", { name: "Unsaved endpoint preview" }).closest("article"),
+    ).toHaveTextContent(":3200");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("heading", { name: "Unsaved endpoint preview" })).not.toBeInTheDocument();
-    const pending = connectionView(); pending.mcp.listenPort = 3300; pending.restartControlRequired = true;
+    expect(
+        screen.queryByRole("heading", { name: "Unsaved endpoint preview" }),
+    ).not.toBeInTheDocument();
+    const pending = connectionView();
+    pending.mcp.listenPort = 3300;
+    pending.restartControlRequired = true;
     act(() => domains.setConfig(pending));
     expect(saved).toHaveTextContent(":3300");
     expect(saved).toHaveTextContent("pending a Control restart");
@@ -497,7 +478,9 @@ it("uses unknown runtime and OAuth state until status is available", () => {
     const { domains, store } = setup();
     domains.mcp.patch({ status: undefined });
     renderConnections(store, domains, "reverse-one");
-    const saved = screen.getByRole("heading", { name: "Saved connection configuration" }).closest("article")!;
+    const saved = screen
+        .getByRole("heading", { name: "Saved connection configuration" })
+        .closest("article")!;
     expect(saved).toHaveTextContent("MCP runtimeunknown");
     const oauth = screen.getByRole("heading", { name: "OAuth runtime" }).closest("article")!;
     expect(oauth).toHaveTextContent("provider=unknown · runtime=unknown · pending=unknown");
@@ -515,7 +498,9 @@ it("edits and clears global mcp.additionalBaseUrls", async () => {
         return await originalUpdate(payload);
     };
     renderConnections(store, domains, "reverse-one");
-    const listener = screen.getByRole("heading", { name: "[Global] MCP listener" }).closest("article")!;
+    const listener = screen
+        .getByRole("heading", { name: "[Global] MCP listener" })
+        .closest("article")!;
     const input = within(listener).getByLabelText("Additional base URLs (comma-separated)");
     fireEvent.change(input, {
         target: { value: "https://devshell.tailnet.ts.net, http://10.0.0.5:17890" },
@@ -524,10 +509,7 @@ it("edits and clears global mcp.additionalBaseUrls", async () => {
     await waitFor(() => expect(updates.length).toBe(1));
     expect(updates[0]).toMatchObject({
         mcp: {
-            additionalBaseUrls: [
-                "https://devshell.tailnet.ts.net",
-                "http://10.0.0.5:17890",
-            ],
+            additionalBaseUrls: ["https://devshell.tailnet.ts.net", "http://10.0.0.5:17890"],
         },
     });
 });
@@ -537,7 +519,8 @@ it("only offers copying for available MCP addresses", () => {
     delete config.mcp.publicBaseUrl;
     const { domains, store } = setup({ config });
     renderConnections(store, domains, "reverse-one");
-    const address = (label: string) => within(screen.getByText(label).nextElementSibling as HTMLElement);
+    const address = (label: string) =>
+        within(screen.getByText(label).nextElementSibling as HTMLElement);
     expect(address("Local MCP").getByRole("button", { name: "Copy" })).toBeEnabled();
     expect(address("Public MCP").queryByRole("button")).toBeNull();
     act(() => domains.setConfig({ ...config, mcp: { ...config.mcp, enabled: false } }));
@@ -598,8 +581,6 @@ it("displays reverse link mode, transport, direct endpoint, and probe details in
         "direct",
     );
     expect(within(panel).getByText("wss")).toBeInTheDocument();
-    expect(
-        within(panel).getAllByText("192.168.50.200:17890").length,
-    ).toBeGreaterThanOrEqual(1);
+    expect(within(panel).getAllByText("192.168.50.200:17890").length).toBeGreaterThanOrEqual(1);
     expect(within(panel).getByText(/Direct probe: upgraded/u)).toBeInTheDocument();
 });

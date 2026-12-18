@@ -6,9 +6,7 @@ import { TuiScreenTextSelection } from "../../src/interaction/selection/Screen.t
     test("screen text selection projects visible spans and exact clipboard text", async () => {
         const selection = new TuiScreenTextSelection({ columns: 20, rows: 4 });
         try {
-            selection.write(
-                "\u001B[?1049h\u001B[2J\u001B[Hhello world\r\nsecond line",
-            );
+            selection.write("\u001B[?1049h\u001B[2J\u001B[Hhello world\r\nsecond line");
             await selection.flush();
 
             await selection.beginSelection(2, 1);
@@ -36,13 +34,8 @@ import { TuiScreenTextSelection } from "../../src/interaction/selection/Screen.t
     test("column bounds keep selection inside one pane and never leak the other column", async () => {
         const selection = new TuiScreenTextSelection({ columns: 30, rows: 3 });
         try {
-            const line = (left: string, right: string): string =>
-                left.padEnd(20) + right;
-            selection.write(
-                [line("L0", "R0"), line("L1", "R1"), line("L2", "R2")].join(
-                    "\r\n",
-                ),
-            );
+            const line = (left: string, right: string): string => left.padEnd(20) + right;
+            selection.write([line("L0", "R0"), line("L1", "R1"), line("L2", "R2")].join("\r\n"));
             await selection.flush();
 
             await selection.beginSelection(21, 1);

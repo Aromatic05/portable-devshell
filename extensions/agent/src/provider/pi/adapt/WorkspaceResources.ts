@@ -67,11 +67,7 @@ export async function loadDevshellPiWorkspaceResources(
     options?: DevshellPiWorkspaceResourceOptions,
 ): Promise<DevshellPiWorkspaceResources> {
     if (!toolNames.has("file_glob") || !toolNames.has("file_read")) {
-        const contextFiles = await loadDevshellPiWorkspaceContext(
-            target,
-            toolNames,
-            callTool,
-        );
+        const contextFiles = await loadDevshellPiWorkspaceContext(target, toolNames, callTool);
         return { contextFiles, prompts: [], skills: [] };
     }
     const [contextFiles, resourcePaths, managedSkills] = await Promise.all([
@@ -98,8 +94,7 @@ export async function loadDevshellPiWorkspaceResources(
         const paths = Array.isArray(found?.entries)
             ? found.entries.flatMap((value) => {
                   const entry = asRecord(value);
-                  return entry?.type === "file" &&
-                      typeof entry.path === "string"
+                  return entry?.type === "file" && typeof entry.path === "string"
                       ? [normalizeResourcePath(entry.path)]
                       : [];
               })
@@ -107,27 +102,17 @@ export async function loadDevshellPiWorkspaceResources(
         const agentSkillPaths = selectAgentProjectSkillPaths(paths);
         const piSkillPaths = selectProjectSkillPaths(paths);
         const skillPaths = [...agentSkillPaths, ...piSkillPaths];
-        const promptPaths = [
-            ...new Set(paths.filter(isProjectPromptPath)),
-        ].sort();
+        const promptPaths = [...new Set(paths.filter(isProjectPromptPath))].sort();
         const skillContents = await mapWithConcurrency(
             skillPaths,
             RESOURCE_READ_CONCURRENCY,
-            (path, index) =>
-                readCompleteTextFile(
-                    path,
-                    callTool,
-                    `pi-resource-read-${index + 1}`,
-                ),
+            (path, index) => readCompleteTextFile(path, callTool, `pi-resource-read-${index + 1}`),
         );
         for (let index = 0; index < skillPaths.length; index += 1) {
             const path = skillPaths[index]!;
             const content = skillContents[index]!;
             const skill = toProjectSkill(target, path, content, options);
-            if (
-                skill !== undefined &&
-                !seenSkillNames.has(skill.resource.name)
-            ) {
+            if (skill !== undefined && !seenSkillNames.has(skill.resource.name)) {
                 seenSkillNames.add(skill.resource.name);
                 skills.push(skill);
             }
@@ -191,11 +176,7 @@ export async function loadDevshellPiWorkspaceContext(
     const existing = new Map<string, string>();
     for (const value of entries) {
         const entry = asRecord(value);
-        if (
-            entry === undefined ||
-            typeof entry.path !== "string" ||
-            entry.type !== "file"
-        ) {
+        if (entry === undefined || typeof entry.path !== "string" || entry.type !== "file") {
             continue;
         }
         const name = contextFileName(entry.path);
@@ -203,9 +184,7 @@ export async function loadDevshellPiWorkspaceContext(
             existing.set(name, entry.path);
         }
     }
-    const name = PI_CONTEXT_FILE_NAMES.find((candidate) =>
-        existing.has(candidate),
-    );
+    const name = PI_CONTEXT_FILE_NAMES.find((candidate) => existing.has(candidate));
     if (name === undefined) return [];
     const path = existing.get(name)!;
     return [
@@ -253,17 +232,13 @@ async function projectResourcePaths(
         }),
     );
     return [
-        ...(directories.has(AGENTS_PROJECT_SKILLS_DIRECTORY)
-            ? agentSkillPaths
-            : []),
+        ...(directories.has(AGENTS_PROJECT_SKILLS_DIRECTORY) ? agentSkillPaths : []),
         ...(directories.has(PI_PROJECT_SKILLS_DIRECTORY) ? skillPaths : []),
         ...(directories.has(PI_PROJECT_PROMPTS_DIRECTORY) ? promptPaths : []),
     ];
 }
 
-function contextFileName(
-    path: string,
-): (typeof PI_CONTEXT_FILE_NAMES)[number] | undefined {
+function contextFileName(path: string): (typeof PI_CONTEXT_FILE_NAMES)[number] | undefined {
     const normalized = path.replaceAll("\\", "/");
     const basename = normalized.slice(normalized.lastIndexOf("/") + 1);
     return PI_CONTEXT_FILE_NAMES.find((candidate) => candidate === basename);

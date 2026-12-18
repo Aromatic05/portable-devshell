@@ -33,9 +33,7 @@ export function resolveTestspaceCommand(value) {
 export function resolveTestspaceInvocation(argv) {
     const command = resolveTestspaceCommand(argv[0]);
     const args =
-        command === DEFAULT_TESTSPACE_COMMAND && argv[0]?.startsWith("-")
-            ? argv
-            : argv.slice(1);
+        command === DEFAULT_TESTSPACE_COMMAND && argv[0]?.startsWith("-") ? argv : argv.slice(1);
     return { args, command };
 }
 

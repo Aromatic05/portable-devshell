@@ -82,10 +82,7 @@ export async function startExplicitMcpShimHttp(
         }
         let pathname: string;
         try {
-            pathname = new URL(
-                request.url ?? "/",
-                requestBaseOrigin,
-            ).pathname;
+            pathname = new URL(request.url ?? "/", requestBaseOrigin).pathname;
         } catch {
             response.writeHead(400, {
                 "content-type": "application/json; charset=utf-8",
@@ -100,41 +97,32 @@ export async function startExplicitMcpShimHttp(
             response.end(JSON.stringify({ error: "Not found" }));
             return;
         }
-        void dispatchHttpRequest(nodeHandler, request, response).catch(
-            (error: unknown) => {
-                if (response.destroyed) return;
-                if (response.headersSent) {
-                    response.end();
-                    return;
-                }
-                const status =
-                    error instanceof HttpInputError ? error.statusCode : 500;
-                response.writeHead(status, {
-                    "content-type": "application/json; charset=utf-8",
-                });
-                response.end(
-                    JSON.stringify({
-                        error:
-                            error instanceof Error
-                                ? error.message
-                                : String(error),
-                    }),
-                );
-            },
-        );
+        void dispatchHttpRequest(nodeHandler, request, response).catch((error: unknown) => {
+            if (response.destroyed) return;
+            if (response.headersSent) {
+                response.end();
+                return;
+            }
+            const status = error instanceof HttpInputError ? error.statusCode : 500;
+            response.writeHead(status, {
+                "content-type": "application/json; charset=utf-8",
+            });
+            response.end(
+                JSON.stringify({
+                    error: error instanceof Error ? error.message : String(error),
+                }),
+            );
+        });
     });
 
     await listen(http, requestedPort, host);
     const address = http.address();
     if (address === null || typeof address === "string") {
         await closeHttpServer(http);
-        throw new Error(
-            "DevShell MCP shim HTTP server did not obtain a TCP port.",
-        );
+        throw new Error("DevShell MCP shim HTTP server did not obtain a TCP port.");
     }
     allowedHostnames = buildAllowedHostnames(host, address.address);
-    const urlHost =
-        address.family === "IPv6" ? `[${address.address}]` : address.address;
+    const urlHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
     let closed = false;
     return {
         host: address.address,
@@ -161,16 +149,9 @@ export class HttpInputError extends Error {
 export async function readJsonBody(request: IncomingMessage): Promise<unknown> {
     const header = request.headers["content-length"];
     const encoded = Array.isArray(header) ? header[0] : header;
-    if (
-        encoded !== undefined &&
-        /^\d+$/u.test(encoded) &&
-        Number(encoded) > MAX_BODY_BYTES
-    ) {
+    if (encoded !== undefined && /^\d+$/u.test(encoded) && Number(encoded) > MAX_BODY_BYTES) {
         request.resume();
-        throw new HttpInputError(
-            413,
-            `Request body exceeds ${MAX_BODY_BYTES} bytes.`,
-        );
+        throw new HttpInputError(413, `Request body exceeds ${MAX_BODY_BYTES} bytes.`);
     }
     const chunks: Buffer[] = [];
     let length = 0;
@@ -179,10 +160,7 @@ export async function readJsonBody(request: IncomingMessage): Promise<unknown> {
         length += bytes.length;
         if (length > MAX_BODY_BYTES) {
             request.resume();
-            throw new HttpInputError(
-                413,
-                `Request body exceeds ${MAX_BODY_BYTES} bytes.`,
-            );
+            throw new HttpInputError(413, `Request body exceeds ${MAX_BODY_BYTES} bytes.`);
         }
         chunks.push(bytes);
     }
@@ -215,11 +193,7 @@ async function dispatchHttpRequest(
     await nodeHandler(request, response);
 }
 
-async function listen(
-    server: HttpServer,
-    port: number,
-    host: string,
-): Promise<void> {
+async function listen(server: HttpServer, port: number, host: string): Promise<void> {
     await new Promise<void>((resolve, reject) => {
         const onError = (error: Error) => {
             server.off("listening", onListening);
@@ -238,9 +212,7 @@ async function listen(
 async function closeHttpServer(server: HttpServer): Promise<void> {
     if (!server.listening) return;
     await new Promise<void>((resolve, reject) => {
-        server.close((error) =>
-            error === undefined ? resolve() : reject(error),
-        );
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
     });
 }
 
@@ -261,11 +233,7 @@ function stripBrackets(hostname: string): string {
 
 function isLoopbackHost(hostname: string): boolean {
     const normalized = stripBrackets(hostname);
-    return (
-        normalized === "127.0.0.1" ||
-        normalized === "::1" ||
-        normalized === "localhost"
-    );
+    return normalized === "127.0.0.1" || normalized === "::1" || normalized === "localhost";
 }
 
 function buildAllowedHostnames(
@@ -273,8 +241,7 @@ function buildAllowedHostnames(
     boundAddress?: string,
 ): ReadonlySet<string> | undefined {
     const normalizedConfigured = stripBrackets(configuredHost);
-    const normalizedBound =
-        boundAddress === undefined ? undefined : stripBrackets(boundAddress);
+    const normalizedBound = boundAddress === undefined ? undefined : stripBrackets(boundAddress);
     // Wildcard binds allow any Host header; loopback/explicit binds restrict strictly.
     if (
         normalizedConfigured === "0.0.0.0" ||

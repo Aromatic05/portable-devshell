@@ -31,7 +31,12 @@ export interface ObjectMethodSummary {
 }
 
 export interface VisibleObjectSummary {
-    readonly definition: { readonly id: string; readonly kind: string; readonly scope: string; readonly summary?: string };
+    readonly definition: {
+        readonly id: string;
+        readonly kind: string;
+        readonly scope: string;
+        readonly summary?: string;
+    };
     readonly disabledMaintenanceFacet?: boolean;
     readonly handle: {
         readonly ctxId?: string;
@@ -53,18 +58,41 @@ export interface ObjectListResponse {
     readonly revision?: number;
 }
 
-export interface ObjectInvokeOptions { readonly as?: string; readonly signal?: AbortSignal; readonly workspace?: string; }
-export interface ObjectSubscribeOptions { readonly input?: JsonValue; readonly as?: string; readonly fromRevision?: number; readonly fromSeq?: number; readonly uuid?: string; }
+export interface ObjectInvokeOptions {
+    readonly as?: string;
+    readonly signal?: AbortSignal;
+    readonly workspace?: string;
+}
+export interface ObjectSubscribeOptions {
+    readonly input?: JsonValue;
+    readonly as?: string;
+    readonly fromRevision?: number;
+    readonly fromSeq?: number;
+    readonly uuid?: string;
+}
 
 export interface ObjectClient {
     describe(path: string, options?: ObjectInvokeOptions): Promise<VisibleObjectSummary>;
-    invoke<Result = JsonValue>(path: string, method: string, input?: unknown, options?: ObjectInvokeOptions): Promise<Result>;
-    list(options?: { readonly as?: string; readonly prefix?: string; readonly signal?: AbortSignal }): Promise<ObjectListResponse>;
+    invoke<Result = JsonValue>(
+        path: string,
+        method: string,
+        input?: unknown,
+        options?: ObjectInvokeOptions,
+    ): Promise<Result>;
+    list(options?: {
+        readonly as?: string;
+        readonly prefix?: string;
+        readonly signal?: AbortSignal;
+    }): Promise<ObjectListResponse>;
     subscribe(path: string, options?: ObjectSubscribeOptions): Promise<MessageStream>;
 }
 
 export interface BoundObjectClient {
-    invoke<Result = JsonValue>(method: string, input?: unknown, options?: ObjectInvokeOptions): Promise<Result>;
+    invoke<Result = JsonValue>(
+        method: string,
+        input?: unknown,
+        options?: ObjectInvokeOptions,
+    ): Promise<Result>;
     subscribe(options?: ObjectSubscribeOptions): Promise<MessageStream>;
 }
 
@@ -72,8 +100,18 @@ export function createObjectClient(endpoint: Endpoint): ObjectClient {
     const port = createPortClient(endpoint, CONTROL_HOST, "object");
     const optAs = (as?: string) => (as === undefined ? {} : { as });
     return {
-        describe: (path, options) => port.request<VisibleObjectSummary>("describe", { ...optAs(options?.as), path }, options?.signal),
-        invoke: <Result = JsonValue>(path: string, method: string, input?: unknown, options?: ObjectInvokeOptions) =>
+        describe: (path, options) =>
+            port.request<VisibleObjectSummary>(
+                "describe",
+                { ...optAs(options?.as), path },
+                options?.signal,
+            ),
+        invoke: <Result = JsonValue>(
+            path: string,
+            method: string,
+            input?: unknown,
+            options?: ObjectInvokeOptions,
+        ) =>
             port.request<Result>(
                 "invoke",
                 {
@@ -88,14 +126,19 @@ export function createObjectClient(endpoint: Endpoint): ObjectClient {
         list: (options) =>
             port.request<ObjectListResponse>(
                 "list",
-                { ...optAs(options?.as), ...(options?.prefix === undefined ? {} : { prefix: options.prefix }) },
+                {
+                    ...optAs(options?.as),
+                    ...(options?.prefix === undefined ? {} : { prefix: options.prefix }),
+                },
                 options?.signal,
             ),
         subscribe: (path, options) =>
             port.open("subscribe", {
                 ...optAs(options?.as),
                 ...(options?.input === undefined ? {} : { input: options.input }),
-                ...(options?.fromRevision === undefined ? {} : { fromRevision: options.fromRevision }),
+                ...(options?.fromRevision === undefined
+                    ? {}
+                    : { fromRevision: options.fromRevision }),
                 ...(options?.fromSeq === undefined ? {} : { fromSeq: options.fromSeq }),
                 ...(options?.uuid === undefined ? {} : { uuid: options.uuid }),
                 path,
@@ -124,13 +167,20 @@ export function createObjectTransport<T>(
     for (const [name, rule] of Object.entries(methods)) {
         out[name] =
             rule === "none"
-                ? (signal?: AbortSignal) => obj.invoke(name, undefined, signal ? { signal } : undefined)
+                ? (signal?: AbortSignal) =>
+                      obj.invoke(name, undefined, signal ? { signal } : undefined)
                 : rule === "empty"
                   ? (signal?: AbortSignal) => obj.invoke(name, {}, signal ? { signal } : undefined)
                   : rule === "passthrough"
-                    ? (input?: unknown, signal?: AbortSignal) => obj.invoke(name, input, signal ? { signal } : undefined)
+                    ? (input?: unknown, signal?: AbortSignal) =>
+                          obj.invoke(name, input, signal ? { signal } : undefined)
                     : typeof rule === "string"
-                      ? (value?: unknown, signal?: AbortSignal) => obj.invoke(name, value === undefined ? undefined : { [rule]: value }, signal ? { signal } : undefined)
+                      ? (value?: unknown, signal?: AbortSignal) =>
+                            obj.invoke(
+                                name,
+                                value === undefined ? undefined : { [rule]: value },
+                                signal ? { signal } : undefined,
+                            )
                       : (...args: unknown[]) => {
                             const input: Record<string, unknown> = {};
                             for (let i = 0; i < rule.length; i += 1) {

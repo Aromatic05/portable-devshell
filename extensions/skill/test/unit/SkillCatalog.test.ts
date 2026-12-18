@@ -17,30 +17,10 @@ test("skill catalog layers project over managed over global without loading inst
         const workspace = join(root, "workspace");
         const home = join(root, "home");
         const configHome = join(root, "config");
-        await skill(
-            workspace,
-            ".agents/skills/review",
-            "Project review",
-            "PROJECT BODY",
-        );
-        await skill(
-            home,
-            ".devshell/skills/review",
-            "Managed review",
-            "MANAGED BODY",
-        );
-        await skill(
-            home,
-            ".devshell/skills/build",
-            "Build packages",
-            "BUILD BODY",
-        );
-        await skill(
-            configHome,
-            "agents/skills/global-only",
-            "Global helper",
-            "GLOBAL BODY",
-        );
+        await skill(workspace, ".agents/skills/review", "Project review", "PROJECT BODY");
+        await skill(home, ".devshell/skills/review", "Managed review", "MANAGED BODY");
+        await skill(home, ".devshell/skills/build", "Build packages", "BUILD BODY");
+        await skill(configHome, "agents/skills/global-only", "Global helper", "GLOBAL BODY");
 
         const result = await listSkills({ configHome, home, workspace });
 
@@ -59,9 +39,7 @@ test("skill catalog layers project over managed over global without loading inst
         ]);
         assert.equal(JSON.stringify(result).includes("PROJECT BODY"), false);
         assert.equal(
-            result.warnings.some((warning) =>
-                warning.includes("duplicate Skill 'review'"),
-            ),
+            result.warnings.some((warning) => warning.includes("duplicate Skill 'review'")),
             true,
         );
     } finally {
@@ -83,11 +61,7 @@ test("skill search stays metadata-only while load discovers related files lazily
             "Use the review workflow.",
         );
         await mkdir(join(directory, "scripts"), { recursive: true });
-        await writeFile(
-            join(directory, "scripts/check.sh"),
-            "#!/bin/sh\nprintf checked\n",
-            "utf8",
-        );
+        await writeFile(join(directory, "scripts/check.sh"), "#!/bin/sh\nprintf checked\n", "utf8");
         await writeFile(join(directory, "notes.md"), "extra notes\n", "utf8");
 
         const searched = await searchSkills("pull", {
@@ -122,18 +96,9 @@ test("skill read loads one bounded related file and rejects SKILL.md", async () 
         const home = join(root, "home");
         const configHome = join(root, "config");
         const directory = join(home, ".devshell/skills/build");
-        await skill(
-            home,
-            ".devshell/skills/build",
-            "Build helper",
-            "Build instructions.",
-        );
+        await skill(home, ".devshell/skills/build", "Build helper", "Build instructions.");
         await mkdir(join(directory, "scripts"), { recursive: true });
-        await writeFile(
-            join(directory, "scripts/run.sh"),
-            "#!/bin/sh\nprintf build\n",
-            "utf8",
-        );
+        await writeFile(join(directory, "scripts/run.sh"), "#!/bin/sh\nprintf build\n", "utf8");
 
         const read = await readSkillFile("build", "scripts/run.sh", {
             configHome,
@@ -168,11 +133,7 @@ test("skill load and read reject symlink targets outside the Skill root", async 
         );
 
         await rm(join(directory, "SKILL.md"));
-        await writeFile(
-            join(directory, "SKILL.md"),
-            "# Review\n\nInside.\n",
-            "utf8",
-        );
+        await writeFile(join(directory, "SKILL.md"), "# Review\n\nInside.\n", "utf8");
         await mkdir(join(directory, "scripts"));
         await symlink(outside, join(directory, "scripts/outside.txt"));
         await assert.rejects(

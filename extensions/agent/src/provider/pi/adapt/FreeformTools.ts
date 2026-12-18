@@ -1,8 +1,5 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import {
-    toolSupportsRemoteInstance,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import { toolSupportsRemoteInstance, type JsonValue } from "@portable-devshell/shared";
 import type { TSchema } from "typebox";
 
 type PiConstrainedSampling = NonNullable<
@@ -61,9 +58,7 @@ export function buildFileEditLarkGrammar(allowRemote: boolean): string {
             ? "start: instance_header? begin_patch operation+ end_patch"
             : "start: begin_patch operation+ end_patch",
         "",
-        ...(allowRemote
-            ? ['instance_header: "instance: " INSTANCE LF']
-            : []),
+        ...(allowRemote ? ['instance_header: "instance: " INSTANCE LF'] : []),
         'begin_patch: "*** Begin Patch" LF',
         'end_patch: "*** End Patch" LF?',
         "",
@@ -85,9 +80,7 @@ export function buildFileEditLarkGrammar(allowRemote: boolean): string {
         'context_line: " " /[^\\n]*/ LF',
         "blank_line: LF",
         "",
-        ...(allowRemote
-            ? ["INSTANCE: /[A-Za-z0-9][A-Za-z0-9._-]*/"]
-            : []),
+        ...(allowRemote ? ["INSTANCE: /[A-Za-z0-9][A-Za-z0-9._-]*/"] : []),
         "PATH: /[^\\s\\n][^\\n]*/",
         'LF: "\\n"',
     ].join("\n");
@@ -113,11 +106,7 @@ export function hasRemoteToolRouting(
     return tools.some((tool) => {
         if (!toolSupportsRemoteInstance(tool.name)) return false;
         const schema = tool.inputSchema;
-        if (
-            typeof schema !== "object" ||
-            schema === null ||
-            Array.isArray(schema)
-        ) {
+        if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
             return false;
         }
         const properties = schema.properties;
@@ -138,22 +127,13 @@ export function resolveFileEditFreeformMode(
     if (hasOnlySingleRequiredStringProperty(definition.inputSchema, "changes")) {
         return "local";
     }
-    if (
-        hasRequiredStringAndOptionalStringProperty(
-            definition.inputSchema,
-            "changes",
-            "instance",
-        )
-    ) {
+    if (hasRequiredStringAndOptionalStringProperty(definition.inputSchema, "changes", "instance")) {
         return remoteManagement === false ? "local" : "remote";
     }
     return "none";
 }
 
-export function extractFreeformFileEditInput(
-    input: JsonValue,
-    allowRemote: boolean,
-): JsonValue {
+export function extractFreeformFileEditInput(input: JsonValue, allowRemote: boolean): JsonValue {
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
         return input;
     }
@@ -168,12 +148,9 @@ export function extractFreeformFileEditInput(
     }
     const headerInstance = match[1]!.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(headerInstance)) {
-        throw new Error(
-            `Invalid instance header in file_edit patch: "${headerInstance}".`,
-        );
+        throw new Error(`Invalid instance header in file_edit patch: "${headerInstance}".`);
     }
-    const existingInstance =
-        typeof input.instance === "string" ? input.instance.trim() : "";
+    const existingInstance = typeof input.instance === "string" ? input.instance.trim() : "";
     if (existingInstance.length > 0 && existingInstance !== headerInstance) {
         throw new Error(
             `Conflicting instance values in file_edit ("${existingInstance}" vs "${headerInstance}").`,
@@ -186,20 +163,13 @@ export function extractFreeformFileEditInput(
     };
 }
 
-function hasOnlySingleRequiredStringProperty(
-    schema: JsonValue,
-    propertyName: string,
-): boolean {
+function hasOnlySingleRequiredStringProperty(schema: JsonValue, propertyName: string): boolean {
     if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
         return false;
     }
     if (schema.type !== "object") return false;
     const properties = schema.properties;
-    if (
-        typeof properties !== "object" ||
-        properties === null ||
-        Array.isArray(properties)
-    ) {
+    if (typeof properties !== "object" || properties === null || Array.isArray(properties)) {
         return false;
     }
     const propertyNames = Object.keys(properties);
@@ -232,11 +202,7 @@ function hasRequiredStringAndOptionalStringProperty(
     }
     if (schema.type !== "object") return false;
     const properties = schema.properties;
-    if (
-        typeof properties !== "object" ||
-        properties === null ||
-        Array.isArray(properties)
-    ) {
+    if (typeof properties !== "object" || properties === null || Array.isArray(properties)) {
         return false;
     }
     const propertyNames = Object.keys(properties);

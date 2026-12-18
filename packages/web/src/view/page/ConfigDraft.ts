@@ -80,9 +80,7 @@ export function parseTagList(raw: string): string[] | undefined {
     return items.length === 0 ? undefined : items;
 }
 
-export function remoteAccessMode(
-    value: JsonValue | undefined,
-): RemoteAccessMode {
+export function remoteAccessMode(value: JsonValue | undefined): RemoteAccessMode {
     if (value === undefined || value === "*") return "all";
     if (value === false) return "none";
     if (Array.isArray(value)) {
@@ -107,9 +105,7 @@ export function parseRemoteInstanceList(raw: string): string[] {
     return items.includes("*") ? ["*"] : items;
 }
 
-export function formatRemoteInstanceList(
-    value: JsonValue | undefined,
-): string {
+export function formatRemoteInstanceList(value: JsonValue | undefined): string {
     if (!Array.isArray(value)) return "";
     const items = value.filter(
         (entry): entry is string => typeof entry === "string" && entry !== "*",
@@ -130,34 +126,21 @@ export function normalizeSecurityRemoteValue(value: JsonValue): JsonValue {
     return value;
 }
 
-export function normalizeMcpModelOutput(
-    value: unknown,
-): McpModelOutputBudget | undefined {
+export function normalizeMcpModelOutput(value: unknown): McpModelOutputBudget | undefined {
     const record = Input.asRecord(value);
     if (record === undefined) return undefined;
     const defaultTokens =
-        typeof record.defaultTokens === "number"
-            ? record.defaultTokens
-            : undefined;
-    const maxTokens =
-        typeof record.maxTokens === "number" ? record.maxTokens : undefined;
+        typeof record.defaultTokens === "number" ? record.defaultTokens : undefined;
+    const maxTokens = typeof record.maxTokens === "number" ? record.maxTokens : undefined;
     const rawByTool = Input.asRecord(record.byTool);
     const byToolEntries =
         rawByTool === undefined
             ? []
             : Object.entries(rawByTool).filter(
-                  (entry): entry is [string, number] =>
-                      typeof entry[1] === "number",
+                  (entry): entry is [string, number] => typeof entry[1] === "number",
               );
-    const byTool =
-        byToolEntries.length === 0
-            ? undefined
-            : Object.fromEntries(byToolEntries);
-    if (
-        defaultTokens === undefined &&
-        maxTokens === undefined &&
-        byTool === undefined
-    ) {
+    const byTool = byToolEntries.length === 0 ? undefined : Object.fromEntries(byToolEntries);
+    if (defaultTokens === undefined && maxTokens === undefined && byTool === undefined) {
         return undefined;
     }
     return {

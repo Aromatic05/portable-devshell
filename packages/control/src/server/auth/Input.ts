@@ -1,9 +1,4 @@
-import {
-    Errors,
-    Input,
-    type AuthExplainRequest,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import { Errors, Input, type AuthExplainRequest, type JsonValue } from "@portable-devshell/shared";
 
 export function readAuthExplainInput(payload?: JsonValue): AuthExplainRequest {
     if (!Input.isRecord(payload)) {
@@ -16,7 +11,9 @@ export function readAuthExplainInput(payload?: JsonValue): AuthExplainRequest {
     }
     if (payload.as !== undefined) {
         if (typeof payload.as !== "string" || payload.as.trim().length === 0) {
-            throw Errors.invalidTarget("auth.explain optional 'as' target must be a non-empty string.");
+            throw Errors.invalidTarget(
+                "auth.explain optional 'as' target must be a non-empty string.",
+            );
         }
         return { as: payload.as.trim(), method, path };
     }
@@ -34,9 +31,7 @@ export function readMcpApprovalId(payload?: JsonValue): string {
     return payload.approvalId;
 }
 
-export function readMcpApprovalDecision(
-    payload?: JsonValue,
-): "approve" | "deny" {
+export function readMcpApprovalDecision(payload?: JsonValue): "approve" | "deny" {
     if (
         !Input.isRecord(payload) ||
         (payload.decision !== "approve" && payload.decision !== "deny")

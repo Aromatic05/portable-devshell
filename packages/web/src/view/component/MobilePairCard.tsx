@@ -1,8 +1,5 @@
 import { useState } from "react";
-import {
-    renderQrSvg,
-    type ControlMobilePairResult,
-} from "@portable-devshell/shared";
+import { renderQrSvg, type ControlMobilePairResult } from "@portable-devshell/shared";
 
 import { useWebDomains } from "../../app/domain/Context.js";
 import { isAndroidHost } from "../../app/android/Bridge.js";
@@ -50,19 +47,18 @@ export function MobilePairCard() {
                 <div>
                     <h3>Pair Android App</h3>
                     <p className="hint">
-                        Scan a one-time QR code with the Portable DevShell Android app to connect automatically (or run <code>devshell mobile</code>).
+                        Scan a one-time QR code with the Portable DevShell Android app to connect
+                        automatically (or run <code>devshell mobile</code>).
                     </p>
                 </div>
-                <button
-                    disabled={loading}
-                    onClick={() => void generatePair()}
-                    type="button"
-                >
+                <button disabled={loading} onClick={() => void generatePair()} type="button">
                     {loading ? "Generating…" : open ? "Regenerate QR" : "Show QR Code"}
                 </button>
             </div>
             {open && error !== undefined ? (
-                <p className="error" role="alert">{error}</p>
+                <p className="error" role="alert">
+                    {error}
+                </p>
             ) : null}
             {open && pair !== undefined ? (
                 <div className="mobile-pair-body">
@@ -74,7 +70,9 @@ export function MobilePairCard() {
                         }}
                     />
                     <div className="mobile-pair-meta">
-                        <p><strong>Web URL:</strong> <code>{pair.url}</code></p>
+                        <p>
+                            <strong>Web URL:</strong> <code>{pair.url}</code>
+                        </p>
                         <p>
                             <strong>Endpoint:</strong>{" "}
                             {pair.source === "public"
@@ -84,7 +82,10 @@ export function MobilePairCard() {
                                   : "Local loopback"}
                         </p>
                         {pair.expiresAt !== undefined ? (
-                            <p><strong>Expires:</strong> {new Date(pair.expiresAt).toLocaleTimeString()} (single-use)</p>
+                            <p>
+                                <strong>Expires:</strong>{" "}
+                                {new Date(pair.expiresAt).toLocaleTimeString()} (single-use)
+                            </p>
                         ) : null}
                         <div className="mobile-pair-actions">
                             <button onClick={() => void copyPairUri()} type="button">

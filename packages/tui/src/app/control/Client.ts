@@ -21,12 +21,14 @@ export class TuiDomainSession extends ObjectSession {
     #trustedConnection?: object;
 
     constructor(options: TuiClientOptions = {}) {
-        super(new ServerSession({
-            clientKind: "tui",
-            connectChannel: (signal) => connectControlChannel(options, signal),
-        }));
+        super(
+            new ServerSession({
+                clientKind: "tui",
+                connectChannel: (signal) => connectControlChannel(options, signal),
+            }),
+        );
         const { endpoint } = this;
-        const peers = this.#peers = createPeerTransport(endpoint);
+        const peers = (this.#peers = createPeerTransport(endpoint));
         this.peerManager = new PeerLinkManager({
             endpoint,
             dialer: createWorkerBridgePeerDialer(),
@@ -54,21 +56,32 @@ export class TuiDomainSession extends ObjectSession {
             if (!connection || connection !== this.endpoint.connectionIdentity)
                 throw new Error("Control connection changed during peer authorization.");
         };
-        const issued = await this.#peers.authorize<SignedPeerCredential & {
-            grantId: string; expiresAt: number; terminalScope: PeerRoutedTerminalScope;
-        }>({
-            targetHost: input.targetHost, allowedPorts: ["terminal"],
-            publicKey: await this.endpoint.securePublicKey(),
-            metadata: {
-                terminalId: input.terminalId, generation: input.generation,
-                ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
+        const issued = await this.#peers.authorize<
+            SignedPeerCredential & {
+                grantId: string;
+                expiresAt: number;
+                terminalScope: PeerRoutedTerminalScope;
+            }
+        >(
+            {
+                targetHost: input.targetHost,
+                allowedPorts: ["terminal"],
+                publicKey: await this.endpoint.securePublicKey(),
+                metadata: {
+                    terminalId: input.terminalId,
+                    generation: input.generation,
+                    ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
+                },
             },
-        }, signal);
+            signal,
+        );
         checkConnection();
         if (!issued.terminalScope || !issued.grantId || !Number.isSafeInteger(issued.expiresAt))
             throw new Error("Terminal credential is missing its scope or lease.");
-        await this.endpoint.installPeerCredential(issued,
-            this.#trustedConnection !== undefined && this.#trustedConnection !== connection);
+        await this.endpoint.installPeerCredential(
+            issued,
+            this.#trustedConnection !== undefined && this.#trustedConnection !== connection,
+        );
         checkConnection();
         this.#trustedConnection = connection;
         let released = false;
@@ -76,12 +89,16 @@ export class TuiDomainSession extends ObjectSession {
             ...issued.terminalScope,
             lease: {
                 expiresAt: issued.expiresAt,
-                refresh: async signal => {
+                refresh: async (signal) => {
                     checkConnection();
                     const renewed = await this.#peers.renew(issued.grantId, signal);
                     checkConnection();
-                    if (released || renewed.grantId !== issued.grantId ||
-                        !Number.isSafeInteger(renewed.expiresAt) || renewed.expiresAt <= Date.now())
+                    if (
+                        released ||
+                        renewed.grantId !== issued.grantId ||
+                        !Number.isSafeInteger(renewed.expiresAt) ||
+                        renewed.expiresAt <= Date.now()
+                    )
                         throw new Error("Invalid terminal credential renewal.");
                     await this.endpoint.installPeerCredential(renewed);
                     return renewed.expiresAt;
@@ -91,7 +108,9 @@ export class TuiDomainSession extends ObjectSession {
                     released = true;
                     this.endpoint.revokePeerCredential(issued.grantId, issued.expiresAt);
                     if (connection === this.endpoint.connectionIdentity)
-                        void this.#peers.revoke({ grantId: issued.grantId }, AbortSignal.timeout(5000)).catch(() => undefined);
+                        void this.#peers
+                            .revoke({ grantId: issued.grantId }, AbortSignal.timeout(5000))
+                            .catch(() => undefined);
                 },
             },
         };
@@ -104,7 +123,12 @@ export class TuiDomainSession extends ObjectSession {
         this.peerManager.revokePeer(workerHost, undefined, "Instance released.");
         this.peerManager.resetCooldown(workerHost);
         if (linkGrantId !== undefined && this.endpoint.connected) {
-            void this.#peers.revoke({ grantId: linkGrantId, reason: "Instance released." }, AbortSignal.timeout(5000)).catch(() => undefined);
+            void this.#peers
+                .revoke(
+                    { grantId: linkGrantId, reason: "Instance released." },
+                    AbortSignal.timeout(5000),
+                )
+                .catch(() => undefined);
         }
         super.releaseInstance(instance);
     }
@@ -120,8 +144,6 @@ export class TuiDomainSession extends ObjectSession {
     }
 }
 
-export function createTuiDomainSession(
-    options: TuiClientOptions = {},
-): TuiDomainSession {
+export function createTuiDomainSession(options: TuiClientOptions = {}): TuiDomainSession {
     return new TuiDomainSession(options);
 }

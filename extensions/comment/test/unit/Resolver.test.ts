@@ -60,12 +60,7 @@ test("bash_run non-zero exit yields a failure hint without leaking command or ou
     assert.deepEqual(codes(hints), ["bash.nonZeroExit"]);
     const text = hints[0].text;
     assert.match(text, /code 7/);
-    for (const leak of [
-        "permission denied",
-        "/secret/path",
-        "secret-token",
-        "abc123",
-    ]) {
+    for (const leak of ["permission denied", "/secret/path", "secret-token", "abc123"]) {
         assert.equal(text.includes(leak), false, `hint must not leak ${leak}`);
     }
 });
@@ -154,14 +149,12 @@ test("bash_run truncation hint does not leak an artifact handle", () => {
 });
 
 test("bash_run error hints cover invalid command and cancellation semantics", () => {
-    assert.deepEqual(
-        codes(resolveErrorHints("bash_run", body("bash.invalidCommand"))),
-        ["bash.invalidCommand"],
-    );
-    assert.deepEqual(
-        codes(resolveErrorHints("bash_run", body("bash.invalidCwd"))),
-        ["bash.invalidCwd"],
-    );
+    assert.deepEqual(codes(resolveErrorHints("bash_run", body("bash.invalidCommand"))), [
+        "bash.invalidCommand",
+    ]);
+    assert.deepEqual(codes(resolveErrorHints("bash_run", body("bash.invalidCwd"))), [
+        "bash.invalidCwd",
+    ]);
     const cancelled = resolveErrorHints("bash_run", body("tool.cancelled"));
     assert.deepEqual(codes(cancelled), ["tool.cancelled"]);
 });
@@ -188,9 +181,7 @@ test("file_read truncation and partial parse are diagnosed", () => {
     assert.deepEqual(
         codes(
             resolveResultHints("file_read", {
-                files: [
-                    { nextSelector: "201", path: "./a.ts", view: "content" },
-                ],
+                files: [{ nextSelector: "201", path: "./a.ts", view: "content" }],
             }),
         ),
         ["file.partialRead"],
@@ -205,17 +196,13 @@ test("file_read truncation and partial parse are diagnosed", () => {
 });
 
 test("file_glob and file_grep paging is diagnosed but empty results are not failures", () => {
-    assert.deepEqual(
-        codes(
-            resolveResultHints("file_glob", { entries: [], nextCursor: "c1" }),
-        ),
-        ["file.partialResults"],
-    );
+    assert.deepEqual(codes(resolveResultHints("file_glob", { entries: [], nextCursor: "c1" })), [
+        "file.partialResults",
+    ]);
     assert.deepEqual(resolveResultHints("file_glob", { entries: [] }), []);
-    assert.deepEqual(
-        codes(resolveResultHints("file_grep", { files: [], nextCursor: "c1" })),
-        ["file.partialResults"],
-    );
+    assert.deepEqual(codes(resolveResultHints("file_grep", { files: [], nextCursor: "c1" })), [
+        "file.partialResults",
+    ]);
     assert.deepEqual(resolveResultHints("file_grep", { files: [] }), []);
 });
 
@@ -225,10 +212,15 @@ test("file_grep reports exact-file nextLine independently of traversal cursor", 
     });
     assert.deepEqual(codes(singleFile), ["file.partialFileResults"]);
     assert.match(singleFile[0]?.text ?? "", /startLine/u);
-    assert.deepEqual(codes(resolveResultHints("file_grep", {
-        files: [{ path: "example.ts", nextLine: 81 }],
-        nextCursor: "c2",
-    })), ["file.partialFileResults", "file.partialResults"]);
+    assert.deepEqual(
+        codes(
+            resolveResultHints("file_grep", {
+                files: [{ path: "example.ts", nextLine: 81 }],
+                nextCursor: "c2",
+            }),
+        ),
+        ["file.partialFileResults", "file.partialResults"],
+    );
 });
 
 test("file_read metadata missing paths are observations, not failures", () => {
@@ -328,14 +320,12 @@ test("file_edit no-op patch and truncated diff are diagnosed on complete sets", 
 });
 
 test("file_edit snapshotRequired revisionMismatch and cancellation errors are classified", () => {
-    assert.deepEqual(
-        codes(resolveErrorHints("file_edit", body("file.snapshotRequired"))),
-        ["file.snapshotRequired"],
-    );
-    assert.deepEqual(
-        codes(resolveErrorHints("file_edit", body("file.revisionMismatch"))),
-        ["file.revisionMismatch"],
-    );
+    assert.deepEqual(codes(resolveErrorHints("file_edit", body("file.snapshotRequired"))), [
+        "file.snapshotRequired",
+    ]);
+    assert.deepEqual(codes(resolveErrorHints("file_edit", body("file.revisionMismatch"))), [
+        "file.revisionMismatch",
+    ]);
     const cancelled = resolveErrorHints("file_edit", body("tool.cancelled"));
     assert.deepEqual(codes(cancelled), ["tool.cancelled"]);
 });
@@ -410,39 +400,33 @@ test("task_input running result uses the same task continuation guidance", () =>
 });
 
 test("Process Host errors have task-specific recovery guidance", () => {
-    assert.deepEqual(
-        codes(resolveErrorHints("task_input", body("process.controlOwned"))),
-        ["process.controlOwned"],
-    );
-    assert.deepEqual(
-        codes(resolveErrorHints("task_input", body("process.notFound"))),
-        ["process.notFound"],
-    );
-    assert.deepEqual(
-        codes(resolveErrorHints("task_manage", body("process.resourceLimit"))),
-        ["process.resourceLimit"],
-    );
+    assert.deepEqual(codes(resolveErrorHints("task_input", body("process.controlOwned"))), [
+        "process.controlOwned",
+    ]);
+    assert.deepEqual(codes(resolveErrorHints("task_input", body("process.notFound"))), [
+        "process.notFound",
+    ]);
+    assert.deepEqual(codes(resolveErrorHints("task_manage", body("process.resourceLimit"))), [
+        "process.resourceLimit",
+    ]);
     const notTerminal = resolveErrorHints("task_input", body("process.notTerminal"));
     assert.deepEqual(codes(notTerminal), ["process.notTerminal"]);
     assert.match(notTerminal[0]?.text ?? "", /task_input without input/u);
     const stdinClosed = resolveErrorHints("task_input", body("process.stdinClosed"));
     assert.deepEqual(codes(stdinClosed), ["process.stdinClosed"]);
     assert.match(stdinClosed[0]?.text ?? "", /pty: true/u);
-    assert.deepEqual(
-        codes(resolveErrorHints("task_input", body("process.notPipe"))),
-        ["process.notPipe"],
-    );
+    assert.deepEqual(codes(resolveErrorHints("task_input", body("process.notPipe"))), [
+        "process.notPipe",
+    ]);
     const exited = resolveErrorHints("task_input", body("process.exited"));
     assert.deepEqual(codes(exited), ["process.exited"]);
     assert.match(exited[0]?.text ?? "", /already exited/u);
-    assert.deepEqual(
-        codes(resolveErrorHints("task_manage", body("tool.invalidArguments"))),
-        ["tool.invalidArguments"],
-    );
-    assert.deepEqual(
-        codes(resolveErrorHints("task_input", body("tool.cancelled"))),
-        ["tool.cancelled"],
-    );
+    assert.deepEqual(codes(resolveErrorHints("task_manage", body("tool.invalidArguments"))), [
+        "tool.invalidArguments",
+    ]);
+    assert.deepEqual(codes(resolveErrorHints("task_input", body("tool.cancelled"))), [
+        "tool.cancelled",
+    ]);
     const closePending = resolveResultHints("task_manage", {
         taskId: "process-1",
         killRequested: true,
@@ -482,10 +466,7 @@ test("task_input uses the shared Bash result status for successful and failed ta
 });
 
 test("instance already-exists and config-invalid use real catalog codes and safe fields", () => {
-    const exists = resolveErrorHints(
-        "instance_create",
-        body("control.instanceAlreadyExists"),
-    );
+    const exists = resolveErrorHints("instance_create", body("control.instanceAlreadyExists"));
     assert.deepEqual(codes(exists), ["control.instanceAlreadyExists"]);
     const config = resolveErrorHints(
         "instance_create",
@@ -512,25 +493,16 @@ test("cross-tool error hints apply to any tool and walk the cause chain", () => 
             },
         }),
     );
-    assert.deepEqual(codes(wrapped), [
-        "core.workerStartFailed",
-        "core.providerFailed",
-    ]);
+    assert.deepEqual(codes(wrapped), ["core.workerStartFailed", "core.providerFailed"]);
 });
 
 test("message control errors use dedicated cross-tool guidance", () => {
-    const stopped = resolveErrorHints(
-        "bash_run",
-        body("control.modelStopped"),
-    );
+    const stopped = resolveErrorHints("bash_run", body("control.modelStopped"));
     assert.deepEqual(codes(stopped), ["control.modelStopped"]);
     assert.match(stopped[0]?.text ?? "", /#resume/u);
     assert.doesNotMatch(stopped[0]?.text ?? "", /resubmit the full plan/u);
 
-    const pushed = resolveErrorHints(
-        "file_read",
-        body("control.modelReplyRequired"),
-    );
+    const pushed = resolveErrorHints("file_read", body("control.modelReplyRequired"));
     assert.deepEqual(codes(pushed), ["control.modelReplyRequired"]);
     assert.match(pushed[0]?.text ?? "", /progress_report/u);
 
@@ -542,22 +514,13 @@ test("message control errors use dedicated cross-tool guidance", () => {
 test("context expired, disabled, and invalid remain distinct error classes", () => {
     const expired = resolveErrorHints("bash_run", body("mcp.contextExpired"));
     assert.deepEqual(codes(expired), ["mcp.contextExpired"]);
-    assert.match(
-        expired[0]?.text ?? "",
-        /Call environ_info to renew the current Context/u,
-    );
+    assert.match(expired[0]?.text ?? "", /Call environ_info to renew the current Context/u);
     const disabled = resolveErrorHints("bash_run", body("mcp.contextDisabled"));
     assert.deepEqual(codes(disabled), ["mcp.contextDisabled"]);
-    assert.match(
-        disabled[0]?.text ?? "",
-        /ask the user for its absolute path/u,
-    );
+    assert.match(disabled[0]?.text ?? "", /ask the user for its absolute path/u);
     const invalid = resolveErrorHints("bash_run", body("mcp.contextInvalid"));
     assert.deepEqual(codes(invalid), ["mcp.contextInvalid"]);
-    assert.match(
-        invalid[0]?.text ?? "",
-        /ask the user for its absolute path/u,
-    );
+    assert.match(invalid[0]?.text ?? "", /ask the user for its absolute path/u);
     const invalidTarget = resolveErrorHints("environ_remote", body("control.invalidTarget"));
     assert.deepEqual(codes(invalidTarget), ["control.invalidTarget"]);
     assert.match(invalidTarget[0]?.text ?? "", /invalid argument or target/u);
@@ -581,11 +544,7 @@ test("merge keeps user comments first and deduplicates hint codes", () => {
     });
     const merged = mergeComments(["user note"], [...hints, ...hints]);
     assert.equal(merged[0], "user note");
-    assert.equal(
-        merged.filter((entry) => entry.startsWith("[bash.nonZeroExit] "))
-            .length,
-        1,
-    );
+    assert.equal(merged.filter((entry) => entry.startsWith("[bash.nonZeroExit] ")).length, 1);
 });
 
 test("task_manage create emits process.terminalCreated with exact attach command", () => {
@@ -602,10 +561,7 @@ test("task_manage create emits process.terminalCreated with exact attach command
         "alpha",
     );
     assert.deepEqual(codes(namedHints), ["process.terminalCreated"]);
-    assert.match(
-        namedHints[0]?.text ?? "",
-        /devshell terminal attach alpha dev-auth --takeover/u,
-    );
+    assert.match(namedHints[0]?.text ?? "", /devshell terminal attach alpha dev-auth --takeover/u);
 
     const unnamedHints = resolveToolCallHints({
         callId: "c1",
@@ -624,10 +580,7 @@ test("task_manage create emits process.terminalCreated with exact attach command
         },
     });
     assert.deepEqual(codes(unnamedHints), ["process.terminalCreated"]);
-    assert.match(
-        unnamedHints[0]?.text ?? "",
-        /devshell terminal attach beta term-99 --takeover/u,
-    );
+    assert.match(unnamedHints[0]?.text ?? "", /devshell terminal attach beta term-99 --takeover/u);
 });
 
 test("bash_run running with instance appends attach command for pty=true only", () => {
@@ -640,10 +593,7 @@ test("bash_run running with instance appends attach command for pty=true only", 
         "alpha",
     );
     assert.deepEqual(codes(ptyHints), ["bash.taskRunning"]);
-    assert.match(
-        ptyHints[0]?.text ?? "",
-        /devshell terminal attach alpha t-pty --takeover/u,
-    );
+    assert.match(ptyHints[0]?.text ?? "", /devshell terminal attach alpha t-pty --takeover/u);
 
     const pipeHints = resolveResultHints(
         "bash_run",
@@ -654,8 +604,5 @@ test("bash_run running with instance appends attach command for pty=true only", 
         "alpha",
     );
     assert.deepEqual(codes(pipeHints), ["bash.taskRunning"]);
-    assert.equal(
-        pipeHints[0]?.text.includes("devshell terminal attach"),
-        false,
-    );
+    assert.equal(pipeHints[0]?.text.includes("devshell terminal attach"), false);
 });

@@ -68,7 +68,9 @@ for (const exitCode of [1, null]) {
                     calls.push("runtime");
                     return { exitCode: 0 };
                 },
-                async retireProviderResources() { calls.push("provider"); },
+                async retireProviderResources() {
+                    calls.push("provider");
+                },
             } as never,
         });
         await assert.rejects(retirement.retire(), (error: unknown) => {
@@ -86,9 +88,17 @@ test("managed retirement stops before retiring and accepts already absent resour
     const retirement = new WorkerInstanceRetirement({
         config: { name: "retirement-test" } as never,
         commandClient: {
-            async stop() { calls.push("stop"); return { exitCode: 0, stdout: '{"stopped":false}' }; },
-            async retireRuntime() { calls.push("runtime"); return { exitCode: 0, stdout: '{"retired":false}' }; },
-            async retireProviderResources() { calls.push("provider"); },
+            async stop() {
+                calls.push("stop");
+                return { exitCode: 0, stdout: '{"stopped":false}' };
+            },
+            async retireRuntime() {
+                calls.push("runtime");
+                return { exitCode: 0, stdout: '{"retired":false}' };
+            },
+            async retireProviderResources() {
+                calls.push("provider");
+            },
         } as never,
     });
     await retirement.retire();
@@ -96,13 +106,15 @@ test("managed retirement stops before retiring and accepts already absent resour
     assert.deepEqual(calls, ["stop", "runtime", "provider", "stop", "runtime", "provider"]);
 });
 
-
 for (const failedCommand of ["stop", "runtime"]) {
     test(`existing-container ${failedCommand} failure retains provider authority until a successful retry`, async () => {
         const calls: string[] = [];
         let failing = true;
         const retirement = new WorkerInstanceRetirement({
-            config: { name: "retirement-test", preserveProviderOnRuntimeRetirementFailure: true } as never,
+            config: {
+                name: "retirement-test",
+                preserveProviderOnRuntimeRetirementFailure: true,
+            } as never,
             commandClient: {
                 async stop() {
                     calls.push("stop");
@@ -110,9 +122,14 @@ for (const failedCommand of ["stop", "runtime"]) {
                 },
                 async retireRuntime() {
                     calls.push("runtime");
-                    return { exitCode: failing && failedCommand === "runtime" ? 29 : 0, details: {} };
+                    return {
+                        exitCode: failing && failedCommand === "runtime" ? 29 : 0,
+                        details: {},
+                    };
                 },
-                async retireProviderResources() { calls.push("provider"); },
+                async retireProviderResources() {
+                    calls.push("provider");
+                },
             } as never,
         });
         await assert.rejects(retirement.retire(), /incomplete/u);

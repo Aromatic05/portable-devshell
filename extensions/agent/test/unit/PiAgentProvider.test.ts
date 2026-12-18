@@ -12,10 +12,7 @@ import type {
 } from "../../src/builtin/provider/AgentProvider.ts";
 import { AgentProviderRuntimePaths } from "../../src/builtin/provider/AgentProviderRuntimePaths.ts";
 import { parseAgentWorkerTarget } from "../../src/builtin/worker/AgentWorkerTarget.ts";
-import {
-    PI_PROVIDER_VERSION,
-    PiAgentProvider,
-} from "../../src/provider/pi/runtime/Provider.ts";
+import { PI_PROVIDER_VERSION, PiAgentProvider } from "../../src/provider/pi/runtime/Provider.ts";
 import type {
     PiAgentProcessStartOptions,
     PiAgentRuntimeFactory,
@@ -41,12 +38,7 @@ test("Pi provider bootstraps a stable managed install once and preserves later P
             version: PI_PROVIDER_VERSION,
         });
         const seedRoot = runtime.prefixDirectory;
-        const packageRoot = join(
-            seedRoot,
-            "node_modules",
-            "@earendil-works",
-            "pi-coding-agent",
-        );
+        const packageRoot = join(seedRoot, "node_modules", "@earendil-works", "pi-coding-agent");
         const entrypoint = join(packageRoot, "dist", "index.js");
         await mkdir(join(packageRoot, "dist"), { recursive: true });
         await writeFile(
@@ -85,11 +77,7 @@ test("Pi provider bootstraps a stable managed install once and preserves later P
         assert.notEqual(first.entrypoint, entrypoint);
 
         const upgradedVersion = "0.99.0";
-        const upgradedRoot = join(
-            runtime.installationDirectory,
-            "releases",
-            upgradedVersion,
-        );
+        const upgradedRoot = join(runtime.installationDirectory, "releases", upgradedVersion);
         await mkdir(upgradedRoot, { recursive: true });
         await writeFile(
             join(upgradedRoot, "package.json"),
@@ -102,11 +90,7 @@ test("Pi provider bootstraps a stable managed install once and preserves later P
             "@earendil-works",
             "pi-coding-agent",
         );
-        const upgradedEntrypoint = join(
-            upgradedPackageRoot,
-            "dist",
-            "index.js",
-        );
+        const upgradedEntrypoint = join(upgradedPackageRoot, "dist", "index.js");
         await mkdir(join(upgradedPackageRoot, "dist"), { recursive: true });
         await writeFile(
             join(upgradedPackageRoot, "package.json"),
@@ -138,9 +122,7 @@ test("Pi provider bootstraps a stable managed install once and preserves later P
 });
 
 test("Pi provider maps each Agent into the shared managed runtime with its injected tool session", async () => {
-    const rootDirectory = await mkdtemp(
-        join(tmpdir(), "devshell-agentd-pi-session-"),
-    );
+    const rootDirectory = await mkdtemp(join(tmpdir(), "devshell-agentd-pi-session-"));
     try {
         const runtime = new AgentProviderRuntimePaths({
             provider: "pi",

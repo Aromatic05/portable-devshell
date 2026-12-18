@@ -74,10 +74,7 @@ test("catalog rejects replacement after dispose", () => {
 
 test("catalog validates namespace groups", () => {
     const catalog = new InstanceToolCatalog();
-    assert.throws(
-        () => catalog.register([{ ...bashRun, group: "file" }]),
-        /namespace/iu,
-    );
+    assert.throws(() => catalog.register([{ ...bashRun, group: "file" }]), /namespace/iu);
     assert.deepEqual(catalog.list(), []);
 });
 

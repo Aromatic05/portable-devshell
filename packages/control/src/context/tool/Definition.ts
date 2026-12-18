@@ -37,7 +37,8 @@ function environmentInfoDefinition(): ToolDefinition {
                         readOnlyHint: false,
                     },
                     inputHints: {
-                        workspace: "Absolute workspace path on the Worker, supplied by the user. Ask the user if it is unknown.",
+                        workspace:
+                            "Absolute workspace path on the Worker, supplied by the user. Ask the user if it is unknown.",
                     },
                     title: "Create environment",
                 },
@@ -90,7 +91,8 @@ function remoteEnvironmentDefinition(): ToolDefinition {
                         readOnlyHint: false,
                     },
                     inputHints: {
-                        command: "help (list operations), attach (requires handle; optional workspace), mask (requires handle; irreversible for this Context).",
+                        command:
+                            "help (list operations), attach (requires handle; optional workspace), mask (requires handle; irreversible for this Context).",
                         handle: "Opaque instance handle from devshell instance list/status.",
                         workspace: "Absolute workspace for attach operations.",
                     },

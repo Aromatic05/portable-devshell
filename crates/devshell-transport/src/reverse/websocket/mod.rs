@@ -1,17 +1,17 @@
 mod direct_upgrade;
 mod migration;
 
+use direct_upgrade::{CandidateSignature, candidate_signature, parse_endpoints_control};
 pub(in crate::reverse) use direct_upgrade::{
     DirectUpgradeChannel, DirectUpgradeController, PromotedDirectWss,
 };
-use direct_upgrade::{CandidateSignature, candidate_signature, parse_endpoints_control};
 pub(in crate::reverse) use migration::{
     MigrationCommitOutcome, MigrationController, PromotedMigratedWss,
 };
 
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustls::{ClientConnection, StreamOwned};
@@ -72,7 +72,6 @@ pub(in crate::reverse) enum WssTarget<'a> {
         spki_sha256: Option<&'a str>,
     },
 }
-
 
 pub(in crate::reverse) enum PromotedSession {
     Direct(PromotedDirectWss),
@@ -300,7 +299,11 @@ impl ReverseConnector {
             // The active WebSocket handshake completed, but Control has not
             // yet acknowledged Ready. Keep these as distinct observations.
             let _ = super::state::write_connection(
-                &self.paths, generation, "connecting", Some("wss"), None,
+                &self.paths,
+                generation,
+                "connecting",
+                Some("wss"),
+                None,
             );
         }
         // Progress is sent after staging so older Workers can finish the
@@ -463,9 +466,7 @@ impl ReverseConnector {
                 }
                 Ok(Message::Pong(payload)) => {
                     heartbeat.pong(&payload, Instant::now());
-                    if remote_frame_received
-                        && let Some(rtt) = heartbeat.last_rtt()
-                    {
+                    if remote_frame_received && let Some(rtt) = heartbeat.last_rtt() {
                         let rtt_ms = rtt.as_millis().min(u64::MAX as u128) as u64;
                         let _ = super::state::update_rtt_for_generation(
                             &self.paths,
@@ -623,7 +624,6 @@ impl ReverseConnector {
             CandidateReadyOutcome::TimedOut
         }
     }
-
 }
 
 struct ResetAtomicBoolOnDrop(Arc<AtomicBool>);

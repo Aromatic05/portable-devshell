@@ -4,7 +4,10 @@ import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 import type { ExtensionPointSandboxBridge } from "../../../../src/extension/registration/PointRegistry.ts";
 import { ExtensionWorkerProcessControl } from "../../../../src/extension/api/cap/worker/Process.ts";
 import { ExtensionSandboxWorkerProcessBridge } from "../../../../src/extension/sandbox/bridge/WorkerProcesses.ts";
-import { capabilityObjectsExtensionPointDefinition, capabilityObjectsSandboxCodec } from "../../../../src/extension/api/point/capability/index.ts";
+import {
+    capabilityObjectsExtensionPointDefinition,
+    capabilityObjectsSandboxCodec,
+} from "../../../../src/extension/api/point/capability/index.ts";
 
 test("owned worker process resolves resource paths, transfers bytes and releases its instance lease", async () => {
     let leases = 0;
@@ -17,10 +20,16 @@ test("owned worker process resolves resource paths, transfers bytes and releases
     let ended = false;
     const stream = {
         read: async () => data,
-        write: async (bytes: Uint8Array) => { written = bytes; },
-        finish: async () => { ended = true; },
+        write: async (bytes: Uint8Array) => {
+            written = bytes;
+        },
+        finish: async () => {
+            ended = true;
+        },
         onClose() {},
-        onCancel(listener: () => void) { listeners.add(listener); },
+        onCancel(listener: () => void) {
+            listeners.add(listener);
+        },
         cancel: async () => {
             cancelled = true;
             for (const listener of listeners) listener();
@@ -31,13 +40,31 @@ test("owned worker process resolves resource paths, transfers bytes and releases
             active: true,
             acquireLease() {
                 leases++;
-                return { release: () => { leases--; } };
+                return {
+                    release: () => {
+                        leases--;
+                    },
+                };
             },
-            onRetiring(listener: () => void) { retirement = listener; return () => { retirement = undefined; }; },
+            onRetiring(listener: () => void) {
+                retirement = listener;
+                return () => {
+                    retirement = undefined;
+                };
+            },
         },
-        supervision: { snapshot: () => ({ ready: true }), handshake: { platform: { os: "linux" } } },
+        supervision: {
+            snapshot: () => ({ ready: true }),
+            handshake: { platform: { os: "linux" } },
+        },
         environment: {
-            prepareExtensionResource: async ({ extensionId, collection }: { extensionId: string; collection: string }) => {
+            prepareExtensionResource: async ({
+                extensionId,
+                collection,
+            }: {
+                extensionId: string;
+                collection: string;
+            }) => {
                 assert.equal(extensionId, "browser");
                 return { directory: "/worker/extensions/browser/" + collection };
             },
@@ -48,17 +75,32 @@ test("owned worker process resolves resource paths, transfers bytes and releases
             return stream;
         },
     };
-    const registry = { get: () => instance } as unknown as ConstructorParameters<typeof ExtensionWorkerProcessControl>[0]["instances"];
-    const capability = new ExtensionWorkerProcessControl({ allowed: true, extensionId: "browser", instances: registry });
+    const registry = { get: () => instance } as unknown as ConstructorParameters<
+        typeof ExtensionWorkerProcessControl
+    >[0]["instances"];
+    const capability = new ExtensionWorkerProcessControl({
+        allowed: true,
+        extensionId: "browser",
+        instances: registry,
+    });
     const bridge = new ExtensionSandboxWorkerProcessBridge(capability);
-    const id = await bridge.start({
-        instance: "dev",
-        executable: { collection: "runtime", key: "bundle", path: "bin/node" },
-        args: [{ collection: "runtime", key: "bundle", path: "helper.mjs" }, { collection: "profiles", key: "work" }],
-    }, new AbortController().signal);
+    const id = await bridge.start(
+        {
+            instance: "dev",
+            executable: { collection: "runtime", key: "bundle", path: "bin/node" },
+            args: [
+                { collection: "runtime", key: "bundle", path: "helper.mjs" },
+                { collection: "profiles", key: "work" },
+            ],
+        },
+        new AbortController().signal,
+    );
     assert.deepEqual(opened, {
         executable: "/worker/extensions/browser/runtime/bundle/bin/node",
-        args: ["/worker/extensions/browser/runtime/bundle/helper.mjs", "/worker/extensions/browser/profiles/work"],
+        args: [
+            "/worker/extensions/browser/runtime/bundle/helper.mjs",
+            "/worker/extensions/browser/profiles/work",
+        ],
         cwd: undefined,
         owned: true,
     });
@@ -80,25 +122,45 @@ test("capability object stream sandbox preserves binary frame bytes", async () =
     const frame = Uint8Array.of(255, 216, 0, 128, 255, 217);
     const binding: CodeObjectBinding = {
         invoke: async () => null,
-        subscribe: async (stream) => { await stream.write(frame); },
+        subscribe: async (stream) => {
+            await stream.write(frame);
+        },
     };
     const bridge: ExtensionPointSandboxBridge = {
         async invokeBinding(_pointId, _id, input, options) {
             return capabilityObjectsSandboxCodec.invokeBinding(binding, input, options!.signal!, {
                 ...validation,
-                requestInterface: (operation, value) => options!.interfacePort!.request(operation, value),
+                requestInterface: (operation, value) =>
+                    options!.interfacePort!.request(operation, value),
             });
         },
     };
     const proxy = capabilityObjectsExtensionPointDefinition.createSandboxBinding!(
-        capabilityObjectsSandboxCodec.describeBinding(binding, validation), validation, bridge,
+        capabilityObjectsSandboxCodec.describeBinding(binding, validation),
+        validation,
+        bridge,
     ) as CodeObjectBinding;
     const received: Uint8Array[] = [];
-    await proxy.subscribe!({
-        send: async () => { throw new Error("Expected a binary frame."); },
-        write: async bytes => { received.push(new Uint8Array(bytes)); },
-        close: async () => {},
-    }, {}, { audience: "native", localOwner: true, parentCallId: "parent", peer: "web", requestId: "frame", signal: new AbortController().signal });
+    await proxy.subscribe!(
+        {
+            send: async () => {
+                throw new Error("Expected a binary frame.");
+            },
+            write: async (bytes) => {
+                received.push(new Uint8Array(bytes));
+            },
+            close: async () => {},
+        },
+        {},
+        {
+            audience: "native",
+            localOwner: true,
+            parentCallId: "parent",
+            peer: "web",
+            requestId: "frame",
+            signal: new AbortController().signal,
+        },
+    );
     assert.deepEqual(received, [frame]);
 });
 
@@ -117,10 +179,14 @@ test("ExtensionSandboxWorkerProcessBridge enforces acceptanceError and closes al
                 await startGate;
             }
             return {
-                async read() { return undefined; },
+                async read() {
+                    return undefined;
+                },
                 async write() {},
                 async finish() {},
-                async close() { closedCount += 1; },
+                async close() {
+                    closedCount += 1;
+                },
             };
         },
     };
@@ -149,9 +215,6 @@ test("ExtensionSandboxWorkerProcessBridge enforces acceptanceError and closes al
 
     // Subsequent start attempts after closeAll or fault must fail before calling capability.start.
     state.faulted = new Error("sandbox faulted");
-    await assert.rejects(
-        bridge.start(input, new AbortController().signal),
-        /sandbox faulted/u,
-    );
+    await assert.rejects(bridge.start(input, new AbortController().signal), /sandbox faulted/u);
     assert.equal(startCalls, 3);
 });

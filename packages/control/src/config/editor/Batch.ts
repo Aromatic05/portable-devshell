@@ -59,9 +59,7 @@ export class ConfigBatchEditor {
         result: JsonValue;
         cleanup?: () => Promise<ConfigBatchCleanupStatus>;
     }> {
-        const request = this.#engine.readInput(() =>
-            parseConfigBatchUpdateRequest(params),
-        );
+        const request = this.#engine.readInput(() => parseConfigBatchUpdateRequest(params));
         if (request.control !== undefined) this.#engine.requireDomain("control");
         if (request.mcp !== undefined) this.#engine.requireDomain("mcp");
         if (request.web !== undefined) this.#engine.requireDomain("web");
@@ -69,22 +67,14 @@ export class ConfigBatchEditor {
         const plan =
             request.instance === undefined
                 ? undefined
-                : await this.#requireInstances().createPlan(
-                      request.instance,
-                      currentConfig,
-                  );
+                : await this.#requireInstances().createPlan(request.instance, currentConfig);
         plan?.assertReady();
 
         const global = this.#engine.readInput(() =>
             normalizeConfigGlobalDraft({
-                control: applyConfigControlPatch(
-                    currentConfig.control,
-                    request.control ?? {},
-                ),
+                control: applyConfigControlPatch(currentConfig.control, request.control ?? {}),
                 mcp: applyConfigMcpPatch(currentConfig.mcp, request.mcp ?? {}),
-                ...(currentConfig.network === undefined
-                    ? {}
-                    : { network: currentConfig.network }),
+                ...(currentConfig.network === undefined ? {} : { network: currentConfig.network }),
                 web: applyConfigWebPatch(currentConfig.web, request.web ?? {}),
             }),
         );
@@ -110,9 +100,7 @@ export class ConfigBatchEditor {
             ...(request.mcp === undefined
                 ? []
                 : [{ kind: "mcp.endpoint.updated" as const, target: "mcp" }]),
-            ...(request.web === undefined
-                ? []
-                : [{ kind: "web.updated" as const, target: "web" }]),
+            ...(request.web === undefined ? [] : [{ kind: "web.updated" as const, target: "web" }]),
         ];
         return await this.#commit(
             currentConfig,
@@ -142,7 +130,13 @@ export class ConfigBatchEditor {
         const runtimeChanges = coupledRuntimeChanges(previous, next, requestedRuntimeChanges);
         if (plan === undefined) {
             return {
-                result: await this.#engine.commit(previous, next, changes, runtimeChanges, preflight),
+                result: await this.#engine.commit(
+                    previous,
+                    next,
+                    changes,
+                    runtimeChanges,
+                    preflight,
+                ),
             };
         }
         const validated = this.#engine.validateConfig(next);
@@ -172,9 +166,7 @@ export class ConfigBatchEditor {
                     .persist(previous)
                     .catch((rollbackError) => failures.push(rollbackError));
             }
-            await plan
-                .rollback()
-                .catch((rollbackError) => failures.push(rollbackError));
+            await plan.rollback().catch((rollbackError) => failures.push(rollbackError));
             release();
             if (failures.length === 1) throw error;
             throw new AggregateError(

@@ -15,22 +15,49 @@ import { skillExtensionDirectory } from "@portable-devshell/skill-extension";
 import { storageExtensionDirectory } from "@portable-devshell/storage-extension";
 
 import { BUILTIN_EXTENSION_IDS } from "../../../../control/src/extension/install/index.ts";
-import { cliBuiltinExtensionSources, resolveCompiledBuiltinDir } from "../../../src/command/extension/Builtin.js";
+import {
+    cliBuiltinExtensionSources,
+    resolveCompiledBuiltinDir,
+} from "../../../src/command/extension/Builtin.js";
 
 test("CLI lifecycle injects every builtin Extension source including MCP", () => {
     const sources = cliBuiltinExtensionSources();
-    const expectedIds = ["access", "artifact", "instance", "comment", "direnv", "recall", "skill", "secret", "storage", "mcp"];
+    const expectedIds = [
+        "access",
+        "artifact",
+        "instance",
+        "comment",
+        "direnv",
+        "recall",
+        "skill",
+        "secret",
+        "storage",
+        "mcp",
+    ];
     const rawDirs = [
-        accessExtensionDirectory(), artifactExtensionDirectory(), instanceExtensionDirectory(),
-        commentExtensionDirectory(), direnvExtensionDirectory(), recallExtensionDirectory(),
-        skillExtensionDirectory(), secretExtensionDirectory(), storageExtensionDirectory(), mcpExtensionDirectory(),
+        accessExtensionDirectory(),
+        artifactExtensionDirectory(),
+        instanceExtensionDirectory(),
+        commentExtensionDirectory(),
+        direnvExtensionDirectory(),
+        recallExtensionDirectory(),
+        skillExtensionDirectory(),
+        secretExtensionDirectory(),
+        storageExtensionDirectory(),
+        mcpExtensionDirectory(),
     ];
 
-    assert.deepEqual(sources.map((s) => s.id), expectedIds);
+    assert.deepEqual(
+        sources.map((s) => s.id),
+        expectedIds,
+    );
     for (let i = 0; i < sources.length; i += 1) {
         const s = sources[i]!;
         assert.equal(isAbsolute(s.path), true);
-        assert.ok(s.path === rawDirs[i] || s.path === rawDirs[i]!.replace(/\/src(\/builtin)?$/u, "/dist$1"));
+        assert.ok(
+            s.path === rawDirs[i] ||
+                s.path === rawDirs[i]!.replace(/\/src(\/builtin)?$/u, "/dist$1"),
+        );
     }
 });
 
@@ -49,17 +76,42 @@ test("every bundled CLI Extension is accepted by the Control builtin installer",
 });
 
 test("every bundled builtin extension declares capability.objects and no retired points", () => {
-    const retiredPoints = ["cli.native-commands", "cli.model-commands", "code.objects", "mcp.tools", "services.provides", "control.routes", "control.streams"];
+    const retiredPoints = [
+        "cli.native-commands",
+        "cli.model-commands",
+        "code.objects",
+        "mcp.tools",
+        "services.provides",
+        "control.routes",
+        "control.streams",
+    ];
     let checked = 0;
     for (const source of cliBuiltinExtensionSources()) {
         const manifest = JSON.parse(
             readFileSync(join(source.path, "devshell-extension.json"), "utf8"),
-        ) as { extensions?: Record<string, unknown> & { "capability.objects"?: Array<{ id: string; methods?: Array<{ audiences?: string[] }> }> } };
+        ) as {
+            extensions?: Record<string, unknown> & {
+                "capability.objects"?: Array<{
+                    id: string;
+                    methods?: Array<{ audiences?: string[] }>;
+                }>;
+            };
+        };
         for (const retired of retiredPoints) {
-            assert.equal(manifest.extensions?.[retired], undefined, `${source.id} must not declare retired ${retired}`);
+            assert.equal(
+                manifest.extensions?.[retired],
+                undefined,
+                `${source.id} must not declare retired ${retired}`,
+            );
         }
         for (const capability of manifest.extensions?.["capability.objects"] ?? []) {
-            if (Array.isArray(capability.methods) && !capability.methods.some((method) => !method.audiences || method.audiences.includes("model"))) continue;
+            if (
+                Array.isArray(capability.methods) &&
+                !capability.methods.some(
+                    (method) => !method.audiences || method.audiences.includes("model"),
+                )
+            )
+                continue;
             checked += 1;
         }
     }
@@ -68,6 +120,9 @@ test("every bundled builtin extension declares capability.objects and no retired
 
 test("resolveCompiledBuiltinDir fails explicitly when compiled manifest is missing for both src and dist inputs", () => {
     for (const dir of ["/tmp/nonexistent-ext/src/builtin", "/tmp/nonexistent-ext/dist/builtin"]) {
-        assert.throws(() => resolveCompiledBuiltinDir("artifact", dir), /not built; missing .*devshell-extension\.json/u);
+        assert.throws(
+            () => resolveCompiledBuiltinDir("artifact", dir),
+            /not built; missing .*devshell-extension\.json/u,
+        );
     }
 });

@@ -3,10 +3,8 @@ import { createRequire, registerHooks } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const AGENT_PROVIDER_MODULE_ROOT_ENV =
-    "PORTABLE_DEVSHELL_AGENT_PROVIDER_MODULE_ROOT";
-export const AGENT_PROVIDER_HOST_MODULE_ROOT_ENV =
-    "PORTABLE_DEVSHELL_AGENT_HOST_MODULE_ROOT";
+export const AGENT_PROVIDER_MODULE_ROOT_ENV = "PORTABLE_DEVSHELL_AGENT_PROVIDER_MODULE_ROOT";
+export const AGENT_PROVIDER_HOST_MODULE_ROOT_ENV = "PORTABLE_DEVSHELL_AGENT_HOST_MODULE_ROOT";
 
 const root = process.env[AGENT_PROVIDER_MODULE_ROOT_ENV];
 const hostRoot = process.env[AGENT_PROVIDER_HOST_MODULE_ROOT_ENV];
@@ -39,9 +37,7 @@ export function resolveAgentHostModuleRoot(): string | undefined {
         for (;;) {
             if (
                 existsSync(join(current, "package.json")) &&
-                existsSync(
-                    join(current, "node_modules", "@portable-devshell", "shared"),
-                )
+                existsSync(join(current, "node_modules", "@portable-devshell", "shared"))
             ) {
                 return current;
             }
@@ -53,23 +49,15 @@ export function resolveAgentHostModuleRoot(): string | undefined {
     return undefined;
 }
 
-export function registerAgentProviderModuleResolver(
-    providerRoot: string,
-    coreRoot?: string,
-): void {
+export function registerAgentProviderModuleResolver(providerRoot: string, coreRoot?: string): void {
     const providerPackagePath = join(providerRoot, "package.json");
     const providerParentUrl = pathToFileURL(providerPackagePath).href;
     const requireFromProvider = createRequire(providerPackagePath);
-    const corePackagePath =
-        coreRoot === undefined ? undefined : join(coreRoot, "package.json");
+    const corePackagePath = coreRoot === undefined ? undefined : join(coreRoot, "package.json");
     const hostParentUrl =
-        corePackagePath === undefined
-            ? undefined
-            : pathToFileURL(corePackagePath).href;
+        corePackagePath === undefined ? undefined : pathToFileURL(corePackagePath).href;
     const requireFromHost =
-        corePackagePath === undefined
-            ? undefined
-            : createRequire(corePackagePath);
+        corePackagePath === undefined ? undefined : createRequire(corePackagePath);
     registerHooks({
         resolve(specifier, context, nextResolve) {
             try {
@@ -77,16 +65,9 @@ export function registerAgentProviderModuleResolver(
             } catch (error) {
                 if (!isBareSpecifier(specifier)) throw error;
                 const internal = isDevshellInternal(specifier);
-                const fallbackParentUrl = internal
-                    ? hostParentUrl
-                    : providerParentUrl;
-                const fallbackRequire = internal
-                    ? requireFromHost
-                    : requireFromProvider;
-                if (
-                    fallbackParentUrl !== undefined &&
-                    context.parentURL !== fallbackParentUrl
-                ) {
+                const fallbackParentUrl = internal ? hostParentUrl : providerParentUrl;
+                const fallbackRequire = internal ? requireFromHost : requireFromProvider;
+                if (fallbackParentUrl !== undefined && context.parentURL !== fallbackParentUrl) {
                     try {
                         return nextResolve(specifier, {
                             ...context,
@@ -100,9 +81,7 @@ export function registerAgentProviderModuleResolver(
                 try {
                     return {
                         shortCircuit: true,
-                        url: pathToFileURL(
-                            fallbackRequire.resolve(specifier),
-                        ).href,
+                        url: pathToFileURL(fallbackRequire.resolve(specifier)).href,
                     };
                 } catch {
                     throw error;

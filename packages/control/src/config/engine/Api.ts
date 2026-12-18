@@ -34,10 +34,7 @@ export interface ConfigEngineOptions {
         ): Promise<boolean>;
     };
     runtimePreflight?: {
-        assertAvailable(
-            previous: ControlConfig,
-            next: ControlConfig,
-        ): Promise<void>;
+        assertAvailable(previous: ControlConfig, next: ControlConfig): Promise<void>;
     };
     setConfig: (config: ControlConfig) => void;
     validator?: ControlConfigValidator;

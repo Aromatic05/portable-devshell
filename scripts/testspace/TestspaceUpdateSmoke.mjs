@@ -29,10 +29,12 @@ export async function runTestspaceUpdateSmoke(runtimeDirectory = process.env.XDG
         let errorMessage;
         let activeRevision;
         try {
-            await config.updateWeb({ patch: {
-                listenPort: replacementPort,
-                publicBaseUrl: `http://127.0.0.1:${replacementPort}`,
-            } });
+            await config.updateWeb({
+                patch: {
+                    listenPort: replacementPort,
+                    publicBaseUrl: `http://127.0.0.1:${replacementPort}`,
+                },
+            });
             const active = await config.snapshot();
             activeRevision = active.revision;
             assert.ok(active.revision > initial.revision);
@@ -42,10 +44,12 @@ export async function runTestspaceUpdateSmoke(runtimeDirectory = process.env.XDG
             const conflict = await reservePort();
             try {
                 await assert.rejects(
-                    config.updateWeb({ patch: {
-                        listenPort: conflict.port,
-                        publicBaseUrl: `http://127.0.0.1:${conflict.port}`,
-                    } }),
+                    config.updateWeb({
+                        patch: {
+                            listenPort: conflict.port,
+                            publicBaseUrl: `http://127.0.0.1:${conflict.port}`,
+                        },
+                    }),
                     (error) => {
                         errorMessage = error.message;
                         return /bind|address.*in use|listen|preflight/iu.test(error.message);
@@ -69,11 +73,16 @@ export async function runTestspaceUpdateSmoke(runtimeDirectory = process.env.XDG
             failed = true;
         } finally {
             const current = (await config.snapshot()).view.web;
-            if (current.listenPort !== original.listenPort || current.publicBaseUrl !== original.publicBaseUrl) {
-                await config.updateWeb({ patch: {
-                    listenPort: original.listenPort,
-                    publicBaseUrl: original.publicBaseUrl,
-                } });
+            if (
+                current.listenPort !== original.listenPort ||
+                current.publicBaseUrl !== original.publicBaseUrl
+            ) {
+                await config.updateWeb({
+                    patch: {
+                        listenPort: original.listenPort,
+                        publicBaseUrl: original.publicBaseUrl,
+                    },
+                });
             }
             await requireWeb(original.listenPort);
             assert.deepEqual((await config.snapshot()).view.web, original);
@@ -111,22 +120,30 @@ async function exerciseInstanceUpdates(shared, endpoint, config, originalWorkers
     let rejectedError;
     let updatedRevision;
     try {
-        await config.update({ instance: {
-            instanceName,
-            patch: { extensions: { skill: { enabled: toggledEnabled } } },
-        } });
+        await config.update({
+            instance: {
+                instanceName,
+                patch: { extensions: { skill: { enabled: toggledEnabled } } },
+            },
+        });
         const updated = await config.snapshot();
         updatedRevision = updated.revision;
         assert.ok(updated.revision > before.revision);
-        assert.equal(updated.view.instances.find((entry) => entry.name === instanceName).extensions?.skill?.enabled, toggledEnabled);
+        assert.equal(
+            updated.view.instances.find((entry) => entry.name === instanceName).extensions?.skill
+                ?.enabled,
+            toggledEnabled,
+        );
 
         // A running Worker must reject a change requiring generation rebuild
         // before persistence or runtime mutation. Other instances stay ready.
         await assert.rejects(
-            config.update({ instance: {
-                instanceName,
-                patch: { alerts: { intervalMs: 2000 } },
-            } }),
+            config.update({
+                instance: {
+                    instanceName,
+                    patch: { alerts: { intervalMs: 2000 } },
+                },
+            }),
             (error) => {
                 rejectedError = error.message;
                 return /must be stopped before rebuilding/u.test(error.message);
@@ -134,22 +151,31 @@ async function exerciseInstanceUpdates(shared, endpoint, config, originalWorkers
         );
         const afterFailure = await config.snapshot();
         assert.equal(afterFailure.revision, updated.revision);
-        assert.deepEqual(afterFailure.view.instances.find((entry) => entry.name === instanceName),
-            updated.view.instances.find((entry) => entry.name === instanceName));
+        assert.deepEqual(
+            afterFailure.view.instances.find((entry) => entry.name === instanceName),
+            updated.view.instances.find((entry) => entry.name === instanceName),
+        );
         const workers = await workerSnapshots(shared, endpoint);
         for (const instance of INSTANCES) {
             assert.equal(workers[instance].ready, true);
             assert.equal(workers[instance].pid, originalWorkers[instance].pid);
         }
     } finally {
-        const current = (await config.snapshot()).view.instances.find((entry) => entry.name === instanceName);
+        const current = (await config.snapshot()).view.instances.find(
+            (entry) => entry.name === instanceName,
+        );
         if (JSON.stringify(current?.extensions?.skill) !== JSON.stringify(originalSkill)) {
-            await config.update({ instance: {
-                instanceName,
-                patch: { extensions: { skill: originalSkill ?? { enabled: true } } },
-            } });
+            await config.update({
+                instance: {
+                    instanceName,
+                    patch: { extensions: { skill: originalSkill ?? { enabled: true } } },
+                },
+            });
         }
-        assert.deepEqual((await config.snapshot()).view.instances.find((entry) => entry.name === instanceName), original);
+        assert.deepEqual(
+            (await config.snapshot()).view.instances.find((entry) => entry.name === instanceName),
+            original,
+        );
     }
     return {
         instanceHotUpdate: "passed",
@@ -162,7 +188,9 @@ async function exerciseInstanceUpdates(shared, endpoint, config, originalWorkers
 async function workerSnapshots(shared, endpoint) {
     const result = {};
     for (const instance of INSTANCES) {
-        result[instance] = (await shared.createProcessTransport(endpoint, instance).snapshot()).snapshot;
+        result[instance] = (
+            await shared.createProcessTransport(endpoint, instance).snapshot()
+        ).snapshot;
     }
     return result;
 }
@@ -175,7 +203,9 @@ async function requireWeb(port) {
             const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
             if (response.status >= 200 && response.status < 400) return;
             lastError = new Error(`Web returned HTTP ${response.status}`);
-        } catch (error) { lastError = error; }
+        } catch (error) {
+            lastError = error;
+        }
         await new Promise((resolve) => setTimeout(resolve, 100));
     }
     throw new Error(`Web listener ${url} is unavailable: ${String(lastError)}`);
@@ -193,7 +223,9 @@ async function reservePort() {
 }
 
 async function closeServer(server) {
-    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await new Promise((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+    );
 }
 
 async function freePort() {

@@ -5,11 +5,7 @@ import {
     type ContextMessageRecord,
     type OperationalOverview,
 } from "@portable-devshell/shared";
-import {
-    TuiRenderScheduler,
-    TuiAppStore,
-    selectMainScreenModel,
-} from "../../src/testing.ts";
+import { TuiRenderScheduler, TuiAppStore, selectMainScreenModel } from "../../src/testing.ts";
 import { TuiTestDomains } from "../support/DomainHarness.js";
 
 {
@@ -93,9 +89,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
         t.mock.timers.enable({ apis: ["setTimeout"] });
         const store = new TuiAppStore();
         const scheduler = new TuiRenderScheduler(store, 2);
-        const domains = new TuiTestDomains((source) =>
-            scheduler.attach(source),
-        );
+        const domains = new TuiTestDomains((source) => scheduler.attach(source));
         let renders = 0;
         const unsubscribe = scheduler.subscribe(() => {
             renders += 1;
@@ -112,9 +106,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             {
                 createdAt: "2026-07-31T00:00:00.000Z",
                 ctxId: "ctx-a",
-                environments: [
-                    { instance: "alpha", workspace: "/workspace/alpha" },
-                ],
+                environments: [{ instance: "alpha", workspace: "/workspace/alpha" }],
                 expiresAt: "2099-07-31T00:00:00.000Z",
                 lastAccessedAt: "2026-07-31T00:00:01.000Z",
                 principal: "test",
@@ -193,9 +185,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
     test("Audit page creates expensive input and output detail only for expanded records", () => {
         const domains = new TuiTestDomains();
         const store = new TuiAppStore({ domains: domains.reader });
-        domains.setInstances([
-            { enabled: true, mcpEnabled: true, name: "alpha" },
-        ]);
+        domains.setInstances([{ enabled: true, mcpEnabled: true, name: "alpha" }]);
         store.setSelectedInstance("alpha");
         store.setSelectedPage("audit");
         domains.setToolCalls("alpha", [
@@ -206,10 +196,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             },
         ]);
 
-        const contexts = selectMainScreenModel(
-            store.getState(),
-            domains.reader,
-        ).boxes;
+        const contexts = selectMainScreenModel(store.getState(), domains.reader).boxes;
         assert.equal(contexts[0]?.id, "audit-scope:unscoped");
 
         domains.setToolCalls("alpha", [
@@ -226,27 +213,19 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             scope: "context",
             view: "context",
         });
-        const collapsed = selectMainScreenModel(
-            store.getState(),
-            domains.reader,
-        ).boxes[0];
+        const collapsed = selectMainScreenModel(store.getState(), domains.reader).boxes[0];
         assert.equal(collapsed?.expanded, false);
         assert.deepEqual(collapsed?.expandedLines, []);
 
         store.toggleExpanded(collapsed!.expandedKey);
-        const expanded = selectMainScreenModel(store.getState(), domains.reader)
-            .boxes[0];
+        const expanded = selectMainScreenModel(store.getState(), domains.reader).boxes[0];
         assert.equal(expanded?.expanded, true);
         assert.equal(
-            expanded?.expandedLines.some((line) =>
-                line.text.trimStart().startsWith("Input"),
-            ),
+            expanded?.expandedLines.some((line) => line.text.trimStart().startsWith("Input")),
             true,
         );
         assert.equal(
-            expanded?.expandedLines.some((line) =>
-                line.text.trimStart().startsWith("Output"),
-            ),
+            expanded?.expandedLines.some((line) => line.text.trimStart().startsWith("Output")),
             true,
         );
     });
@@ -255,9 +234,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
         return {
             callId,
             inputSummary: "{}",
-            instance: asInstanceName(
-                callId.startsWith("beta") ? "beta" : "alpha",
-            ),
+            instance: asInstanceName(callId.startsWith("beta") ? "beta" : "alpha"),
             source: "mcp" as const,
             startedAt: "2026-07-28T00:00:00.000Z",
             status: "completed" as const,

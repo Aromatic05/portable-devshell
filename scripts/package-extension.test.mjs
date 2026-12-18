@@ -20,24 +20,17 @@ test("packageOfficialExtensions archives browser, computer, and web .dsext bundl
             outputDirectory: outputDir,
             skipBuild: false,
         });
-        assert.deepEqual(
-            results.map((item) => item.id).sort(),
-            ["browser", "computer", "web"],
-        );
+        assert.deepEqual(results.map((item) => item.id).sort(), ["browser", "computer", "web"]);
         for (const item of results) {
             const actualSha = await sha256File(item.extensionAsset);
-            const recorded = (await readFile(item.checksumPath, "utf8"))
-                .trim()
-                .split(/\s+/u)[0];
+            const recorded = (await readFile(item.checksumPath, "utf8")).trim().split(/\s+/u)[0];
             assert.equal(actualSha, recorded, item.id);
         }
 
         const browserResult = results.find((item) => item.id === "browser");
         assert.ok(browserResult !== undefined);
         const archiveModule = await import(
-            pathToFileURL(
-                resolve(repoRoot, "packages/control/dist/artifact/Archive.js"),
-            ).href
+            pathToFileURL(resolve(repoRoot, "packages/control/dist/artifact/Archive.js")).href
         );
         await archiveModule.extractArtifactDirectoryArchive(
             browserResult.extensionAsset,
@@ -52,10 +45,7 @@ test("packageOfficialExtensions archives browser, computer, and web .dsext bundl
             const meta = await stat(join(extractDir, "runtime", file));
             assert.equal(meta.isFile(), true, file);
         }
-        assert.equal(
-            (await stat(join(extractDir, "Wire.js"))).isFile(),
-            true,
-        );
+        assert.equal((await stat(join(extractDir, "Wire.js"))).isFile(), true);
     } finally {
         await rm(tempRoot, { force: true, recursive: true });
     }

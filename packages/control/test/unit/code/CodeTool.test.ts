@@ -25,8 +25,7 @@ function fakeInstance(name: string, mcpEnabled: boolean, modelExtensions: string
     const toolRuntime = createToolCallRuntime({
         resolveTarget: () => ({
             dispatch: async (request) => {
-                if (request.execute === undefined)
-                    throw new Error("no execute registered");
+                if (request.execute === undefined) throw new Error("no execute registered");
                 return (await request.execute(
                     request.callId,
                     request.value.payload,
@@ -107,7 +106,8 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
                 summary: "Secret scanner.",
             },
         ],
-        describeGlobal: () => provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
+        describeGlobal: () =>
+            provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "skill" || id === "secret",
         invoke: async (objectId, _method, input) => {
             allowedCalls.push({ ext: objectId, input });
@@ -135,7 +135,8 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
             codeEvalToolName,
         );
         assert.ok(
-            (toolRegistry.get("mcp-on", codeEvalToolName)?.definition.description.length ?? 0) <= 1024,
+            (toolRegistry.get("mcp-on", codeEvalToolName)?.definition.description.length ?? 0) <=
+                1024,
             "code_eval MCP tool description must stay within OpenAI 1024-char limit",
         );
         assert.equal(toolRegistry.get("mcp-off", codeEvalToolName), undefined);
@@ -156,15 +157,24 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
         assert.match(described.dts, /readonly skill:/u);
         assert.match(described.dts, /readonly secret:/u);
 
-        await assert.rejects(enabled.toolRuntime.api.call(
-            "mcp-on", codeEvalToolName,
-            { source: 'console.log("started"); console.warn("step 2"); throw new Error("failed")' },
-            { ctxId: "ctx-1", source: "mcp", workspace: "/repo" },
-        ), (error: Error & { details: { logs: { text: string }[] } }) => {
-            assert.match(error.message, /failed/u);
-            assert.deepEqual(error.details.logs.map((log) => log.text), ["started", "step 2"]);
-            return true;
-        });
+        await assert.rejects(
+            enabled.toolRuntime.api.call(
+                "mcp-on",
+                codeEvalToolName,
+                {
+                    source: 'console.log("started"); console.warn("step 2"); throw new Error("failed")',
+                },
+                { ctxId: "ctx-1", source: "mcp", workspace: "/repo" },
+            ),
+            (error: Error & { details: { logs: { text: string }[] } }) => {
+                assert.match(error.message, /failed/u);
+                assert.deepEqual(
+                    error.details.logs.map((log) => log.text),
+                    ["started", "step 2"],
+                );
+                return true;
+            },
+        );
 
         // 2. Eval mode runs with model principal and can invoke installed extensions
         const evaluated = (await enabled.toolRuntime.api.call(
@@ -218,8 +228,7 @@ test("ToolCallCodeObjectProvider forwards caller ctxId through tool.callStream i
         (entry) => entry.name === "callStream",
     )!;
     const endpoint = new Endpoint({ host: "control-code" });
-    endpoint.connect = async (host, port) =>
-        endpoint.bind(`client-${port}`).connect(host, port);
+    endpoint.connect = async (host, port) => endpoint.bind(`client-${port}`).connect(host, port);
     const callPort = endpoint.bind("tool", "local");
     const streams = new Stream(callPort);
     streams.onOpen(async (stream, name, payload) => {
@@ -294,8 +303,7 @@ test("installCodeTools forwards toolCtxId for cli callers without passing synthe
         (entry) => entry.name === "callStream",
     )!;
     const endpoint = new Endpoint({ host: "control-code" });
-    endpoint.connect = async (host, port) =>
-        endpoint.bind(`client-${port}`).connect(host, port);
+    endpoint.connect = async (host, port) => endpoint.bind(`client-${port}`).connect(host, port);
     const callPort = endpoint.bind("tool", "local");
     const streams = new Stream(callPort);
     streams.onOpen(async (stream, name, payload) => {
@@ -331,7 +339,8 @@ test("installCodeTools forwards toolCtxId for cli callers without passing synthe
                 summary: "Probe provider.",
             },
         ],
-        describeGlobal: () => spyProvider.describe({ audience: "native", localOwner: true, requestId: "global" }),
+        describeGlobal: () =>
+            spyProvider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "probe",
         invoke: async (_objectId, _method, _input, context) => {
             receivedContexts.push({
@@ -407,7 +416,8 @@ test("code_eval accepts strict-mode nullable and empty-placeholder arguments", a
                 summary: "Skill catalog.",
             },
         ],
-        describeGlobal: () => provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
+        describeGlobal: () =>
+            provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "skill",
         invoke: async () => ({ ok: true }),
     };
@@ -438,7 +448,12 @@ test("code_eval accepts strict-mode nullable and empty-placeholder arguments", a
         const evalWithNulls = (await enabled.toolRuntime.api.call(
             "mcp-on",
             codeEvalToolName,
-            { describe: null, filter: null, source: "await devshell.skill.list()", timeoutMs: null },
+            {
+                describe: null,
+                filter: null,
+                source: "await devshell.skill.list()",
+                timeoutMs: null,
+            },
             ctx,
         )) as { mode: string; value: JsonValue };
         assert.equal(evalWithNulls.mode, "eval");
@@ -493,12 +508,7 @@ test("code_eval accepts strict-mode nullable and empty-placeholder arguments", a
             /requires exactly one of "source" or "describe"/u,
         );
         await assert.rejects(
-            enabled.toolRuntime.api.call(
-                "mcp-on",
-                codeEvalToolName,
-                { source: "   " },
-                ctx,
-            ),
+            enabled.toolRuntime.api.call("mcp-on", codeEvalToolName, { source: "   " }, ctx),
             /source must be a non-empty string/u,
         );
     } finally {
@@ -525,7 +535,8 @@ test("installCodeTools derives autoRemote authoritatively from the Context recor
                 summary: "Probe.",
             },
         ],
-        describeGlobal: () => provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
+        describeGlobal: () =>
+            provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "probe",
         invoke: async (_obj, _method, _input, ctx) => {
             seenAutoRemote.push(ctx.autoRemote);
@@ -594,8 +605,11 @@ test("installCodeTools derives autoRemote authoritatively from the Context recor
 
 function fileTool(name: string): ToolDefinition {
     return {
-        name, group: "file", description: name,
-        inputSchema: { type: "object" }, outputSchema: { type: "object" },
+        name,
+        group: "file",
+        description: name,
+        inputSchema: { type: "object" },
+        outputSchema: { type: "object" },
         requiredCapabilities: [],
     };
 }
@@ -606,30 +620,59 @@ test("worker discovery uses only the bound instance's registered tools, includin
     toolRegistry.register("alpha", [fileTool("file_read")]);
     toolRegistry.register("beta", [fileTool("file_grep")]);
     const provider = new ToolCallCodeObjectProvider({ endpoint, toolRegistry });
-    const instanceDescriptors = [{ id: "instance", callable: true, scopeLevel: "control" as const, methods: [], summary: "Instances" }];
-    const code = new CodeService({ providers: [provider, {
-        describe: () => instanceDescriptors,
-        describeGlobal: () => instanceDescriptors,
-        owns: (id) => id === "instance",
-        invoke: async () => undefined,
-    }] });
+    const instanceDescriptors = [
+        {
+            id: "instance",
+            callable: true,
+            scopeLevel: "control" as const,
+            methods: [],
+            summary: "Instances",
+        },
+    ];
+    const code = new CodeService({
+        providers: [
+            provider,
+            {
+                describe: () => instanceDescriptors,
+                describeGlobal: () => instanceDescriptors,
+                owns: (id) => id === "instance",
+                invoke: async () => undefined,
+            },
+        ],
+    });
     const principal = { audience: "native" as const, localOwner: true, requestId: "catalog" };
     try {
-        const result = await code.eval({
-            instance: "alpha", workspace: "/a",
-            source: `const b = devshell.instance({name:"beta",workspace:"/b"});
+        const result = await code.eval(
+            {
+                instance: "alpha",
+                workspace: "/a",
+                source: `const b = devshell.instance({name:"beta",workspace:"/b"});
                 return [Object.keys(b.file), b.file.help(), Object.keys(devshell.file)];`,
-        }, { principal });
+            },
+            { principal },
+        );
         assert.deepEqual(result.value, [
-            ["grep", "help"], code.describe({ instance: "beta", target: "file" }, principal).dts, ["read", "help"],
+            ["grep", "help"],
+            code.describe({ instance: "beta", target: "file" }, principal).dts,
+            ["read", "help"],
         ]);
         assert.deepEqual(code.describe({ instance: "empty" }, principal).namespaces, ["instance"]);
         assert.deepEqual(code.describe({}, principal).namespaces, ["instance"]);
-        assert.deepEqual(code.describe({ instance: "beta" }, principal).namespaces, ["file", "instance"]);
-        await assert.rejects(code.eval({
-            instance: "alpha", workspace: "/a",
-            source: 'devshell.instance({name:"beta",workspace:"/b"}).file.read()',
-        }, { principal }), /Unknown method: devshell.file.read/u);
+        assert.deepEqual(code.describe({ instance: "beta" }, principal).namespaces, [
+            "file",
+            "instance",
+        ]);
+        await assert.rejects(
+            code.eval(
+                {
+                    instance: "alpha",
+                    workspace: "/a",
+                    source: 'devshell.instance({name:"beta",workspace:"/b"}).file.read()',
+                },
+                { principal },
+            ),
+            /Unknown method: devshell.file.read/u,
+        );
     } finally {
         endpoint.close();
     }
@@ -642,11 +685,22 @@ test("code_eval grammar tracks worker and extension changes without instance eve
     const instances = new InstanceRegistry([local as never]);
     const changes = new ObjectRegistry();
     const extensions = new ObjectRegistry();
-    const code = new CodeService({ providers: [new ToolCallCodeObjectProvider({ endpoint, toolRegistry })] });
+    const code = new CodeService({
+        providers: [new ToolCallCodeObjectProvider({ endpoint, toolRegistry })],
+    });
     const unbind = toolRegistry.bind({ changes, instances });
-    const uninstall = installCodeTools(code, instances, changes, toolRegistry, undefined, extensions);
+    const uninstall = installCodeTools(
+        code,
+        instances,
+        changes,
+        toolRegistry,
+        undefined,
+        extensions,
+    );
     const grammar = () => {
-        const published = local.toolDefinitions.list().find((tool) => tool.name === codeEvalToolName);
+        const published = local.toolDefinitions
+            .list()
+            .find((tool) => tool.name === codeEvalToolName);
         assert.deepEqual(published, toolRegistry.get("local", codeEvalToolName)?.definition);
         const meta = published!._meta as {
             devshell: { code: { openaiLarkGrammar: string } };
@@ -668,7 +722,15 @@ test("code_eval grammar tracks worker and extension changes without instance eve
         await Promise.resolve();
         assert.equal(grammar(), grammarBeforeDisconnect);
 
-        const browserDescriptors = [{ id: "browser", callable: true, scopeLevel: "instance" as const, methods: [], summary: "Browser" }];
+        const browserDescriptors = [
+            {
+                id: "browser",
+                callable: true,
+                scopeLevel: "instance" as const,
+                methods: [],
+                summary: "Browser",
+            },
+        ];
         const remove = code.registerProvider({
             describe: () => browserDescriptors,
             describeGlobal: () => browserDescriptors,

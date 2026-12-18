@@ -26,8 +26,7 @@ import {
 import { readExtensionManifest } from "./Manifest.js";
 
 export interface ExtensionLoaderOptions
-    extends ExtensionCapabilityAssemblerOptions,
-        ExtensionGenerationActivatorOptions {
+    extends ExtensionCapabilityAssemblerOptions, ExtensionGenerationActivatorOptions {
     loggerFactory?: (id: string, generation: string) => ExtensionLogger;
     paths: ExtensionPathLayout;
 }
@@ -35,10 +34,7 @@ export interface ExtensionLoaderOptions
 export class ExtensionLoader {
     readonly #activator: ExtensionGenerationActivator;
     readonly #capabilities: ExtensionCapabilityAssembler;
-    readonly #loggerFactory: (
-        id: string,
-        generation: string,
-    ) => ExtensionLogger;
+    readonly #loggerFactory: (id: string, generation: string) => ExtensionLogger;
     readonly #paths: ExtensionPathLayout;
     readonly points: ExtensionPointRegistry;
     readonly sandboxEnabled: boolean;
@@ -62,8 +58,7 @@ export class ExtensionLoader {
                           ...(runtime.config.disabledExtensions === undefined
                               ? {}
                               : {
-                                    disabledExtensions:
-                                        runtime.config.disabledExtensions,
+                                    disabledExtensions: runtime.config.disabledExtensions,
                                 }),
                           ...(runtime.config.id === undefined
                               ? {}
@@ -73,14 +68,11 @@ export class ExtensionLoader {
                   });
         this.#activator = new ExtensionGenerationActivator({
             ...options,
-            ...(resolveInstancePolicy === undefined
-                ? {}
-                : { resolveInstancePolicy }),
+            ...(resolveInstancePolicy === undefined ? {} : { resolveInstancePolicy }),
         });
         this.#capabilities = new ExtensionCapabilityAssembler(options);
         this.#loggerFactory =
-            options.loggerFactory ??
-            ((id, generation) => consoleExtensionLogger(id, generation));
+            options.loggerFactory ?? ((id, generation) => consoleExtensionLogger(id, generation));
         this.#paths = options.paths;
         this.points = options.points;
     }
@@ -91,11 +83,7 @@ export class ExtensionLoader {
         const dataDirectory = this.#paths.dataDirectory(id);
         const runtimeRoot = this.#paths.runtimeDirectory(id, generation);
         const stateDirectory = this.#paths.stateDirectory(id);
-        const entryPath = Fs.resolveContained(
-            codeDirectory,
-            manifest.entry,
-            "Extension entry",
-        );
+        const entryPath = Fs.resolveContained(codeDirectory, manifest.entry, "Extension entry");
         await Fs.assertPlainFile(entryPath, `Extension entry for ${id}`);
         const logger = this.#loggerFactory(id, generation);
         const registrations = new ExtensionRegistrationBuilder(
@@ -103,19 +91,12 @@ export class ExtensionLoader {
             codeDirectory,
             this.points,
         );
-        const register: ExtensionContext["register"] = (
-            point,
-            localId,
-            binding,
-        ) => {
+        const register: ExtensionContext["register"] = (point, localId, binding) => {
             registrations.register(point, localId, binding);
         };
         await this.#prepareRuntimeRoot(runtimeRoot);
         await mkdir(runtimeRoot, { mode: 0o700, recursive: true });
-        await Fs.assertPlainDirectory(
-            runtimeRoot,
-            `Extension runtime generation root for ${id}`,
-        );
+        await Fs.assertPlainDirectory(runtimeRoot, `Extension runtime generation root for ${id}`);
         await mkdir(dataDirectory, { mode: 0o700, recursive: true });
         await mkdir(stateDirectory, { mode: 0o700, recursive: true });
         const runtimeDirectory = join(runtimeRoot, `run-${randomUUID()}`);
@@ -133,7 +114,10 @@ export class ExtensionLoader {
             try {
                 await rm(runtimeDirectory, { force: true, recursive: true });
             } catch (cleanupError) {
-                throw new AggregateError([error, cleanupError], "Extension preparation cleanup failed.");
+                throw new AggregateError(
+                    [error, cleanupError],
+                    "Extension preparation cleanup failed.",
+                );
             }
             throw error;
         }
@@ -169,10 +153,7 @@ export class ExtensionLoader {
         });
     }
 
-    async readManifest(
-        id: string,
-        generation: string,
-    ): Promise<ExtensionManifest> {
+    async readManifest(id: string, generation: string): Promise<ExtensionManifest> {
         return await readExtensionManifest(this.#paths, id, generation);
     }
 
@@ -182,24 +163,16 @@ export class ExtensionLoader {
             preparation = (async () => {
                 await rm(runtimeRoot, { force: true, recursive: true });
                 await mkdir(runtimeRoot, { mode: 0o700, recursive: true });
-                await Fs.assertPlainDirectory(
-                    runtimeRoot,
-                    "Extension runtime generation root",
-                );
+                await Fs.assertPlainDirectory(runtimeRoot, "Extension runtime generation root");
             })();
             this.#runtimeRoots.set(runtimeRoot, preparation);
-            void preparation.catch(() =>
-                this.#runtimeRoots.delete(runtimeRoot),
-            );
+            void preparation.catch(() => this.#runtimeRoots.delete(runtimeRoot));
         }
         await preparation;
     }
 }
 
-function consoleExtensionLogger(
-    id: string,
-    generation: string,
-): ExtensionLogger {
+function consoleExtensionLogger(id: string, generation: string): ExtensionLogger {
     const prefix = `[extension:${id}:${generation}]`;
     const write = (
         method: "debug" | "error" | "info" | "warn",

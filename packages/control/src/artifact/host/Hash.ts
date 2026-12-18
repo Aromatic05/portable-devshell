@@ -13,9 +13,7 @@ export async function artifactBlake3(bytes: Uint8Array): Promise<string> {
     return hasher.digest("hex");
 }
 
-export async function artifactHashFile(
-    path: string,
-): Promise<{ blake3: string; bytes: number }> {
+export async function artifactHashFile(path: string): Promise<{ blake3: string; bytes: number }> {
     const file = await open(path, "r");
     try {
         const hasher = await (await loadBlake3())();
@@ -23,12 +21,7 @@ export async function artifactHashFile(
         const buffer = Buffer.allocUnsafe(64 * 1024);
         let bytes = 0;
         while (true) {
-            const { bytesRead } = await file.read(
-                buffer,
-                0,
-                buffer.length,
-                null,
-            );
+            const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
             if (bytesRead === 0) {
                 break;
             }

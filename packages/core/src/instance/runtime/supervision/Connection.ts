@@ -56,11 +56,11 @@ export interface ReverseConnectionHistory {
 
 interface WorkerInstanceConnectionOptions {
     reverseHistory?: StateStore<ReverseConnectionHistory>;
-    appendEvent(
-        type: InstanceEventInput["type"],
-        data?: JsonValue,
-    ): Promise<unknown>;
-    applyStateUpdate(update: InstanceStateUpdate, isCurrent?: () => boolean): Promise<InstanceSnapshot>;
+    appendEvent(type: InstanceEventInput["type"], data?: JsonValue): Promise<unknown>;
+    applyStateUpdate(
+        update: InstanceStateUpdate,
+        isCurrent?: () => boolean,
+    ): Promise<InstanceSnapshot>;
     config: ResolvedWorkerInstanceConfig;
     protocolClient: WorkerProtocolClient;
     endpoint: Endpoint;
@@ -123,9 +123,7 @@ export class WorkerInstanceConnection {
                     ...this.#reverseStatus,
                     lastSeenAt: new Date().toISOString(),
                     ...(update.rttMs === undefined ? {} : { rttMs: update.rttMs }),
-                    ...(update.lastProbe === undefined
-                        ? {}
-                        : { lastProbe: update.lastProbe }),
+                    ...(update.lastProbe === undefined ? {} : { lastProbe: update.lastProbe }),
                 };
                 if (
                     (update.rttMs !== undefined && previousRtt !== update.rttMs) ||
@@ -158,9 +156,7 @@ export class WorkerInstanceConnection {
     }
 
     snapshotReverse(): ReverseInstanceStatus | undefined {
-        return this.#reverseStatus === undefined
-            ? undefined
-            : { ...this.#reverseStatus };
+        return this.#reverseStatus === undefined ? undefined : { ...this.#reverseStatus };
     }
 
     clearHandshake(): void {
@@ -172,9 +168,7 @@ export class WorkerInstanceConnection {
         try {
             await this.#endpoint.reconnect();
             await this.#protocolClient.ping();
-            this.#handshake = await this.#protocolClient.handshake(
-                this.#config.handshake,
-            );
+            this.#handshake = await this.#protocolClient.handshake(this.#config.handshake);
             this.#metadataChanged();
             await this.#appendEvent("worker.transportConnected");
             await this.#appendEvent("instance.started", {
@@ -200,10 +194,7 @@ export class WorkerInstanceConnection {
             await this.#applyStateUpdate({
                 connectionState: "disconnected",
                 daemonState: "running",
-                lastErrorCode: getErrorCode(
-                    wrappedError,
-                    runtimeErrorCodes.workerHandshakeFailed,
-                ),
+                lastErrorCode: getErrorCode(wrappedError, runtimeErrorCodes.workerHandshakeFailed),
                 lastErrorMessage: readErrorMessage(wrappedError),
             });
             if (wrappedError !== error) throw wrappedError;
@@ -246,8 +237,11 @@ export class WorkerInstanceConnection {
         let history: ReverseConnectionHistory | undefined;
         if (credentialId !== undefined && this.#reverseStatus?.availability !== "online") {
             await this.#historyQueue;
-            try { history = await this.#reverseHistory?.get("latest"); }
-            catch (error) { console.warn("Could not restore Reverse connection history:", error); }
+            try {
+                history = await this.#reverseHistory?.get("latest");
+            } catch (error) {
+                console.warn("Could not restore Reverse connection history:", error);
+            }
         }
         // A newer authenticated connection or disconnect owns the observation.
         if (revision !== this.#historyRevision || this.#closed) return this.#snapshot();
@@ -255,17 +249,29 @@ export class WorkerInstanceConnection {
         if (previous?.availability === "online") {
             this.#reverseStatus = { ...previous, enrollmentState };
         } else {
-            const sameCredential = credentialId !== undefined && this.#reverseCredentialId === credentialId;
-            const restored = credentialId !== undefined && history?.credentialId === credentialId ? history : undefined;
+            const sameCredential =
+                credentialId !== undefined && this.#reverseCredentialId === credentialId;
+            const restored =
+                credentialId !== undefined && history?.credentialId === credentialId
+                    ? history
+                    : undefined;
             this.#reverseCredentialId = credentialId;
             this.#reverseStatus = {
                 availability: "offline",
                 managementMode: "selfManaged",
                 enrollmentState,
-                lastSeenAt: sameCredential ? previous?.lastSeenAt ?? restored?.lastSeenAt : restored?.lastSeenAt,
-                lastErrorCode: sameCredential ? previous?.lastErrorCode ?? restored?.lastErrorCode : restored?.lastErrorCode,
-                lastErrorMessage: sameCredential ? previous?.lastErrorMessage ?? restored?.lastErrorMessage : restored?.lastErrorMessage,
-                ...(sameCredential && previous?.generation !== undefined ? { generation: previous.generation } : {}),
+                lastSeenAt: sameCredential
+                    ? (previous?.lastSeenAt ?? restored?.lastSeenAt)
+                    : restored?.lastSeenAt,
+                lastErrorCode: sameCredential
+                    ? (previous?.lastErrorCode ?? restored?.lastErrorCode)
+                    : restored?.lastErrorCode,
+                lastErrorMessage: sameCredential
+                    ? (previous?.lastErrorMessage ?? restored?.lastErrorMessage)
+                    : restored?.lastErrorMessage,
+                ...(sameCredential && previous?.generation !== undefined
+                    ? { generation: previous.generation }
+                    : {}),
             };
         }
         if (previous?.enrollmentState !== enrollmentState) {
@@ -288,9 +294,7 @@ export class WorkerInstanceConnection {
         return this.#snapshot();
     }
 
-    async #acceptAttachedReverseChannel(
-        input: ReverseAttachment,
-    ): Promise<boolean> {
+    async #acceptAttachedReverseChannel(input: ReverseAttachment): Promise<boolean> {
         this.#requireSelfManaged();
         const previousGeneration = this.#reverseStatus?.generation ?? 0;
         if (
@@ -324,45 +328,73 @@ export class WorkerInstanceConnection {
                 );
                 const update = this.#reverseUpdate;
                 if (update !== undefined) {
-                    const matchesTarget = verifiedHandshake.workerVersion === update.target.version &&
+                    const matchesTarget =
+                        verifiedHandshake.workerVersion === update.target.version &&
                         verifiedHandshake.workerSha256 === update.target.sha256;
                     // Advancing the original daemon's generation is serialized
                     // with the helper's expected-generation check by its lock.
                     // After timeout, a late helper cannot replace that daemon.
-                    const resumingExpiredWorker = update.expired && !matchesTarget &&
+                    const resumingExpiredWorker =
+                        update.expired &&
+                        !matchesTarget &&
                         verifiedHandshake.workerVersion === update.sourceVersion &&
                         verifiedHandshake.workerSha256 === update.sourceSha256 &&
-                        canContinueWithWorkerVersion(verifiedHandshake, this.#config.handshake.protocolRange);
-                    if (input.generation <= update.generation || (!matchesTarget && !resumingExpiredWorker)) {
-                        throw new Error("Reverse Worker replacement does not match the staged version and SHA256.");
+                        canContinueWithWorkerVersion(
+                            verifiedHandshake,
+                            this.#config.handshake.protocolRange,
+                        );
+                    if (
+                        input.generation <= update.generation ||
+                        (!matchesTarget && !resumingExpiredWorker)
+                    ) {
+                        throw new Error(
+                            "Reverse Worker replacement does not match the staged version and SHA256.",
+                        );
                     }
                 }
             },
         });
         input.handshakeCompleted?.();
         input.signal?.throwIfAborted();
-        if (verifiedHandshake === undefined) throw new Error("Reverse Worker handshake is missing.");
+        if (verifiedHandshake === undefined)
+            throw new Error("Reverse Worker handshake is missing.");
         const owner = {};
         this.#connectionOwner = owner;
         this.#refreshOwner = undefined;
         this.#reverseReadyIdentity = undefined;
         const identity = this.#endpoint.connectionIdentity;
-        const isCurrent = () => !this.#closed && this.#connectionOwner === owner &&
-            !input.signal?.aborted && identity !== undefined && this.#endpoint.connectionIdentity === identity;
+        const isCurrent = () =>
+            !this.#closed &&
+            this.#connectionOwner === owner &&
+            !input.signal?.aborted &&
+            identity !== undefined &&
+            this.#endpoint.connectionIdentity === identity;
         // Keep this connection-local callback after attach returns (staged is
         // not Ready). Timeout invalidates the operation owner, but may still
         // notify this same live channel. Never retain it across replacement.
         const signalState = (state: ReverseWorkerConnectionState) => {
-            if (this.#closed || input.signal?.aborted || identity === undefined ||
-                this.#endpoint.connectionIdentity !== identity || this.#signalReverseState !== signalState) return;
+            if (
+                this.#closed ||
+                input.signal?.aborted ||
+                identity === undefined ||
+                this.#endpoint.connectionIdentity !== identity ||
+                this.#signalReverseState !== signalState
+            )
+                return;
             try {
                 input.signalState?.(state);
             } catch (error) {
-                console.warn(`Reverse Worker state delivery failed for ${this.#config.name}:`, error);
+                console.warn(
+                    `Reverse Worker state delivery failed for ${this.#config.name}:`,
+                    error,
+                );
             }
         };
         this.#signalReverseState = signalState;
-        await this.#applyStateUpdate({ connectionState: "connecting", daemonState: "running" }, isCurrent);
+        await this.#applyStateUpdate(
+            { connectionState: "connecting", daemonState: "running" },
+            isCurrent,
+        );
         if (!isCurrent()) return false;
         this.#handshake = verifiedHandshake;
         this.#metadataChanged();
@@ -408,31 +440,41 @@ export class WorkerInstanceConnection {
             if (completingUpdate === undefined) {
                 try {
                     const handshake = verifiedHandshake;
-                    const target = await updateReverseWorker(this.#tunnel, this.#config.name, handshake, {
-                        generation: input.generation,
-                        signal: input.signal,
-                        isCurrent,
-                        beforeRestart: (target) => {
-                            if (!isCurrent()) throw new Error("Reverse Worker update connection was superseded.");
-                            const update: PendingReverseUpdate = {
-                                target,
-                                generation: input.generation,
-                                connectionIdentity: identity!,
-                                sourceVersion: handshake.workerVersion,
-                                sourceSha256: handshake.workerSha256,
-                                expired: false,
-                                timer: setTimeout(() => {
-                                    void this.#expireReverseUpdate(update).catch(() => undefined);
-                                }, reverseUpgradeTimeoutMs),
-                            };
-                            update.timer.unref();
-                            this.#reverseUpdate = update;
-                            // Announce the upgrade before EOF can launch the
-                            // detached helper; the staged reply may be lost.
-                            // WSS v2 peers receive no unfamiliar state frame.
-                            signalState({ state: "upgrading" });
+                    const target = await updateReverseWorker(
+                        this.#tunnel,
+                        this.#config.name,
+                        handshake,
+                        {
+                            generation: input.generation,
+                            signal: input.signal,
+                            isCurrent,
+                            beforeRestart: (target) => {
+                                if (!isCurrent())
+                                    throw new Error(
+                                        "Reverse Worker update connection was superseded.",
+                                    );
+                                const update: PendingReverseUpdate = {
+                                    target,
+                                    generation: input.generation,
+                                    connectionIdentity: identity!,
+                                    sourceVersion: handshake.workerVersion,
+                                    sourceSha256: handshake.workerSha256,
+                                    expired: false,
+                                    timer: setTimeout(() => {
+                                        void this.#expireReverseUpdate(update).catch(
+                                            () => undefined,
+                                        );
+                                    }, reverseUpgradeTimeoutMs),
+                                };
+                                update.timer.unref();
+                                this.#reverseUpdate = update;
+                                // Announce the upgrade before EOF can launch the
+                                // detached helper; the staged reply may be lost.
+                                // WSS v2 peers receive no unfamiliar state frame.
+                                signalState({ state: "upgrading" });
+                            },
                         },
-                    });
+                    );
                     if (!isCurrent()) return false;
                     if (target !== undefined) {
                         return false;
@@ -442,18 +484,26 @@ export class WorkerInstanceConnection {
                     console.warn(`Reverse Worker update failed for ${this.#config.name}:`, error);
                     // Once EOF could have launched the helper, only the target
                     // generation may complete negotiation, even if its reply was lost.
-                    if (this.#reverseUpdate !== undefined || !canContinueWithWorkerVersion(
-                        verifiedHandshake, this.#config.handshake.protocolRange,
-                    )) throw error;
+                    if (
+                        this.#reverseUpdate !== undefined ||
+                        !canContinueWithWorkerVersion(
+                            verifiedHandshake,
+                            this.#config.handshake.protocolRange,
+                        )
+                    )
+                        throw error;
                 }
             }
             if (!isCurrent()) return false;
-            const snapshot = await this.#applyStateUpdate({
-                connectionState: "connected",
-                daemonState: "running",
-                lastErrorCode: undefined,
-                lastErrorMessage: undefined,
-            }, isCurrent);
+            const snapshot = await this.#applyStateUpdate(
+                {
+                    connectionState: "connected",
+                    daemonState: "running",
+                    lastErrorCode: undefined,
+                    lastErrorMessage: undefined,
+                },
+                isCurrent,
+            );
             if (isCurrent() && snapshot.ready) {
                 this.#reverseReadyIdentity = identity;
                 if (completingUpdate !== undefined) {
@@ -464,11 +514,14 @@ export class WorkerInstanceConnection {
             return isCurrent() && snapshot.ready;
         } catch (error) {
             if (!isCurrent()) return false;
-            await this.#applyStateUpdate({
-                connectionState: "failed",
-                lastErrorCode: getErrorCode(error, runtimeErrorCodes.workerHandshakeFailed),
-                lastErrorMessage: readErrorMessage(error),
-            }, isCurrent);
+            await this.#applyStateUpdate(
+                {
+                    connectionState: "failed",
+                    lastErrorCode: getErrorCode(error, runtimeErrorCodes.workerHandshakeFailed),
+                    lastErrorMessage: readErrorMessage(error),
+                },
+                isCurrent,
+            );
             if (isCurrent()) signalState({ state: "failed", message: readErrorMessage(error) });
             throw error;
         }
@@ -480,21 +533,26 @@ export class WorkerInstanceConnection {
         // A verified replacement may already own the gateway while its
         // connected events/tool catalog are still being committed. Expiry
         // must cancel only the source negotiation, not strand that candidate.
-        const owner = this.#endpoint.connectionIdentity === update.connectionIdentity
-            ? {}
-            : this.#connectionOwner;
+        const owner =
+            this.#endpoint.connectionIdentity === update.connectionIdentity
+                ? {}
+                : this.#connectionOwner;
         this.#connectionOwner = owner;
         this.#refreshOwner = undefined;
         this.#reverseReadyIdentity = undefined;
-        const isCurrent = () => this.#reverseUpdate === update && this.#connectionOwner === owner && !this.#closed;
+        const isCurrent = () =>
+            this.#reverseUpdate === update && this.#connectionOwner === owner && !this.#closed;
         const message = "Timed out waiting for the staged Reverse Worker version and SHA256.";
         // Retain the exact target for a late successful replacement; expiry
         // terminates waiting, and never blesses the old Worker via refresh.
-        await this.#applyStateUpdate({
-            connectionState: "failed",
-            lastErrorCode: runtimeErrorCodes.workerHandshakeFailed,
-            lastErrorMessage: message,
-        }, isCurrent);
+        await this.#applyStateUpdate(
+            {
+                connectionState: "failed",
+                lastErrorCode: runtimeErrorCodes.workerHandshakeFailed,
+                lastErrorMessage: message,
+            },
+            isCurrent,
+        );
         // Close only the superseded physical gateway, not the attached
         // candidate being verified concurrently. The source Worker reconnects
         // with a new generation, fencing its old detached helper.
@@ -509,10 +567,7 @@ export class WorkerInstanceConnection {
     }
 
     async reconnectTransport(): Promise<InstanceSnapshot> {
-        if (
-            this.#config.managementMode === "selfManaged" &&
-            !this.#endpoint.connected
-        ) {
+        if (this.#config.managementMode === "selfManaged" && !this.#endpoint.connected) {
             throw createRemoteError({
                 code: runtimeErrorCodes.reverseTransportUnavailable,
                 details: { instance: this.#config.name },
@@ -535,8 +590,7 @@ export class WorkerInstanceConnection {
 
     async refreshRunningStatus(
         pid?: number,
-        connectionState:
-            "connecting" | "reconnecting" | "connected" = this.#snapshot()
+        connectionState: "connecting" | "reconnecting" | "connected" = this.#snapshot()
             .connectionState === "connected"
             ? "connected"
             : this.#snapshot().connectionState === "disconnected"
@@ -545,28 +599,35 @@ export class WorkerInstanceConnection {
     ): Promise<InstanceSnapshot> {
         // Only attach negotiation can admit a self-managed link. Ping and
         // handshake on the old daemon must never bypass upgrading/staged.
-        if (this.#config.managementMode === "selfManaged" && (
-            this.#reverseReadyIdentity === undefined ||
-            this.#reverseReadyIdentity !== this.#endpoint.connectionIdentity
-        )) return this.#snapshot();
+        if (
+            this.#config.managementMode === "selfManaged" &&
+            (this.#reverseReadyIdentity === undefined ||
+                this.#reverseReadyIdentity !== this.#endpoint.connectionIdentity)
+        )
+            return this.#snapshot();
         const owner = this.#connectionOwner;
         const generation = this.#reverseStatus?.generation;
         const refreshOwner = {};
         this.#refreshOwner = refreshOwner;
         let identity = this.#endpoint.connectionIdentity;
-        const ownsOperation = () => !this.#closed && this.#connectionOwner === owner &&
-            this.#refreshOwner === refreshOwner && this.#reverseStatus?.generation === generation;
+        const ownsOperation = () =>
+            !this.#closed &&
+            this.#connectionOwner === owner &&
+            this.#refreshOwner === refreshOwner &&
+            this.#reverseStatus?.generation === generation;
         const isCurrent = () => ownsOperation() && this.#endpoint.connectionIdentity === identity;
-        const shouldEmitTransportLifecycleEvents =
-            connectionState !== "connected";
+        const shouldEmitTransportLifecycleEvents = connectionState !== "connected";
 
-        await this.#applyStateUpdate({
-            connectionState,
-            daemonState: "running",
-            lastErrorCode: undefined,
-            lastErrorMessage: undefined,
-            pid,
-        }, isCurrent);
+        await this.#applyStateUpdate(
+            {
+                connectionState,
+                daemonState: "running",
+                lastErrorCode: undefined,
+                lastErrorMessage: undefined,
+                pid,
+            },
+            isCurrent,
+        );
 
         try {
             if (!isCurrent()) return this.#snapshot();
@@ -577,9 +638,7 @@ export class WorkerInstanceConnection {
             }
             await this.#protocolClient.ping();
             if (!isCurrent()) return this.#snapshot();
-            const handshake = await this.#protocolClient.handshake(
-                this.#config.handshake,
-            );
+            const handshake = await this.#protocolClient.handshake(this.#config.handshake);
             if (!isCurrent()) return this.#snapshot();
             this.#handshake = handshake;
             this.#metadataChanged();
@@ -598,13 +657,16 @@ export class WorkerInstanceConnection {
             }
 
             if (!isCurrent()) return this.#snapshot();
-            return await this.#applyStateUpdate({
-                connectionState: "connected",
-                daemonState: "running",
-                lastErrorCode: undefined,
-                lastErrorMessage: undefined,
-                pid,
-            }, isCurrent);
+            return await this.#applyStateUpdate(
+                {
+                    connectionState: "connected",
+                    daemonState: "running",
+                    lastErrorCode: undefined,
+                    lastErrorMessage: undefined,
+                    pid,
+                },
+                isCurrent,
+            );
         } catch (error) {
             // A reply (including failure) belongs to the exact link and
             // refresh that issued it, not whichever gateway is current now.
@@ -617,22 +679,27 @@ export class WorkerInstanceConnection {
             );
             this.closeTransport();
             const failureOwner = this.#connectionOwner;
-            const isFailureCurrent = () => !this.#closed && this.#connectionOwner === failureOwner &&
+            const isFailureCurrent = () =>
+                !this.#closed &&
+                this.#connectionOwner === failureOwner &&
                 !this.#endpoint.connected;
             this.#handshake = undefined;
             if (this.#config.managementMode === "selfManaged") {
                 this.markReverseOffline(wrappedError);
             }
-            await this.#applyStateUpdate({
-                connectionState: "failed",
-                daemonState: "running",
-                lastErrorCode: getErrorCode(
-                    wrappedError,
-                    runtimeErrorCodes.workerHandshakeFailed,
-                ),
-                lastErrorMessage: readErrorMessage(wrappedError),
-                pid,
-            }, isFailureCurrent);
+            await this.#applyStateUpdate(
+                {
+                    connectionState: "failed",
+                    daemonState: "running",
+                    lastErrorCode: getErrorCode(
+                        wrappedError,
+                        runtimeErrorCodes.workerHandshakeFailed,
+                    ),
+                    lastErrorMessage: readErrorMessage(wrappedError),
+                    pid,
+                },
+                isFailureCurrent,
+            );
 
             if (wrappedError !== error) {
                 throw wrappedError;
@@ -676,10 +743,7 @@ export class WorkerInstanceConnection {
             await this.#applyStateUpdate({
                 connectionState: "failed",
                 daemonState: "failed",
-                lastErrorCode: getErrorCode(
-                    error,
-                    runtimeErrorCodes.workerStopFailed,
-                ),
+                lastErrorCode: getErrorCode(error, runtimeErrorCodes.workerStopFailed),
                 lastErrorMessage: readErrorMessage(error),
             });
             throw error;
@@ -703,20 +767,21 @@ export class WorkerInstanceConnection {
         const current = this.#reverseStatus;
         // An already-offline (or never-enrolled) instance has not just been
         // seen. Repeated offline notifications must not invent a last-seen time.
-        const lastSeenAt = current?.availability === "online"
-            ? new Date().toISOString()
-            : current?.lastSeenAt;
+        const lastSeenAt =
+            current?.availability === "online" ? new Date().toISOString() : current?.lastSeenAt;
         this.#reverseStatus = {
             availability: "offline",
             enrollmentState: current?.enrollmentState ?? "pending",
-            ...(current?.generation === undefined
-                ? {}
-                : { generation: current.generation }),
+            ...(current?.generation === undefined ? {} : { generation: current.generation }),
             ...(error === undefined
                 ? {
-                    ...(current?.lastErrorCode === undefined ? {} : { lastErrorCode: current.lastErrorCode }),
-                    ...(current?.lastErrorMessage === undefined ? {} : { lastErrorMessage: current.lastErrorMessage }),
-                }
+                      ...(current?.lastErrorCode === undefined
+                          ? {}
+                          : { lastErrorCode: current.lastErrorCode }),
+                      ...(current?.lastErrorMessage === undefined
+                          ? {}
+                          : { lastErrorMessage: current.lastErrorMessage }),
+                  }
                 : {
                       lastErrorCode: getErrorCode(
                           error,
@@ -727,7 +792,8 @@ export class WorkerInstanceConnection {
             ...(lastSeenAt === undefined ? {} : { lastSeenAt }),
             managementMode: "selfManaged",
         };
-        if (current?.availability === "online" || error !== undefined) this.#persistReverseHistory();
+        if (current?.availability === "online" || error !== undefined)
+            this.#persistReverseHistory();
     }
 
     #persistReverseHistory(): void {
@@ -742,8 +808,11 @@ export class WorkerInstanceConnection {
             lastErrorCode: status.lastErrorCode,
             lastErrorMessage: status.lastErrorMessage,
         };
-        this.#historyQueue = this.#historyQueue.then(() => store.put("latest", history))
-            .catch(error => { console.warn("Could not persist Reverse connection history:", error); });
+        this.#historyQueue = this.#historyQueue
+            .then(() => store.put("latest", history))
+            .catch((error) => {
+                console.warn("Could not persist Reverse connection history:", error);
+            });
     }
 
     #requireSelfManaged(): void {
@@ -769,40 +838,38 @@ export class WorkerInstanceConnection {
         this.#reverseReadyIdentity = undefined;
         this.#signalReverseState = undefined;
         this.#handshake = undefined;
-        const isCurrent = () => this.#connectionOwner === owner && !this.#endpoint.connected && !this.#closed;
+        const isCurrent = () =>
+            this.#connectionOwner === owner && !this.#endpoint.connected && !this.#closed;
         if (this.#config.managementMode === "selfManaged") {
             this.markReverseOffline(error);
             await this.#appendEvent(
                 "worker.transportDisconnected",
                 toEventData({
-                    errorCode: getErrorCode(
-                        error,
-                        runtimeErrorCodes.workerTransportDisconnected,
-                    ),
+                    errorCode: getErrorCode(error, runtimeErrorCodes.workerTransportDisconnected),
                 }),
             );
             if (!isCurrent()) return;
             await this.#appendEvent(
                 "reverse.disconnected",
                 toEventData({
-                    errorCode: getErrorCode(
+                    errorCode: getErrorCode(error, runtimeErrorCodes.workerTransportDisconnected),
+                }),
+            );
+            await this.#applyStateUpdate(
+                {
+                    connectionState: "disconnected",
+                    // A disconnected transport does not tell us whether the
+                    // self-managed remote daemon is alive or stopped.
+                    daemonState: "unknown",
+                    lastErrorCode: getErrorCode(
                         error,
                         runtimeErrorCodes.workerTransportDisconnected,
                     ),
-                }),
+                    lastErrorMessage: readErrorMessage(error),
+                    pid: undefined,
+                },
+                isCurrent,
             );
-            await this.#applyStateUpdate({
-                connectionState: "disconnected",
-                // A disconnected transport does not tell us whether the
-                // self-managed remote daemon is alive or stopped.
-                daemonState: "unknown",
-                lastErrorCode: getErrorCode(
-                    error,
-                    runtimeErrorCodes.workerTransportDisconnected,
-                ),
-                lastErrorMessage: readErrorMessage(error),
-                pid: undefined,
-            }, isCurrent);
             return;
         }
 
@@ -810,24 +877,20 @@ export class WorkerInstanceConnection {
         await this.#appendEvent(
             "worker.transportDisconnected",
             toEventData({
-                errorCode: getErrorCode(
-                    error,
-                    runtimeErrorCodes.workerTransportDisconnected,
-                ),
+                errorCode: getErrorCode(error, runtimeErrorCodes.workerTransportDisconnected),
             }),
         );
 
         if (!isCurrent()) return;
-        await this.#applyStateUpdate({
-            connectionState:
-                daemonState === "running" ? "reconnecting" : "disconnected",
-            daemonState,
-            lastErrorCode: getErrorCode(
-                error,
-                runtimeErrorCodes.workerTransportDisconnected,
-            ),
-            lastErrorMessage: readErrorMessage(error),
-        }, isCurrent);
+        await this.#applyStateUpdate(
+            {
+                connectionState: daemonState === "running" ? "reconnecting" : "disconnected",
+                daemonState,
+                lastErrorCode: getErrorCode(error, runtimeErrorCodes.workerTransportDisconnected),
+                lastErrorMessage: readErrorMessage(error),
+            },
+            isCurrent,
+        );
 
         if (daemonState !== "running" || !isCurrent()) {
             return;
@@ -838,8 +901,7 @@ export class WorkerInstanceConnection {
                 await this.reconnectTransport();
                 return;
             } catch {
-                if (this.#closed || this.#snapshot().daemonState !== "running")
-                    return;
+                if (this.#closed || this.#snapshot().daemonState !== "running") return;
                 await delay(reconnectRetryDelayMs);
             }
         }

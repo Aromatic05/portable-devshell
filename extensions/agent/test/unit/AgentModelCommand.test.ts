@@ -25,11 +25,7 @@ function invocation() {
     };
 }
 
-function record(
-    agentId: string,
-    instance = "worker-a",
-    workspace = "/repo",
-): AgentHostRecord {
+function record(agentId: string, instance = "worker-a", workspace = "/repo"): AgentHostRecord {
     return {
         agentId,
         provider: "pi",
@@ -68,11 +64,7 @@ function fixtures(events: string[]) {
             events.push(`parent:${options?.ctxId ?? "none"}`);
             const target = (value as { target: string }).target;
             const delimiter = target.indexOf(":");
-            const created = record(
-                "new",
-                target.slice(0, delimiter),
-                target.slice(delimiter + 1),
-            );
+            const created = record("new", target.slice(0, delimiter), target.slice(delimiter + 1));
             records.set(created.agentId, created);
             return created;
         },
@@ -103,10 +95,7 @@ test("Agent model start is pinned to the authoritative instance/workspace and re
     const { cli } = fixtures(events);
     const result = await cli(["start", "--provider", "pi"], invocation());
     assert.equal(result.kind, "json");
-    assert.equal(
-        events[0],
-        'start:{"provider":"pi","target":"worker-a:/repo"}',
-    );
+    assert.equal(events[0], 'start:{"provider":"pi","target":"worker-a:/repo"}');
     assert.equal(events[1], "parent:ctx-model");
     await assert.rejects(
         cli(["start", "worker-b:/else"], invocation()),
@@ -159,10 +148,7 @@ test("Agent model start stops a runtime result returned outside the authoritativ
     const { cli, runtime } = fixtures(events);
     runtime.start = async () => record("misrouted", "worker-b", "/else");
 
-    await assert.rejects(
-        cli(["start"], invocation()),
-        /outside the authoritative model Context/u,
-    );
+    await assert.rejects(cli(["start"], invocation()), /outside the authoritative model Context/u);
     assert.deepEqual(events, ["stop:misrouted"]);
 });
 
@@ -178,10 +164,7 @@ test("Agent model wait blocks through the scoped runtime idle boundary and hides
         },
     });
     assert.deepEqual(events, ["wait:mine"]);
-    await assert.rejects(
-        cli(["web"], invocation()),
-        /does not accept an explicit target/u,
-    );
+    await assert.rejects(cli(["web"], invocation()), /does not accept an explicit target/u);
     await assert.rejects(
         cli(["provider", "install", "pi"], invocation()),
         /does not accept an explicit target|unexpected argument/u,

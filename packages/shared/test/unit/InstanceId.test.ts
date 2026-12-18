@@ -97,10 +97,7 @@ test("validateConfigSemantics rejects invalid UUIDs, duplicate persisted ids, an
     );
 
     // Patch rejects immutable id field
-    assert.throws(
-        () => parseConfigInstancePatch({ id: sharedId }),
-        /is not supported/u,
-    );
+    assert.throws(() => parseConfigInstancePatch({ id: sharedId }), /is not supported/u);
 
     const normalized = normalizeConfigInstanceDraft({
         id: sharedId.toUpperCase(),

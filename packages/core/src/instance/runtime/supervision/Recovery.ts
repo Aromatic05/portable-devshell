@@ -1,7 +1,12 @@
 import { createRemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
 
 import type { WorkerCommandClient } from "../execution/Command.js";
-import { getErrorCode, readErrorMessage, withInstanceDetails, wrapWorkerCommandError } from "../execution/Error.js";
+import {
+    getErrorCode,
+    readErrorMessage,
+    withInstanceDetails,
+    wrapWorkerCommandError,
+} from "../execution/Error.js";
 import { toJsonDetails } from "../../transport/endpoint/channel/worker/Error.js";
 import type { ReverseExecution } from "../execution/provider/Reverse.js";
 import type { ResolvedWorkerInstanceConfig } from "../provision/Config.js";
@@ -10,18 +15,14 @@ import { parseWorkerStatus } from "./Status.js";
 import type { WorkerInstanceConnection } from "./Connection.js";
 
 export class WorkerInstanceSupervision {
-    readonly #applyStateUpdate: (
-        update: InstanceStateUpdate,
-    ) => Promise<InstanceSnapshot>;
+    readonly #applyStateUpdate: (update: InstanceStateUpdate) => Promise<InstanceSnapshot>;
     readonly #commandClient?: WorkerCommandClient;
     readonly #config: ResolvedWorkerInstanceConfig;
     readonly #connection: WorkerInstanceConnection;
     readonly #reverse?: ReverseExecution;
 
     constructor(options: {
-        applyStateUpdate(
-            update: InstanceStateUpdate,
-        ): Promise<InstanceSnapshot>;
+        applyStateUpdate(update: InstanceStateUpdate): Promise<InstanceSnapshot>;
         commandClient?: WorkerCommandClient;
         config: ResolvedWorkerInstanceConfig;
         connection: WorkerInstanceConnection;
@@ -35,8 +36,7 @@ export class WorkerInstanceSupervision {
     }
 
     async refreshStatus(): Promise<InstanceSnapshot> {
-        if (this.#reverse !== undefined)
-            return await this.#reverse.refreshStatus();
+        if (this.#reverse !== undefined) return await this.#reverse.refreshStatus();
 
         const status = await this.#readWorkerStatus();
         switch (status.daemonState) {
@@ -81,10 +81,7 @@ export class WorkerInstanceSupervision {
             await this.#applyStateUpdate({
                 connectionState: "failed",
                 daemonState: "failed",
-                lastErrorCode: getErrorCode(
-                    wrappedError,
-                    runtimeErrorCodes.workerStatusFailed,
-                ),
+                lastErrorCode: getErrorCode(wrappedError, runtimeErrorCodes.workerStatusFailed),
                 lastErrorMessage: readErrorMessage(wrappedError),
             });
             throw wrappedError;
@@ -95,9 +92,7 @@ export class WorkerInstanceSupervision {
                 code: runtimeErrorCodes.workerStatusFailed,
                 message: `Worker status failed for instance ${this.#config.name}.`,
                 retryable: false,
-                details: toJsonDetails(
-                    withInstanceDetails(result.details, this.#config.name),
-                ),
+                details: toJsonDetails(withInstanceDetails(result.details, this.#config.name)),
             });
             await this.#applyStateUpdate({
                 connectionState: "failed",
@@ -114,10 +109,7 @@ export class WorkerInstanceSupervision {
             await this.#applyStateUpdate({
                 connectionState: "failed",
                 daemonState: "failed",
-                lastErrorCode: getErrorCode(
-                    error,
-                    runtimeErrorCodes.workerStatusFailed,
-                ),
+                lastErrorCode: getErrorCode(error, runtimeErrorCodes.workerStatusFailed),
                 lastErrorMessage: readErrorMessage(error),
             });
             throw error;

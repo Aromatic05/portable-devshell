@@ -82,10 +82,9 @@ export class ComputerRuntime {
             await readFile(join(bundle.directory, "runtime.json"), "utf8"),
         ) as { executable: string };
         if (
-            ![
-                "bin/devshell-computer-helper",
-                "bin/devshell-computer-helper.exe",
-            ].includes(manifest.executable)
+            !["bin/devshell-computer-helper", "bin/devshell-computer-helper.exe"].includes(
+                manifest.executable,
+            )
         ) {
             throw new Error("Invalid Computer runtime executable.");
         }
@@ -216,7 +215,12 @@ export class ComputerRuntime {
                 effectiveSignal.throwIfAborted();
                 const candidate = bundles[i]!;
                 try {
-                    await this.#projectRuntime(instance, candidate.generation, effectiveSignal, false);
+                    await this.#projectRuntime(
+                        instance,
+                        candidate.generation,
+                        effectiveSignal,
+                        false,
+                    );
                     const projected = await this.store.runtime(instance);
                     if (projected !== undefined) return projected;
                 } catch {
@@ -264,11 +268,17 @@ export class ComputerRuntime {
             const previous = await this.existing(instance);
             previous?.assertWritesSettled();
             if (previous && mode === "agent" && previous.controlMode !== "agent") {
-                await previous.request("input", { type: "releaseAll" }, { write: true }).catch((error: unknown) => {
-                    // Older independent runtimes used stateless clicks and key
-                    // presses and therefore have no held input to release.
-                    if (!(error instanceof Error) || error.message !== "unsupported viewer input type: releaseAll") throw error;
-                });
+                await previous
+                    .request("input", { type: "releaseAll" }, { write: true })
+                    .catch((error: unknown) => {
+                        // Older independent runtimes used stateless clicks and key
+                        // presses and therefore have no held input to release.
+                        if (
+                            !(error instanceof Error) ||
+                            error.message !== "unsupported viewer input type: releaseAll"
+                        )
+                            throw error;
+                    });
             }
             await this.store.setControlMode(instance, mode);
             const session = await this.existing(instance);
@@ -280,9 +290,7 @@ export class ComputerRuntime {
                 ok: true,
                 revision,
             });
-            return session
-                ? session.status()
-                : { controlMode: mode, revision, viewers: 0 };
+            return session ? session.status() : { controlMode: mode, revision, viewers: 0 };
         });
     }
 
@@ -311,94 +319,96 @@ export class ComputerRuntime {
         const isWrite = isWriteOperation(op, args);
         const execute = async (): Promise<ExtensionJsonValue> => {
             const session = await this.session(instance, options.signal);
-        const expectedRevision =
-            typeof args.expectedRevision === "number" ? args.expectedRevision : undefined;
+            const expectedRevision =
+                typeof args.expectedRevision === "number" ? args.expectedRevision : undefined;
 
-        if (isWrite) {
-            session.assertWriteAllowed({
-                actor: options.actor,
-                ...(expectedRevision === undefined ? {} : { expectedRevision }),
-            });
-        }
-
-        try {
-            const result = await session.request(op, args, {
-                write: isWrite,
-                ...(options.signal === undefined ? {} : { signal: options.signal }),
-            });
-            const revision = isWrite ? session.bumpRevision() : session.revision;
-
-            // Attach authoritative Control revision to observe / screenshot / write responses.
-            const enriched: ExtensionJsonValue =
-                result !== null && typeof result === "object" && !Array.isArray(result)
-                    ? { ...result, revision }
-                    : result;
-
-            // Optional Artifact export for screenshot({ out })
-            if (
-                op === "screenshot" &&
-                typeof args.out === "string" &&
-                args.out.length > 0 &&
-                enriched !== null &&
-                typeof enriched === "object" &&
-                !Array.isArray(enriched)
-            ) {
-                const rec = enriched as Record<string, ExtensionJsonValue>;
-                if (
-                    typeof rec.artifactDir === "string" &&
-                    typeof rec.file === "string"
-                ) {
-                    if (typeof options.workspace !== "string" || options.workspace.length === 0) {
-                        throw new Error("computer.screenshot({ out }) requires a bound workspace.");
-                    }
-                    const relDest = normalizeRelativeExportPath(args.out);
-                    const artifacts = requireCapability(
-                        this.context.capabilities.artifacts,
-                        "artifacts",
-                    );
-                    const transfer = await artifacts.startTransfer({
-                        authorityInstance: instance,
-                        source: {
-                            instance,
-                            path: "./" + rec.file,
-                            workspace: rec.artifactDir,
-                        },
-                        target: {
-                            instance,
-                            path: "./" + relDest.replace(/^\.\//, ""),
-                            workspace: options.workspace,
-                        },
-                    });
-                    const completed = await artifacts.waitForTransfer(
-                        transfer.transfer.transferId,
-                    );
-                    if (completed.status !== "completed") {
-                        throw new Error(
-                            completed.failure?.message ?? "Computer screenshot export failed.",
-                        );
-                    }
-                    rec.path = relDest;
-                }
+            if (isWrite) {
+                session.assertWriteAllowed({
+                    actor: options.actor,
+                    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+                });
             }
 
-            await this.store.recordAction({
-                action: op,
-                actor: options.actor,
-                instance,
-                ok: true,
-                revision,
-            });
-            return enriched;
-        } catch (error) {
-            await this.store.recordAction({
-                action: op,
-                actor: options.actor,
-                instance,
-                ok: false,
-                revision: session.revision,
-            });
-            throw error;
-        }
+            try {
+                const result = await session.request(op, args, {
+                    write: isWrite,
+                    ...(options.signal === undefined ? {} : { signal: options.signal }),
+                });
+                const revision = isWrite ? session.bumpRevision() : session.revision;
+
+                // Attach authoritative Control revision to observe / screenshot / write responses.
+                const enriched: ExtensionJsonValue =
+                    result !== null && typeof result === "object" && !Array.isArray(result)
+                        ? { ...result, revision }
+                        : result;
+
+                // Optional Artifact export for screenshot({ out })
+                if (
+                    op === "screenshot" &&
+                    typeof args.out === "string" &&
+                    args.out.length > 0 &&
+                    enriched !== null &&
+                    typeof enriched === "object" &&
+                    !Array.isArray(enriched)
+                ) {
+                    const rec = enriched as Record<string, ExtensionJsonValue>;
+                    if (typeof rec.artifactDir === "string" && typeof rec.file === "string") {
+                        if (
+                            typeof options.workspace !== "string" ||
+                            options.workspace.length === 0
+                        ) {
+                            throw new Error(
+                                "computer.screenshot({ out }) requires a bound workspace.",
+                            );
+                        }
+                        const relDest = normalizeRelativeExportPath(args.out);
+                        const artifacts = requireCapability(
+                            this.context.capabilities.artifacts,
+                            "artifacts",
+                        );
+                        const transfer = await artifacts.startTransfer({
+                            authorityInstance: instance,
+                            source: {
+                                instance,
+                                path: "./" + rec.file,
+                                workspace: rec.artifactDir,
+                            },
+                            target: {
+                                instance,
+                                path: "./" + relDest.replace(/^\.\//, ""),
+                                workspace: options.workspace,
+                            },
+                        });
+                        const completed = await artifacts.waitForTransfer(
+                            transfer.transfer.transferId,
+                        );
+                        if (completed.status !== "completed") {
+                            throw new Error(
+                                completed.failure?.message ?? "Computer screenshot export failed.",
+                            );
+                        }
+                        rec.path = relDest;
+                    }
+                }
+
+                await this.store.recordAction({
+                    action: op,
+                    actor: options.actor,
+                    instance,
+                    ok: true,
+                    revision,
+                });
+                return enriched;
+            } catch (error) {
+                await this.store.recordAction({
+                    action: op,
+                    actor: options.actor,
+                    instance,
+                    ok: false,
+                    revision: session.revision,
+                });
+                throw error;
+            }
         };
         return isWrite ? await this.#serializeWrite(instance, execute) : await execute();
     }
@@ -474,13 +484,17 @@ export class ComputerRuntime {
             );
         } catch (error) {
             if (signal?.aborted && !session.closed) {
-                void session.request("webrtcClose", { viewerId: args.viewerId }).catch(() => undefined);
+                void session
+                    .request("webrtcClose", { viewerId: args.viewerId })
+                    .catch(() => undefined);
             }
             throw error;
         }
         if (signal?.aborted) {
             if (!session.closed) {
-                void session.request("webrtcClose", { viewerId: args.viewerId }).catch(() => undefined);
+                void session
+                    .request("webrtcClose", { viewerId: args.viewerId })
+                    .catch(() => undefined);
             }
             signal.throwIfAborted();
         }
@@ -513,7 +527,9 @@ export class ComputerRuntime {
     }
 
     close(instance: string): Promise<void> {
-        return this.#serializeWrite(instance, () => this.#transition(instance, () => this.#close(instance)));
+        return this.#serializeWrite(instance, () =>
+            this.#transition(instance, () => this.#close(instance)),
+        );
     }
 
     async #close(instance: string): Promise<void> {

@@ -1,14 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import {
-    access,
-    mkdir,
-    readFile,
-    rm,
-    symlink,
-    writeFile,
-} from "node:fs/promises";
+import { access, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import test from "node:test";
@@ -56,14 +49,9 @@ test("Extension assets install immutable content-addressed bundles from archives
         await readFile(join(fromDirectory.directory, "payload.txt"), "utf8"),
         "provider payload\n",
     );
+    assert.deepEqual(await capability.resolveBundle(fromArchive.generation), fromArchive);
     assert.deepEqual(
-        await capability.resolveBundle(fromArchive.generation),
-        fromArchive,
-    );
-    assert.deepEqual(
-        (await capability.listBundles())
-            .map((bundle) => bundle.generation)
-            .sort(),
+        (await capability.listBundles()).map((bundle) => bundle.generation).sort(),
         [...new Set([fromArchive.generation, fromDirectory.generation])].sort(),
     );
 });
@@ -75,10 +63,7 @@ test("Extension assets refuse undeclared access and symlink sources", async (t) 
         dataDirectory: h.dataDirectory,
         extensionId: "agent",
     });
-    await assert.rejects(
-        denied.installBundle(h.bundle),
-        /did not declare the assets capability/u,
-    );
+    await assert.rejects(denied.installBundle(h.bundle), /did not declare the assets capability/u);
     await assert.rejects(
         denied.installDirectory(h.source),
         /did not declare the assets capability/u,
@@ -91,10 +76,7 @@ test("Extension assets refuse undeclared access and symlink sources", async (t) 
         dataDirectory: h.dataDirectory,
         extensionId: "agent",
     });
-    await assert.rejects(
-        allowed.installBundle(link),
-        /regular file, not a symlink/u,
-    );
+    await assert.rejects(allowed.installBundle(link), /regular file, not a symlink/u);
 });
 
 test("Extension assets remove and resolve only validated bundle generations", async (t) => {
@@ -108,10 +90,7 @@ test("Extension assets remove and resolve only validated bundle generations", as
 
     await capability.removeBundle(installed.generation);
     await assert.rejects(access(installed.directory));
-    assert.equal(
-        await capability.resolveBundle(installed.generation),
-        undefined,
-    );
+    assert.equal(await capability.resolveBundle(installed.generation), undefined);
     await assert.rejects(
         capability.removeBundle("../escape"),
         /Invalid Extension asset bundle generation/u,
@@ -178,17 +157,10 @@ test("Extension assets install .tar.gz archives directly and reject unsafe tar m
     const validTarball = join(h.root, "runtime.tar.gz");
     {
         const archive = pack();
-        const done = pipeline(
-            archive,
-            createGzip(),
-            createWriteStream(validTarball),
-        );
+        const done = pipeline(archive, createGzip(), createWriteStream(validTarball));
         archive.entry({ name: "./", type: "directory" });
         archive.entry({ name: "./bin/", type: "directory" });
-        archive.entry(
-            { mode: 0o755, name: "./bin/node", type: "file" },
-            "fake-node",
-        );
+        archive.entry({ mode: 0o755, name: "./bin/node", type: "file" }, "fake-node");
         archive.entry(
             { name: "./runtime.json", type: "file" },
             JSON.stringify({ executable: "bin/node" }),
@@ -203,31 +175,19 @@ test("Extension assets install .tar.gz archives directly and reject unsafe tar m
         extensionId: "web",
     });
     const installed = await capability.installDirectory(validTarball);
-    assert.equal(
-        await readFile(join(installed.directory, "bin", "node"), "utf8"),
-        "fake-node",
-    );
+    assert.equal(await readFile(join(installed.directory, "bin", "node"), "utf8"), "fake-node");
     assert.deepEqual(
-        JSON.parse(
-            await readFile(join(installed.directory, "runtime.json"), "utf8"),
-        ),
+        JSON.parse(await readFile(join(installed.directory, "runtime.json"), "utf8")),
         { executable: "bin/node" },
     );
 
     const unsafeTarball = join(h.root, "unsafe.tar.gz");
     {
         const archive = pack();
-        const done = pipeline(
-            archive,
-            createGzip(),
-            createWriteStream(unsafeTarball),
-        );
+        const done = pipeline(archive, createGzip(), createWriteStream(unsafeTarball));
         archive.entry({ name: "../escape.txt", type: "file" }, "bad");
         archive.finalize();
         await done;
     }
-    await assert.rejects(
-        capability.installDirectory(unsafeTarball),
-        /Unsafe archive member path/u,
-    );
+    await assert.rejects(capability.installDirectory(unsafeTarball), /Unsafe archive member path/u);
 });

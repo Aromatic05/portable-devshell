@@ -17,27 +17,17 @@ test("Host Database owns SQL connections and commits multi-operation transaction
         extensionId: "comment",
     });
     const connection = await capability.open("instances/example/message");
-    await connection.exec(
-        "CREATE TABLE records(id INTEGER PRIMARY KEY, text TEXT NOT NULL)",
-    );
+    await connection.exec("CREATE TABLE records(id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
     await connection.exec("CREATE TABLE measurements(value REAL)");
-    await connection.run(
-        "INSERT INTO measurements(value) VALUES (?)",
-        [3.14159],
-    );
+    await connection.run("INSERT INTO measurements(value) VALUES (?)", [3.14159]);
     assert.deepEqual(await connection.get("SELECT value FROM measurements"), {
         value: 3.14159,
     });
     await assert.rejects(
-        connection.exec(
-            "ATTACH DATABASE '/tmp/foreign-database.sqlite3' AS foreign_db",
-        ),
+        connection.exec("ATTACH DATABASE '/tmp/foreign-database.sqlite3' AS foreign_db"),
         /authorized|not authorized|denied/u,
     );
-    await assert.rejects(
-        connection.exec("BEGIN IMMEDIATE"),
-        /authorized|not authorized|denied/u,
-    );
+    await assert.rejects(connection.exec("BEGIN IMMEDIATE"), /authorized|not authorized|denied/u);
     const forbiddenExport = join(root, "unscoped.sqlite3");
     await assert.rejects(
         connection.exec(`VACUUM INTO '${forbiddenExport}'`),
@@ -47,42 +37,29 @@ test("Host Database owns SQL connections and commits multi-operation transaction
         await database.run("INSERT INTO records(text) VALUES (?)", ["first"]);
         await database.run("INSERT INTO records(text) VALUES (?)", ["second"]);
     });
-    assert.deepEqual(
-        await connection.all("SELECT id, text FROM records ORDER BY id"),
-        [
-            { id: 1, text: "first" },
-            { id: 2, text: "second" },
-        ],
-    );
+    assert.deepEqual(await connection.all("SELECT id, text FROM records ORDER BY id"), [
+        { id: 1, text: "first" },
+        { id: 2, text: "second" },
+    ]);
     await assert.rejects(
         connection.transaction(async (database) => {
-            await database.run("INSERT INTO records(text) VALUES (?)", [
-                "rolled back",
-            ]);
+            await database.run("INSERT INTO records(text) VALUES (?)", ["rolled back"]);
             throw new Error("abort");
         }),
         /abort/u,
     );
-    assert.deepEqual(
-        await connection.get("SELECT COUNT(*) AS count FROM records"),
-        { count: 2 },
-    );
+    assert.deepEqual(await connection.get("SELECT COUNT(*) AS count FROM records"), { count: 2 });
     await connection.close();
     await assert.rejects(connection.all("SELECT 1"), /closed/u);
 
     const reopened = await capability.open("instances/example/message");
-    assert.deepEqual(
-        await reopened.get("SELECT COUNT(*) AS count FROM records"),
-        { count: 2 },
-    );
+    assert.deepEqual(await reopened.get("SELECT COUNT(*) AS count FROM records"), { count: 2 });
     capability.closeAll();
     await assert.rejects(reopened.all("SELECT 1"), /closed/u);
 });
 
 test("Host Database closes a transaction on deferred constraint failure during COMMIT", async (t) => {
-    const root = await createTestTempDirectory(
-        "extension-database-deferred-commit",
-    );
+    const root = await createTestTempDirectory("extension-database-deferred-commit");
     const dataDirectory = join(root, "data");
     await mkdir(dataDirectory);
     t.after(async () => await rm(root, { recursive: true, force: true }));
@@ -99,22 +76,13 @@ test("Host Database closes a transaction on deferred constraint failure during C
     );
     await assert.rejects(
         connection.transaction(async (transaction) => {
-            await transaction.run(
-                "INSERT INTO child(id, parent_id) VALUES (?, ?)",
-                [1, 999],
-            );
+            await transaction.run("INSERT INTO child(id, parent_id) VALUES (?, ?)", [1, 999]);
         }),
         /FOREIGN KEY constraint failed/u,
     );
-    await assert.rejects(
-        connection.all("SELECT * FROM child"),
-        /Unknown|retired/u,
-    );
+    await assert.rejects(connection.all("SELECT * FROM child"), /Unknown|retired/u);
     const reopened = await capability.open("constraints");
-    assert.deepEqual(
-        await reopened.get("SELECT COUNT(*) AS count FROM child"),
-        { count: 0 },
-    );
+    assert.deepEqual(await reopened.get("SELECT COUNT(*) AS count FROM child"), { count: 0 });
     await reopened.close();
     capability.closeAll();
 });
@@ -129,30 +97,15 @@ test("Host Database rejects traversal, foreign handles, symlinked directories an
         dataDirectory,
         extensionId: "comment",
     });
-    for (const name of [
-        "",
-        "../escape",
-        "/tmp/escape",
-        "nested/../../escape",
-        "x\\escape",
-    ]) {
-        await assert.rejects(
-            runtime.open(name),
-            /name must contain safe relative segments/u,
-        );
+    for (const name of ["", "../escape", "/tmp/escape", "nested/../../escape", "x\\escape"]) {
+        await assert.rejects(runtime.open(name), /name must contain safe relative segments/u);
     }
     await symlink(root, join(dataDirectory, "escape"));
     await assert.rejects(runtime.open("escape/message"), /plain directory/u);
     const id = await runtime.openHandle("safe");
-    assert.throws(
-        () => runtime.execute("forged", { mode: "exec", sql: "SELECT 1" }),
-        /Unknown/u,
-    );
+    assert.throws(() => runtime.execute("forged", { mode: "exec", sql: "SELECT 1" }), /Unknown/u);
     const token = runtime.begin(id);
-    assert.throws(
-        () => runtime.execute(id, { mode: "exec", sql: "SELECT 1" }),
-        /lease/u,
-    );
+    assert.throws(() => runtime.execute(id, { mode: "exec", sql: "SELECT 1" }), /lease/u);
     assert.throws(() => runtime.end(id, "forged", true), /lease/u);
     runtime.closeAll();
     await assert.rejects(runtime.open("other"), /closed/u);

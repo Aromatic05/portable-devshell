@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { asInstanceName, attachToolCallErrorPayload, createRemoteError } from "@portable-devshell/shared";
+import {
+    asInstanceName,
+    attachToolCallErrorPayload,
+    createRemoteError,
+} from "@portable-devshell/shared";
 
 import { PiChildToolSession } from "../../src/provider/pi/adapt/ChildToolSession.ts";
-import { encodeAgentToolError, formatAgentToolError } from "../../src/builtin/provider/AgentToolError.ts";
+import {
+    encodeAgentToolError,
+    formatAgentToolError,
+} from "../../src/builtin/provider/AgentToolError.ts";
 import { decodePiToolError, encodePiToolError } from "../../src/provider/pi/protocol/Process.ts";
-import type {
-    PiChildMessage,
-    PiParentMessage,
-} from "../../src/provider/pi/protocol/Process.ts";
+import type { PiChildMessage, PiParentMessage } from "../../src/provider/pi/protocol/Process.ts";
 
 test("Pi tool error encoding drops cyclic details without failing", () => {
     const details: Record<string, unknown> = {};
@@ -43,9 +47,13 @@ test("Pi and OpenCode preserve the same actionable tool error fields", () => {
 test("Pi and OpenCode propagate Comment advice attached to tool errors", () => {
     const error = attachToolCallErrorPayload(
         Object.assign(new Error("approval denied"), {
-            code: "core.approvalDenied", retryable: false,
+            code: "core.approvalDenied",
+            retryable: false,
         }),
-        { comment: ["User declined this operation; do not retry."], error: { code: "core.approvalDenied" } },
+        {
+            comment: ["User declined this operation; do not retry."],
+            error: { code: "core.approvalDenied" },
+        },
     );
     const encoded = encodePiToolError(error);
     assert.deepEqual(encoded.comment, ["User declined this operation; do not retry."]);
@@ -55,17 +63,25 @@ test("Pi and OpenCode propagate Comment advice attached to tool errors", () => {
 
 test("Pi and OpenCode keep nested error causes and retained Comment recovery", () => {
     const cause = createRemoteError({
-        code: "core.providerFailed", message: "worker connection lost", retryable: true,
+        code: "core.providerFailed",
+        message: "worker connection lost",
+        retryable: true,
     });
-    const error = attachToolCallErrorPayload(createRemoteError({
-        code: "core.workerStartFailed", message: "cannot start worker", retryable: true, cause,
-    }), {
-        comment: ["Read the retained message before retrying"],
-        commentPath: "/.devshell/tool-results/retained/stdout",
-        commentInstance: "worker-a",
-        commentBytes: 20_000,
-        commentExpiresAtMs: 12345,
-    });
+    const error = attachToolCallErrorPayload(
+        createRemoteError({
+            code: "core.workerStartFailed",
+            message: "cannot start worker",
+            retryable: true,
+            cause,
+        }),
+        {
+            comment: ["Read the retained message before retrying"],
+            commentPath: "/.devshell/tool-results/retained/stdout",
+            commentInstance: "worker-a",
+            commentBytes: 20_000,
+            commentExpiresAtMs: 12345,
+        },
+    );
     const encoded = encodePiToolError(error);
     assert.deepEqual((encoded.cause as { code?: string })?.code, "core.providerFailed");
     assert.equal(encoded.commentInstance, "worker-a");
@@ -102,12 +118,8 @@ test("Pi child tool progress updates the pending call without resolving it", asy
 
     let settled = false;
     const pending = session
-        .callTool(
-            "bash_run",
-            { command: "printf hi" },
-            "operation-a",
-            undefined,
-            (value) => progress.push(value),
+        .callTool("bash_run", { command: "printf hi" }, "operation-a", undefined, (value) =>
+            progress.push(value),
         )
         .finally(() => {
             settled = true;
@@ -172,11 +184,7 @@ test("Pi child tool failures preserve structured error metadata", async () => {
         ],
     });
 
-    const pending = session.callTool(
-        "file_edit",
-        { changes: "..." },
-        "operation-a",
-    );
+    const pending = session.callTool("file_edit", { changes: "..." }, "operation-a");
     await Promise.resolve();
     const call = sent.find(
         (message): message is Extract<PiChildMessage, { type: "tool.call" }> =>

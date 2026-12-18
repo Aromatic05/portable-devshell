@@ -78,7 +78,7 @@ export class McpControlModule {
         this.#contextRecords = options.contextRecords;
         this.#objectRegistry = options.objectRegistry;
         if (this.#runtimeState.protocol === undefined)
-            throw new Error('MCP protocol provenance runtime is unavailable.');
+            throw new Error("MCP protocol provenance runtime is unavailable.");
         this.toolProvenance = this.#runtimeState.protocol.provenance;
         const config = options.config;
         this.#oauthApproval = config.mcp.oauth2;
@@ -88,9 +88,7 @@ export class McpControlModule {
             registerInstance: (instance, auth) => {
                 const descriptor = options.instances.get(instance);
                 if (descriptor === undefined) return;
-                this.#host?.registerInstance(
-                    endpointFactory.map(descriptor, auth),
-                );
+                this.#host?.registerInstance(endpointFactory.map(descriptor, auth));
             },
             unregisterInstance: (instance) => {
                 this.#host?.unregisterInstance(instance);
@@ -139,8 +137,7 @@ export class McpControlModule {
         });
         const previous = this.#host;
         const sameEndpointAsPrevious =
-            previous !== undefined &&
-            Http.sameEndpoint(previousConfig.mcp, config.mcp);
+            previous !== undefined && Http.sameEndpoint(previousConfig.mcp, config.mcp);
         try {
             if (sameEndpointAsPrevious) await this.stopHost(previous);
             if (next !== undefined) await this.#startHost(next);
@@ -150,10 +147,9 @@ export class McpControlModule {
                 await next.dispose().catch((cleanupError) => rollbackFailures.push(cleanupError));
             }
             if (sameEndpointAsPrevious) {
-                await this.#startHost(previous)
-                    .catch((rollbackError) =>
-                        rollbackFailures.push(rollbackError),
-                    );
+                await this.#startHost(previous).catch((rollbackError) =>
+                    rollbackFailures.push(rollbackError),
+                );
             }
             if (rollbackFailures.length > 0) {
                 throw new AggregateError(
@@ -165,41 +161,41 @@ export class McpControlModule {
         }
         this.#host = next;
         this.#oauthApproval = config.mcp.oauth2;
-        this.#publicBaseUrl = config.mcp.enabled
-            ? config.mcp.publicBaseUrl
-            : undefined;
+        this.#publicBaseUrl = config.mcp.enabled ? config.mcp.publicBaseUrl : undefined;
         return previous;
     }
 
-    async restoreMcpHost(
-        host: McpHost | undefined,
-        config: ControlConfig,
-    ): Promise<void> {
+    async restoreMcpHost(host: McpHost | undefined, config: ControlConfig): Promise<void> {
         const current = this.#host;
         this.#host = host;
         this.#oauthApproval = config.mcp.oauth2;
-        this.#publicBaseUrl = config.mcp.enabled
-            ? config.mcp.publicBaseUrl
-            : undefined;
+        this.#publicBaseUrl = config.mcp.enabled ? config.mcp.publicBaseUrl : undefined;
         const failures: unknown[] = [];
         if (current !== undefined && current !== host) {
             await this.stopHost(current).catch((error) => failures.push(error));
             if (current instanceof McpHost)
                 await current.dispose().catch((error) => failures.push(error));
         }
-        if (host !== undefined)
-            await this.#startHost(host).catch((error) => failures.push(error));
+        if (host !== undefined) await this.#startHost(host).catch((error) => failures.push(error));
         if (failures.length > 0) {
-            throw new AggregateError(
-                failures,
-                "MCP host rollback was incomplete.",
-            );
+            throw new AggregateError(failures, "MCP host rollback was incomplete.");
         }
     }
 
-    oauthResource(config: McpOAuth2Config, publicBaseUrl: string, storageDir: string,
-        approval: McpOAuthApprovalConfig, trustProxy: boolean): McpOAuthProtectedResource {
-        return this.#runtimeState.oauth.resource(config, publicBaseUrl, storageDir, approval, trustProxy);
+    oauthResource(
+        config: McpOAuth2Config,
+        publicBaseUrl: string,
+        storageDir: string,
+        approval: McpOAuthApprovalConfig,
+        trustProxy: boolean,
+    ): McpOAuthProtectedResource {
+        return this.#runtimeState.oauth.resource(
+            config,
+            publicBaseUrl,
+            storageDir,
+            approval,
+            trustProxy,
+        );
     }
 
     get oauthApprovals(): McpOAuthApprovalService | undefined {
@@ -214,9 +210,7 @@ export class McpControlModule {
             };
         }
         return (
-            (
-                this.#host as unknown as { status(): JsonValue } | undefined
-            )?.status() ?? {
+            (this.#host as unknown as { status(): JsonValue } | undefined)?.status() ?? {
                 running: false,
                 reason: "MCP runtime is disabled.",
             }
@@ -226,7 +220,13 @@ export class McpControlModule {
     #subscribeContexts(): void {
         if (this.#unsubscribeContexts !== undefined) return;
         this.#unsubscribeContexts = this.#objectRegistry?.onChange((event) => {
-            if (event.kind !== "context" || typeof event.detail !== "object" || event.detail === null || Array.isArray(event.detail)) return;
+            if (
+                event.kind !== "context" ||
+                typeof event.detail !== "object" ||
+                event.detail === null ||
+                Array.isArray(event.detail)
+            )
+                return;
             const terminal = event.detail.terminalCtxIds;
             if (!Array.isArray(terminal)) return;
             for (const ctxId of terminal) {
@@ -252,16 +252,24 @@ export class McpControlModule {
 
     // Physical HTTP listening is controlled by ControlServer through this module.
     async #startHost(host: Pick<McpHost, "start" | "stop">): Promise<void> {
-        if (!(host instanceof McpHost)) { await host.start(); return; }
+        if (!(host instanceof McpHost)) {
+            await host.start();
+            return;
+        }
         try {
             await host.prepare();
             await host.server.start();
+        } catch (error) {
+            host.retire();
+            throw error;
         }
-        catch (error) { host.retire(); throw error; }
     }
 
     async stopHost(host: Pick<McpHost, "start" | "stop">): Promise<void> {
-        if (!(host instanceof McpHost)) { await host.stop(); return; }
+        if (!(host instanceof McpHost)) {
+            await host.stop();
+            return;
+        }
         host.retire();
         await host.server.stop();
     }
@@ -276,7 +284,8 @@ export class McpControlModule {
         if (this.#host !== undefined) {
             if (this.#host instanceof McpHost) {
                 this.#host.retire();
-                await this.#host.drain({ timeoutMs: 5_000, force: true })
+                await this.#host
+                    .drain({ timeoutMs: 5_000, force: true })
                     .catch((error) => failures.push(error));
             }
             await this.stopHost(this.#host).catch((error) => failures.push(error));

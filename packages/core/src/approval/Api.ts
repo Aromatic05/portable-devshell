@@ -42,10 +42,7 @@ export type ApprovalEvaluation =
       };
 
 export interface ApprovalEvaluationApi {
-    evaluate(
-        input: ApprovalEvaluationInput,
-        signal?: AbortSignal,
-    ): Promise<ApprovalEvaluation>;
+    evaluate(input: ApprovalEvaluationInput, signal?: AbortSignal): Promise<ApprovalEvaluation>;
 }
 
 export interface ApprovalDecisionInput {
@@ -58,20 +55,14 @@ export interface ApprovalDecisionInput {
 
 export interface ApprovalApi extends ApprovalEvaluationApi {
     cancel(approvalId: string, reason?: string): Promise<ApprovalRequest>;
-    decideApproval(
-        approvalId: string,
-        input: ApprovalDecisionInput,
-    ): Promise<ApprovalRequest>;
+    decideApproval(approvalId: string, input: ApprovalDecisionInput): Promise<ApprovalRequest>;
     getApproval(approvalId: string): Promise<ApprovalRequest>;
     listApprovals(): Promise<ApprovalRequest[]>;
     listPendingApprovals(ctxId?: string): Promise<ApprovalRequest[]>;
 }
 
 export interface ApprovalRuntimeOptions {
-    appendEvent(
-        type: ApprovalEventType,
-        data: Record<string, JsonValue>,
-    ): Promise<unknown>;
+    appendEvent(type: ApprovalEventType, data: Record<string, JsonValue>): Promise<unknown>;
     instanceName: InstanceName;
     stateStore: StateStore<ApprovalRequest>;
     policy?: ApprovalPolicy;

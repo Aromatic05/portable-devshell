@@ -12,7 +12,9 @@ vi.mock("../../../../extensions/computer/web/RemoteComputer.js", () => ({
             if (op === "type") return send(params);
             return { controlMode: "shared", revision: 1 };
         }
-        watch() { return new Promise(() => {}); }
+        watch() {
+            return new Promise(() => {});
+        }
         stop() {}
     },
 }));
@@ -28,7 +30,10 @@ beforeEach(async () => {
     vi.resetModules();
     vi.useFakeTimers();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-    document.body.innerHTML = readFileSync(resolve(import.meta.dirname, "../../../../extensions/computer/web/index.html"), "utf8");
+    document.body.innerHTML = readFileSync(
+        resolve(import.meta.dirname, "../../../../extensions/computer/web/index.html"),
+        "utf8",
+    );
     await import("../../../../extensions/computer/web/index.js");
     await vi.advanceTimersByTimeAsync(0);
     get("connect-btn").click();

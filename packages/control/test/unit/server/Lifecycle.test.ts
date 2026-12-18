@@ -32,10 +32,7 @@ import {
     retireTestWorkerInstance,
     workerPathEnvironmentName,
 } from "../../../../../test/TestPlatformSupport.ts";
-import {
-    encodeGlobalConfig,
-    encodeInstanceConfig,
-} from "../control/config/persistence/Support.ts";
+import { encodeGlobalConfig, encodeInstanceConfig } from "../control/config/persistence/Support.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
 const isolatedControlEnvironment = {
@@ -132,11 +129,7 @@ test("stale pid does not mark control as running and start replaces it", async (
     t.after(() => harness.cleanup());
 
     await mkdir(harness.paths.controlHomeDir, { recursive: true });
-    await writeFile(
-        join(harness.paths.controlHomeDir, "control.pid"),
-        "999999\n",
-        "utf8",
-    );
+    await writeFile(join(harness.paths.controlHomeDir, "control.pid"), "999999\n", "utf8");
 
     const beforeStart = await harness.manager.status();
     assert.equal(beforeStart.running, false);
@@ -264,19 +257,13 @@ test("start still refuses a live pid whose process identity is unknown", async (
         waitTimeoutMs: 50,
     });
 
-    await assert.rejects(
-        manager.start(),
-        /process identity could not be verified/u,
-    );
+    await assert.rejects(manager.start(), /process identity could not be verified/u);
 });
 
 test(
     "Linux process identity recognizes and stops a matching detached Control command",
     {
-        skip:
-            process.platform === "linux"
-                ? false
-                : "requires Linux /proc process identity",
+        skip: process.platform === "linux" ? false : "requires Linux /proc process identity",
     },
     async (t) => {
         const root = await createTestTempDirectory("control-process-identity");
@@ -285,11 +272,7 @@ test(
         const daemonModulePath = join(root, "ControlDaemon.mjs");
         await mkdir(homeDirectory, { recursive: true });
         await mkdir(xdgRuntimeDir, { recursive: true });
-        await writeFile(
-            daemonModulePath,
-            "setInterval(() => {}, 1000);\n",
-            "utf8",
-        );
+        await writeFile(daemonModulePath, "setInterval(() => {}, 1000);\n", "utf8");
         const child = spawn(process.execPath, [daemonModulePath], {
             detached: true,
             env: {
@@ -303,8 +286,7 @@ test(
         assert.notEqual(pid, undefined);
         child.unref();
         t.after(async () => {
-            if (pid !== undefined && isProcessRunning(pid))
-                process.kill(pid, "SIGKILL");
+            if (pid !== undefined && isProcessRunning(pid)) process.kill(pid, "SIGKILL");
             await rm(root, { force: true, recursive: true });
         });
 
@@ -341,10 +323,7 @@ test(
 
         assert.equal(stopped.running, false);
         assert.equal(recordedPid, undefined);
-        await waitFor(
-            async () => (isProcessRunning(pid!) ? undefined : true),
-            3_000,
-        );
+        await waitFor(async () => (isProcessRunning(pid!) ? undefined : true), 3_000);
     },
 );
 
@@ -488,14 +467,10 @@ test("pid publication failure terminates the spawned control process", async (t)
             runtimeDir: root,
         },
         spawnFunction() {
-            const child = spawn(
-                process.execPath,
-                ["-e", "setInterval(() => {}, 1000)"],
-                {
-                    detached: true,
-                    stdio: "ignore",
-                },
-            );
+            const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+                detached: true,
+                stdio: "ignore",
+            });
             childPid = child.pid;
             return child;
         },
@@ -504,10 +479,7 @@ test("pid publication failure terminates the spawned control process", async (t)
 
     await assert.rejects(manager.start(), /pid write failed/u);
     assert.notEqual(childPid, undefined);
-    await waitFor(
-        async () => (isProcessRunning(childPid!) ? undefined : true),
-        3_000,
-    );
+    await waitFor(async () => (isProcessRunning(childPid!) ? undefined : true), 3_000);
 });
 
 test("stop sends control.shutdown over rpc", async () => {
@@ -623,10 +595,7 @@ test("stop refuses to signal a live pid that cannot be verified over rpc", async
         waitTimeoutMs: 50,
     });
 
-    await assert.rejects(
-        manager.stop(),
-        /Refusing to signal an unverified process/u,
-    );
+    await assert.rejects(manager.stop(), /Refusing to signal an unverified process/u);
 });
 
 test("status times out when a control endpoint accepts but never replies", async (t) => {
@@ -705,9 +674,7 @@ test("stop tolerates shutdown socket races in the real lifecycle rpc client", as
             rpc.close();
             endpoint.close();
         });
-        void endpoint
-            .accept(LocalChannel.accept(socket))
-            .catch(() => undefined);
+        void endpoint.accept(LocalChannel.accept(socket)).catch(() => undefined);
     });
 
     await mkdir(runtimeRoot, { recursive: true });
@@ -718,9 +685,7 @@ test("stop tolerates shutdown socket races in the real lifecycle rpc client", as
 
     t.after(async () => {
         await new Promise<void>((resolve, reject) => {
-            server.close((error) =>
-                error === undefined ? resolve() : reject(error),
-            );
+            server.close((error) => (error === undefined ? resolve() : reject(error)));
         });
         await rm(runtimeRoot, { force: true, recursive: true });
     });
@@ -752,9 +717,7 @@ test("stop tolerates shutdown socket races in the real lifecycle rpc client", as
 test("start keeps real worker config registered and does not auto-start worker", async (t) => {
     const homeDirectory = await createTestTempDirectory("control-real-home");
     const xdgRuntimeDir = await createTestTempDirectory("control-real-runtime");
-    const restoreWindowsIdentity = installUniqueWindowsTestIdentity(
-        "control-registered-config",
-    );
+    const restoreWindowsIdentity = installUniqueWindowsTestIdentity("control-registered-config");
     const homePaths = new ControlPathHome(homeDirectory);
     const runtimePaths = new ControlPathRuntime(xdgRuntimeDir);
     const manager = new ControlLifecycleManager({
@@ -764,9 +727,7 @@ test("start keeps real worker config registered and does not auto-start worker",
         xdgRuntimeDir,
         waitTimeoutMs: 10_000,
     });
-    const fixturePath = fileURLToPath(
-        new URL("../../fixtures/config-valid.toml", import.meta.url),
-    );
+    const fixturePath = fileURLToPath(new URL("../../fixtures/config-valid.toml", import.meta.url));
 
     t.after(async () => {
         await manager.stop().catch(() => undefined);
@@ -778,10 +739,7 @@ test("start keeps real worker config registered and does not auto-start worker",
     await mkdir(homePaths.controlHomeDir, { recursive: true });
     await writeFile(
         homePaths.configFile,
-        (await readFile(fixturePath, "utf8")).replace(
-            "listenPort = 17890",
-            "listenPort = 0",
-        ),
+        (await readFile(fixturePath, "utf8")).replace("listenPort = 17890", "listenPort = 0"),
         "utf8",
     );
     await mkdir(homePaths.instancesDir, { recursive: true });
@@ -812,9 +770,7 @@ test("Control daemon started from a deleted ephemeral directory keeps a valid cw
     const homeDirectory = await createTestTempDirectory("control-ephemeral-home");
     const xdgRuntimeDir = await createTestTempDirectory("control-ephemeral-runtime");
     const workspacePath = await createTestTempDirectory("control-ephemeral-workspace");
-    const restoreWindowsIdentity = installUniqueWindowsTestIdentity(
-        "control-ephemeral-cwd",
-    );
+    const restoreWindowsIdentity = installUniqueWindowsTestIdentity("control-ephemeral-cwd");
     const workerBinaryPath = resolveTestWorkerBinary();
     const workerEnvName = workerPathEnvironmentName();
     const homePaths = new ControlPathHome(homeDirectory);
@@ -826,9 +782,7 @@ test("Control daemon started from a deleted ephemeral directory keeps a valid cw
         daemonModulePath: distDaemonModulePath,
         env: {
             ...isolatedControlEnvironment,
-            ...(workerBinaryPath === undefined
-                ? {}
-                : { [workerEnvName]: workerBinaryPath }),
+            ...(workerBinaryPath === undefined ? {} : { [workerEnvName]: workerBinaryPath }),
         },
         homeDirectory,
         spawnFunction: (command, _args, options) =>
@@ -894,8 +848,7 @@ test("Control daemon started from a deleted ephemeral directory keeps a valid cw
 
     if (workerBinaryPath !== undefined) {
         const endpoint = new Endpoint({
-            connectChannel: (signal) =>
-                LocalChannel.connect(runtimePaths.socketFile, { signal }),
+            connectChannel: (signal) => LocalChannel.connect(runtimePaths.socketFile, { signal }),
         });
         try {
             await createServerTransport(endpoint, { clientKind: "cli" }).hello();
@@ -934,9 +887,7 @@ async function createHarness(): Promise<{
 }> {
     const homeDirectory = await createTestTempDirectory("control-home");
     const xdgRuntimeDir = await createTestTempDirectory("control-runtime");
-    const restoreWindowsIdentity = installUniqueWindowsTestIdentity(
-        "control-lifecycle-harness",
-    );
+    const restoreWindowsIdentity = installUniqueWindowsTestIdentity("control-lifecycle-harness");
     const manager = new ControlLifecycleManager({
         daemonModulePath: controlDaemonModulePath(),
         env: isolatedControlEnvironment,
@@ -998,10 +949,7 @@ async function assertPathExists(path: string): Promise<void> {
     });
 }
 
-async function waitFor<T>(
-    factory: () => Promise<T | undefined>,
-    timeoutMs = 10_000,
-): Promise<T> {
+async function waitFor<T>(factory: () => Promise<T | undefined>, timeoutMs = 10_000): Promise<T> {
     const deadline = Date.now() + timeoutMs;
 
     while (Date.now() < deadline) {
@@ -1033,8 +981,7 @@ function isProcessRunning(pid: number): boolean {
 
 async function listInstances(socketPath: string) {
     const endpoint = new Endpoint({
-        connectChannel: (signal) =>
-            LocalChannel.connect(socketPath, { signal }),
+        connectChannel: (signal) => LocalChannel.connect(socketPath, { signal }),
     });
     try {
         await createServerTransport(endpoint, { clientKind: "cli" }).hello();
@@ -1048,8 +995,7 @@ async function readControlStatus(
     socketPath: string,
 ): Promise<{ instanceCount: number; ready?: boolean }> {
     const endpoint = new Endpoint({
-        connectChannel: (signal) =>
-            LocalChannel.connect(socketPath, { signal }),
+        connectChannel: (signal) => LocalChannel.connect(socketPath, { signal }),
     });
     try {
         const transport = createServerTransport(endpoint, { clientKind: "cli" });

@@ -61,19 +61,18 @@ test("catalog scopes current tool definitions and injects routing only when enab
     });
 
     assert.deepEqual(
-        catalog.snapshot().entries.map(({ definition, scope }) => [
-            definition.name,
-            scope,
-        ]),
+        catalog.snapshot().entries.map(({ definition, scope }) => [definition.name, scope]),
         [
             ["environ_info", "*"],
             ["bash_run", "alpha"],
         ],
     );
     const bash = catalog.listTools().find((tool) => tool.name === "bash_run");
-    const properties = (bash?.inputSchema as {
-        properties?: Record<string, unknown>;
-    }).properties;
+    const properties = (
+        bash?.inputSchema as {
+            properties?: Record<string, unknown>;
+        }
+    ).properties;
     assert.ok(properties?.instance);
     assert.equal(catalog.getTool("bash_run")?.name, "bash_run");
 });
@@ -86,13 +85,24 @@ test("dispatch resolves one current tool without listing the full catalog", asyn
         catalog: new McpEndpointCatalog({
             instanceName: "alpha",
             source: {
-                list() { throw new Error("A single ToolCall must not list the catalog."); },
+                list() {
+                    throw new Error("A single ToolCall must not list the catalog.");
+                },
                 get: (instance, name) => source.get(instance, name),
             },
         }),
-        context: { async resolve() { throw new Error("Bootstrap must not resolve Context."); } },
+        context: {
+            async resolve() {
+                throw new Error("Bootstrap must not resolve Context.");
+            },
+        },
         instanceName: "alpha",
-        tools: { async call(_instance, name) { calls.push(name); return {}; } },
+        tools: {
+            async call(_instance, name) {
+                calls.push(name);
+                return {};
+            },
+        },
     });
     const request = { principal: "user-alpha", requestId: "request-point-lookup" };
     assert.deepEqual(await dispatch.callTool("environ_info", {}, request), {});
@@ -196,10 +206,12 @@ test("worker calls resolve Context and preserve the shared presentation", async 
     const presentation: ToolCallPresentation = {
         content: [{ type: "text", text: "command completed" }],
     };
-    let accepted: {
-        input: JsonValue;
-        value: ToolCallHookValue;
-    } | undefined;
+    let accepted:
+        | {
+              input: JsonValue;
+              value: ToolCallHookValue;
+          }
+        | undefined;
     const tools: ToolCallApi = {
         async call(
             instance,
@@ -217,8 +229,7 @@ test("worker calls resolve Context and preserve the shared presentation", async 
                 toolName,
             };
             accepted = {
-                input:
-                    (await invocationInput?.(input, "call-1", value)) ?? input,
+                input: (await invocationInput?.(input, "call-1", value)) ?? input,
                 value,
             };
             const structuredContent = await transformResult!(

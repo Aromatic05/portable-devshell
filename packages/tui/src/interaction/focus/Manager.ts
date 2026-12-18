@@ -44,9 +44,7 @@ export class TuiFocusManager {
                 return cursor;
             }
             const instance = this.#store.getState().ui.selectedInstance;
-            return instance === undefined
-                ? undefined
-                : { id: instance, kind: "instance" };
+            return instance === undefined ? undefined : { id: instance, kind: "instance" };
         }
         if (scope === "mainBoxes") {
             const boxId = this.#store.getState().ui.mainFocusId;
@@ -64,22 +62,16 @@ export class TuiFocusManager {
                 return undefined;
             }
             const lineId = this.#resolveBoxLineId(boxId, "boxDetail");
-            return lineId === undefined
-                ? undefined
-                : { boxId, id: lineId, kind: "line" };
+            return lineId === undefined ? undefined : { boxId, id: lineId, kind: "line" };
         }
         if (scope === "confirm") {
-            const overlay = topTuiOverlay(
-                this.#store.getState().interaction.overlays,
-            );
+            const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
             return overlay?.kind === "confirmation"
                 ? { id: overlay.selectedAction, kind: "button" }
                 : undefined;
         }
         if (scope === "approvalDetail" || scope === "denyConfirm") {
-            const overlay = topTuiOverlay(
-                this.#store.getState().interaction.overlays,
-            );
+            const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
             return overlay?.kind === "approval"
                 ? { id: overlay.selectedAction, kind: "approvalAction" }
                 : undefined;
@@ -136,9 +128,7 @@ export class TuiFocusManager {
                   ? current.id
                   : undefined;
         const sameBoxLine =
-            currentBoxId === undefined
-                ? undefined
-                : graph.firstLineInBox(currentBoxId);
+            currentBoxId === undefined ? undefined : graph.firstLineInBox(currentBoxId);
         const nextFocus = graph.includes(current)
             ? current
             : sameBoxLine !== undefined
@@ -160,10 +150,7 @@ export class TuiFocusManager {
         const graph = this.#context.graphFor(page, this.currentMode());
         const next = graph.move(this.currentFocus(), direction);
 
-        if (
-            next === undefined ||
-            isSameTuiFocusItem(next, this.currentFocus())
-        ) {
+        if (next === undefined || isSameTuiFocusItem(next, this.currentFocus())) {
             return false;
         }
 
@@ -174,10 +161,7 @@ export class TuiFocusManager {
 
     setFocus(item: TuiFocusItem): boolean {
         const page = this.currentPage();
-        const graph = this.#context.graphFor(
-            page,
-            focusModeFor(item, this.currentMode()),
-        );
+        const graph = this.#context.graphFor(page, focusModeFor(item, this.currentMode()));
 
         if (!graph.includes(item)) {
             return false;
@@ -192,9 +176,7 @@ export class TuiFocusManager {
         const page = this.currentPage();
         const graph = this.#context.graphFor(page, "mainBoxes");
         const boxItem: TuiFocusItem = { id: boxId, kind: "box" };
-        const next = graph.includes(boxItem)
-            ? boxItem
-            : graph.firstLineInBox(boxId);
+        const next = graph.includes(boxItem) ? boxItem : graph.firstLineInBox(boxId);
         if (next === undefined) {
             this.#store.setFocusScope("mainBoxes");
             this.#store.setMainFocusId(boxId);
@@ -244,9 +226,7 @@ export class TuiFocusManager {
         const storedId =
             expandedKey === undefined
                 ? undefined
-                : this.#store.getState().interaction.selectedDetailLineIds[
-                      expandedKey
-                  ];
+                : this.#store.getState().interaction.selectedDetailLineIds[expandedKey];
         const graph = this.#context.graphFor(this.currentPage(), mode);
         return resolveSelectedDetailLineId(graph.lineIdsInBox(boxId), storedId);
     }
@@ -282,9 +262,7 @@ export class TuiFocusManager {
                 return;
             }
             case "approvalAction": {
-                const overlay = topTuiOverlay(
-                    this.#store.getState().interaction.overlays,
-                );
+                const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
                 if (overlay?.kind === "approval") {
                     this.#store.replaceTopOverlay({
                         ...overlay,
@@ -294,32 +272,23 @@ export class TuiFocusManager {
                 return;
             }
             case "button": {
-                if (
-                    this.currentMode() === "form" ||
-                    this.currentMode() === "wizard"
-                ) {
+                if (this.currentMode() === "form" || this.currentMode() === "wizard") {
                     this.#applyEditorFocus(item.id);
                     return;
                 }
-                const overlay = topTuiOverlay(
-                    this.#store.getState().interaction.overlays,
-                );
+                const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
                 if (overlay?.kind === "confirmation") {
                     if (overlay.busy === true) return;
                     this.#store.setFocusScope("confirm");
                     this.#store.replaceTopOverlay({
                         ...overlay,
-                        selectedAction:
-                            item.id === "confirm" ? "confirm" : "cancel",
+                        selectedAction: item.id === "confirm" ? "confirm" : "cancel",
                     });
                 }
                 return;
             }
             case "field":
-                if (
-                    this.currentMode() === "form" ||
-                    this.currentMode() === "wizard"
-                ) {
+                if (this.currentMode() === "form" || this.currentMode() === "wizard") {
                     this.#applyEditorFocus(item.id);
                     return;
                 }
@@ -331,9 +300,7 @@ export class TuiFocusManager {
     }
 
     #applyEditorFocus(lineId: string): void {
-        const boxId =
-            this.#context.boxIdForLine(lineId) ??
-            this.#store.getState().ui.mainFocusId;
+        const boxId = this.#context.boxIdForLine(lineId) ?? this.#store.getState().ui.mainFocusId;
         if (boxId === undefined) return;
         this.#store.setMainFocusId(boxId);
         const expandedKey = this.#context.expandedKeyFor(boxId);

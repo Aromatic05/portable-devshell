@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-    HttpHost,
-} from "@portable-devshell/mcp/testing";
-import {
-    createTestMcpRuntimeState,
-    TestMcpHost as McpHost,
-} from "../ContextRuntime.ts";
+import { HttpHost } from "@portable-devshell/mcp/testing";
+import { createTestMcpRuntimeState, TestMcpHost as McpHost } from "../ContextRuntime.ts";
 import { rm, writeFile, mkdir } from "node:fs/promises";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { join } from "node:path";
@@ -175,11 +170,7 @@ test("McpRuntimeState owns state across replaceable listener hosts", () => {
             "<!doctype html><title>devshell</title>",
             "utf8",
         );
-        await writeFile(
-            join(directory, "assets", "app-abc123.js"),
-            "export {};",
-            "utf8",
-        );
+        await writeFile(join(directory, "assets", "app-abc123.js"), "export {};", "utf8");
         const server = new HttpHost({
             listenHost: "127.0.0.1",
             listenPort: 0,
@@ -200,15 +191,9 @@ test("McpRuntimeState owns state across replaceable listener hosts", () => {
             assert.equal(index.headers["x-content-type-options"], "nosniff");
             assert.match(index.body, /<title>devshell<\/title>/u);
 
-            const asset = await requestHttp(
-                address.port,
-                "/web/assets/app-abc123.js",
-            );
+            const asset = await requestHttp(address.port, "/web/assets/app-abc123.js");
             assert.equal(asset.status, 200);
-            assert.equal(
-                asset.headers["cache-control"],
-                "public, max-age=31536000, immutable",
-            );
+            assert.equal(asset.headers["cache-control"], "public, max-age=31536000, immutable");
             assert.equal(asset.body, "export {};");
         } finally {
             await server.stop();
@@ -219,10 +204,7 @@ test("McpRuntimeState owns state across replaceable listener hosts", () => {
     test("MCP binding auth is read from the current namespace registration", async () => {
         const server = new HttpHost({ listenHost: "127.0.0.1", listenPort: 0 });
         const binding = {
-            async handleRequest(
-                _request: unknown,
-                response: { statusCode: number; end(): void },
-            ) {
+            async handleRequest(_request: unknown, response: { statusCode: number; end(): void }) {
                 response.statusCode = 204;
                 response.end();
             },
@@ -303,9 +285,7 @@ test("McpRuntimeState owns state across replaceable listener hosts", () => {
                 (response) => {
                     const chunks: Buffer[] = [];
                     response.on("data", (chunk: Buffer | string) => {
-                        chunks.push(
-                            Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk),
-                        );
+                        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
                     });
                     response.once("error", reject);
                     response.once("end", () => {

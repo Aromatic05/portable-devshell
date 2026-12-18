@@ -7,9 +7,7 @@ import {
     type StreamMessage,
 } from "@portable-devshell/shared";
 
-export class CliClientEventStream<
-    Event extends InstanceEventRecord = InstanceEventRecord,
-> {
+export class CliClientEventStream<Event extends InstanceEventRecord = InstanceEventRecord> {
     readonly #stream: InstanceEventStreamPort<Event>;
     #closed = false;
 
@@ -23,8 +21,7 @@ export class CliClientEventStream<
         if (message.kind === "gap") {
             throw createRemoteError({
                 code: STREAM_GAP_CODE,
-                message:
-                    "Requested event sequence is no longer available. Pull a fresh snapshot.",
+                message: "Requested event sequence is no longer available. Pull a fresh snapshot.",
                 retryable: true,
                 details: gapDetails(message),
             });
@@ -40,9 +37,7 @@ export class CliClientEventStream<
     }
 }
 
-function gapDetails<Event>(
-    message: Extract<StreamMessage<Event>, { kind: "gap" }>,
-): JsonValue {
+function gapDetails<Event>(message: Extract<StreamMessage<Event>, { kind: "gap" }>): JsonValue {
     return (
         message.details ?? {
             latestSeq: message.gap.lastSeq,

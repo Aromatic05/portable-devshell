@@ -2,7 +2,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
 import type { ControlHttpLease } from "../http/Api.js";
-type HttpHost = Pick<ControlHttpLease, "registerRawRoute" | "registerRawPrefix" | "registerStaticDirectory" | "registerUpgradeHandler" | "registerUpgradePrefix">;
+type HttpHost = Pick<
+    ControlHttpLease,
+    | "registerRawRoute"
+    | "registerRawPrefix"
+    | "registerStaticDirectory"
+    | "registerUpgradeHandler"
+    | "registerUpgradePrefix"
+>;
 import {
     CONTROL_REMOTE_RPC_PATH,
     CONTROL_REMOTE_RPC_SUBPROTOCOL,
@@ -26,10 +33,7 @@ import {
     type ControlWebSocketAccess,
     type ControlWebSocketAccessAuthorizer,
 } from "./auth/Access.js";
-import {
-    ControlWebRtcBridge,
-    type ControlWebRtcBridgeLike,
-} from "./WebRtc.js";
+import { ControlWebRtcBridge, type ControlWebRtcBridgeLike } from "./WebRtc.js";
 
 export interface ControlWebRtcOptions {
     readonly bridge?: ControlWebRtcBridgeLike;
@@ -50,10 +54,7 @@ export interface ControlWebSocketListenerOptions {
     http: HttpHost;
     path?: string;
     remotePath?: string | false;
-    routeInstaller?: (
-        http: HttpHost,
-        sessions: ControlWebSessionService,
-    ) => () => void;
+    routeInstaller?: (http: HttpHost, sessions: ControlWebSessionService) => () => void;
     sessions: ControlWebSessionService;
     webrtc?: ControlWebRtcOptions;
 }
@@ -83,9 +84,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
 
     constructor(options: ControlWebSocketListenerOptions) {
         this.#assetDirectory = options.assetDirectory;
-        this.#basePath = Protocol.normalizeBasePath(
-            options.basePath ?? CONTROL_WEB_BASE_PATH,
-        );
+        this.#basePath = Protocol.normalizeBasePath(options.basePath ?? CONTROL_WEB_BASE_PATH);
         this.#http = options.http;
         this.#routeInstaller = options.routeInstaller;
         this.#sessions = options.sessions;
@@ -104,23 +103,14 @@ export class ControlWebSocketListener implements ControlTransportListener {
         } else {
             this.#ownsWebRtcBridge = false;
         }
-        this.#access =
-            options.access ??
-            new ControlWebSocketSessionAccess(options.sessions);
-        const browserPath = normalizeAbsolutePath(
-            options.path ?? `${this.#basePath}/rpc`,
-        );
+        this.#access = options.access ?? new ControlWebSocketSessionAccess(options.sessions);
+        const browserPath = normalizeAbsolutePath(options.path ?? `${this.#basePath}/rpc`);
         const remotePath =
-            options.remotePath ??
-            (options.access === undefined ? false : CONTROL_REMOTE_RPC_PATH);
+            options.remotePath ?? (options.access === undefined ? false : CONTROL_REMOTE_RPC_PATH);
         const normalizedRemotePath =
-            remotePath === false
-                ? undefined
-                : normalizeAbsolutePath(remotePath);
+            remotePath === false ? undefined : normalizeAbsolutePath(remotePath);
         if (normalizedRemotePath === browserPath) {
-            throw new Error(
-                "Control browser and native WebSocket paths must be distinct.",
-            );
+            throw new Error("Control browser and native WebSocket paths must be distinct.");
         }
         this.#paths = [
             { accessKind: "browser", path: browserPath },
@@ -135,9 +125,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
         ];
     }
 
-    async start(
-        accept: (connection: ControlAcceptedChannel) => void,
-    ): Promise<void> {
+    async start(accept: (connection: ControlAcceptedChannel) => void): Promise<void> {
         if (this.#started) return;
         this.#accept = accept;
         this.#unsubscribeRevocation = this.#access.onRevoked((key) => {
@@ -164,16 +152,11 @@ export class ControlWebSocketListener implements ControlTransportListener {
                 ),
             );
             if (this.#routeInstaller !== undefined) {
-                removeRoutes.push(
-                    this.#routeInstaller(this.#http, this.#sessions),
-                );
+                removeRoutes.push(this.#routeInstaller(this.#http, this.#sessions));
             }
             if (this.#assetDirectory !== undefined) {
                 removeRoutes.push(
-                    this.#http.registerStaticDirectory(
-                        this.#basePath,
-                        this.#assetDirectory,
-                    ),
+                    this.#http.registerStaticDirectory(this.#basePath, this.#assetDirectory),
                 );
                 if (this.#basePath !== "/") {
                     removeRoutes.push(
@@ -189,17 +172,9 @@ export class ControlWebSocketListener implements ControlTransportListener {
             }
             for (const route of this.#paths) {
                 removeRoutes.push(
-                    this.#http.registerUpgradeHandler(
-                        route.path,
-                        async (request, socket, head) => {
-                            await this.#handleUpgrade(
-                                request,
-                                socket,
-                                head,
-                                route.accessKind,
-                            );
-                        },
-                    ),
+                    this.#http.registerUpgradeHandler(route.path, async (request, socket, head) => {
+                        await this.#handleUpgrade(request, socket, head, route.accessKind);
+                    }),
                 );
             }
             this.#removeRoutes = () => {
@@ -272,10 +247,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
             writeUpgradeError(socket, 401, "Unauthorized");
             return;
         }
-        if (
-            access.expiresAtMs !== undefined &&
-            access.expiresAtMs <= Date.now()
-        ) {
+        if (access.expiresAtMs !== undefined && access.expiresAtMs <= Date.now()) {
             writeUpgradeError(socket, 401, "Unauthorized");
             return;
         }
@@ -290,8 +262,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
             this.#registerAccessChannel(access, channel);
             accept({
                 admission: {
-                    allowedPeers:
-                        access.kind === "browser" ? ["web"] : ["cli", "tui"],
+                    allowedPeers: access.kind === "browser" ? ["web"] : ["cli", "tui"],
                     subject: {
                         id: access.key,
                         kind:
@@ -307,10 +278,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
         });
     }
 
-    async #handleWebRtcConfig(
-        request: IncomingMessage,
-        response: ServerResponse,
-    ): Promise<void> {
+    async #handleWebRtcConfig(request: IncomingMessage, response: ServerResponse): Promise<void> {
         if (!this.#started) {
             writeJsonResponse(response, 503, { error: "Service Unavailable" });
             return;
@@ -324,8 +292,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
             writeJsonResponse(response, 401, { error: "Unauthorized" });
             return;
         }
-        const enabled =
-            this.#webrtc?.enabled === true && this.#webrtcBridge !== undefined;
+        const enabled = this.#webrtc?.enabled === true && this.#webrtcBridge !== undefined;
         writeJsonResponse(response, 200, {
             enabled,
             stunServers: enabled ? [...(this.#webrtc?.stunServers ?? [])] : [],
@@ -348,10 +315,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
         };
     }
 
-    async #handleWebRtcOffer(
-        request: IncomingMessage,
-        response: ServerResponse,
-    ): Promise<void> {
+    async #handleWebRtcOffer(request: IncomingMessage, response: ServerResponse): Promise<void> {
         const accept = this.#accept;
         const bridge = this.#webrtcBridge;
         if (!this.#started || accept === undefined) {
@@ -376,9 +340,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
             body = await readJsonBody(request, WEBRTC_OFFER_MAX_BODY_BYTES);
         } catch (error) {
             const status =
-                error instanceof Error && error.message === "Body too large."
-                    ? 413
-                    : 400;
+                error instanceof Error && error.message === "Body too large." ? 413 : 400;
             writeJsonResponse(response, status, {
                 error: error instanceof Error ? error.message : "Invalid JSON body.",
             });
@@ -398,8 +360,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
         let revoked = false;
         let sessionId: string | undefined;
         let openedChannel: Channel | undefined;
-        const pendingSet =
-            this.#pendingWebRtcByAccess.get(access.key) ?? new Set();
+        const pendingSet = this.#pendingWebRtcByAccess.get(access.key) ?? new Set();
         this.#pendingWebRtcByAccess.set(access.key, pendingSet);
         const pendingEntry = {
             cancel: () => {
@@ -408,9 +369,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
                     bridge.closeSession(sessionId);
                 }
                 if (openedChannel !== undefined) {
-                    openedChannel.close(
-                        new Error("Control client authorization was revoked."),
-                    );
+                    openedChannel.close(new Error("Control client authorization was revoked."));
                 }
             },
         };
@@ -437,12 +396,9 @@ export class ControlWebSocketListener implements ControlTransportListener {
                         revoked ||
                         !this.#started ||
                         this.#accept !== accept ||
-                        (access.expiresAtMs !== undefined &&
-                            access.expiresAtMs <= Date.now())
+                        (access.expiresAtMs !== undefined && access.expiresAtMs <= Date.now())
                     ) {
-                        channel.close(
-                            new Error("Control client authorization was revoked."),
-                        );
+                        channel.close(new Error("Control client authorization was revoked."));
                         return;
                     }
                     this.#registerAccessChannel(access, channel);
@@ -474,32 +430,21 @@ export class ControlWebSocketListener implements ControlTransportListener {
         } catch (error) {
             cleanupPending();
             writeJsonResponse(response, 502, {
-                error:
-                    error instanceof Error
-                        ? error.message
-                        : "WebRTC negotiation failed.",
+                error: error instanceof Error ? error.message : "WebRTC negotiation failed.",
             });
         }
     }
 
-    async #authorizeBrowser(
-        request: IncomingMessage,
-    ): Promise<ControlWebSocketAccess | undefined> {
+    async #authorizeBrowser(request: IncomingMessage): Promise<ControlWebSocketAccess | undefined> {
         const access = await this.#access.authorize(request);
         if (access === undefined || access.kind !== "browser") return undefined;
-        if (
-            access.expiresAtMs !== undefined &&
-            access.expiresAtMs <= Date.now()
-        ) {
+        if (access.expiresAtMs !== undefined && access.expiresAtMs <= Date.now()) {
             return undefined;
         }
         return access;
     }
 
-    #registerAccessChannel(
-        access: ControlWebSocketAccess,
-        channel: Channel,
-    ): void {
+    #registerAccessChannel(access: ControlWebSocketAccess, channel: Channel): void {
         const channels = this.#channelsByAccess.get(access.key) ?? new Set();
         channels.add(channel);
         this.#channelsByAccess.set(access.key, channels);
@@ -507,9 +452,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
         if (access.expiresAtMs !== undefined) {
             expiryTimer = setTimeout(
                 () => {
-                    channel.close(
-                        new Error("Control client authorization expired."),
-                    );
+                    channel.close(new Error("Control client authorization expired."));
                 },
                 Math.max(0, access.expiresAtMs - Date.now()),
             );
@@ -534,26 +477,20 @@ export class ControlWebSocketListener implements ControlTransportListener {
         if (channels === undefined) return;
         this.#channelsByAccess.delete(key);
         for (const channel of [...channels]) {
-            channel.close(
-                new Error("Control client authorization was revoked."),
-            );
+            channel.close(new Error("Control client authorization was revoked."));
         }
     }
 }
 
 function normalizeAbsolutePath(value: string): string {
-    if (!value.startsWith("/"))
-        throw new Error("Control WebSocket path must be absolute.");
+    if (!value.startsWith("/")) throw new Error("Control WebSocket path must be absolute.");
     return value.replace(/\/+$/u, "");
 }
 
 function hasProtocol(request: IncomingMessage, expected: string): boolean {
     const header = request.headers["sec-websocket-protocol"];
     const value = Array.isArray(header) ? header.join(",") : header;
-    return (
-        value?.split(",").some((protocol) => protocol.trim() === expected) ??
-        false
-    );
+    return value?.split(",").some((protocol) => protocol.trim() === expected) ?? false;
 }
 
 function hasSameOrigin(request: IncomingMessage): boolean {
@@ -585,11 +522,7 @@ function writeUpgradeError(
     socket.end(lines.join("\r\n"));
 }
 
-function writeJsonResponse(
-    response: ServerResponse,
-    statusCode: number,
-    payload: unknown,
-): void {
+function writeJsonResponse(response: ServerResponse, statusCode: number, payload: unknown): void {
     if (response.writableEnded) return;
     const body = JSON.stringify(payload);
     response.statusCode = statusCode;
@@ -599,10 +532,7 @@ function writeJsonResponse(
     response.end(body);
 }
 
-async function readJsonBody(
-    request: IncomingMessage,
-    maxBytes: number,
-): Promise<unknown> {
+async function readJsonBody(request: IncomingMessage, maxBytes: number): Promise<unknown> {
     return await new Promise<unknown>((resolveBody, rejectBody) => {
         const chunks: Buffer[] = [];
         let totalBytes = 0;
@@ -617,9 +547,7 @@ async function readJsonBody(
             rejectBody(error);
         };
         const onData = (chunk: Buffer | string) => {
-            const buf = Buffer.isBuffer(chunk)
-                ? chunk
-                : Buffer.from(chunk, "utf8");
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
             totalBytes += buf.byteLength;
             if (totalBytes > maxBytes) {
                 fail(new Error("Body too large."));
@@ -634,9 +562,7 @@ async function readJsonBody(
             request.off("error", onError);
             request.off("aborted", onAborted);
             try {
-                resolveBody(
-                    JSON.parse(Buffer.concat(chunks).toString("utf8")),
-                );
+                resolveBody(JSON.parse(Buffer.concat(chunks).toString("utf8")));
             } catch {
                 rejectBody(new Error("Invalid JSON body."));
             }

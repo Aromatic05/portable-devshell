@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type {
-    ReverseInviteCreateResult,
-    ReverseInviteRecord,
-} from "@portable-devshell/shared";
+import type { ReverseInviteCreateResult, ReverseInviteRecord } from "@portable-devshell/shared";
 
 import type { WebStore } from "../../state/Store.js";
 import { useUnsavedChangesGuard } from "../../app/UnsavedChanges.js";
@@ -37,7 +34,10 @@ export function ConnectDevicePanel({
     const copiedKey = copied?.invite === created ? copied?.key : undefined;
     const unclaimed = created !== undefined && copiedKey === undefined;
     const [pending, setPending] = useState<"close" | "replace">();
-    useUnsavedChangesGuard(creating || unclaimed, "Leave without copying the one-time invite? Its secret cannot be viewed again.");
+    useUnsavedChangesGuard(
+        creating || unclaimed,
+        "Leave without copying the one-time invite? Its secret cannot be viewed again.",
+    );
     const refreshInvites = useCallback(async () => {
         try {
             const result = await store.domains.reverse.listInvites();
@@ -95,16 +95,24 @@ export function ConnectDevicePanel({
         <section aria-label="Connect a device" className="card">
             <div className="instances-heading">
                 <h3>Connect a device</h3>
-                <button disabled={creating} onClick={() => unclaimed ? setPending("close") : onClose()} type="button">
+                <button
+                    disabled={creating}
+                    onClick={() => (unclaimed ? setPending("close") : onClose())}
+                    type="button"
+                >
                     Close
                 </button>
             </div>
             {pending !== undefined ? (
                 <div className="notice" role="alert">
                     <span>
-                        You haven&apos;t copied this one-time invite yet. Its secret cannot be viewed again after leaving or replacing it.
+                        You haven&apos;t copied this one-time invite yet. Its secret cannot be
+                        viewed again after leaving or replacing it.
                     </span>{" "}
-                    <button onClick={() => pending === "close" ? onClose() : void handleCreate()} type="button">
+                    <button
+                        onClick={() => (pending === "close" ? onClose() : void handleCreate())}
+                        type="button"
+                    >
                         {pending === "close" ? "Close anyway" : "Replace anyway"}
                     </button>{" "}
                     <button onClick={() => setPending(undefined)} type="button">
@@ -113,8 +121,8 @@ export function ConnectDevicePanel({
                 </div>
             ) : null}
             <p className="hint">
-                Generate a time-limited invite to connect one or more remote devices. Each
-                device receives its own independent instance and device token.
+                Generate a time-limited invite to connect one or more remote devices. Each device
+                receives its own independent instance and device token.
             </p>
             {error === undefined ? null : (
                 <p className="error" role="alert">
@@ -162,7 +170,7 @@ export function ConnectDevicePanel({
                 <button
                     className="primary"
                     disabled={disabled || creating}
-                    onClick={() => unclaimed ? setPending("replace") : void handleCreate()}
+                    onClick={() => (unclaimed ? setPending("replace") : void handleCreate())}
                     type="button"
                 >
                     {creating ? "Creating…" : "Create invite"}
@@ -176,16 +184,18 @@ export function ConnectDevicePanel({
                         {new Date(created.invite.expiresAt).toLocaleString()} · remaining{" "}
                         {created.invite.maxUses - created.invite.usedCount}/{created.invite.maxUses}
                     </p>
-                    {created.shareUrl === undefined ? null : <div>
-                        <p className="hint">Share link</p>
-                        <code>{created.shareUrl}</code>{" "}
-                        <button
-                            onClick={() => copyText("share", created.shareUrl!)}
-                            type="button"
-                        >
-                            {copiedKey === "share" ? "Copied" : "Copy link"}
-                        </button>
-                    </div>}
+                    {created.shareUrl === undefined ? null : (
+                        <div>
+                            <p className="hint">Share link</p>
+                            <code>{created.shareUrl}</code>{" "}
+                            <button
+                                onClick={() => copyText("share", created.shareUrl!)}
+                                type="button"
+                            >
+                                {copiedKey === "share" ? "Copied" : "Copy link"}
+                            </button>
+                        </div>
+                    )}
                     <div className="actions">
                         {(["macos", "linux", "windows"] as const).map((target) => (
                             <button
@@ -231,8 +241,8 @@ export function ConnectDevicePanel({
                             return (
                                 <li key={item.inviteId}>
                                     <code>{item.codePrefix}…</code>
-                                    {item.label === undefined ? "" : ` (${item.label})`} · {status} ·{" "}
-                                    {item.usedCount}/{item.maxUses} used · expires{" "}
+                                    {item.label === undefined ? "" : ` (${item.label})`} · {status}{" "}
+                                    · {item.usedCount}/{item.maxUses} used · expires{" "}
                                     {new Date(item.expiresAt).toLocaleString()}
                                     {item.enrolledInstances.length > 0
                                         ? ` · devices: ${item.enrolledInstances.join(", ")}`

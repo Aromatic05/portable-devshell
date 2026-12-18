@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    toRemoteErrorBody,
-} from "@portable-devshell/shared";
+import { toRemoteErrorBody } from "@portable-devshell/shared";
 
 import { CommentReportService } from "../../src/comment/report/Service.ts";
 
@@ -19,9 +17,7 @@ function createHarness() {
         comment: {
             async pendingReport() {
                 return {
-                    ...(pendingPush === undefined
-                        ? {}
-                        : { push: { ...pendingPush } }),
+                    ...(pendingPush === undefined ? {} : { push: { ...pendingPush } }),
                     ...(pendingReplyCommentId === undefined
                         ? {}
                         : { replyCommentId: pendingReplyCommentId }),
@@ -31,13 +27,11 @@ function createHarness() {
         messageHistory: {
             async list(input = {}) {
                 const filtered = entries.filter(
-                    (entry) =>
-                        input.ctxId === undefined ||
-                        entry.ctxId === input.ctxId,
+                    (entry) => input.ctxId === undefined || entry.ctxId === input.ctxId,
                 );
-                return (input.limit === undefined
-                    ? filtered
-                    : filtered.slice(-input.limit)) as never;
+                return (
+                    input.limit === undefined ? filtered : filtered.slice(-input.limit)
+                ) as never;
             },
             async recordReport(input) {
                 if (failNext) {
@@ -131,13 +125,7 @@ test("Comment report policy rate-limits autonomous updates with fractional refil
     await harness.report("fifth");
     await assertUseOtherTools(harness.report("sixth"));
 
-    assert.deepEqual(harness.reports, [
-        "first",
-        "second",
-        "third",
-        "fourth",
-        "fifth",
-    ]);
+    assert.deepEqual(harness.reports, ["first", "second", "third", "fourth", "fifth"]);
 });
 
 test("Comment report policy rejects duplicate autonomous reports without spending a token", async () => {
@@ -145,15 +133,9 @@ test("Comment report policy rejects duplicate autonomous reports without spendin
 
     await harness.report("same");
     await assert.rejects(harness.report("same"), (error: unknown) => {
+        assert.equal(toRemoteErrorBody(error)?.code, "progress.duplicate");
         assert.equal(
-            toRemoteErrorBody(error)?.code,
-            "progress.duplicate",
-        );
-        assert.equal(
-            (
-                toRemoteErrorBody(error)?.details as
-                    { reason?: string } | undefined
-            )?.reason,
+            (toRemoteErrorBody(error)?.details as { reason?: string } | undefined)?.reason,
             "duplicate",
         );
         return true;
@@ -161,8 +143,6 @@ test("Comment report policy rejects duplicate autonomous reports without spendin
     await harness.report("second");
     await assertUseOtherTools(harness.report("third"));
 });
-
-
 
 test("Comment report policy serializes concurrent autonomous reports", async () => {
     const harness = createHarness();
@@ -173,18 +153,10 @@ test("Comment report policy serializes concurrent autonomous reports", async () 
         harness.report("parallel three"),
     ]);
 
-    assert.equal(
-        results.filter((result) => result.status === "fulfilled").length,
-        2,
-    );
-    assert.equal(
-        results.filter((result) => result.status === "rejected").length,
-        1,
-    );
+    assert.equal(results.filter((result) => result.status === "fulfilled").length, 2);
+    assert.equal(results.filter((result) => result.status === "rejected").length, 1);
     assert.equal(harness.reports.length, 2);
 });
-
-
 
 test("Comment report obligations bypass autonomous throttling and clear only after persistence succeeds", async () => {
     const harness = createHarness();

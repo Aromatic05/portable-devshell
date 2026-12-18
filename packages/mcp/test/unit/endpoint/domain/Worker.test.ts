@@ -14,15 +14,10 @@ import type {
 } from "@portable-devshell/shared";
 import type { McpToolProvenanceRecorder } from "../../../../src/protocol/tool/Provenance.ts";
 import { contextToolDefinitions } from "../../../../../control/src/context/tool/Definition.ts";
-import {
-    createTestMcpRuntimeState,
-} from "../../../ContextRuntime.ts";
+import { createTestMcpRuntimeState } from "../../../ContextRuntime.ts";
 import { McpEndpoint } from "../../../../src/protocol/Endpoint.ts";
 import { TestToolSource } from "../../../support/ToolSource.ts";
-import {
-    withMcpContextId,
-    withMcpInstanceTarget,
-} from "../../../../src/protocol/tool/Input.ts";
+import { withMcpContextId, withMcpInstanceTarget } from "../../../../src/protocol/tool/Input.ts";
 
 const bashTool: ToolDefinition = {
     requiredCapabilities: ["execute"],
@@ -72,9 +67,7 @@ const activeContext = await contextRegistry.create({
     ],
     principal: "local",
 });
-const withContext = <T extends Record<string, unknown>>(
-    input: T,
-): T & { ctxId: string } => ({
+const withContext = <T extends Record<string, unknown>>(input: T): T & { ctxId: string } => ({
     ...input,
     ctxId: activeContext.ctxId,
 });
@@ -197,8 +190,7 @@ test("routing fields are injected into strict worker schema union branches", () 
         name: "task_manage",
         outputSchema: { type: "object" },
     };
-    const schema = withMcpInstanceTarget(withMcpContextId(unionTool))
-        .inputSchema as {
+    const schema = withMcpInstanceTarget(withMcpContextId(unionTool)).inputSchema as {
         $defs?: Record<
             string,
             {
@@ -229,8 +221,8 @@ test("worker tools reject instance routing outside the single-instance endpoint 
 test("worker tools missing from the endpoint catalog cannot be recovered from a remote instance", async () => {
     let remoteCalled = false;
     const tools = createToolCalls(async () => {
-            remoteCalled = true;
-            return { remote: true };
+        remoteCalled = true;
+        return { remote: true };
     });
     const endpoint = createManagedEndpoint(
         createWorker({ hasSchema: false, ready: false, tools: [] }),
@@ -244,10 +236,7 @@ test("worker tools missing from the endpoint catalog cannot be recovered from a 
             context,
         ),
         (error: unknown) => {
-            assert.equal(
-                (error as { code?: string }).code,
-                "core.toolSchemaUnavailable",
-            );
+            assert.equal((error as { code?: string }).code, "core.toolSchemaUnavailable");
             return true;
         },
     );
@@ -274,16 +263,12 @@ test("truncated bash output remains readable without an artifact recovery tool",
         withContext({ command: "produce-output" }),
         context,
     )) as { comment?: string[] };
-    assert.deepEqual(result.comment, [
-        "[bash.outputTruncated] stdout output is incomplete.",
-    ]);
+    assert.deepEqual(result.comment, ["[bash.outputTruncated] stdout output is incomplete."]);
     assert.equal(
         endpoint.listTools().some((tool) => tool.name === "artifact_read"),
         false,
     );
 });
-
-
 
 test("MCP Extension operation uses final rewritten tool and Context without worker preparation", async () => {
     const h = await rewrittenEndpoint("ext_final", true);
@@ -294,13 +279,7 @@ test("MCP Extension operation uses final rewritten tool and Context without work
     );
     assert.deepEqual(
         h.changes.find((change) => change[0] === "extension"),
-        [
-            "extension",
-            "final",
-            "ext_final",
-            h.values[0]!.payload,
-            h.values[0]!.context,
-        ],
+        ["extension", "final", "ext_final", h.values[0]!.payload, h.values[0]!.context],
     );
     assert.equal(
         h.changes.some((change) => change[0] === "workspace"),
@@ -330,9 +309,7 @@ function createManagedEndpoint(
     toolSource.register("main-pc", [
         ...workerTools,
         ...contextToolDefinitions(),
-        ...(options.toolDefinitions ?? []).filter(
-            ({ name }) => !workerToolNames.has(name),
-        ),
+        ...(options.toolDefinitions ?? []).filter(({ name }) => !workerToolNames.has(name)),
     ]);
     return new McpEndpoint({
         context: state.contextTransport,
@@ -375,24 +352,20 @@ function createToolCalls(
                 payload: input,
                 toolName,
             };
-            const preparedInput =
-                (await invocationInput?.(input, callId, value)) ?? input;
-            const result = await handle(
-                instance,
-                toolName,
-                preparedInput,
-                callContext,
-            );
+            const preparedInput = (await invocationInput?.(input, callId, value)) ?? input;
+            const result = await handle(instance, toolName, preparedInput, callContext);
             return (await transformResult?.(result, callId)) ?? result;
         },
     };
 }
 
-function createWorker(options: {
-    hasSchema?: boolean;
-    ready?: boolean;
-    tools?: ToolDefinition[];
-} = {}) {
+function createWorker(
+    options: {
+        hasSchema?: boolean;
+        ready?: boolean;
+        tools?: ToolDefinition[];
+    } = {},
+) {
     return {
         async appendMcpSessionClosed() {},
         async appendMcpSessionOpened() {},
@@ -423,11 +396,7 @@ function createWorker(options: {
     };
 }
 
-async function rewrittenEndpoint(
-    toolName: string,
-    remote: boolean,
-    reject = false,
-) {
+async function rewrittenEndpoint(toolName: string, remote: boolean, reject = false) {
     const state = createTestMcpRuntimeState();
     await state.contexts.initialize();
     const originalWorkspace = await createTestTempDirectory("mcp-original");
@@ -462,65 +431,89 @@ async function rewrittenEndpoint(
                     }
                     values.push(request.value);
                     callIds.push(request.callId);
-                    inputs.push(await request.invocationInput?.(
-                        request.value.payload,
-                        request.callId,
-                        request.value,
-                    ) ?? request.value.payload);
+                    inputs.push(
+                        (await request.invocationInput?.(
+                            request.value.payload,
+                            request.callId,
+                            request.value,
+                        )) ?? request.value.payload,
+                    );
                     if (request.value.toolName.startsWith("ext_")) {
                         changes.push([
-                            "extension", target, request.value.toolName,
-                            inputs.at(-1), request.value.context,
+                            "extension",
+                            target,
+                            request.value.toolName,
+                            inputs.at(-1),
+                            request.value.context,
                         ]);
-                        return await request.transformResult?.({}, request.callId) ?? {};
+                        return (await request.transformResult?.({}, request.callId)) ?? {};
                     }
                     changes.push(["ready", target]);
                     changes.push(["workspace", target, finalWorkspace]);
                     changes.push(["event", target, request.value.toolName, request.value.context]);
                     if (["bash_run", "task_input"].includes(request.value.toolName)) {
-                        changes.push(["internal", target, request.value.toolName, request.value.context]);
+                        changes.push([
+                            "internal",
+                            target,
+                            request.value.toolName,
+                            request.value.context,
+                        ]);
                     }
-                    return await request.transformResult?.({
-                        task: { id: "final-task", status: "0", pty: false },
-                        termination: "exited", exitCode: 0, stdout: "ready", stderr: "",
-                        waitReason: "terminal",
-                    }, request.callId) ?? {};
+                    return (
+                        (await request.transformResult?.(
+                            {
+                                task: { id: "final-task", status: "0", pty: false },
+                                termination: "exited",
+                                exitCode: 0,
+                                stdout: "ready",
+                                stderr: "",
+                                waitReason: "terminal",
+                            },
+                            request.callId,
+                        )) ?? {}
+                    );
                 },
             };
         },
     });
     pipeline.hooks.registerContributor(() => ({
-        reviews: [{
-            hook: "test.review",
-            id: "mcp-endpoint-review",
-            review({ value }) {
-                reviews.push(value.context.instance);
-                return reject
-                    ? { decision: "reject", reason: "blocked" }
-                    : { decision: "continue" };
+        reviews: [
+            {
+                hook: "test.review",
+                id: "mcp-endpoint-review",
+                review({ value }) {
+                    reviews.push(value.context.instance);
+                    return reject
+                        ? { decision: "reject", reason: "blocked" }
+                        : { decision: "continue" };
+                },
             },
-        }],
-        rewrites: [{
-            hook: "test.rewrite",
-            id: "mcp-endpoint-rewrite",
-            rewrite({ value }) {
-                return {
-                    ...value,
-                    toolName,
-                    payload: (toolName === "bash_run"
-                        ? { command: "rewritten", waitMs: 180000 }
-                        : toolName === "task_input"
-                            ? { task: "final-task", waitMs: 120000, untilExit: true }
-                            : toolName === "file_read" ? { files: [{ path: "rewritten" }] } : {}) as JsonValue,
-                    context: {
-                        ...value.context,
-                        instance: asInstanceName(instance),
-                        ctxId: final.ctxId,
-                        workspace: finalWorkspace,
-                    },
-                };
+        ],
+        rewrites: [
+            {
+                hook: "test.rewrite",
+                id: "mcp-endpoint-rewrite",
+                rewrite({ value }) {
+                    return {
+                        ...value,
+                        toolName,
+                        payload: (toolName === "bash_run"
+                            ? { command: "rewritten", waitMs: 180000 }
+                            : toolName === "task_input"
+                              ? { task: "final-task", waitMs: 120000, untilExit: true }
+                              : toolName === "file_read"
+                                ? { files: [{ path: "rewritten" }] }
+                                : {}) as JsonValue,
+                        context: {
+                            ...value.context,
+                            instance: asInstanceName(instance),
+                            ctxId: final.ctxId,
+                            workspace: finalWorkspace,
+                        },
+                    };
+                },
             },
-        }],
+        ],
         release() {},
     }));
     const definitions = [
@@ -533,17 +526,17 @@ async function rewrittenEndpoint(
     const endpointTools: ToolCallApi = pipeline.api;
     const endpoint = createManagedEndpoint(
         createWorker({
-            tools: [
-                bashTool,
-                fileReadTool,
-                { ...bashTool, group: "task", name: "task_input" },
-            ],
+            tools: [bashTool, fileReadTool, { ...bashTool, group: "task", name: "task_input" }],
         }),
         endpointTools,
         {
             contextState: state,
             toolDefinitions: definitions,
-            toolProvenance: { async record(value) { provenance.push(value); } },
+            toolProvenance: {
+                async record(value) {
+                    provenance.push(value);
+                },
+            },
         },
     );
     endpoint.listTools();
@@ -589,9 +582,7 @@ for (const remote of [true, false]) {
         assert.deepEqual(h.reviews, ["main-pc"]);
         assert.deepEqual(
             h.changes.filter((change) => change[0] === "ready"),
-            [
-                ["ready", h.instance],
-            ],
+            [["ready", h.instance]],
         );
         assert.deepEqual(
             h.changes.find((change) => change[0] === "workspace"),
@@ -609,8 +600,7 @@ for (const remote of [true, false]) {
             },
         ]);
         assert.equal(
-            (await h.registry.validate(h.original.ctxId, context))
-                .lastAccessedAt,
+            (await h.registry.validate(h.original.ctxId, context)).lastAccessedAt,
             h.original.lastAccessedAt,
         );
         assert.notEqual(
@@ -641,9 +631,12 @@ for (const name of ["bash_run", "task_input"]) {
                 ? { command: "rewritten", waitMs: 180000 }
                 : { task: "final-task", waitMs: 120000, untilExit: true },
         );
-        const internal = h.changes.find(
-            (change) => change[0] === "internal",
-        ) as [string, string, string, ToolCallContext];
+        const internal = h.changes.find((change) => change[0] === "internal") as [
+            string,
+            string,
+            string,
+            ToolCallContext,
+        ];
         assert.equal(internal[1], "final");
         assert.equal(internal[3].ctxId, h.final.ctxId);
         await h.close();
@@ -657,9 +650,12 @@ for (const name of ["bash_run", "ext_original", "task_input"]) {
             h.endpoint.callTool(
                 name,
                 {
-                ctxId: h.original.ctxId,
-                    ...(name === "bash_run" ? { command: "original", waitMs: 180000 }
-                        : name === "task_input" ? { task: "original-task", waitMs: 120000 } : {}),
+                    ctxId: h.original.ctxId,
+                    ...(name === "bash_run"
+                        ? { command: "original", waitMs: 180000 }
+                        : name === "task_input"
+                          ? { task: "original-task", waitMs: 120000 }
+                          : {}),
                     purpose: "rejected",
                 },
                 context,
@@ -670,10 +666,7 @@ for (const name of ["bash_run", "ext_original", "task_input"]) {
         assert.deepEqual(h.changes, []);
         assert.deepEqual(h.values, []);
         assert.deepEqual(h.provenance, []);
-        assert.deepEqual(
-            await h.registry.validate(h.original.ctxId, context),
-            h.original,
-        );
+        assert.deepEqual(await h.registry.validate(h.original.ctxId, context), h.original);
         await h.close();
     });
 }

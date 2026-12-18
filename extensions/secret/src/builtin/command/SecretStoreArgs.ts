@@ -86,9 +86,7 @@ export async function readAllStdin(
 }
 
 export function requireSecretStore(
-    store:
-        | ((request: ExtensionJsonValue) => Promise<ExtensionJsonValue>)
-        | undefined,
+    store: ((request: ExtensionJsonValue) => Promise<ExtensionJsonValue>) | undefined,
 ): (request: ExtensionJsonValue) => Promise<ExtensionJsonValue> {
     if (store === undefined) {
         throw new Error("Context secret store is unavailable in this runtime.");

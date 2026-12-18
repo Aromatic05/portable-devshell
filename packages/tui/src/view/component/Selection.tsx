@@ -3,9 +3,7 @@ import { Box, Text } from "ink";
 
 import type { TuiTextSelectionRenderSource } from "../../interaction/selection/Model.js";
 
-export function TuiComponentTextSelection(props: {
-    source: TuiTextSelectionRenderSource;
-}) {
+export function TuiComponentTextSelection(props: { source: TuiTextSelectionRenderSource }) {
     const snapshot = useSyncExternalStore(
         (listener) => props.source.subscribe(listener),
         () => props.source.getSnapshot(),

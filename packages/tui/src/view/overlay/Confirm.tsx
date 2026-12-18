@@ -16,27 +16,29 @@ export interface TuiComponentConfirmDialogProps {
     width: number;
 }
 
-export function TuiComponentConfirmDialog(
-    props: TuiComponentConfirmDialogProps,
-) {
+export function TuiComponentConfirmDialog(props: TuiComponentConfirmDialogProps) {
     if (!props.open) {
         return null;
     }
 
-    const layout = tuiOverlayBodyLayout(props.body, props.width, props.viewportRows, props.scrollOffset,
-        wrapTerminalText(props.title, Math.max(1, props.width - 4)).length);
+    const layout = tuiOverlayBodyLayout(
+        props.body,
+        props.width,
+        props.viewportRows,
+        props.scrollOffset,
+        wrapTerminalText(props.title, Math.max(1, props.width - 4)).length,
+    );
     return (
-        <Box
-            borderStyle="double"
-            flexDirection="column"
-            paddingX={1}
-            width={props.width}
-        >
+        <Box borderStyle="double" flexDirection="column" paddingX={1} width={props.width}>
             <Text bold>{props.title}</Text>
             <Box flexDirection="column" height={layout.rows} flexShrink={0}>
-                {layout.lines.map((line, index) => <Text key={index}>{line}</Text>)}
+                {layout.lines.map((line, index) => (
+                    <Text key={index}>{line}</Text>
+                ))}
             </Box>
-            <Text dimColor>{`PgUp/PgDn scroll · ${layout.offset + 1}-${layout.offset + layout.rows}/${layout.total}`}</Text>
+            <Text
+                dimColor
+            >{`PgUp/PgDn scroll · ${layout.offset + 1}-${layout.offset + layout.rows}/${layout.total}`}</Text>
             <Box gap={1} flexShrink={0}>
                 <Text
                     backgroundColor={props.cancelFocused ? "cyan" : undefined}

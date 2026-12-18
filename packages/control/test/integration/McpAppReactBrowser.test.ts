@@ -5,10 +5,7 @@ import { createServer, type Server } from "node:http";
 import { extname, join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
-import {
-    mcpAppAssetDirectory,
-    mcpAppHtmlForPublicBaseUrl,
-} from "@portable-devshell/mcp/testing";
+import { mcpAppAssetDirectory, mcpAppHtmlForPublicBaseUrl } from "@portable-devshell/mcp/testing";
 import { chromiumTestOptions } from "../../../../test/TestPlatformSupport.ts";
 
 const chromiumExecutable = [
@@ -101,12 +98,18 @@ async function createBrowserFixture(): Promise<BrowserFixture> {
                     authorization: req.headers.authorization,
                     credentials: req.headers.cookie,
                 });
-                if (state.revoked || req.headers.authorization !== `Bearer ${token[ctxId as keyof typeof token] ?? ""}`) {
+                if (
+                    state.revoked ||
+                    req.headers.authorization !==
+                        `Bearer ${token[ctxId as keyof typeof token] ?? ""}`
+                ) {
                     res.writeHead(401).end();
                     return;
                 }
                 const response = (value: unknown) =>
-                    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+                    res
+                        .writeHead(200, { "content-type": "application/json" })
+                        .end(JSON.stringify(value));
                 if (url.pathname.endsWith("/snapshot")) {
                     response(snapshot(ctxId, state.approved));
                     return;
@@ -114,7 +117,10 @@ async function createBrowserFixture(): Promise<BrowserFixture> {
                 if (url.pathname.endsWith("/watch")) {
                     const delay = setTimeout(() => {
                         if (!res.destroyed && !res.writableEnded)
-                            response({ changed: false, cursor: Number(url.searchParams.get("cursor")) || 7 });
+                            response({
+                                changed: false,
+                                cursor: Number(url.searchParams.get("cursor")) || 7,
+                            });
                     }, 350);
                     delay.unref();
                     return;
@@ -134,37 +140,63 @@ async function createBrowserFixture(): Promise<BrowserFixture> {
     assert.ok(address !== null && typeof address !== "string");
     origin = `http://127.0.0.1:${address.port}`;
     return {
-        origin, server, requests, state,
+        origin,
+        server,
+        requests,
+        state,
         close: async () => {
             server.closeAllConnections();
             await new Promise<void>((resolve, reject) =>
-                server.close((error) => error ? reject(error) : resolve()));
+                server.close((error) => (error ? reject(error) : resolve())),
+            );
         },
     };
 }
 
 function snapshot(ctxId: string, approved: boolean) {
     return {
-        ctxId, instance: "demo", cursor: 7, agentBusy: false,
+        ctxId,
+        instance: "demo",
+        cursor: 7,
+        agentBusy: false,
         presentation: {
-            ...(ctxId === "ctx-browser" && !approved ? {
-                primary: {
-                    id: "approval-browser", title: "Approval required",
-                    detail: "Review the deployment", actions: [
-                        { id: "approve", label: "Approve" },
-                        { id: "deny", label: "Deny", confirmation: { message: "Deny deployment?" } },
-                    ],
-                },
-            } : {}),
-            work: ctxId === "ctx-next" ? [{ id: "task-next", title: "Other Context task", actions: [] }] : [],
+            ...(ctxId === "ctx-browser" && !approved
+                ? {
+                      primary: {
+                          id: "approval-browser",
+                          title: "Approval required",
+                          detail: "Review the deployment",
+                          actions: [
+                              { id: "approve", label: "Approve" },
+                              {
+                                  id: "deny",
+                                  label: "Deny",
+                                  confirmation: { message: "Deny deployment?" },
+                              },
+                          ],
+                      },
+                  }
+                : {}),
+            work:
+                ctxId === "ctx-next"
+                    ? [{ id: "task-next", title: "Other Context task", actions: [] }]
+                    : [],
             background: [],
         },
-        reentry: ctxId === "ctx-reentry" ? {
-            pending: true, directives: [{
-                kind: "reentry", id: "directive-browser",
-                intent: "goal-resume", sourceId: "goal-recovery",
-            }],
-        } : { pending: false },
+        reentry:
+            ctxId === "ctx-reentry"
+                ? {
+                      pending: true,
+                      directives: [
+                          {
+                              kind: "reentry",
+                              id: "directive-browser",
+                              intent: "goal-resume",
+                              sourceId: "goal-recovery",
+                          },
+                      ],
+                  }
+                : { pending: false },
     };
 }
 
@@ -272,67 +304,107 @@ window.addEventListener("message", function(event) {
 });
 `;
 
-test("production React MCP App uses private Live HTTP state and dispatches approved actions", browserOptions, async (t) => {
-    const fixture = await createBrowserFixture();
-    t.after(() => fixture.close());
-    const browser = await chromium.launch({ executablePath: chromiumExecutable, headless: true });
-    t.after(() => browser.close());
-    const page = await browser.newPage();
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(error.message));
-    await page.goto(fixture.origin);
-    const app = page.frameLocator("#workspace");
-    const interaction = page.frameLocator("#interaction");
-    await interaction.getByText("Approval required", { exact: true }).waitFor({ state: "visible" });
-    await app.getByText("An approval is awaiting your decision.", { exact: true })
-        .waitFor({ state: "visible" });
-    assert.equal(await page.evaluate("window.__initialized"), 2);
-    assert.equal(await app.getByRole("button", { name: "Approve", exact: true }).count(), 1);
-    assert.equal(fixture.requests.some((request) =>
-        request.path.includes("/snapshot?ctxId=ctx-browser") &&
-        request.authorization === "Bearer browser-private-capability-00001" &&
-        request.credentials === undefined), true);
-    assert.doesNotMatch(await app.locator("body").innerText(), /browser-private-capability/u);
-    assert.doesNotMatch(await interaction.locator("body").innerText(), /browser-private-capability/u);
+test(
+    "production React MCP App uses private Live HTTP state and dispatches approved actions",
+    browserOptions,
+    async (t) => {
+        const fixture = await createBrowserFixture();
+        t.after(() => fixture.close());
+        const browser = await chromium.launch({
+            executablePath: chromiumExecutable,
+            headless: true,
+        });
+        t.after(() => browser.close());
+        const page = await browser.newPage();
+        const errors: string[] = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        await page.goto(fixture.origin);
+        const app = page.frameLocator("#workspace");
+        const interaction = page.frameLocator("#interaction");
+        await interaction
+            .getByText("Approval required", { exact: true })
+            .waitFor({ state: "visible" });
+        await app
+            .getByText("An approval is awaiting your decision.", { exact: true })
+            .waitFor({ state: "visible" });
+        assert.equal(await page.evaluate("window.__initialized"), 2);
+        assert.equal(await app.getByRole("button", { name: "Approve", exact: true }).count(), 1);
+        assert.equal(
+            fixture.requests.some(
+                (request) =>
+                    request.path.includes("/snapshot?ctxId=ctx-browser") &&
+                    request.authorization === "Bearer browser-private-capability-00001" &&
+                    request.credentials === undefined,
+            ),
+            true,
+        );
+        assert.doesNotMatch(await app.locator("body").innerText(), /browser-private-capability/u);
+        assert.doesNotMatch(
+            await interaction.locator("body").innerText(),
+            /browser-private-capability/u,
+        );
 
-    await interaction.getByRole("button", { name: "Approve", exact: true }).click();
-    await interaction.getByText("Approval required", { exact: true }).waitFor({ state: "hidden" });
-    const action = await page.evaluate("window.__hostCalls.find(call => call.name === 'mcpapp_action')") as {
-        arguments: { ctxId: string; itemId: string; actionId: string; requestId: string };
-    } | undefined;
-    assert.ok(action);
-    assert.equal(action.arguments.ctxId, "ctx-browser");
-    assert.equal(action.arguments.itemId, "approval-browser");
-    assert.equal(action.arguments.actionId, "approve");
-    assert.ok(action.arguments.requestId.length >= 16);
+        await interaction.getByRole("button", { name: "Approve", exact: true }).click();
+        await interaction
+            .getByText("Approval required", { exact: true })
+            .waitFor({ state: "hidden" });
+        const action = (await page.evaluate(
+            "window.__hostCalls.find(call => call.name === 'mcpapp_action')",
+        )) as
+            | {
+                  arguments: { ctxId: string; itemId: string; actionId: string; requestId: string };
+              }
+            | undefined;
+        assert.ok(action);
+        assert.equal(action.arguments.ctxId, "ctx-browser");
+        assert.equal(action.arguments.itemId, "approval-browser");
+        assert.equal(action.arguments.actionId, "approve");
+        assert.ok(action.arguments.requestId.length >= 16);
 
-    await page.evaluate("window.__sendContext('ctx-next')");
-    await app.getByText("Other Context task", { exact: true }).waitFor({ state: "visible" });
-    assert.equal(fixture.requests.some((request) =>
-        request.path.includes("ctxId=ctx-next") &&
-        request.authorization === "Bearer browser-private-capability-00002"), true);
-    assert.deepEqual(errors, []);
-});
+        await page.evaluate("window.__sendContext('ctx-next')");
+        await app.getByText("Other Context task", { exact: true }).waitFor({ state: "visible" });
+        assert.equal(
+            fixture.requests.some(
+                (request) =>
+                    request.path.includes("ctxId=ctx-next") &&
+                    request.authorization === "Bearer browser-private-capability-00002",
+            ),
+            true,
+        );
+        assert.deepEqual(errors, []);
+    },
+);
 
-test("production React MCP App sends exactly one authorized reentry through the Host", browserOptions, async (t) => {
-    const fixture = await createBrowserFixture();
-    t.after(() => fixture.close());
-    const browser = await chromium.launch({ executablePath: chromiumExecutable, headless: true });
-    t.after(() => browser.close());
-    const page = await browser.newPage();
-    await page.goto(fixture.origin);
-    await page.evaluate("window.__sendContext('ctx-reentry')");
-    const app = page.frameLocator("#workspace");
-    await app.getByText("Workspace ready", { exact: true }).waitFor({ state: "visible" });
-    await page.waitForFunction("window.__messages.length === 1");
-    const actions = await page.evaluate(
-        "window.__hostCalls.filter(call => call.name === 'mcpapp_reentry').map(call => call.arguments.action)");
-    assert.deepEqual(actions, ["claim", "validate", "attempt", "report"]);
-    assert.equal(await page.evaluate("window.__modelContexts.length"), 1);
-    assert.equal(await page.evaluate("window.__messages[0].content[0].text"), "Resume the authorized Goal");
-    await page.waitForTimeout(550);
-    assert.equal(await page.evaluate("window.__messages.length"), 1);
-});
+test(
+    "production React MCP App sends exactly one authorized reentry through the Host",
+    browserOptions,
+    async (t) => {
+        const fixture = await createBrowserFixture();
+        t.after(() => fixture.close());
+        const browser = await chromium.launch({
+            executablePath: chromiumExecutable,
+            headless: true,
+        });
+        t.after(() => browser.close());
+        const page = await browser.newPage();
+        await page.goto(fixture.origin);
+        await page.evaluate("window.__sendContext('ctx-reentry')");
+        const app = page.frameLocator("#workspace");
+        await app.getByText("Workspace ready", { exact: true }).waitFor({ state: "visible" });
+        await page.waitForFunction("window.__messages.length === 1");
+        const actions = await page.evaluate(
+            "window.__hostCalls.filter(call => call.name === 'mcpapp_reentry').map(call => call.arguments.action)",
+        );
+        assert.deepEqual(actions, ["claim", "validate", "attempt", "report"]);
+        assert.equal(await page.evaluate("window.__modelContexts.length"), 1);
+        assert.equal(
+            await page.evaluate("window.__messages[0].content[0].text"),
+            "Resume the authorized Goal",
+        );
+        await page.waitForTimeout(550);
+        assert.equal(await page.evaluate("window.__messages.length"), 1);
+    },
+);
 
 test("production React MCP App rejects revoked Live capabilities", browserOptions, async (t) => {
     const fixture = await createBrowserFixture();
@@ -346,10 +418,19 @@ test("production React MCP App rejects revoked Live capabilities", browserOption
     await interaction.getByText("Approval required", { exact: true }).waitFor({ state: "visible" });
     await page.evaluate(() => fetch("/__revoke", { method: "POST" }));
     await page.evaluate("window.__sendContext('ctx-next')");
-    await app.getByText("MCP App authorization expired", { exact: false }).waitFor({ state: "visible" });
-    await interaction.getByText("MCP App authorization expired", { exact: false })
+    await app
+        .getByText("MCP App authorization expired", { exact: false })
+        .waitFor({ state: "visible" });
+    await interaction
+        .getByText("MCP App authorization expired", { exact: false })
         .waitFor({ state: "visible" });
     assert.doesNotMatch(await app.locator("body").innerText(), /browser-private-capability/u);
-    assert.doesNotMatch(await interaction.locator("body").innerText(), /browser-private-capability/u);
-    assert.equal(fixture.requests.some((request) => request.path.includes("ctxId=ctx-next")), true);
+    assert.doesNotMatch(
+        await interaction.locator("body").innerText(),
+        /browser-private-capability/u,
+    );
+    assert.equal(
+        fixture.requests.some((request) => request.path.includes("ctxId=ctx-next")),
+        true,
+    );
 });

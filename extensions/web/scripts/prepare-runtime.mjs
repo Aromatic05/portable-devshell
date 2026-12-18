@@ -31,18 +31,25 @@ const npmArgs = [
     ...packages,
 ];
 if (process.platform === "win32") {
-    await run(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", "npm", ...npmArgs], { cwd: root, timeout: 180_000 });
+    await run(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", "npm", ...npmArgs], {
+        cwd: root,
+        timeout: 180_000,
+    });
 } else {
     await run("npm", npmArgs, { cwd: root, timeout: 180_000 });
 }
 await stageRuntime(root);
 await writeFile(
     join(root, "runtime.json"),
-    `${JSON.stringify({
-        executable,
-        platform: process.platform,
-        architecture: process.arch,
-        dependencies: runtimeDependencies,
-    }, null, 4)}\n`,
+    `${JSON.stringify(
+        {
+            executable,
+            platform: process.platform,
+            architecture: process.arch,
+            dependencies: runtimeDependencies,
+        },
+        null,
+        4,
+    )}\n`,
 );
 console.log(root);

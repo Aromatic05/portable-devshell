@@ -46,31 +46,19 @@ async function handle(message) {
         return;
     }
     if (message.type === "agent.command") {
-        if (!agents.has(message.agentId))
-            throw new Error(`unknown ${message.agentId}`);
+        if (!agents.has(message.agentId)) throw new Error(`unknown ${message.agentId}`);
         if (message.command === "prompt" && message.message === "__crash__") {
             process.exit(23);
         }
-        if (
-            message.command === "prompt" &&
-            message.message === "__disconnect__"
-        ) {
+        if (message.command === "prompt" && message.message === "__disconnect__") {
             setInterval(() => undefined, 1000);
             process.disconnect();
             return;
         }
         if (message.command === "prompt" && message.message === "__tool__") {
-            await callTool(
-                message.agentId,
-                "echo_tool",
-                { value: "from-child" },
-                "fake-operation",
-            );
+            await callTool(message.agentId, "echo_tool", { value: "from-child" }, "fake-operation");
         }
-        if (
-            message.command === "prompt" &&
-            message.message === "__tool-cancel__"
-        ) {
+        if (message.command === "prompt" && message.message === "__tool-cancel__") {
             const request = beginToolCall(
                 message.agentId,
                 "slow_tool",
@@ -84,10 +72,7 @@ async function handle(message) {
             });
             await request.result.catch(() => undefined);
         }
-        if (
-            message.command === "prompt" &&
-            message.message === "__tool-error__"
-        ) {
+        if (message.command === "prompt" && message.message === "__tool-error__") {
             await callTool(
                 message.agentId,
                 "error_tool",
@@ -119,13 +104,7 @@ async function acceptToolResult(message) {
     pendingTools.delete(message.callId);
     if (message.ok) pending.resolve(message.result ?? null);
     else
-        pending.reject(
-            new Error(
-                message.error?.message ??
-                    message.error ??
-                    "tool request failed",
-            ),
-        );
+        pending.reject(new Error(message.error?.message ?? message.error ?? "tool request failed"));
 }
 
 async function callTool(agentId, toolName, input, operationId) {

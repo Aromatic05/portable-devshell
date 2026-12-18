@@ -9,10 +9,7 @@ import {
 } from "@portable-devshell/shared";
 
 import type { McpAuthConfig } from "../../oauth/Config.js";
-import {
-    createMcpContextSelector,
-    type McpContextSelector,
-} from "../context/Selector.js";
+import { createMcpContextSelector, type McpContextSelector } from "../context/Selector.js";
 import { getMcpModePolicy, type McpModePolicy } from "../ModePolicy.js";
 import {
     mcpToolAnnotations,
@@ -22,11 +19,7 @@ import {
     mcpToolInvocationStatus,
     mcpToolTitle,
 } from "./Metadata.js";
-import {
-    McpToolSchemaAdapter,
-    withMcpCommentOutputSchema,
-    type McpTool,
-} from "./Schema.js";
+import { McpToolSchemaAdapter, withMcpCommentOutputSchema, type McpTool } from "./Schema.js";
 import {
     statelessCwdHint,
     withMcpContextId,
@@ -35,10 +28,7 @@ import {
     withStatelessCwd,
     withStatelessWorkspace,
 } from "./Input.js";
-import type {
-    McpToolSource,
-    McpToolSourceEntry,
-} from "./Source.js";
+import type { McpToolSource, McpToolSourceEntry } from "./Source.js";
 
 export interface McpEndpointCatalogOptions {
     auth?: McpAuthConfig;
@@ -75,13 +65,12 @@ export class McpEndpointCatalog {
 
     constructor(options: McpEndpointCatalogOptions) {
         this.#auth = options.auth ?? { enabled: false, provider: "none" };
-        this.#bootstrapPresentationResourceUri =
-            options.bootstrapPresentationResourceUri;
+        this.#bootstrapPresentationResourceUri = options.bootstrapPresentationResourceUri;
         this.#toolCallPresentationResourceUri = options.toolCallPresentationResourceUri;
-        this.#toolCallPresentationResourceUriForTool = options.toolCallPresentationResourceUriForTool;
+        this.#toolCallPresentationResourceUriForTool =
+            options.toolCallPresentationResourceUriForTool;
         this.#explicitContextSelector = options.contextSelector !== undefined;
-        this.#contextSelector =
-            options.contextSelector ?? createMcpContextSelector("explicit");
+        this.#contextSelector = options.contextSelector ?? createMcpContextSelector("explicit");
         this.#policy = getMcpModePolicy(this.#contextSelector.id);
         this.#instanceName = options.instanceName;
         const routing = options.instanceRoutingEnabled;
@@ -89,9 +78,7 @@ export class McpEndpointCatalog {
             typeof routing === "function" ? routing : () => routing === true;
         this.#source = options.source;
         const appEnabled = options.appEnabled;
-        const policyAllowsApp = this.#explicitContextSelector
-            ? this.#policy.appEnabled
-            : true;
+        const policyAllowsApp = this.#explicitContextSelector ? this.#policy.appEnabled : true;
         this.#appEnabled =
             typeof appEnabled === "function"
                 ? () => policyAllowsApp && appEnabled()
@@ -100,7 +87,9 @@ export class McpEndpointCatalog {
 
     snapshot(): McpEndpointCatalogSnapshot {
         return {
-            entries: this.#source.list(this.#instanceName).filter((entry) => this.#allowsEntry(entry)),
+            entries: this.#source
+                .list(this.#instanceName)
+                .filter((entry) => this.#allowsEntry(entry)),
             instanceRoutingEnabled: this.#instanceRoutingEnabled(),
         };
     }
@@ -113,7 +102,11 @@ export class McpEndpointCatalog {
             revision === undefined
                 ? undefined
                 : `${revision}|${routingEnabled ? 1 : 0}|${appEnabled ? 1 : 0}`;
-        if (cacheKey !== undefined && this.#cachedToolsKey === cacheKey && this.#cachedTools !== undefined) {
+        if (
+            cacheKey !== undefined &&
+            this.#cachedToolsKey === cacheKey &&
+            this.#cachedTools !== undefined
+        ) {
             return [...this.#cachedTools];
         }
         const entries = this.#source
@@ -142,7 +135,9 @@ export class McpEndpointCatalog {
         return entry !== undefined && this.#allowsEntry(entry) ? entry : undefined;
     }
 
-    selectForCall(toolName: string): { entry: McpToolSourceEntry; instanceRoutingEnabled: boolean } | undefined {
+    selectForCall(
+        toolName: string,
+    ): { entry: McpToolSourceEntry; instanceRoutingEnabled: boolean } | undefined {
         const entry = this.getEntry(toolName);
         if (entry === undefined) return undefined;
         return { entry, instanceRoutingEnabled: this.#instanceRoutingEnabled() };
@@ -162,7 +157,10 @@ export class McpEndpointCatalog {
                 isModelFacingTool(entry.definition)
             );
         }
-        return this.#appEnabled() || (!name.startsWith("mcpapp_") && isModelFacingTool(entry.definition));
+        return (
+            this.#appEnabled() ||
+            (!name.startsWith("mcpapp_") && isModelFacingTool(entry.definition))
+        );
     }
 
     #isLightweight(): boolean {
@@ -175,15 +173,16 @@ export class McpEndpointCatalog {
         if (stateless && tool.name === "bash_run") tool = withStatelessCwd(tool);
         if (stateless && tool.name === "code_eval") tool = withStatelessWorkspace(tool);
         const appEnabled = this.#appEnabled();
-        const modelTool = appEnabled ? withBootstrapPresentation(
-            tool,
-            this.#bootstrapPresentationResourceUri,
-            this.#toolCallPresentationResourceUri,
-            this.#toolCallPresentationResourceUriForTool,
-        ) : { ...tool, _meta: withoutAppMetadata(Input.asRecord(tool._meta)) };
+        const modelTool = appEnabled
+            ? withBootstrapPresentation(
+                  tool,
+                  this.#bootstrapPresentationResourceUri,
+                  this.#toolCallPresentationResourceUri,
+                  this.#toolCallPresentationResourceUriForTool,
+              )
+            : { ...tool, _meta: withoutAppMetadata(Input.asRecord(tool._meta)) };
         const exposeProvenance =
-            !lightweight &&
-            (!this.#explicitContextSelector || this.#policy.exposeProvenance);
+            !lightweight && (!this.#explicitContextSelector || this.#policy.exposeProvenance);
         const provenanceTool =
             !exposeProvenance || isBootstrapTool(modelTool.name) || !isModelFacingTool(modelTool)
                 ? modelTool
@@ -193,37 +192,37 @@ export class McpEndpointCatalog {
         const contextualTool = !modelFacing
             ? withMcpContextId(provenanceTool, "Internal Context ID carried by the MCP App.")
             : explicit && !isBootstrapTool(provenanceTool.name)
-                ? withMcpContextId(provenanceTool)
-                : provenanceTool;
-        const exposed = lightweight || isBootstrapTool(contextualTool.name)
-            ? contextualTool
-            : withMcpCommentOutputSchema(contextualTool);
-        const description = (stateless ? statelessToolDescriptions[exposed.name] ?? exposed.description : exposed.description).trim();
-        const processResultHint = modelFacing && (exposed.name === "bash_run" || exposed.name === "task_input")
-            ? " " + processModelOutputHint
-            : "";
-        const adapted = this.#schemaAdapter.toMcpTool(
-            exposed,
-            description + processResultHint,
-            {
-                hiddenInputProperties: [
-                    ...mcpToolHiddenInputProperties(exposed._meta),
-                    ...(!explicit && modelFacing ? ["ctxId"] : []),
-                    ...(lightweight && exposed.name === "file_edit" ? ["resultDetail"] : []),
-                ],
-                inputHints: {
-                    ...mcpToolInputHints(exposed._meta),
-                    ...(stateless ? statelessInputHints[exposed.name] : undefined),
-                },
-                modelFacing,
-                omitMeta: lightweight,
-                omitOutputSchema: lightweight,
-                preserveInputDescriptions: mcpToolPreserveInputDescriptions(
-                    exposed._meta,
-                ),
-                exposeContextOutput: explicit && exposed.name === "environ_info",
+              ? withMcpContextId(provenanceTool)
+              : provenanceTool;
+        const exposed =
+            lightweight || isBootstrapTool(contextualTool.name)
+                ? contextualTool
+                : withMcpCommentOutputSchema(contextualTool);
+        const description = (
+            stateless
+                ? (statelessToolDescriptions[exposed.name] ?? exposed.description)
+                : exposed.description
+        ).trim();
+        const processResultHint =
+            modelFacing && (exposed.name === "bash_run" || exposed.name === "task_input")
+                ? " " + processModelOutputHint
+                : "";
+        const adapted = this.#schemaAdapter.toMcpTool(exposed, description + processResultHint, {
+            hiddenInputProperties: [
+                ...mcpToolHiddenInputProperties(exposed._meta),
+                ...(!explicit && modelFacing ? ["ctxId"] : []),
+                ...(lightweight && exposed.name === "file_edit" ? ["resultDetail"] : []),
+            ],
+            inputHints: {
+                ...mcpToolInputHints(exposed._meta),
+                ...(stateless ? statelessInputHints[exposed.name] : undefined),
             },
-        );
+            modelFacing,
+            omitMeta: lightweight,
+            omitOutputSchema: lightweight,
+            preserveInputDescriptions: mcpToolPreserveInputDescriptions(exposed._meta),
+            exposeContextOutput: explicit && exposed.name === "environ_info",
+        });
         if (lightweight) {
             return {
                 description: adapted.description,
@@ -239,8 +238,7 @@ export class McpEndpointCatalog {
                 ? {}
                 : {
                       "openai/toolInvocation/invoked": invocationStatus.invoked,
-                      "openai/toolInvocation/invoking":
-                          invocationStatus.invoking,
+                      "openai/toolInvocation/invoking": invocationStatus.invoking,
                   }),
             ...(securitySchemes === undefined ? {} : { securitySchemes }),
         };
@@ -257,10 +255,7 @@ export class McpEndpointCatalog {
         this.adapt(tool);
     }
 
-    #withRoutingTarget(
-        entry: McpToolSourceEntry,
-        instanceRoutingEnabled: boolean,
-    ): ToolDefinition {
+    #withRoutingTarget(entry: McpToolSourceEntry, instanceRoutingEnabled: boolean): ToolDefinition {
         return instanceRoutingEnabled &&
             entry.scope !== "*" &&
             toolSupportsRemoteInstance(entry.definition.name)
@@ -270,20 +265,32 @@ export class McpEndpointCatalog {
 }
 
 const statelessToolNames = new Set([
-    "bash_run", "task_input", "task_inspect", "task_manage",
-    "file_read", "file_edit", "file_glob", "file_grep",
+    "bash_run",
+    "task_input",
+    "task_inspect",
+    "task_manage",
+    "file_read",
+    "file_edit",
+    "file_glob",
+    "file_grep",
     "code_eval",
 ]);
 
 const statelessToolDescriptions: Readonly<Record<string, string>> = {
     code_eval:
-        "Execute JavaScript in DevShell Code Mode (QuickJS sandbox, top-level await, last expression returns) with global `devshell` bound to the stateless `workspace`. Pass `workspace` (absolute Worker path) when evaluating `source`; pass `describe` (\"\", \"file\", \"mcp\", \"file.read\") to inspect `.d.ts` docs without executing.",
-    task_input: "Read/poll output from any stateless pipe or PTY task (omit or pass empty input), or send tmux send-keys style input tokens to a stateless PTY task. Pass the returned cursor when polling to avoid replaying output from byte 0.",
-    task_inspect: "PTY-only: inspect the visible terminal screen of a stateless PTY task or terminal without consuming its output. For non-PTY command output, use task_input without input.",
-    file_read: "Read text/code files, images (PNG/JPEG/WebP/GIF), PDFs, Jupyter notebooks (.ipynb), or retained bash_run output paths using absolute Worker paths. Use nextSelector to continue a truncated read.",
-    file_edit: "Apply one ordered change set using absolute Worker paths. No prior file_read is required; later operations do not execute after a failure.",
-    file_glob: "Locate files and directories by absolute Worker paths or globs. Continue a paged traversal with cursor alone.",
-    file_grep: "Search text across absolute Worker paths, directories or globs. Continue per-file truncation with startLine and traversal pages with cursor alone.",
+        'Execute JavaScript in DevShell Code Mode (QuickJS sandbox, top-level await, last expression returns) with global `devshell` bound to the stateless `workspace`. Pass `workspace` (absolute Worker path) when evaluating `source`; pass `describe` ("", "file", "mcp", "file.read") to inspect `.d.ts` docs without executing.',
+    task_input:
+        "Read/poll output from any stateless pipe or PTY task (omit or pass empty input), or send tmux send-keys style input tokens to a stateless PTY task. Pass the returned cursor when polling to avoid replaying output from byte 0.",
+    task_inspect:
+        "PTY-only: inspect the visible terminal screen of a stateless PTY task or terminal without consuming its output. For non-PTY command output, use task_input without input.",
+    file_read:
+        "Read text/code files, images (PNG/JPEG/WebP/GIF), PDFs, Jupyter notebooks (.ipynb), or retained bash_run output paths using absolute Worker paths. Use nextSelector to continue a truncated read.",
+    file_edit:
+        "Apply one ordered change set using absolute Worker paths. No prior file_read is required; later operations do not execute after a failure.",
+    file_glob:
+        "Locate files and directories by absolute Worker paths or globs. Continue a paged traversal with cursor alone.",
+    file_grep:
+        "Search text across absolute Worker paths, directories or globs. Continue per-file truncation with startLine and traversal pages with cursor alone.",
 };
 
 const statelessInputHints: Readonly<Record<string, Record<string, string>>> = {
@@ -292,7 +299,7 @@ const statelessInputHints: Readonly<Record<string, Record<string, string>>> = {
     file_glob: { patterns: "Absolute Worker paths or globs; required without cursor." },
     file_grep: { paths: "Absolute Worker paths or globs; required without cursor." },
     task_manage: {
-        cwd: "Required absolute Worker directory for command=\"create\", or optional absolute directory prefix filter for command=\"list\".",
+        cwd: 'Required absolute Worker directory for command="create", or optional absolute directory prefix filter for command="list".',
     },
 };
 
@@ -314,11 +321,13 @@ function withBootstrapPresentation(
     // A tool's own MCP App binding always takes precedence.
     if (typeof ui.resourceUri === "string" || typeof meta["openai/outputTemplate"] === "string")
         return tool;
-    const resourceUri = tool.name === "mcpapp_open" ? workspaceResourceUri
-        : toolCallResourceUriForTool === undefined
-            ? toolCallResourceUri ??
-                (tool.name === `${bootstrapToolNamespace}_info` ? workspaceResourceUri : undefined)
-            : toolCallResourceUriForTool(tool.name);
+    const resourceUri =
+        tool.name === "mcpapp_open"
+            ? workspaceResourceUri
+            : toolCallResourceUriForTool === undefined
+              ? (toolCallResourceUri ??
+                (tool.name === `${bootstrapToolNamespace}_info` ? workspaceResourceUri : undefined))
+              : toolCallResourceUriForTool(tool.name);
     if (resourceUri === undefined) return tool;
     return {
         ...tool,
@@ -331,8 +340,7 @@ function withBootstrapPresentation(
             },
             "ui/resourceUri": resourceUri,
             "openai/outputTemplate": resourceUri,
-            ...(tool.name === "mcpapp_open"
-                ? { "openai/widgetAccessible": true } : {}),
+            ...(tool.name === "mcpapp_open" ? { "openai/widgetAccessible": true } : {}),
         },
     };
 }
@@ -345,20 +353,26 @@ function mcpToolSecuritySchemes(auth: McpAuthConfig): JsonValue[] | undefined {
     return undefined;
 }
 
-export function withoutAppMetadata<T>(value: Record<string, T> | undefined): Record<string, T> | undefined {
+export function withoutAppMetadata<T>(
+    value: Record<string, T> | undefined,
+): Record<string, T> | undefined {
     if (value === undefined) return undefined;
-    const metadata = Object.fromEntries(Object.entries(value).filter(([key]) =>
-        key !== "ui" && !key.startsWith("ui/") && !key.startsWith("openai/") &&
-        key !== "portable-devshell/widgetPayload" && key !== "portable-devshell/mcpapp"));
+    const metadata = Object.fromEntries(
+        Object.entries(value).filter(
+            ([key]) =>
+                key !== "ui" &&
+                !key.startsWith("ui/") &&
+                !key.startsWith("openai/") &&
+                key !== "portable-devshell/widgetPayload" &&
+                key !== "portable-devshell/mcpapp",
+        ),
+    );
     return Object.keys(metadata).length === 0 ? undefined : metadata;
 }
 
 function isModelFacingTool(tool: ToolDefinition): boolean {
     const visibility = Input.asRecord(Input.asRecord(tool._meta)?.ui)?.visibility;
-    return (
-        !Array.isArray(visibility) ||
-        visibility.some((entry) => entry === "model")
-    );
+    return !Array.isArray(visibility) || visibility.some((entry) => entry === "model");
 }
 
 function deepFreeze<T>(value: T): T {

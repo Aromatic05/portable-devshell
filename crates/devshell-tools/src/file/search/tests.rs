@@ -1,6 +1,6 @@
 use super::*;
-use devshell_worker_core::instance::sandbox::{SecurityMode, build_security_policy};
 use crate::{ToolCancellation, ToolProgressEmitter};
+use devshell_worker_core::instance::sandbox::{SecurityMode, build_security_policy};
 use tempfile::tempdir;
 
 fn search_call(workspace: &Path, mode: SecurityMode) -> ToolCall {
@@ -69,6 +69,9 @@ fn workspace_search_uses_only_the_workspace_ignore_scope() {
 
     let call = search_call(&workspace, SecurityMode::Workspace);
     let mut discovery = DiscoveryCursor::new(&call, &["./src/*".into()], true, true).unwrap();
-    assert_eq!(discovery.next(&call).unwrap().unwrap().display, "./src/notes.txt");
+    assert_eq!(
+        discovery.next(&call).unwrap().unwrap().display,
+        "./src/notes.txt"
+    );
     assert!(discovery.next(&call).unwrap().is_none());
 }

@@ -15,18 +15,10 @@ export interface PortClient {
         signal?: AbortSignal,
         options?: { awaitCancellationReply?: boolean },
     ): Promise<T>;
-    open(
-        operation: string,
-        payload?: unknown,
-        signal?: AbortSignal,
-    ): Promise<MessageStream>;
+    open(operation: string, payload?: unknown, signal?: AbortSignal): Promise<MessageStream>;
 }
 
-export function createPortClient(
-    endpoint: Endpoint,
-    host: Host,
-    port: PortName,
-): PortClient {
+export function createPortClient(endpoint: Endpoint, host: Host, port: PortName): PortClient {
     return {
         request: (operation, payload, signal, options) =>
             request(endpoint, host, port, operation, payload, signal, options),
@@ -50,16 +42,9 @@ function request<T>(
     else signal?.addEventListener("abort", abort, { once: true });
     const result = (async () => {
         try {
-            const rpc = new Rpc(
-                await endpoint.connect(host, port, controller.signal),
-            );
+            const rpc = new Rpc(await endpoint.connect(host, port, controller.signal));
             try {
-                return await rpc.request<T>(
-                    operation,
-                    payload,
-                    controller.signal,
-                    options,
-                );
+                return await rpc.request<T>(operation, payload, controller.signal, options);
             } finally {
                 rpc.close();
             }

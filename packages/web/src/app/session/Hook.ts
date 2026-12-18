@@ -72,7 +72,9 @@ export function useWebApplicationSession(
                 await authenticate(current, mode);
             } catch {
                 if (current()) {
-                    setError("Unable to reach the Control server. Verify it is running and check your network connection.");
+                    setError(
+                        "Unable to reach the Control server. Verify it is running and check your network connection.",
+                    );
                     setSessionState("unreachable");
                 }
             }
@@ -81,7 +83,7 @@ export function useWebApplicationSession(
 
     async function authenticate(current: () => boolean, knownMode?: WebAuthMode): Promise<void> {
         const generation = lifecycle.current;
-        const mode = knownMode ?? await activeSession.authMode();
+        const mode = knownMode ?? (await activeSession.authMode());
         if (!current()) return;
         setAuthMode(mode);
         if (mode === "oauth2") {
@@ -116,13 +118,12 @@ export function useWebApplicationSession(
     }
 
     async function login(token: string): Promise<boolean> {
-        if (loginRequest.current !== undefined)
-            return await loginRequest.current;
+        if (loginRequest.current !== undefined) return await loginRequest.current;
         const generation = ++lifecycle.current;
         const request = (async () => {
             setBusy("login");
             try {
-                const mode = authMode ?? await activeSession.authMode();
+                const mode = authMode ?? (await activeSession.authMode());
                 if (lifecycle.current !== generation) return false;
                 setAuthMode(mode);
                 if (mode === "token" && token.length === 0) {
@@ -135,7 +136,11 @@ export function useWebApplicationSession(
                 }
                 if (!(await activeSession.establish(mode === "none" ? undefined : token))) {
                     if (lifecycle.current === generation) {
-                        setError(mode === "none" ? "Unable to restore the session. Retry reconnecting." : "Sign-in was not accepted.");
+                        setError(
+                            mode === "none"
+                                ? "Unable to restore the session. Retry reconnecting."
+                                : "Sign-in was not accepted.",
+                        );
                     }
                     return false;
                 }
@@ -145,7 +150,9 @@ export function useWebApplicationSession(
                 return true;
             } catch {
                 if (lifecycle.current === generation) {
-                    setError("Unable to reach the Control server. Verify it is running and try again.");
+                    setError(
+                        "Unable to reach the Control server. Verify it is running and try again.",
+                    );
                 }
                 return false;
             } finally {
@@ -156,14 +163,12 @@ export function useWebApplicationSession(
         try {
             return await request;
         } finally {
-            if (loginRequest.current === request)
-                loginRequest.current = undefined;
+            if (loginRequest.current === request) loginRequest.current = undefined;
         }
     }
 
     async function logout(): Promise<void> {
-        if (logoutRequest.current !== undefined)
-            return await logoutRequest.current;
+        if (logoutRequest.current !== undefined) return await logoutRequest.current;
         const generation = ++lifecycle.current;
         const request = (async () => {
             setBusy("logout");
@@ -178,15 +183,14 @@ export function useWebApplicationSession(
                 const mode = await activeSession.authMode();
                 if (lifecycle.current !== generation) return;
                 setAuthMode(mode);
-                if (mode === "none") await authenticate(() => lifecycle.current === generation, mode);
+                if (mode === "none")
+                    await authenticate(() => lifecycle.current === generation, mode);
                 else setSessionState("login");
             } catch (logoutError) {
                 if (lifecycle.current === generation) {
                     if (storeRef.current === undefined) setSessionState("login");
                     setError(
-                        logoutError instanceof Error
-                            ? logoutError.message
-                            : "Unable to log out.",
+                        logoutError instanceof Error ? logoutError.message : "Unable to log out.",
                     );
                 }
             } finally {
@@ -197,8 +201,7 @@ export function useWebApplicationSession(
         try {
             await request;
         } finally {
-            if (logoutRequest.current === request)
-                logoutRequest.current = undefined;
+            if (logoutRequest.current === request) logoutRequest.current = undefined;
         }
     }
 
@@ -214,11 +217,7 @@ export function useWebApplicationSession(
             setError(undefined);
             try {
                 const available = await activeSession.check();
-                if (
-                    lifecycle.current !== generation ||
-                    storeRef.current !== target
-                )
-                    return;
+                if (lifecycle.current !== generation || storeRef.current !== target) return;
                 if (!available) {
                     discardStore();
                     setStore(undefined);
@@ -227,10 +226,7 @@ export function useWebApplicationSession(
                     return;
                 }
                 await target.reconnect();
-                if (
-                    lifecycle.current === generation &&
-                    storeRef.current === target
-                )
+                if (lifecycle.current === generation && storeRef.current === target)
                     setError(undefined);
             } catch {
                 if (lifecycle.current === generation) {
@@ -253,8 +249,7 @@ export function useWebApplicationSession(
 
     const contextChanged =
         store !== undefined &&
-        (storeContext?.domains !== createDomains ||
-            storeContext?.session !== activeSession);
+        (storeContext?.domains !== createDomains || storeContext?.session !== activeSession);
 
     async function retry(): Promise<void> {
         const generation = ++lifecycle.current;
@@ -272,7 +267,9 @@ export function useWebApplicationSession(
             await authenticate(() => lifecycle.current === generation, mode);
         } catch {
             if (lifecycle.current === generation) {
-                setError("Unable to reach the Control server. Verify it is running and check your network connection.");
+                setError(
+                    "Unable to reach the Control server. Verify it is running and check your network connection.",
+                );
                 setSessionState("unreachable");
             }
         } finally {

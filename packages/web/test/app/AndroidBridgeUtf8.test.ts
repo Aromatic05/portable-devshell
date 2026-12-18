@@ -20,8 +20,6 @@ describe("AndroidBridge UTF-8 streaming decode", () => {
         output += decoder.decode();
 
         expect(output).toBe(original);
-        expect(
-            new TextDecoder().decode(base64ToBytes(utf8ToBase64(original))),
-        ).toBe(original);
+        expect(new TextDecoder().decode(base64ToBytes(utf8ToBase64(original)))).toBe(original);
     });
 });

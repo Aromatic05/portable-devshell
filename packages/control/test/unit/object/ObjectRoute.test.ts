@@ -24,7 +24,11 @@ function createTestSchemaRegistry(): ConfigDomainSchemaProvider {
             exports: { enabled: "read" },
             id: "ext.demo",
             owner: { extensionId: "demo", kind: "extension" },
-            schema: { additionalProperties: false, properties: { enabled: { type: "boolean" } }, type: "object" },
+            schema: {
+                additionalProperties: false,
+                properties: { enabled: { type: "boolean" } },
+                type: "object",
+            },
         },
     ];
     return {
@@ -41,14 +45,26 @@ test("resolveControlConfigSchema returns merged core + domains, core subset, sec
     const domains = merged.domains as Record<string, Record<string, unknown>>;
     assert.ok("ext.demo" in domains);
 
-    const coreOnly = resolveControlConfigSchema({ domain: "core" }, registry) as Record<string, unknown>;
+    const coreOnly = resolveControlConfigSchema({ domain: "core" }, registry) as Record<
+        string,
+        unknown
+    >;
     assert.ok(coreOnly.core && !("domains" in coreOnly));
 
-    const webOnly = resolveControlConfigSchema({ domain: "web" }, registry) as Record<string, unknown>;
+    const webOnly = resolveControlConfigSchema({ domain: "web" }, registry) as Record<
+        string,
+        unknown
+    >;
     assert.equal(webOnly.domain, "web");
-    assert.ok("listenPort" in ((webOnly.schema as Record<string, unknown>).properties as Record<string, unknown>));
+    assert.ok(
+        "listenPort" in
+            ((webOnly.schema as Record<string, unknown>).properties as Record<string, unknown>),
+    );
 
-    const extOnly = resolveControlConfigSchema({ domain: "ext.demo" }, registry) as Record<string, unknown>;
+    const extOnly = resolveControlConfigSchema({ domain: "ext.demo" }, registry) as Record<
+        string,
+        unknown
+    >;
     assert.equal(extOnly.domain, "ext.demo");
     assert.deepEqual(extOnly.exports, { enabled: "read" });
 
@@ -83,13 +99,19 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
 
     const configSpec = createConfigControlObject(
         {
-            getConfigView: () => ({ control: { logLevel: "info" }, instances: [] }) as unknown as JsonValue,
+            getConfigView: () =>
+                ({ control: { logLevel: "info" }, instances: [] }) as unknown as JsonValue,
             updateConfig: async (p) => ({ updated: p ?? null }) as JsonValue,
             updateMcpConfig: async (p) => ({ mcp: p ?? null }) as JsonValue,
             updateWebConfig: async (p) => ({ web: p ?? null }) as JsonValue,
             validateConfigDraft: (p) => ({ valid: true, draft: p ?? null }) as JsonValue,
         },
-        { get revision() { return core.registry.revision; }, subscribe: () => undefined },
+        {
+            get revision() {
+                return core.registry.revision;
+            },
+            subscribe: () => undefined,
+        },
         createTestSchemaRegistry(),
     );
     const overviewSpec = createOperationalOverviewControlObject({
@@ -113,11 +135,21 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
         revision: number;
     };
     const paths = listed.objects.map((o) => o.path);
-    assert.deepEqual(Object.keys(listed.objects[0]!).sort(), ["definitionId", "kind", "path", "revision", "status", "uuid"]);
+    assert.deepEqual(Object.keys(listed.objects[0]!).sort(), [
+        "definitionId",
+        "kind",
+        "path",
+        "revision",
+        "status",
+        "uuid",
+    ]);
     assert.ok(paths.includes("/config"));
     assert.ok(paths.includes("/control/overview"));
 
-    const described = (await describeOp({ id: "2", name: "describe", payload: { path: "/config" } }, ownerCtx)) as {
+    const described = (await describeOp(
+        { id: "2", name: "describe", payload: { path: "/config" } },
+        ownerCtx,
+    )) as {
         handle: { path: string };
         methods: Array<{ name: string; allowed: boolean }>;
     };
@@ -143,29 +175,48 @@ test("object RPC port lists, describes, and invokes control-plane objects with o
     assert.equal(overviewResult.healthy, true);
 
     await assert.rejects(
-        async () => await invokeOp({ id: "6", name: "invoke", payload: { method: "get", path: "/config" } }, ctxCtx),
-        (error: unknown) => (error as { code?: string }).code === controlErrorCodes.ownerAccessDenied,
+        async () =>
+            await invokeOp(
+                { id: "6", name: "invoke", payload: { method: "get", path: "/config" } },
+                ctxCtx,
+            ),
+        (error: unknown) =>
+            (error as { code?: string }).code === controlErrorCodes.ownerAccessDenied,
     );
 
     let subscribed = 0;
     const guardedPort = createObjectRouteModule({
         objectCore: core,
-        resolveDowngradeSpace: () => ({ space: { ctxId: "ctx-demo", entryInstanceId: "local", entryInstanceName: "local", kind: "context" } }),
+        resolveDowngradeSpace: () => ({
+            space: {
+                ctxId: "ctx-demo",
+                entryInstanceId: "local",
+                entryInstanceName: "local",
+                kind: "context",
+            },
+        }),
         subscriptions: {
-            "/config": async () => { subscribed += 1; },
+            "/config": async () => {
+                subscribed += 1;
+            },
         },
     });
     const subscribeOp = guardedPort.streams?.find((entry) => entry.name === "subscribe")?.handle;
     assert.ok(subscribeOp);
     const dummyStream = {} as never;
-    await subscribeOp(dummyStream, { id: "7", name: "subscribe", payload: { path: "/config" } }, ownerCtx);
+    await subscribeOp(
+        dummyStream,
+        { id: "7", name: "subscribe", payload: { path: "/config" } },
+        ownerCtx,
+    );
     assert.equal(subscribed, 1);
     await assert.rejects(
-        async () => await subscribeOp(
-            dummyStream,
-            { id: "8", name: "subscribe", payload: { as: "ctx-demo", path: "/config" } },
-            ownerCtx,
-        ),
+        async () =>
+            await subscribeOp(
+                dummyStream,
+                { id: "8", name: "subscribe", payload: { as: "ctx-demo", path: "/config" } },
+                ownerCtx,
+            ),
         (error: unknown) => (error as { code?: string }).code === controlErrorCodes.invalidTarget,
     );
     assert.equal(subscribed, 1);

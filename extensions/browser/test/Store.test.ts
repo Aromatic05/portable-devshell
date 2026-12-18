@@ -26,14 +26,13 @@ function createSqliteConnection(): { db: DatabaseSync; connection: ExtensionData
         ): Promise<T[]> {
             return db.prepare(sql).all(...(parameters as SQLInputValue[])) as T[];
         },
-        async run(
-            sql: string,
-            parameters: readonly ExtensionSqlValue[] = [],
-        ): Promise<number> {
+        async run(sql: string, parameters: readonly ExtensionSqlValue[] = []): Promise<number> {
             const result = db.prepare(sql).run(...(parameters as SQLInputValue[]));
             return Number(result.changes);
         },
-        async transaction<T>(operation: (conn: ExtensionDatabaseConnection) => Promise<T>): Promise<T> {
+        async transaction<T>(
+            operation: (conn: ExtensionDatabaseConnection) => Promise<T>,
+        ): Promise<T> {
             db.exec("BEGIN");
             try {
                 const result = await operation(connection);
@@ -57,17 +56,28 @@ describe("BrowserStore", () => {
         const store = new BrowserStore(connection);
         try {
             await store.initialize();
-            const indexes = (db
-                .prepare("SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%' ORDER BY name")
-                .all() as { name: string; tbl_name: string }[])
-                .map(({ name, tbl_name }) => ({ name, tbl_name }));
+            const indexes = (
+                db
+                    .prepare(
+                        "SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%' ORDER BY name",
+                    )
+                    .all() as { name: string; tbl_name: string }[]
+            ).map(({ name, tbl_name }) => ({ name, tbl_name }));
             assert.deepEqual(indexes, [
                 { name: "idx_actions_instance_profile_id", tbl_name: "actions" },
                 { name: "idx_requests_instance_profile_id", tbl_name: "requests" },
             ]);
 
-            const actionCols = (db.prepare("PRAGMA index_info('idx_actions_instance_profile_id')").all() as { name: string }[]).map(c => c.name);
-            const requestCols = (db.prepare("PRAGMA index_info('idx_requests_instance_profile_id')").all() as { name: string }[]).map(c => c.name);
+            const actionCols = (
+                db.prepare("PRAGMA index_info('idx_actions_instance_profile_id')").all() as {
+                    name: string;
+                }[]
+            ).map((c) => c.name);
+            const requestCols = (
+                db.prepare("PRAGMA index_info('idx_requests_instance_profile_id')").all() as {
+                    name: string;
+                }[]
+            ).map((c) => c.name);
             assert.deepEqual(actionCols, ["instance", "profile", "id"]);
             assert.deepEqual(requestCols, ["instance", "profile", "id"]);
         } finally {
@@ -91,31 +101,55 @@ describe("BrowserStore", () => {
             }
             await store.action(targetB, "other-act", true);
 
-            const countA = db.prepare("SELECT COUNT(*) AS c FROM actions WHERE instance=? AND profile=?").get("dev", "alpha") as { c: number };
+            const countA = db
+                .prepare("SELECT COUNT(*) AS c FROM actions WHERE instance=? AND profile=?")
+                .get("dev", "alpha") as { c: number };
             assert.equal(countA.c, 5);
-            const actionsA = await store.actions(targetA) as { action: string }[];
-            assert.deepEqual(actionsA.map(r => r.action), ["act-8", "act-7", "act-6", "act-5", "act-4"]);
+            const actionsA = (await store.actions(targetA)) as { action: string }[];
+            assert.deepEqual(
+                actionsA.map((r) => r.action),
+                ["act-8", "act-7", "act-6", "act-5", "act-4"],
+            );
 
-            const actionsB = await store.actions(targetB) as { action: string }[];
-            assert.deepEqual(actionsB.map(r => r.action), ["other-act"]);
+            const actionsB = (await store.actions(targetB)) as { action: string }[];
+            assert.deepEqual(
+                actionsB.map((r) => r.action),
+                ["other-act"],
+            );
 
             for (let i = 1; i <= 7; i++) {
-                await store.request(targetA, { method: "GET", url: `https://example.test/${i}`, status: 200 });
+                await store.request(targetA, {
+                    method: "GET",
+                    url: `https://example.test/${i}`,
+                    status: 200,
+                });
             }
-            await store.request(targetB, { method: "POST", url: "https://other.test/1", status: 201 });
+            await store.request(targetB, {
+                method: "POST",
+                url: "https://other.test/1",
+                status: 201,
+            });
 
-            const reqCountA = db.prepare("SELECT COUNT(*) AS c FROM requests WHERE instance=? AND profile=?").get("dev", "alpha") as { c: number };
+            const reqCountA = db
+                .prepare("SELECT COUNT(*) AS c FROM requests WHERE instance=? AND profile=?")
+                .get("dev", "alpha") as { c: number };
             assert.equal(reqCountA.c, 4);
-            const requestsA = await store.requests(targetA) as { url: string }[];
-            assert.deepEqual(requestsA.map(r => r.url), [
-                "https://example.test/7",
-                "https://example.test/6",
-                "https://example.test/5",
-                "https://example.test/4",
-            ]);
+            const requestsA = (await store.requests(targetA)) as { url: string }[];
+            assert.deepEqual(
+                requestsA.map((r) => r.url),
+                [
+                    "https://example.test/7",
+                    "https://example.test/6",
+                    "https://example.test/5",
+                    "https://example.test/4",
+                ],
+            );
 
-            const requestsB = await store.requests(targetB) as { url: string }[];
-            assert.deepEqual(requestsB.map(r => r.url), ["https://other.test/1"]);
+            const requestsB = (await store.requests(targetB)) as { url: string }[];
+            assert.deepEqual(
+                requestsB.map((r) => r.url),
+                ["https://other.test/1"],
+            );
         } finally {
             await store.close();
         }
@@ -130,10 +164,20 @@ describe("BrowserStore", () => {
             for (let i = 1; i <= 1020; i++) {
                 await store.action(target, `a-${i}`, true);
             }
-            const count = db.prepare("SELECT COUNT(*) AS c FROM actions WHERE instance=? AND profile=?").get("dev", "default") as { c: number };
+            const count = db
+                .prepare("SELECT COUNT(*) AS c FROM actions WHERE instance=? AND profile=?")
+                .get("dev", "default") as { c: number };
             assert.equal(count.c, 1000);
-            const newest = db.prepare("SELECT action FROM actions WHERE instance=? AND profile=? ORDER BY id DESC LIMIT 1").get("dev", "default") as { action: string };
-            const oldest = db.prepare("SELECT action FROM actions WHERE instance=? AND profile=? ORDER BY id ASC LIMIT 1").get("dev", "default") as { action: string };
+            const newest = db
+                .prepare(
+                    "SELECT action FROM actions WHERE instance=? AND profile=? ORDER BY id DESC LIMIT 1",
+                )
+                .get("dev", "default") as { action: string };
+            const oldest = db
+                .prepare(
+                    "SELECT action FROM actions WHERE instance=? AND profile=? ORDER BY id ASC LIMIT 1",
+                )
+                .get("dev", "default") as { action: string };
             assert.equal(newest.action, "a-1020");
             assert.equal(oldest.action, "a-21");
         } finally {
@@ -159,12 +203,53 @@ describe("BrowserStore", () => {
             await store.removeProfile(targetA);
 
             assert.deepEqual(await store.profiles("dev"), ["beta"]);
-            assert.equal((db.prepare("SELECT COUNT(*) AS c FROM actions WHERE instance=? AND profile=?").get("dev", "alpha") as { c: number }).c, 0);
-            assert.equal((db.prepare("SELECT COUNT(*) AS c FROM requests WHERE instance=? AND profile=?").get("dev", "alpha") as { c: number }).c, 0);
-            assert.equal((db.prepare("SELECT COUNT(*) AS c FROM profile_sources WHERE instance=? AND profile=?").get("dev", "alpha") as { c: number }).c, 0);
+            assert.equal(
+                (
+                    db
+                        .prepare("SELECT COUNT(*) AS c FROM actions WHERE instance=? AND profile=?")
+                        .get("dev", "alpha") as { c: number }
+                ).c,
+                0,
+            );
+            assert.equal(
+                (
+                    db
+                        .prepare(
+                            "SELECT COUNT(*) AS c FROM requests WHERE instance=? AND profile=?",
+                        )
+                        .get("dev", "alpha") as { c: number }
+                ).c,
+                0,
+            );
+            assert.equal(
+                (
+                    db
+                        .prepare(
+                            "SELECT COUNT(*) AS c FROM profile_sources WHERE instance=? AND profile=?",
+                        )
+                        .get("dev", "alpha") as { c: number }
+                ).c,
+                0,
+            );
 
-            assert.equal((db.prepare("SELECT COUNT(*) AS c FROM actions WHERE instance=? AND profile=?").get("dev", "beta") as { c: number }).c, 1);
-            assert.equal((db.prepare("SELECT COUNT(*) AS c FROM requests WHERE instance=? AND profile=?").get("dev", "beta") as { c: number }).c, 1);
+            assert.equal(
+                (
+                    db
+                        .prepare("SELECT COUNT(*) AS c FROM actions WHERE instance=? AND profile=?")
+                        .get("dev", "beta") as { c: number }
+                ).c,
+                1,
+            );
+            assert.equal(
+                (
+                    db
+                        .prepare(
+                            "SELECT COUNT(*) AS c FROM requests WHERE instance=? AND profile=?",
+                        )
+                        .get("dev", "beta") as { c: number }
+                ).c,
+                1,
+            );
         } finally {
             await store.close();
         }

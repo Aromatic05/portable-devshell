@@ -48,9 +48,7 @@ test("skill cli.commands binding is dispatched with caller cwd", async () => {
     });
 
     assert.equal(await cli.run(["skill", "list"]), 0);
-    assert.deepEqual(calls, [
-        { id: "skill", args: ["list"], workingDirectory: process.cwd() },
-    ]);
+    assert.deepEqual(calls, [{ id: "skill", args: ["list"], workingDirectory: process.cwd() }]);
     assert.match(stdout.flush(), /"ok": true/u);
     assert.equal(stderr.flush(), "");
 });

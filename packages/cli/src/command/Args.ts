@@ -5,12 +5,18 @@ export const CliArgs = Object.freeze({
         if (argv.length !== 1) throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
         return value;
     },
-    positiveInt(value: string, flag: string, options?: { readonly max?: number; readonly min?: number }): number {
+    positiveInt(
+        value: string,
+        flag: string,
+        options?: { readonly max?: number; readonly min?: number },
+    ): number {
         const min = options?.min ?? 1;
         const max = options?.max;
         if (!/^\d+$/u.test(value)) {
             throw CliRenderError.usage(
-                options?.min !== undefined ? `${flag} must be an integer >= ${min}` : `${flag} must be a positive integer`,
+                options?.min !== undefined
+                    ? `${flag} must be an integer >= ${min}`
+                    : `${flag} must be a positive integer`,
             );
         }
         const parsed = Number.parseInt(value, 10);

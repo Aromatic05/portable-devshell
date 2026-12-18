@@ -13,10 +13,7 @@ import {
     type ToolDefinition,
 } from "@portable-devshell/shared";
 
-import {
-    getMcpModePolicy,
-    MCP_MODE_POLICIES,
-} from "../../../../src/protocol/ModePolicy.ts";
+import { getMcpModePolicy, MCP_MODE_POLICIES } from "../../../../src/protocol/ModePolicy.ts";
 import { createMcpContextSelector } from "../../../../src/protocol/context/Selector.ts";
 import { McpEndpoint } from "../../../../src/protocol/Endpoint.ts";
 import { McpEndpointBinding } from "../../../../src/protocol/Binding.ts";
@@ -198,11 +195,7 @@ test("ctxId handling is consistent across openai-session, agy-session, stateless
         const statelessSelector = createMcpContextSelector("stateless");
         assert.deepEqual(statelessSelector.bindings({ principal: "local" }), []);
         await assert.rejects(
-            statelessSelector.resolve(
-                context,
-                { command: "pwd" },
-                { principal: "local" },
-            ),
+            statelessSelector.resolve(context, { command: "pwd" }, { principal: "local" }),
             /Stateless MCP mode does not resolve a Context/u,
         );
     } finally {
@@ -271,9 +264,7 @@ test("lightweight MCP binding respects per-tool default budgets when policy over
             destroyed: false,
             end(chunk?: string | Buffer) {
                 if (chunk !== undefined) {
-                    chunks.push(
-                        Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk),
-                    );
+                    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
                 }
                 this.writableFinished = true;
             },
@@ -301,9 +292,7 @@ test("lightweight MCP binding respects per-tool default budgets when policy over
             writableEnded: false,
             writableFinished: false,
             write(chunk: string | Buffer) {
-                chunks.push(
-                    Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk),
-                );
+                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
                 return true;
             },
             writeHead(code: number, nextHeaders?: Record<string, string>) {
@@ -335,31 +324,25 @@ test("lightweight MCP binding respects per-tool default budgets when policy over
             },
             url: "/demo/mcp/stateless",
         };
-        await binding.handleRequest(
-            request as never,
-            response as never,
-            {
-                id: "req-budget",
-                jsonrpc: "2.0",
-                method: "tools/call",
-                params: {
-                    _meta: {
-                        "io.modelcontextprotocol/clientCapabilities": {},
-                        "io.modelcontextprotocol/clientInfo": {
-                            name: "test",
-                            version: "0.0.0",
-                        },
-                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        await binding.handleRequest(request as never, response as never, {
+            id: "req-budget",
+            jsonrpc: "2.0",
+            method: "tools/call",
+            params: {
+                _meta: {
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": {
+                        name: "test",
+                        version: "0.0.0",
                     },
-                    arguments: { command: "list" },
-                    name: "task_manage",
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                 },
+                arguments: { command: "list" },
+                name: "task_manage",
             },
-        );
+        });
         const body = Buffer.concat(chunks).toString("utf8");
-        const dataLine = body
-            .split("\n")
-            .find((line) => line.startsWith("data: "));
+        const dataLine = body.split("\n").find((line) => line.startsWith("data: "));
         assert.ok(dataLine, body);
         const parsed = JSON.parse(dataLine.slice("data: ".length)) as {
             result?: { content?: Array<{ text?: string }> };
@@ -371,7 +354,9 @@ test("lightweight MCP binding respects per-tool default budgets when policy over
             omittedTasks?: number;
             tasks?: Array<{ id?: string }>;
         };
-        assert.ok(Array.isArray(payload.tasks) && payload.tasks.length > 0 && payload.tasks.length < 60);
+        assert.ok(
+            Array.isArray(payload.tasks) && payload.tasks.length > 0 && payload.tasks.length < 60,
+        );
         assert.equal(payload.omittedTasks, 60 - payload.tasks.length);
     } finally {
         runtime.close();

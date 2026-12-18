@@ -29,9 +29,7 @@ export interface ExtensionContextQuery {
 
 /** Read-only access to host-owned Context discovery state. */
 export interface ExtensionContextObserveCapability {
-    list(
-        query?: ExtensionContextQuery,
-    ): Promise<readonly ExtensionContextRecord[]>;
+    list(query?: ExtensionContextQuery): Promise<readonly ExtensionContextRecord[]>;
 }
 
 export type ContextScopeCleanup = (reason: Error, sessionClosing: boolean) => Promise<void> | void;
@@ -51,11 +49,13 @@ export class ContextScopeTracker {
     track(instance: string, ctxId: string, cleanup: ContextScopeCleanup): () => void {
         const key = this.#key(instance, ctxId);
         let bucket = this.#cleanups.get(key);
-        if (bucket === undefined) this.#cleanups.set(key, (bucket = { entries: new Set(), instance }));
+        if (bucket === undefined)
+            this.#cleanups.set(key, (bucket = { entries: new Set(), instance }));
         bucket.entries.add(cleanup);
         return () => {
             bucket.entries.delete(cleanup);
-            if (bucket.entries.size === 0 && this.#cleanups.get(key) === bucket) this.#cleanups.delete(key);
+            if (bucket.entries.size === 0 && this.#cleanups.get(key) === bucket)
+                this.#cleanups.delete(key);
         };
     }
 
@@ -84,7 +84,8 @@ export class ContextScopeTracker {
 
     attachSession(sessionKey: string, instance: string, ctxId: string | undefined): void {
         let entry = this.#holders.get(sessionKey);
-        if (entry === undefined) this.#holders.set(sessionKey, (entry = { holders: new Set(), instance }));
+        if (entry === undefined)
+            this.#holders.set(sessionKey, (entry = { holders: new Set(), instance }));
         entry.holders.add(ctxId ?? OWNER_HOLDER);
     }
 
@@ -112,7 +113,8 @@ export class ContextScopeTracker {
                 toClose.push(sessionKey);
             }
         }
-        if (toClose.length > 0) await Promise.allSettled(toClose.map((sessionKey) => closeSession(sessionKey)));
+        if (toClose.length > 0)
+            await Promise.allSettled(toClose.map((sessionKey) => closeSession(sessionKey)));
     }
 
     async retireInstance(instance: string | undefined, reason: Error): Promise<void> {
@@ -123,15 +125,17 @@ export class ContextScopeTracker {
             cleanups.push(...bucket.entries);
         }
         for (const [sessionKey, entry] of this.#holders) {
-            if (instance === undefined || entry.instance === instance) this.#holders.delete(sessionKey);
+            if (instance === undefined || entry.instance === instance)
+                this.#holders.delete(sessionKey);
         }
-        if (cleanups.length > 0) await Promise.allSettled(cleanups.map((cleanup) => cleanup(reason, true)));
+        if (cleanups.length > 0)
+            await Promise.allSettled(cleanups.map((cleanup) => cleanup(reason, true)));
     }
 }
 
-export function routeCtxId(
-    invocation: { readonly subject?: { readonly id: string; readonly kind: string } },
-): string | undefined {
+export function routeCtxId(invocation: {
+    readonly subject?: { readonly id: string; readonly kind: string };
+}): string | undefined {
     return invocation.subject?.kind === "context" && invocation.subject.id.length > 0
         ? invocation.subject.id
         : undefined;

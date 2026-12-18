@@ -1,7 +1,4 @@
-import {
-    defineExtensionPoint,
-    type ExtensionPointDeclaration,
-} from "../ExtensionCore.js";
+import { defineExtensionPoint, type ExtensionPointDeclaration } from "../ExtensionCore.js";
 
 export interface WebApplicationDeclaration extends ExtensionPointDeclaration {
     readonly id: string;
@@ -83,12 +80,9 @@ export type WebPageBinding = (
     context: WebPageInvocationContext,
 ) => Promise<WebPageSnapshot> | WebPageSnapshot;
 
-export const applications = defineExtensionPoint<
-    WebApplicationDeclaration,
-    WebApplicationBinding
->("web.applications");
+export const applications = defineExtensionPoint<WebApplicationDeclaration, WebApplicationBinding>(
+    "web.applications",
+);
 
 /** Browser content mounted inside the portable-devshell Web shell. */
-export const pages = defineExtensionPoint<WebPageDeclaration, WebPageBinding>(
-    "web.pages",
-);
+export const pages = defineExtensionPoint<WebPageDeclaration, WebPageBinding>("web.pages");

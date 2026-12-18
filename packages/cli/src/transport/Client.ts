@@ -80,10 +80,7 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
     });
     return {
         approval: (instance) => createApprovalTransport(endpoint, instance),
-        cli: createCliCommandAdapter(
-            endpoint,
-            createCliCommandTransport(endpoint),
-        ),
+        cli: createCliCommandAdapter(endpoint, createCliCommandTransport(endpoint)),
         code: createCodeTransport(endpoint),
         config: createConfigTransport(endpoint),
         context: createContextTransport(endpoint),
@@ -96,10 +93,7 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
         peer: createPeerTransport(endpoint),
         reverse: createConnectionTransport(endpoint),
         runtime: (instance) => {
-            const runtime: ProcessTransport = createProcessTransport(
-                endpoint,
-                instance,
-            );
+            const runtime: ProcessTransport = createProcessTransport(endpoint, instance);
             return createCliRuntimeAdapter(endpoint, instance, runtime);
         },
         server: createServerTransport(endpoint, { clientKind: "cli" }),

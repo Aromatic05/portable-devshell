@@ -1,14 +1,6 @@
 import { diffWords } from "diff";
-import {
-    getLanguageFromPath,
-    highlightCode,
-} from "@earendil-works/pi-coding-agent";
-import {
-    Container,
-    Spacer,
-    Text,
-    type Component,
-} from "@earendil-works/pi-tui";
+import { getLanguageFromPath, highlightCode } from "@earendil-works/pi-coding-agent";
+import { Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
 
 import type { JsonValue } from "@portable-devshell/shared";
 
@@ -31,8 +23,7 @@ export interface ParsedEditOperation {
 }
 
 type DiffEntry =
-    | { kind: "ellipsis" }
-    | { content: string; kind: "row"; line: number; prefix: "+" | "-" | " " };
+    { kind: "ellipsis" } | { content: string; kind: "row"; line: number; prefix: "+" | "-" | " " };
 
 export function renderFileEditCallComponent(
     args: unknown,
@@ -41,16 +32,9 @@ export function renderFileEditCallComponent(
 ): Component {
     const changes = stringField(asRecord(args) ?? {}, "changes") ?? "";
     const component =
-        context.lastComponent instanceof Container
-            ? context.lastComponent
-            : new Container();
+        context.lastComponent instanceof Container ? context.lastComponent : new Container();
     component.clear();
-    buildCallComponent(
-        component,
-        parseEditChangeSet(changes),
-        theme,
-        context.expanded,
-    );
+    buildCallComponent(component, parseEditChangeSet(changes), theme, context.expanded);
     return component;
 }
 
@@ -61,57 +45,38 @@ export function renderFileEditResultComponent(
     context: PiToolRenderContextLike,
 ): Component {
     const component =
-        context.lastComponent instanceof Container
-            ? context.lastComponent
-            : new Container();
+        context.lastComponent instanceof Container ? context.lastComponent : new Container();
     component.clear();
     if (context.isError || detailsHaveFailure(result.details)) {
         const lines = textContentLines(result);
         if (lines.length > 0) {
             component.addChild(
-                new Text(
-                    lines.map((line) => theme.fg("error", line)).join("\n"),
-                    0,
-                    0,
-                ),
+                new Text(lines.map((line) => theme.fg("error", line)).join("\n"), 0, 0),
             );
         }
         return component;
     }
 
-    const operations = parseEditChangeSet(
-        stringField(asRecord(context.args) ?? {}, "changes"),
-    );
+    const operations = parseEditChangeSet(stringField(asRecord(context.args) ?? {}, "changes"));
     const results = operationRecords(result.details);
     let rendered = false;
     for (const [index, operation] of operations.entries()) {
-        if (operation.kind === "write" || operation.kind === "rewrite")
-            continue;
+        if (operation.kind === "write" || operation.kind === "rewrite") continue;
         const operationResult = results[index];
         const diff =
-            operationResult === undefined
-                ? undefined
-                : stringField(operationResult, "diff");
+            operationResult === undefined ? undefined : stringField(operationResult, "diff");
         if (diff === undefined) continue;
         if (rendered) component.addChild(new Spacer(1));
-        component.addChild(
-            new Text(renderWorkerUnifiedDiff(diff, theme), 0, 0),
-        );
+        component.addChild(new Text(renderWorkerUnifiedDiff(diff, theme), 0, 0));
         rendered = true;
     }
     return component;
 }
 
-export function formatFileEditStaticCall(
-    changes: string | undefined,
-    theme?: PiThemeLike,
-): string {
+export function formatFileEditStaticCall(changes: string | undefined, theme?: PiThemeLike): string {
     const operations = parseEditChangeSet(changes);
-    if (operations.length === 0)
-        return style(theme, "toolTitle", "file_edit", true);
-    return operations
-        .map((operation) => staticHeader(operation, theme))
-        .join("\n");
+    if (operations.length === 0) return style(theme, "toolTitle", "file_edit", true);
+    return operations.map((operation) => staticHeader(operation, theme)).join("\n");
 }
 
 export function renderFileEditFallback(
@@ -122,29 +87,22 @@ export function renderFileEditFallback(
     const lines: string[] = [];
     for (const operation of operationRecords(value)) {
         const diff = stringField(operation, "diff");
-        if (diff !== undefined)
-            lines.push(renderWorkerUnifiedDiff(diff, theme));
+        if (diff !== undefined) lines.push(renderWorkerUnifiedDiff(diff, theme));
         const error = asRecord(operation.error);
-        const message =
-            error === undefined ? undefined : stringField(error, "message");
+        const message = error === undefined ? undefined : stringField(error, "message");
         if (message !== undefined) lines.push(message);
     }
     return lines;
 }
 
-export function parseEditChangeSet(
-    changes: string | undefined,
-): ParsedEditOperation[] {
+export function parseEditChangeSet(changes: string | undefined): ParsedEditOperation[] {
     if (changes === undefined) return [];
     const rawLines = changes.replace(/\r\n?/gu, "\n").split("\n");
     const lines =
-        rawLines.length > 0 &&
-        /^instance:[ \t]*[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(rawLines[0]!)
+        rawLines.length > 0 && /^instance:[ \t]*[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(rawLines[0]!)
             ? rawLines.slice(1)
             : rawLines;
-    const canonical =
-        lines.find((line) => line.trim().length > 0)?.trim() ===
-        "*** Begin Patch";
+    const canonical = lines.find((line) => line.trim().length > 0)?.trim() === "*** Begin Patch";
     let end = lines.length;
     while (end > 0 && lines[end - 1]!.trim() === "") end -= 1;
     if (canonical && lines[end - 1]?.trim() === "*** End Edit") {
@@ -156,14 +114,11 @@ export function parseEditChangeSet(
             end = previous;
         }
     }
-    if (
-        ["*** End Edit", "*** End Patch"].includes(lines[end - 1]?.trim() ?? "")
-    ) {
+    if (["*** End Edit", "*** End Patch"].includes(lines[end - 1]?.trim() ?? "")) {
         end -= 1;
     }
     const operations: ParsedEditOperation[] = [];
-    const header =
-        /^\*\*\* (Add|Update|Write|Patch|Rewrite|Delete|Move) File:\s*(.+)$/u;
+    const header = /^\*\*\* (Add|Update|Write|Patch|Rewrite|Delete|Move) File:\s*(.+)$/u;
     let index = 0;
     while (index < end) {
         const match = lines[index]!.match(header);
@@ -186,26 +141,19 @@ export function parseEditChangeSet(
             target = lines[index]?.match(/^\*\*\* To:\s*(.+)$/u)?.[1]?.trim();
             if (target !== undefined) index += 1;
         } else if (kind === "patch") {
-            target = lines[index]
-                ?.match(/^\*\*\* Move to:\s*(.+)$/u)?.[1]
-                ?.trim();
+            target = lines[index]?.match(/^\*\*\* Move to:\s*(.+)$/u)?.[1]?.trim();
             if (target !== undefined) index += 1;
         }
         const body: string[] = [];
         while (index < end) {
             const line = lines[index]!;
-            if (
-                header.test(line) ||
-                line === "*** End Edit" ||
-                line === "*** End Patch"
-            ) {
+            if (header.test(line) || line === "*** End Edit" || line === "*** End Patch") {
                 break;
             }
             body.push(line);
             index += 1;
         }
-        const supportsPrefixedBody =
-            directive === "Add" || (canonical && kind === "rewrite");
+        const supportsPrefixedBody = directive === "Add" || (canonical && kind === "rewrite");
         const trimmedBody = trimTrailingEmptyLines(body);
         const decodePrefixed =
             supportsPrefixedBody &&
@@ -213,18 +161,13 @@ export function parseEditChangeSet(
             trimmedBody.every((line) => line.startsWith("+"));
         const decodedLines = decodePrefixed
             ? trimmedBody.map((line) => line.slice(1))
-            : kind === "patch" &&
-                target !== undefined &&
-                body.every((line) => line === "")
+            : kind === "patch" && target !== undefined && body.every((line) => line === "")
               ? []
               : body;
         const content = decodedLines.join("\n").replace(/\n$/u, "");
         // Worker lowers an Update with Move to into a Patch followed by Move.
         // Keep the same ordering so each result diff maps to its own operation.
-        if (
-            kind !== "move" &&
-            (kind !== "patch" || target === undefined || content.length > 0)
-        ) {
+        if (kind !== "move" && (kind !== "patch" || target === undefined || content.length > 0)) {
             operations.push({ body: content, kind, path: firstPath });
         }
         if (kind === "move" || target !== undefined) {
@@ -245,14 +188,10 @@ function trimTrailingEmptyLines(lines: readonly string[]): string[] {
     return lines.slice(0, end);
 }
 
-export function renderWorkerUnifiedDiff(
-    diff: string,
-    theme: PiThemeLike,
-): string {
+export function renderWorkerUnifiedDiff(diff: string, theme: PiThemeLike): string {
     const entries = parseUnifiedDiff(diff);
     const rows = entries.filter(
-        (entry): entry is Extract<DiffEntry, { kind: "row" }> =>
-            entry.kind === "row",
+        (entry): entry is Extract<DiffEntry, { kind: "row" }> => entry.kind === "row",
     );
     const width = Math.max(1, ...rows.map((row) => String(row.line).length));
     const output: string[] = [];
@@ -260,9 +199,7 @@ export function renderWorkerUnifiedDiff(
     while (index < entries.length) {
         const entry = entries[index]!;
         if (entry.kind === "ellipsis") {
-            output.push(
-                theme.fg("toolDiffContext", ` ${"".padStart(width, " ")} ...`),
-            );
+            output.push(theme.fg("toolDiffContext", ` ${"".padStart(width, " ")} ...`));
             index += 1;
             continue;
         }
@@ -300,10 +237,8 @@ export function renderWorkerUnifiedDiff(
                     ),
                 );
             } else {
-                for (const row of removed)
-                    output.push(renderDiffRow(row, width, theme));
-                for (const row of added)
-                    output.push(renderDiffRow(row, width, theme));
+                for (const row of removed) output.push(renderDiffRow(row, width, theme));
+                for (const row of added) output.push(renderDiffRow(row, width, theme));
             }
             continue;
         }
@@ -330,18 +265,12 @@ function buildCallComponent(
     }
 }
 
-function renderHeader(
-    operation: ParsedEditOperation,
-    theme: PiThemeLike,
-): string {
+function renderHeader(operation: ParsedEditOperation, theme: PiThemeLike): string {
     const { label, path } = displayIdentity(operation);
     return `${theme.fg("toolTitle", theme.bold(label))} ${theme.fg("toolOutput", path)}`;
 }
 
-function staticHeader(
-    operation: ParsedEditOperation,
-    theme?: PiThemeLike,
-): string {
+function staticHeader(operation: ParsedEditOperation, theme?: PiThemeLike): string {
     const { label, path } = displayIdentity(operation);
     return joinCall(style(theme, "toolTitle", label, true), [path], theme);
 }
@@ -369,12 +298,7 @@ function renderOperationBody(
     theme: PiThemeLike,
 ): string {
     if (operation.kind === "write" || operation.kind === "rewrite") {
-        return renderWritePreview(
-            operation.path,
-            operation.body,
-            expanded,
-            theme,
-        );
+        return renderWritePreview(operation.path, operation.body, expanded, theme);
     }
     return "";
 }
@@ -389,9 +313,7 @@ function renderWritePreview(
     const normalized = content.replace(/\t/gu, "   ");
     const language = getLanguageFromPath(path);
     const lines =
-        language === undefined
-            ? normalized.split("\n")
-            : highlightCode(normalized, language);
+        language === undefined ? normalized.split("\n") : highlightCode(normalized, language);
     while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
     const limit = expanded ? lines.length : writeCollapsedLineLimit;
     const visible = lines.slice(0, limit);
@@ -459,10 +381,7 @@ function renderDiffRow(
             : row.prefix === "-"
               ? "toolDiffRemoved"
               : "toolDiffContext";
-    return theme.fg(
-        role,
-        `${row.prefix}${String(row.line).padStart(width, " ")} ${row.content}`,
-    );
+    return theme.fg(role, `${row.prefix}${String(row.line).padStart(width, " ")} ${row.content}`);
 }
 
 function renderIntraLineDiff(
@@ -502,30 +421,22 @@ function renderIntraLineDiff(
     return { added, removed };
 }
 
-function operationRecords(
-    value: JsonValue | undefined,
-): Array<Record<string, unknown>> {
+function operationRecords(value: JsonValue | undefined): Array<Record<string, unknown>> {
     const record = asRecord(value);
     return record !== undefined && Array.isArray(record.operations)
         ? record.operations
               .map(asRecord)
-              .filter(
-                  (item): item is Record<string, unknown> => item !== undefined,
-              )
+              .filter((item): item is Record<string, unknown> => item !== undefined)
         : [];
 }
 
 function detailsHaveFailure(value: JsonValue | undefined): boolean {
-    return operationRecords(value).some(
-        (operation) => operation.status === "failed",
-    );
+    return operationRecords(value).some((operation) => operation.status === "failed");
 }
 
 function textContentLines(result: PiToolRenderResultLike): string[] {
     return result.content
-        .filter(
-            (entry) => entry.type === "text" && typeof entry.text === "string",
-        )
+        .filter((entry) => entry.type === "text" && typeof entry.text === "string")
         .flatMap((entry) => entry.text!.split("\n"));
 }
 
@@ -535,35 +446,20 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
         : undefined;
 }
 
-function stringField(
-    record: Record<string, unknown>,
-    key: string,
-): string | undefined {
+function stringField(record: Record<string, unknown>, key: string): string | undefined {
     return typeof record[key] === "string" ? record[key] : undefined;
 }
 
-function joinCall(
-    title: string,
-    values: Array<string | undefined>,
-    theme?: PiThemeLike,
-): string {
+function joinCall(title: string, values: Array<string | undefined>, theme?: PiThemeLike): string {
     return [
         title,
         ...values
-            .filter(
-                (value): value is string =>
-                    value !== undefined && value.length > 0,
-            )
+            .filter((value): value is string => value !== undefined && value.length > 0)
             .map((value) => style(theme, "toolOutput", value)),
     ].join(" ");
 }
 
-function style(
-    theme: PiThemeLike | undefined,
-    role: string,
-    text: string,
-    bold = false,
-): string {
+function style(theme: PiThemeLike | undefined, role: string, text: string, bold = false): string {
     if (theme === undefined) return text;
     return theme.fg(role, bold ? theme.bold(text) : text);
 }

@@ -1,12 +1,23 @@
 import type { InstanceRegistry } from "../Registry.js";
-import { applyConfigInstancePatch, canRebuildWorker, configInstanceRequiresRestart, createRemoteError, controlErrorCodes, normalizeConfigInstanceDraft, parseConfigInstanceTargetRequest, parseConfigUpdateInstanceRequest, type ConfigUpdateInstanceRequest, type ControlConfig, type JsonValue, runtimeErrorCodes, } from "@portable-devshell/shared";
+import {
+    applyConfigInstancePatch,
+    canRebuildWorker,
+    configInstanceRequiresRestart,
+    createRemoteError,
+    controlErrorCodes,
+    normalizeConfigInstanceDraft,
+    parseConfigInstanceTargetRequest,
+    parseConfigUpdateInstanceRequest,
+    type ConfigUpdateInstanceRequest,
+    type ControlConfig,
+    type JsonValue,
+    runtimeErrorCodes,
+} from "@portable-devshell/shared";
 
 import type { Instance } from "@portable-devshell/core";
 import type { ObjectRegistry } from "../../object/Api.js";
 import type { InstanceMcpRuntimePort } from "../Mcp.js";
-import {
-    type ConfigEngine,
-} from "../../config/engine/index.js";
+import { type ConfigEngine } from "../../config/engine/index.js";
 import type { ConfigRuntimeChangeSet } from "../../config/engine/Api.js";
 
 import type { InstanceEditorCoordinatorOptions } from "./Options.js";
@@ -68,9 +79,7 @@ export class InstanceReconfigurationCoordinator {
         );
         if (existing === undefined) throw missingInstance(request.instanceName);
         const instance = this.#engine.readInput(() =>
-            normalizeConfigInstanceDraft(
-                applyConfigInstancePatch(existing, request.patch),
-            ),
+            normalizeConfigInstanceDraft(applyConfigInstancePatch(existing, request.patch)),
         );
         if (!existing.enabled && instance.enabled) {
             await this.#cleanup.assertInstanceCleanupSettled(existing.name, false);
@@ -81,9 +90,7 @@ export class InstanceReconfigurationCoordinator {
             instance.enabled &&
             configInstanceRequiresRestart(existing, instance);
         return {
-            authChanged:
-                JSON.stringify(existing.mcp.auth) !==
-                JSON.stringify(instance.mcp.auth),
+            authChanged: JSON.stringify(existing.mcp.auth) !== JSON.stringify(instance.mcp.auth),
             descriptor,
             existing,
             instance,
@@ -103,16 +110,15 @@ export class InstanceReconfigurationCoordinator {
                 operation: "update",
                 status: snapshot.status,
             },
-            message: snapshot.reverse?.managementMode === "selfManaged"
-                ? `Disconnect self-managed instance ${plan.target} before rebuilding its worker configuration.`
-                : `Instance ${plan.target} must be stopped before rebuilding its worker configuration.`,
+            message:
+                snapshot.reverse?.managementMode === "selfManaged"
+                    ? `Disconnect self-managed instance ${plan.target} before rebuilding its worker configuration.`
+                    : `Instance ${plan.target} must be stopped before rebuilding its worker configuration.`,
             retryable: false,
         });
     }
 
-    prepareUpdate(
-        plan: InstanceConfigUpdatePlan,
-    ): PreparedInstanceDescriptor | undefined {
+    prepareUpdate(plan: InstanceConfigUpdatePlan): PreparedInstanceDescriptor | undefined {
         return this.#prepareInstanceDescriptor(
             plan.instance,
             plan.descriptor,
@@ -144,15 +150,10 @@ export class InstanceReconfigurationCoordinator {
             plan.descriptor,
             preparedDescriptor,
         ).catch((error) => failures.push(error));
-        await this.syncMcpEndpoint(plan.existing.name).catch((error) =>
-            failures.push(error),
-        );
+        await this.syncMcpEndpoint(plan.existing.name).catch((error) => failures.push(error));
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1) {
-            throw new AggregateError(
-                failures,
-                `Failed to restore instance ${plan.existing.name}.`,
-            );
+            throw new AggregateError(failures, `Failed to restore instance ${plan.existing.name}.`);
         }
     }
 
@@ -161,11 +162,7 @@ export class InstanceReconfigurationCoordinator {
         plan: InstanceConfigUpdatePlan | undefined,
         preparedDescriptor: PreparedInstanceDescriptor | undefined,
     ): Promise<void> {
-        await this.#persistInstanceConfig(
-            nextConfig,
-            preparedDescriptor,
-            plan?.descriptor,
-        );
+        await this.#persistInstanceConfig(nextConfig, preparedDescriptor, plan?.descriptor);
     }
 
     async applyPreparedUpdate(
@@ -215,8 +212,7 @@ export class InstanceReconfigurationCoordinator {
     }
 
     async updateInstanceConfig(params: JsonValue | undefined): Promise<JsonValue> {
-        const request = this.#engine.readInput(() =>
-            parseConfigUpdateInstanceRequest(params));
+        const request = this.#engine.readInput(() => parseConfigUpdateInstanceRequest(params));
         await this.#cleanup.assertInstanceCleanupSettled(request.instanceName);
         const committed = await this.#engine.runExclusive(
             async () => await this.#updateInstanceConfig(params),
@@ -224,11 +220,8 @@ export class InstanceReconfigurationCoordinator {
         return await this.#completeCommittedUpdate(committed);
     }
 
-    async #updateInstanceConfig(
-        params: JsonValue | undefined,
-    ): Promise<CommittedInstanceUpdate> {
-        const request = this.#engine.readInput(() =>
-            parseConfigUpdateInstanceRequest(params));
+    async #updateInstanceConfig(params: JsonValue | undefined): Promise<CommittedInstanceUpdate> {
+        const request = this.#engine.readInput(() => parseConfigUpdateInstanceRequest(params));
         const currentConfig = this.#engine.current;
         const plan = await this.createUpdatePlan(request, currentConfig);
         const nextConfig = this.#engine.validateConfig({
@@ -271,7 +264,8 @@ export class InstanceReconfigurationCoordinator {
 
     async enableInstance(params: JsonValue | undefined): Promise<JsonValue> {
         const { instanceName } = this.#engine.readInput(() =>
-            parseConfigInstanceTargetRequest(params));
+            parseConfigInstanceTargetRequest(params),
+        );
         await this.#cleanup.assertInstanceCleanupSettled(instanceName);
         const committed = await this.#engine.runExclusive(
             async () => await this.#setInstanceEnabled(instanceName, true),
@@ -281,7 +275,8 @@ export class InstanceReconfigurationCoordinator {
 
     async disableInstance(params: JsonValue | undefined): Promise<JsonValue> {
         const { instanceName } = this.#engine.readInput(() =>
-            parseConfigInstanceTargetRequest(params));
+            parseConfigInstanceTargetRequest(params),
+        );
         await this.#cleanup.assertInstanceCleanupSettled(instanceName);
         const committed = await this.#engine.runExclusive(
             async () => await this.#setInstanceEnabled(instanceName, false),
@@ -294,9 +289,7 @@ export class InstanceReconfigurationCoordinator {
         enabled: boolean,
     ): Promise<CommittedInstanceUpdate> {
         const currentConfig = this.#engine.current;
-        const existing = currentConfig.instances.find(
-            (entry) => entry.name === instanceName,
-        );
+        const existing = currentConfig.instances.find((entry) => entry.name === instanceName);
         if (existing === undefined) throw missingInstance(instanceName);
         const instance = normalizeConfigInstanceDraft(
             applyConfigInstancePatch(existing, { enabled }),
@@ -308,19 +301,11 @@ export class InstanceReconfigurationCoordinator {
             ),
         });
         const descriptor = this.#instanceRegistry.get(instanceName);
-        const preparedDescriptor = this.#prepareInstanceDescriptor(
-            instance,
-            descriptor,
-            false,
-        );
+        const preparedDescriptor = this.#prepareInstanceDescriptor(instance, descriptor, false);
         await this.#cleanup.assertInstanceCleanupSettled(instanceName, false);
         const release = this.#cleanup.reserveCommittedCleanup(instanceName);
         try {
-            await this.#persistInstanceConfig(
-                nextConfig,
-                preparedDescriptor,
-                descriptor,
-            );
+            await this.#persistInstanceConfig(nextConfig, preparedDescriptor, descriptor);
             await this.#applyPersistedChanges({
                 currentConfig,
                 descriptor,
@@ -338,13 +323,14 @@ export class InstanceReconfigurationCoordinator {
                         target: instanceName,
                     },
                 ]),
-                cleanup: () => this.#cleanupCommittedInstanceChangeWithDebt(
-                    existing,
-                    instance,
-                    descriptor,
-                    preparedDescriptor,
-                    false,
-                ),
+                cleanup: () =>
+                    this.#cleanupCommittedInstanceChangeWithDebt(
+                        existing,
+                        instance,
+                        descriptor,
+                        preparedDescriptor,
+                        false,
+                    ),
                 release,
             };
         } catch (error) {
@@ -391,11 +377,7 @@ export class InstanceReconfigurationCoordinator {
             const failures: unknown[] = [error];
             if (hotApplied) {
                 await this.#engine
-                    .rollbackRuntime(
-                        input.nextConfig,
-                        input.currentConfig,
-                        input.runtimeChanges,
-                    )
+                    .rollbackRuntime(input.nextConfig, input.currentConfig, input.runtimeChanges)
                     .catch((rollbackError) => failures.push(rollbackError));
             }
             if (this.#engine.current !== input.currentConfig) {
@@ -439,7 +421,9 @@ export class InstanceReconfigurationCoordinator {
             const current = this.#instanceRegistry.get(existing.name);
             if (current !== undefined)
                 await this.#instanceRegistry
-                    .remove(existing.name, current, () => this.#objectRegistry.notify("instance", "registry"))
+                    .remove(existing.name, current, () =>
+                        this.#objectRegistry.notify("instance", "registry"),
+                    )
                     .catch((error) => failures.push(error));
             if (existing.enabled) {
                 try {
@@ -453,7 +437,9 @@ export class InstanceReconfigurationCoordinator {
             try {
                 const current = this.#instanceRegistry.get(existing.name);
                 if (current !== undefined && current !== descriptor) {
-                    await this.#instanceRegistry.remove(existing.name, current, () => this.#objectRegistry.notify("instance", "registry"));
+                    await this.#instanceRegistry.remove(existing.name, current, () =>
+                        this.#objectRegistry.notify("instance", "registry"),
+                    );
                 }
                 descriptor.update(existing);
                 if (this.#instanceRegistry.get(existing.name) !== descriptor)
@@ -464,16 +450,11 @@ export class InstanceReconfigurationCoordinator {
             }
         }
         this.#objectRegistry.notify("instance", "registry");
-        if (
-            preparedDescriptor !== undefined &&
-            preparedDescriptor !== restored
-        ) {
+        if (preparedDescriptor !== undefined && preparedDescriptor !== restored) {
             await closeDescriptorResourcesBestEffort(
                 preparedDescriptor,
                 this.#finalizeRuntimeInstance,
-            ).catch(
-                (error) => failures.push(error),
-            );
+            ).catch((error) => failures.push(error));
         }
         if (descriptor !== undefined && !descriptor.lifecycle.active && descriptor !== restored) {
             await closeDescriptorResourcesBestEffort(
@@ -482,10 +463,7 @@ export class InstanceReconfigurationCoordinator {
             ).catch((error) => failures.push(error));
         }
         if (failures.length > 0)
-            throw new AggregateError(
-                failures,
-                `Failed to restore instance ${existing.name}.`,
-            );
+            throw new AggregateError(failures, `Failed to restore instance ${existing.name}.`);
     }
 
     #prepareInstanceDescriptor(
@@ -508,10 +486,8 @@ export class InstanceReconfigurationCoordinator {
     ): Promise<void> {
         if (!instance.enabled) {
             if (descriptor !== undefined) {
-                const pending = this.#instanceRegistry.detach(
-                    instance.name,
-                    descriptor,
-                    () => this.#objectRegistry.notify("instance", "registry"),
+                const pending = this.#instanceRegistry.detach(instance.name, descriptor, () =>
+                    this.#objectRegistry.notify("instance", "registry"),
                 )?.retirement;
                 if (pending !== undefined) this.#pendingRetirements.set(descriptor, pending);
             }
@@ -526,13 +502,9 @@ export class InstanceReconfigurationCoordinator {
         }
         if (rebuildRequired) {
             if (preparedDescriptor === undefined)
-                throw new Error(
-                    `Missing prepared descriptor for ${instance.name}.`,
-                );
-            const pending = this.#instanceRegistry.detach(
-                instance.name,
-                descriptor,
-                () => this.#objectRegistry.notify("instance", "registry"),
+                throw new Error(`Missing prepared descriptor for ${instance.name}.`);
+            const pending = this.#instanceRegistry.detach(instance.name, descriptor, () =>
+                this.#objectRegistry.notify("instance", "registry"),
             )?.retirement;
             if (pending !== undefined) this.#pendingRetirements.set(descriptor, pending);
             return;
@@ -544,9 +516,7 @@ export class InstanceReconfigurationCoordinator {
     async syncMcpEndpoint(instanceName: string): Promise<void> {
         if (this.#mcp === undefined) return;
         const config = this.#engine.current;
-        const instance = config.instances.find(
-            (entry) => entry.name === instanceName,
-        );
+        const instance = config.instances.find((entry) => entry.name === instanceName);
         const descriptor = this.#instanceRegistry.get(instanceName);
         if (
             !config.mcp.enabled ||
@@ -558,10 +528,7 @@ export class InstanceReconfigurationCoordinator {
             this.#mcp.unregisterInstance(instanceName);
             return;
         }
-        this.#mcp.registerInstance(
-            instanceName,
-            instance.mcp.auth,
-        );
+        this.#mcp.registerInstance(instanceName, instance.mcp.auth);
     }
 
     async #persistInstanceConfig(
@@ -572,10 +539,7 @@ export class InstanceReconfigurationCoordinator {
         try {
             await this.#engine.persist(config);
         } catch (error) {
-            if (
-                preparedDescriptor === undefined ||
-                preparedDescriptor === currentDescriptor
-            )
+            if (preparedDescriptor === undefined || preparedDescriptor === currentDescriptor)
                 throw error;
             try {
                 await closeDescriptorResourcesBestEffort(
@@ -619,10 +583,7 @@ export class InstanceReconfigurationCoordinator {
                 failures.push(error);
             }
             if (stopped) {
-                await closeDescriptorResourcesBestEffort(
-                    descriptor,
-                    this.#finalizeRuntimeInstance,
-                )
+                await closeDescriptorResourcesBestEffort(descriptor, this.#finalizeRuntimeInstance)
                     .then(() => this.#cleanup.releaseDescriptor(existing.name))
                     .catch((error) => failures.push(error));
             }
@@ -652,17 +613,14 @@ export class InstanceReconfigurationCoordinator {
                 await this.syncMcpEndpoint(existing.name);
             } catch (error) {
                 failures.push(error);
-                if (
-                    this.#instanceRegistry.get(existing.name) ===
-                    preparedDescriptor
-                ) {
+                if (this.#instanceRegistry.get(existing.name) === preparedDescriptor) {
                     await this.#instanceRegistry
-                        .remove(existing.name, preparedDescriptor, () => this.#objectRegistry.notify("instance", "registry"))
-                        .catch((cleanupError) =>
-                            failures.push(cleanupError),
-                        );
-                    await this.syncMcpEndpoint(existing.name).catch(
-                        (cleanupError) => failures.push(cleanupError),
+                        .remove(existing.name, preparedDescriptor, () =>
+                            this.#objectRegistry.notify("instance", "registry"),
+                        )
+                        .catch((cleanupError) => failures.push(cleanupError));
+                    await this.syncMcpEndpoint(existing.name).catch((cleanupError) =>
+                        failures.push(cleanupError),
                     );
                 }
                 await closeDescriptorResourcesBestEffort(
@@ -673,9 +631,7 @@ export class InstanceReconfigurationCoordinator {
             await closeDescriptorResourcesBestEffort(
                 descriptor,
                 this.#finalizeRuntimeInstance,
-            ).catch(
-                (error) => failures.push(error),
-            );
+            ).catch((error) => failures.push(error));
         }
         return failures;
     }
@@ -687,11 +643,7 @@ export class InstanceReconfigurationCoordinator {
         preparedDescriptor: PreparedInstanceDescriptor | undefined,
         rebuildRequired: boolean,
     ): Promise<InstanceCleanupStatus> {
-        if (
-            existing.enabled &&
-            !next.enabled &&
-            descriptor !== undefined
-        ) {
+        if (existing.enabled && !next.enabled && descriptor !== undefined) {
             this.#cleanup.retainDescriptor(existing.name, descriptor);
         }
         return await this.#cleanup.cleanupCommittedInstanceChangeWithDebt(
@@ -707,19 +659,19 @@ export class InstanceReconfigurationCoordinator {
                     this.#pendingRetirements.delete(descriptor);
                     await retirement?.catch((error) => failures.push(error));
                 }
-                failures.push(...(await this.#cleanupCommittedInstanceChange(
-                    existing,
-                    next,
-                    descriptor,
-                    preparedDescriptor,
-                    rebuildRequired,
-                )));
+                failures.push(
+                    ...(await this.#cleanupCommittedInstanceChange(
+                        existing,
+                        next,
+                        descriptor,
+                        preparedDescriptor,
+                        rebuildRequired,
+                    )),
+                );
                 return failures;
             },
         );
     }
-
-
 }
 
 function missingInstance(instanceName: string): Error {

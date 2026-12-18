@@ -15,7 +15,10 @@ fn is_effective_root() -> bool {
 }
 
 #[cfg(unix)]
-fn open_dir_nofollow(parent_fd: Option<libc::c_int>, name: &std::ffi::OsStr) -> Result<libc::c_int, String> {
+fn open_dir_nofollow(
+    parent_fd: Option<libc::c_int>,
+    name: &std::ffi::OsStr,
+) -> Result<libc::c_int, String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let c_name = CString::new(name.as_bytes())
@@ -44,7 +47,10 @@ fn set_dir_mode_under_root(root_fd: libc::c_int, rel_dir: &Path, mode: u32) -> R
             if let Some(fd) = owned_fd {
                 unsafe { libc::close(fd) };
             }
-            return Err(format!("non-normal path component in {}", rel_dir.display()));
+            return Err(format!(
+                "non-normal path component in {}",
+                rel_dir.display()
+            ));
         };
         let next_fd = match open_dir_nofollow(Some(current_fd), segment) {
             Ok(fd) => fd,
@@ -120,10 +126,7 @@ pub fn extract_rootfs(
     fs::create_dir_all(parent)
         .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
 
-    let staging = parent.join(format!(
-        ".staging-extract-{}",
-        std::process::id()
-    ));
+    let staging = parent.join(format!(".staging-extract-{}", std::process::id()));
     if staging.exists() {
         let _ = fs::remove_dir_all(&staging);
     }
@@ -138,7 +141,8 @@ pub fn extract_rootfs(
 
     // Arch x86_64 official bootstrap tarballs nest files inside `root.x86_64/`.
     let nested_x64 = staging.join("root.x86_64");
-    let new_root = if fs::symlink_metadata(&nested_x64).is_ok_and(|meta| meta.file_type().is_dir()) {
+    let new_root = if fs::symlink_metadata(&nested_x64).is_ok_and(|meta| meta.file_type().is_dir())
+    {
         nested_x64.clone()
     } else {
         staging.clone()
@@ -147,8 +151,13 @@ pub fn extract_rootfs(
     // Prepare and validate the staged tree before replacing the live rootfs.
     let prepared = (|| {
         let root = crate::rootfs_fs::RootfsDir::open(&new_root)?;
-        if !root.is_executable_file("usr/bin/bash")? || !root.is_executable_file("usr/bin/pacman")? {
-            return Err("archive is not an Arch rootfs (missing executable usr/bin/bash or usr/bin/pacman)".to_string());
+        if !root.is_executable_file("usr/bin/bash")?
+            || !root.is_executable_file("usr/bin/pacman")?
+        {
+            return Err(
+                "archive is not an Arch rootfs (missing executable usr/bin/bash or usr/bin/pacman)"
+                    .to_string(),
+            );
         }
         prepare_arch_rootfs(&new_root, mirror, None, arch)
     })();
@@ -236,15 +245,13 @@ fn unpack_tar<R: Read>(reader: R, staging: &Path) -> Result<(), String> {
     #[cfg(unix)]
     let root_fd = open_dir_nofollow(None, staging.as_os_str())?;
 
-    let entries = archive
-        .entries()
-        .map_err(|err| {
-            #[cfg(unix)]
-            unsafe {
-                libc::close(root_fd);
-            }
-            format!("failed to read tar entries: {err}")
-        })?;
+    let entries = archive.entries().map_err(|err| {
+        #[cfg(unix)]
+        unsafe {
+            libc::close(root_fd);
+        }
+        format!("failed to read tar entries: {err}")
+    })?;
 
     // Collect deferred directory modes so read-only directories (e.g. ca-certificates/cadir)
     // do not block extracting files inside them.
@@ -252,8 +259,7 @@ fn unpack_tar<R: Read>(reader: R, staging: &Path) -> Result<(), String> {
 
     let result: Result<(), String> = (|| {
         for entry_res in entries {
-            let mut entry =
-                entry_res.map_err(|err| format!("failed to read tar entry: {err}"))?;
+            let mut entry = entry_res.map_err(|err| format!("failed to read tar entry: {err}"))?;
             let entry_type = entry.header().entry_type();
             let rel_path = entry
                 .path()
@@ -274,7 +280,10 @@ fn unpack_tar<R: Read>(reader: R, staging: &Path) -> Result<(), String> {
                     let dst = staging.join(&clean_rel);
                     if let Some(parent) = dst.parent() {
                         fs::create_dir_all(parent).map_err(|err| {
-                            format!("failed to create parent dir for {}: {err}", rel_path.display())
+                            format!(
+                                "failed to create parent dir for {}: {err}",
+                                rel_path.display()
+                            )
                         })?;
                     }
                     let _ = fs::remove_file(&dst);

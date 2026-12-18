@@ -6,10 +6,7 @@ import { ControlHttpServer } from "../../../control/src/server/http/index.ts";
 import { McpHost } from "../../src/server/Host.ts";
 import { mcpAppAssetDirectory } from "../../src/mcpapp/app/Resource.ts";
 import { createTestMcpRuntimeState } from "../ContextRuntime.ts";
-import {
-    modernRpcHeaders,
-    modernRpcRequest,
-} from "./ModernProtocol.ts";
+import { modernRpcHeaders, modernRpcRequest } from "./ModernProtocol.ts";
 
 function port(address: { port: number } | string | null): number {
     assert.ok(address !== null && typeof address !== "string");
@@ -34,7 +31,9 @@ test("Control HTTP owns one shared listener for MCP Protocol, MCP App and Web ro
     const runtime = createTestMcpRuntimeState();
     const mcp = new McpHost(
         {
-            instances: [{ name: "demo", auth: { enabled: true, provider: "token", token: "secret" } }],
+            instances: [
+                { name: "demo", auth: { enabled: true, provider: "token", token: "secret" } },
+            ],
             listenHost: "127.0.0.1",
             listenPort: 0,
             toolSource: runtime.toolSource,
@@ -43,7 +42,9 @@ test("Control HTTP owns one shared listener for MCP Protocol, MCP App and Web ro
         http,
     );
     const web = http.acquire({ listenHost: "127.0.0.1", listenPort: 0 });
-    const removeWeb = web.registerRawRoute("get", "/web/status", (_req, res) => { res.end("web-ok"); });
+    const removeWeb = web.registerRawRoute("get", "/web/status", (_req, res) => {
+        res.end("web-ok");
+    });
     try {
         await runtime.contexts.initialize();
         await mcp.start();
@@ -59,10 +60,16 @@ test("Control HTTP owns one shared listener for MCP Protocol, MCP App and Web ro
         const served = await fetch(`http://127.0.0.1:${address}/mcpapp/assets/${asset}`);
         assert.equal(served.status, 200);
         assert.equal(served.headers.get("access-control-allow-origin"), "*");
-        assert.equal(await (await fetch(`http://127.0.0.1:${address}/web/status`)).text(), "web-ok");
+        assert.equal(
+            await (await fetch(`http://127.0.0.1:${address}/web/status`)).text(),
+            "web-ok",
+        );
         await mcp.stop();
         assert.equal((await mcpRequest(address)).status, 404);
-        assert.equal(await (await fetch(`http://127.0.0.1:${address}/web/status`)).text(), "web-ok");
+        assert.equal(
+            await (await fetch(`http://127.0.0.1:${address}/web/status`)).text(),
+            "web-ok",
+        );
         await mcp.start();
         assert.equal((await mcpRequest(address, "secret")).status, 200);
         removeWeb();
@@ -138,29 +145,42 @@ test("overlapping OAuth MCP Host generations keep active routes and revoke retir
     const http = new ControlHttpServer();
     const runtime = createTestMcpRuntimeState({ storageDir: storage });
     const web = http.acquire({ listenHost: "127.0.0.1", listenPort: 0 });
-    const makeHost = (prefix: string) => new McpHost({
-        instances: [{
-            name: "demo",
-            auth: { enabled: true, provider: "oauth2", oauth2: { requiredScopes: [], resourceName: "demo" } },
-        }],
-        listenHost: "127.0.0.1",
-        listenPort: 0,
-        publicBaseUrl: `http://127.0.0.1${prefix}`,
-        storageDir: storage,
-        toolSource: runtime.toolSource,
-    }, runtime.state, http);
+    const makeHost = (prefix: string) =>
+        new McpHost(
+            {
+                instances: [
+                    {
+                        name: "demo",
+                        auth: {
+                            enabled: true,
+                            provider: "oauth2",
+                            oauth2: { requiredScopes: [], resourceName: "demo" },
+                        },
+                    },
+                ],
+                listenHost: "127.0.0.1",
+                listenPort: 0,
+                publicBaseUrl: `http://127.0.0.1${prefix}`,
+                storageDir: storage,
+                toolSource: runtime.toolSource,
+            },
+            runtime.state,
+            http,
+        );
     const oldest = makeHost("/old");
     const sameUrl = makeHost("/old");
     const moved = makeHost("/new");
     try {
         await runtime.contexts.initialize();
-        web.registerRawRoute("get", "/health", (_req, response) => { response.end("ok"); });
+        web.registerRawRoute("get", "/health", (_req, response) => {
+            response.end("ok");
+        });
         await web.start();
         const origin = `http://127.0.0.1:${port(web.address)}`;
-        const metadata = async (prefix: string) => await fetch(
-            `${origin}/.well-known/oauth-protected-resource${prefix}/demo/mcp`,
-            { signal: AbortSignal.timeout(5_000) },
-        );
+        const metadata = async (prefix: string) =>
+            await fetch(`${origin}/.well-known/oauth-protected-resource${prefix}/demo/mcp`, {
+                signal: AbortSignal.timeout(5_000),
+            });
 
         await oldest.start();
         await sameUrl.start();

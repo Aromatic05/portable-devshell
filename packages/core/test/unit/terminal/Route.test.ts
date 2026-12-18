@@ -62,9 +62,7 @@ class StreamHarness {
         };
     }
 
-    onData(
-        listener: (message: ControlStreamMessage) => Promise<void> | void,
-    ): () => void {
+    onData(listener: (message: ControlStreamMessage) => Promise<void> | void): () => void {
         this.#onData = listener;
         return () => {
             if (this.#onData === listener) this.#onData = undefined;
@@ -176,9 +174,10 @@ test("terminal route sends non-fatal controlChanged error when a second attachme
         attachContext("attach-observer"),
     );
 
-    await waitFor(() =>
-        primary.sent.some((msg) => msg.name === "seed") &&
-        observer.sent.some((msg) => msg.name === "seed"),
+    await waitFor(
+        () =>
+            primary.sent.some((msg) => msg.name === "seed") &&
+            observer.sent.some((msg) => msg.name === "seed"),
     );
     assert.equal(currentController, true);
 
@@ -195,9 +194,7 @@ test("terminal route sends non-fatal controlChanged error when a second attachme
 
     assert.equal(observer.closed, false);
     assert.equal(observer.cancelled, false);
-    const controlReply = observer.sent.find(
-        (msg) => msg.name === "controlChanged",
-    );
+    const controlReply = observer.sent.find((msg) => msg.name === "controlChanged");
     assert.ok(controlReply);
     const payload = controlReply.payload as Record<string, JsonValue>;
     assert.equal(payload.clientSeq, 7);
@@ -208,8 +205,7 @@ test("terminal route sends non-fatal controlChanged error when a second attachme
     await waitFor(() =>
         observer.sent.some(
             (msg) =>
-                msg.name === "output" &&
-                (msg.payload as { data?: string }).data === "still-alive",
+                msg.name === "output" && (msg.payload as { data?: string }).data === "still-alive",
         ),
     );
 
@@ -347,10 +343,7 @@ test("InstanceState emits terminal.controlReleased for unregistered worker PTYs 
         },
     });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(
-        events.filter((event) => event.type === "terminal.controlReleased").length,
-        0,
-    );
+    assert.equal(events.filter((event) => event.type === "terminal.controlReleased").length, 0);
 
     // Unregistered worker PTY release notification emits terminal.controlReleased.
     emitNotification({
@@ -367,13 +360,9 @@ test("InstanceState emits terminal.controlReleased for unregistered worker PTYs 
         },
     });
     await waitFor(
-        () =>
-            events.filter((event) => event.type === "terminal.controlReleased")
-                .length === 1,
+        () => events.filter((event) => event.type === "terminal.controlReleased").length === 1,
     );
-    const handoff = events.find(
-        (event) => event.type === "terminal.controlReleased",
-    );
+    const handoff = events.find((event) => event.type === "terminal.controlReleased");
     assert.deepEqual(
         {
             ...(handoff?.data as Record<string, unknown>),
@@ -398,17 +387,14 @@ test("InstanceState emits terminal.controlReleased for unregistered worker PTYs 
 async function waitFor(predicate: () => boolean): Promise<void> {
     const deadline = Date.now() + 2_000;
     while (!predicate()) {
-        if (Date.now() >= deadline)
-            throw new Error("Timed out waiting for condition.");
+        if (Date.now() >= deadline) throw new Error("Timed out waiting for condition.");
         await new Promise((resolve) => setTimeout(resolve, 5));
     }
 }
 
 test("terminal route accepts in-flight output ACKs covered by a takeover snapshot", async (t) => {
     const dataListeners = new Set<(data: string, sourceSeq?: number) => void>();
-    const metadataListeners = new Set<
-        (update: TerminalProcessMetadataUpdate) => void
-    >();
+    const metadataListeners = new Set<(update: TerminalProcessMetadataUpdate) => void>();
     const process: TerminalProcess = {
         async acquireControl() {
             for (const listener of metadataListeners) {
@@ -463,10 +449,7 @@ test("terminal route accepts in-flight output ACKs covered by a takeover snapsho
         terminalId: opened.terminalId,
         version: opened.version,
     };
-    const ack = (
-        throughSeq: number,
-        overrides: Partial<typeof identity> = {},
-    ) => ({
+    const ack = (throughSeq: number, overrides: Partial<typeof identity> = {}) => ({
         name: "ack",
         payload: { ...identity, ...overrides, throughSeq },
     });
@@ -527,17 +510,14 @@ test("terminal route accepts in-flight output ACKs covered by a takeover snapsho
     };
     await assert.rejects(stream.deliver(ack(0)), invalidSequence);
     await assert.rejects(stream.deliver(ack(4)), invalidSequence);
-    await assert.rejects(
-        stream.deliver(ack(2, { terminalId: "other-terminal" })),
-        {
-            code: "control.invalidTarget",
-            message: "Terminal stream identity does not match the attachment.",
-        },
-    );
-    await assert.rejects(
-        stream.deliver(ack(2, { generation: opened.generation + 1 })),
-        { code: "instance.conflict", message: "Terminal generation is stale." },
-    );
+    await assert.rejects(stream.deliver(ack(2, { terminalId: "other-terminal" })), {
+        code: "control.invalidTarget",
+        message: "Terminal stream identity does not match the attachment.",
+    });
+    await assert.rejects(stream.deliver(ack(2, { generation: opened.generation + 1 })), {
+        code: "instance.conflict",
+        message: "Terminal generation is stale.",
+    });
 
     // The snapshot cleared the full window; a new ACK can clear it again.
     await sendOutput("12345678901234567890", 4);
@@ -722,8 +702,7 @@ test("terminal route forwards shell on open, rejects takeover on pipe tasks, and
                 attachContext("attach-pipe-takeover"),
             ),
         (error: unknown) =>
-            (error as { code?: string; message?: string }).code ===
-                "control.invalidTarget" &&
+            (error as { code?: string; message?: string }).code === "control.invalidTarget" &&
             (error as { message?: string }).message ===
                 "Pipe tasks are read-only and do not support takeover.",
     );
@@ -743,9 +722,10 @@ test("terminal route forwards shell on open, rejects takeover on pipe tasks, and
         attachContext("attach-pipe-observe"),
     );
 
-    await waitFor(() =>
-        observeStream.sent.some((msg) => msg.name === "seed") &&
-        observeStream.sent.some((msg) => msg.name === "output"),
+    await waitFor(
+        () =>
+            observeStream.sent.some((msg) => msg.name === "seed") &&
+            observeStream.sent.some((msg) => msg.name === "output"),
     );
     assert.equal(restoreSnapshotCalls, 0);
     const seed = observeStream.sent.find((msg) => msg.name === "seed");
@@ -786,9 +766,7 @@ test("terminal.directOffer authorizes instance, generation, and pipe takeover be
         sessions,
     });
     const openHandler = route.operations.find((entry) => entry.name === "open");
-    const directOffer = route.operations.find(
-        (entry) => entry.name === "directOffer",
-    );
+    const directOffer = route.operations.find((entry) => entry.name === "directOffer");
     assert.ok(openHandler);
     assert.ok(directOffer);
 
@@ -838,8 +816,7 @@ test("terminal.directOffer authorizes instance, generation, and pipe takeover be
                 },
                 attachContext("direct-pipe-takeover"),
             ),
-        (error: unknown) =>
-            (error as { code?: string }).code === "control.invalidTarget",
+        (error: unknown) => (error as { code?: string }).code === "control.invalidTarget",
     );
     assert.equal(forwarded.length, 1);
 
@@ -859,8 +836,7 @@ test("terminal.directOffer authorizes instance, generation, and pipe takeover be
                 },
                 attachContext("direct-bad-gen"),
             ),
-        (error: unknown) =>
-            (error as { code?: string }).code === "instance.conflict",
+        (error: unknown) => (error as { code?: string }).code === "instance.conflict",
     );
     assert.equal(forwarded.length, 1);
 });

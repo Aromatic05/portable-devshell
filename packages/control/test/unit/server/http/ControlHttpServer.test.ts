@@ -20,12 +20,19 @@ test("leases share a listener and route registrations can be revoked independent
         assert.deepEqual(first.address, second.address);
         const address = first.address;
         assert.equal(typeof address, "object");
-        if (!address || typeof address === "string") throw new Error("Expected an IP listener address");
+        if (!address || typeof address === "string")
+            throw new Error("Expected an IP listener address");
         remove();
         assert.equal(await (await fetch(`http://127.0.0.1:${address.port}/first`)).status, 404);
-        assert.equal(await (await fetch(`http://127.0.0.1:${address.port}/second/path`)).text(), "second");
+        assert.equal(
+            await (await fetch(`http://127.0.0.1:${address.port}/second/path`)).text(),
+            "second",
+        );
         await first.stop();
-        assert.equal(await (await fetch(`http://127.0.0.1:${address.port}/second/path`)).text(), "second");
+        assert.equal(
+            await (await fetch(`http://127.0.0.1:${address.port}/second/path`)).text(),
+            "second",
+        );
     } finally {
         await http.close();
     }
@@ -54,24 +61,29 @@ test("path parameters and repeated route registration preserve exact routing", a
         const address = lease.address;
         assert.ok(address && typeof address !== "string");
         const origin = `http://127.0.0.1:${address.port}`;
-        const remove = lease.registerRawRoute("get", "/artifact/:token", (_req, res) => { res.end("found"); });
+        const remove = lease.registerRawRoute("get", "/artifact/:token", (_req, res) => {
+            res.end("found");
+        });
         assert.equal(await (await fetch(`${origin}/artifact/abc`)).text(), "found");
         assert.equal((await fetch(`${origin}/artifact/abc/extra`)).status, 404);
         remove();
         assert.equal((await fetch(`${origin}/artifact/abc`)).status, 404);
         for (let i = 0; i < 100; i += 1) {
-            const undo = lease.registerRawRoute("get", "/retry", (_req, res) => { res.end("active"); });
+            const undo = lease.registerRawRoute("get", "/retry", (_req, res) => {
+                res.end("active");
+            });
             undo();
         }
         assert.equal((await fetch(`${origin}/retry`)).status, 404);
-        const final = lease.registerRawRoute("get", "/retry", (_req, res) => { res.end("again"); });
+        const final = lease.registerRawRoute("get", "/retry", (_req, res) => {
+            res.end("again");
+        });
         assert.equal(await (await fetch(`${origin}/retry`)).text(), "again");
         final();
     } finally {
         await http.close();
     }
 });
-
 
 test("static HTTP respects MIME, encoded paths, allowed methods, and HEAD", async () => {
     const directory = await mkdtemp(join(tmpdir(), "control-static-http-"));
@@ -80,7 +92,11 @@ test("static HTTP respects MIME, encoded paths, allowed methods, and HEAD", asyn
     const lease = http.acquire({ listenHost: "127.0.0.1", listenPort: 0 });
     try {
         await mkdir(join(root, "sub"), { recursive: true });
-        await writeFile(join(root, "index.html"), '<script src="./assets/app.js"></script>', "utf8");
+        await writeFile(
+            join(root, "index.html"),
+            '<script src="./assets/app.js"></script>',
+            "utf8",
+        );
         await writeFile(join(root, "manifest.webmanifest"), "{}", "utf8");
         await writeFile(join(root, "file with space.txt"), "encoded", "utf8");
         await writeFile(join(root, "sub", "index.html"), "<title>sub</title>", "utf8");
@@ -97,10 +113,7 @@ test("static HTTP respects MIME, encoded paths, allowed methods, and HEAD", asyn
         assert.equal(canonicalHead.status, 308);
         assert.equal(canonicalHead.headers.get("location"), "/web/");
         assert.equal(await canonicalHead.text(), "");
-        assert.equal(
-            await (await fetch(base)).text(),
-            '<script src="./assets/app.js"></script>',
-        );
+        assert.equal(await (await fetch(base)).text(), '<script src="./assets/app.js"></script>');
         assert.equal(new URL("./assets/app.js", `${base}/`).pathname, "/web/assets/app.js");
         const manifest = await fetch(`${base}/manifest.webmanifest`);
         assert.equal(manifest.status, 200);
@@ -136,9 +149,11 @@ test("static HTTP rejects symlink escapes and decoded traversal", async (t) => {
             await symlink(outside, join(root, "escape.txt"), "file");
             await symlink(directory, join(root, "escape-dir"), "dir");
         } catch (error) {
-            if (process.platform === "win32" &&
+            if (
+                process.platform === "win32" &&
                 ((error as NodeJS.ErrnoException).code === "EPERM" ||
-                    (error as NodeJS.ErrnoException).code === "EACCES")) {
+                    (error as NodeJS.ErrnoException).code === "EACCES")
+            ) {
                 t.skip("Windows does not permit symlink creation in this environment");
                 return;
             }

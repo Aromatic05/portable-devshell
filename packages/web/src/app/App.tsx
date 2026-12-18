@@ -44,23 +44,35 @@ function SharedInvite({ code, controllerUrl }: { code: string; controllerUrl: st
                 <h1>Shared device invite</h1>
                 <p>Run this command on the device to enroll it with {controllerUrl}.</p>
                 <p className="hint">
-                    Prerequisite: install <code>devshell-worker</code> on the target device first (via{" "}
-                    <code>npm i -g @portable-devshell/worker</code> or a prebuilt release binary).
+                    Prerequisite: install <code>devshell-worker</code> on the target device first
+                    (via <code>npm i -g @portable-devshell/worker</code> or a prebuilt release
+                    binary).
                 </p>
-                <label>Platform{" "}
-                    <select value={platform} onChange={(event) => {
-                        setPlatform(event.target.value as typeof platform);
-                        setCopied(false);
-                    }}>
+                <label>
+                    Platform{" "}
+                    <select
+                        value={platform}
+                        onChange={(event) => {
+                            setPlatform(event.target.value as typeof platform);
+                            setCopied(false);
+                        }}
+                    >
                         <option value="linux">Linux</option>
                         <option value="macos">macOS</option>
                         <option value="windows">Windows</option>
                     </select>
                 </label>
-                <pre><code>{command}</code></pre>
-                <button type="button" onClick={() => {
-                    void copyToClipboard(command).then((ok) => setCopied(ok));
-                }}>{copied ? "Copied" : "Copy command"}</button>{" "}
+                <pre>
+                    <code>{command}</code>
+                </pre>
+                <button
+                    type="button"
+                    onClick={() => {
+                        void copyToClipboard(command).then((ok) => setCopied(ok));
+                    }}
+                >
+                    {copied ? "Copied" : "Copy command"}
+                </button>{" "}
                 <a href="#/overview">Open console</a>
             </section>
         </main>
@@ -72,10 +84,7 @@ function SessionApp({
     createSession = createBrowserSession,
     session,
 }: AppProps) {
-    const activeSession = useMemo(
-        () => session ?? createSession(),
-        [createSession, session],
-    );
+    const activeSession = useMemo(() => session ?? createSession(), [createSession, session]);
     const application = useWebApplicationSession(activeSession, createDomains);
 
     if (application.sessionState === "checking") {

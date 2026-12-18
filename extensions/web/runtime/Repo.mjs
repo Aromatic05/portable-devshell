@@ -9,8 +9,13 @@ export function parseRepoSlug(rawRepo) {
     if (typeof rawRepo !== "string" || !rawRepo.trim()) {
         throw new Error("repo requires an owner/name or GitHub URL.");
     }
-    const trimmed = rawRepo.trim().replace(/\.git$/i, "").replace(/\/+$/, "");
-    const ghUrl = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i.exec(trimmed);
+    const trimmed = rawRepo
+        .trim()
+        .replace(/\.git$/i, "")
+        .replace(/\/+$/, "");
+    const ghUrl = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i.exec(
+        trimmed,
+    );
     const slug = ghUrl ? `${ghUrl[1]}/${ghUrl[2]}` : trimmed;
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(slug)) {
         throw new Error(`Invalid GitHub repository identifier: ${rawRepo}`);
@@ -29,9 +34,10 @@ export async function runRepo(workDir, args, options = {}) {
         throw new Error('repo mode "ask" requires a non-empty question.');
     }
     const secrets = args?.secrets && typeof args.secrets === "object" ? args.secrets : {};
-    const githubToken = typeof secrets.GITHUB_TOKEN === "string" && secrets.GITHUB_TOKEN.trim()
-        ? secrets.GITHUB_TOKEN.trim()
-        : undefined;
+    const githubToken =
+        typeof secrets.GITHUB_TOKEN === "string" && secrets.GITHUB_TOKEN.trim()
+            ? secrets.GITHUB_TOKEN.trim()
+            : undefined;
     const allowPrivateHosts = Array.isArray(args?.allowPrivateHosts) ? args.allowPrivateHosts : [];
     const preferGithub = args?.backend === "github";
     const maxInlineBytes = Number.isSafeInteger(args?.maxInlineBytes)
@@ -153,12 +159,15 @@ async function queryDeepWiki(ctx) {
         throw new Error(String(envelope.error.message ?? JSON.stringify(envelope.error)));
     }
     if (envelope?.result?.isError) {
-        const msg = (envelope.result.content ?? []).map(b => b?.text ?? "").join(" ").trim();
+        const msg = (envelope.result.content ?? [])
+            .map((b) => b?.text ?? "")
+            .join(" ")
+            .trim();
         throw new Error(msg || "DeepWiki reported an error.");
     }
     const answer = (Array.isArray(envelope?.result?.content) ? envelope.result.content : [])
-        .filter(block => block?.type === "text" && typeof block.text === "string")
-        .map(block => block.text)
+        .filter((block) => block?.type === "text" && typeof block.text === "string")
+        .map((block) => block.text)
         .join("\n\n")
         .trim();
     if (!answer) {
@@ -175,8 +184,8 @@ function parseMcpEnvelope(raw) {
     if (raw.startsWith("event:") || raw.startsWith("data:")) {
         const dataLines = raw
             .split(/\r?\n/u)
-            .filter(line => line.startsWith("data:"))
-            .map(line => line.slice(5).trim())
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trim())
             .filter(Boolean);
         for (let i = dataLines.length - 1; i >= 0; i -= 1) {
             try {
@@ -195,7 +204,7 @@ async function queryGitHubApi(ctx) {
         "x-github-api-version": "2022-11-28",
         ...(ctx.githubToken ? { authorization: `Bearer ${ctx.githubToken}` } : {}),
     };
-    const fetchJson = async path => {
+    const fetchJson = async (path) => {
         const response = await safeFetch(`${GITHUB_API_BASE}${path}`, {
             allowPrivateHosts: ctx.allowPrivateHosts,
             fetch: ctx.fetch,
@@ -234,14 +243,18 @@ async function queryGitHubApi(ctx) {
 
     const readme = await fetchJson(`/repos/${ctx.repo}/readme`).catch(() => null);
     if (readme?.content) {
-        const decoded = Buffer.from(String(readme.content).replace(/\s+/g, ""), "base64").toString("utf8");
+        const decoded = Buffer.from(String(readme.content).replace(/\s+/g, ""), "base64").toString(
+            "utf8",
+        );
         lines.push("", "## README", "", decoded.slice(0, 12_000));
         if (readme.html_url) references.push(readme.html_url);
     }
 
     if (ctx.mode === "ask" && ctx.question) {
         const searchQuery = encodeURIComponent(`${ctx.question} repo:${ctx.repo}`);
-        const issues = await fetchJson(`/search/issues?q=${searchQuery}&per_page=5`).catch(() => null);
+        const issues = await fetchJson(`/search/issues?q=${searchQuery}&per_page=5`).catch(
+            () => null,
+        );
         if (Array.isArray(issues?.items) && issues.items.length > 0) {
             lines.push("", `## Matching Issues / PRs for: ${ctx.question}`, "");
             for (const item of issues.items) {

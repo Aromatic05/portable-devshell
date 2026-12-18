@@ -9,18 +9,31 @@ for (const outcome of ["resolve", "reject"] as const) {
         const config = normalizeConfigInstanceDraft({ name: "same-name", provider: "local" });
         const old = createTestInstance(config);
         const replacement = createTestInstance(config);
-        t.after(async () => { await replacement.retire(); });
+        t.after(async () => {
+            await replacement.retire();
+        });
         const registry = new InstanceRegistry([old]);
         let finish!: () => void;
         let fail!: (error: Error) => void;
-        const drain = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
+        const drain = new Promise<void>((resolve, reject) => {
+            finish = resolve;
+            fail = reject;
+        });
         t.mock.method(old, "retire", () => drain);
         let notifications = 0;
-        const removed = registry.remove(config.name, old, () => { notifications++; });
-        const checked = outcome === "reject" ? assert.rejects(removed, /injected old drain failure/) : removed;
+        const removed = registry.remove(config.name, old, () => {
+            notifications++;
+        });
+        const checked =
+            outcome === "reject" ? assert.rejects(removed, /injected old drain failure/) : removed;
         assert.equal(registry.get(config.name), undefined);
         registry.add(replacement);
-        await assert.rejects(registry.remove(config.name, old, () => { notifications++; }), /stale instance generation/);
+        await assert.rejects(
+            registry.remove(config.name, old, () => {
+                notifications++;
+            }),
+            /stale instance generation/,
+        );
         assert.equal(registry.get(config.name), replacement);
         assert.equal(replacement.lifecycle.phase, "active");
         assert.equal(notifications, 1);
@@ -40,7 +53,12 @@ test("real leased retirement drains only the old generation after a same-name re
     const registry = new InstanceRegistry([old]);
     const lease = old.lifecycle.acquireLease();
     const replacementLease = replacement.lifecycle.acquireLease();
-    t.after(async () => { lease.release(); replacementLease.release(); await old.retire(); await replacement.retire(); });
+    t.after(async () => {
+        lease.release();
+        replacementLease.release();
+        await old.retire();
+        await replacement.retire();
+    });
     const removed = registry.remove(config.name, old);
     assert.equal(old.lifecycle.phase, "retiring");
     assert.throws(() => old.lifecycle.acquireLease(), /retired/);

@@ -2,7 +2,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 
 import { PeerTrustAuthority } from "./Trust.js";
 
-import type { Host, PeerGrant, PortName, PeerCredential, SignedPeerCredential } from "@portable-devshell/shared";
+import type {
+    Host,
+    PeerGrant,
+    PortName,
+    PeerCredential,
+    SignedPeerCredential,
+} from "@portable-devshell/shared";
 
 export type PeerNodeKind = "worker" | "tui" | "cli" | "web";
 
@@ -91,10 +97,7 @@ export type PeerPolicyEvaluator = (input: {
 }) => Promise<PeerPolicyDecision> | PeerPolicyDecision;
 
 export interface PeerAuditEvent {
-    readonly event:
-        | "peer.grant.issued"
-        | "peer.grant.denied"
-        | "peer.grant.revoked";
+    readonly event: "peer.grant.issued" | "peer.grant.denied" | "peer.grant.revoked";
     readonly timestamp: string;
     readonly grantId?: string;
     readonly initiatorHost: Host;
@@ -147,11 +150,7 @@ const DEFAULT_GRANT_TTL_MS = 10 * 60_000;
 const CLIENT_ALLOWED_DIRECT_PORTS = new Set<PortName>(["terminal"]);
 // Data-plane ports only; the `peer` management port is strictly restricted to
 // the authenticated Control Gateway and is never granted to direct peers.
-const WORKER_ALLOWED_DIRECT_PORTS = new Set<PortName>([
-    "artifact",
-    "terminal",
-    "network",
-]);
+const WORKER_ALLOWED_DIRECT_PORTS = new Set<PortName>(["artifact", "terminal", "network"]);
 
 export function defaultPeerLinkPolicy(input: {
     readonly initiator: PeerNodeEntry;
@@ -271,11 +270,7 @@ export class PeerCoordinator {
         this.#nodes.set(record.host, record);
         return () => {
             if (this.#nodes.get(record.host) === record) {
-                this.unregisterNode(
-                    record.host,
-                    "Peer node disconnected.",
-                    record.ownerToken,
-                );
+                this.unregisterNode(record.host, "Peer node disconnected.", record.ownerToken);
             }
         };
     }
@@ -331,8 +326,7 @@ export class PeerCoordinator {
 
     #isVisibleTo(target: PeerNodeEntry, caller?: PeerDiscoveryCaller): boolean {
         if (caller === undefined) return true;
-        const callerNode =
-            caller.host === undefined ? undefined : this.#nodes.get(caller.host);
+        const callerNode = caller.host === undefined ? undefined : this.#nodes.get(caller.host);
         return this.#canDiscover({
             caller: callerNode,
             target,
@@ -346,17 +340,16 @@ export class PeerCoordinator {
             .filter((record) => record.status === "active")
             .map((record) => record.grant);
         if (host === undefined) return grants;
-        return grants.filter(
-            (g) => g.initiatorHost === host || g.targetHost === host,
-        );
+        return grants.filter((g) => g.initiatorHost === host || g.targetHost === host);
     }
 
     activeCredentials(host?: Host): readonly PeerCredential[] {
         const now = this.#now();
         for (const [id, credential] of this.#credentials)
             if (credential.expiresAt <= now) this.#revokeCredential(id);
-        return [...this.#credentials.values()].filter(c =>
-            host === undefined || c.initiatorHost === host || c.targetHost === host);
+        return [...this.#credentials.values()].filter(
+            (c) => host === undefined || c.initiatorHost === host || c.targetHost === host,
+        );
     }
 
     auditLog(): readonly PeerAuditEvent[] {
@@ -376,8 +369,11 @@ export class PeerCoordinator {
             this.#trustFailed.add(node);
             throw error;
         }
-        if (!key || Buffer.from(key, "base64url").length !== 32 ||
-            Buffer.from(key, "base64url").toString("base64url") !== key) {
+        if (
+            !key ||
+            Buffer.from(key, "base64url").length !== 32 ||
+            Buffer.from(key, "base64url").toString("base64url") !== key
+        ) {
             this.#workerKeys.delete(node);
             this.#trustFailed.add(node);
             throw new Error("Invalid secure peer public key.");
@@ -408,7 +404,9 @@ export class PeerCoordinator {
                 targetHost: request.targetHost,
                 reason: `Initiator ${request.initiatorHost} is offline or not registered.`,
             });
-            throw new Error(`Initiator host ${request.initiatorHost} is offline or not registered.`);
+            throw new Error(
+                `Initiator host ${request.initiatorHost} is offline or not registered.`,
+            );
         }
         const target = this.#nodes.get(request.targetHost);
         if (target === undefined || target.isOnline?.() === false) {
@@ -420,10 +418,7 @@ export class PeerCoordinator {
             });
             throw new Error(`Target host ${request.targetHost} is offline.`);
         }
-        if (
-            !target.capabilities.includes("peer_direct") ||
-            target.acceptOffer === undefined
-        ) {
+        if (!target.capabilities.includes("peer_direct") || target.acceptOffer === undefined) {
             this.#recordAudit({
                 event: "peer.grant.denied",
                 initiatorHost: request.initiatorHost,
@@ -470,9 +465,7 @@ export class PeerCoordinator {
                 initiator.isOnline?.() === false ||
                 target.isOnline?.() === false
             ) {
-                throw new Error(
-                    "Peer node disconnected or was replaced during policy evaluation.",
-                );
+                throw new Error("Peer node disconnected or was replaced during policy evaluation.");
             }
             const grant: PeerGrant = {
                 grantId,
@@ -482,11 +475,7 @@ export class PeerCoordinator {
                 sessionSecret: randomBytes(32).toString("base64url"),
             };
             this.#grants.set(grantId, { status: "pending", grant });
-            const accepted = await target.acceptOffer(
-                grant,
-                request.offerSdp,
-                request.signal,
-            );
+            const accepted = await target.acceptOffer(grant, request.offerSdp, request.signal);
             // Re-verify after async target.acceptOffer: if either node
             // disconnected/replaced or this grant was revoked mid-flight,
             // do NOT register it and immediately clean up target.
@@ -541,12 +530,22 @@ export class PeerCoordinator {
     }): Promise<CredentialLease & { terminalScope?: PeerTerminalScope }> {
         const initiator = this.#nodes.get(input.initiatorHost);
         const target = this.#nodes.get(input.targetHost);
-        if (this.#closed || !initiator || !target || initiator === target || initiator.host === target.instance ||
-            initiator.isOnline?.() === false || target.isOnline?.() === false ||
-            !target.configureTrust)
+        if (
+            this.#closed ||
+            !initiator ||
+            !target ||
+            initiator === target ||
+            initiator.host === target.instance ||
+            initiator.isOnline?.() === false ||
+            target.isOnline?.() === false ||
+            !target.configureTrust
+        )
             throw new Error("Secure peer is unavailable.");
         const decision = await this.#policy({
-            initiator, target, requestedPorts: input.allowedPorts, metadata: input.metadata,
+            initiator,
+            target,
+            requestedPorts: input.allowedPorts,
+            metadata: input.metadata,
         });
         if (!decision.allowed) throw new Error(decision.reason);
         const metadata = { ...decision.metadata };
@@ -557,8 +556,10 @@ export class PeerCoordinator {
             if (typeof metadata.terminalId === "string" && metadata.terminalId.length > 0) {
                 terminalScope = this.resolveTerminalScope(target.host, {
                     terminalId: metadata.terminalId,
-                    generation: typeof metadata.generation === "number" ? metadata.generation : undefined,
-                    takeover: typeof metadata.takeover === "boolean" ? metadata.takeover : undefined,
+                    generation:
+                        typeof metadata.generation === "number" ? metadata.generation : undefined,
+                    takeover:
+                        typeof metadata.takeover === "boolean" ? metadata.takeover : undefined,
                 });
                 metadata.terminalScope = terminalScope;
             } else if (initiator.kind !== "worker") {
@@ -566,19 +567,27 @@ export class PeerCoordinator {
             }
         }
         const validateKey = (key: string | undefined): string => {
-            if (!key || Buffer.from(key, "base64url").length !== 32 ||
-                Buffer.from(key, "base64url").toString("base64url") !== key)
+            if (
+                !key ||
+                Buffer.from(key, "base64url").length !== 32 ||
+                Buffer.from(key, "base64url").toString("base64url") !== key
+            )
                 throw new Error("Invalid secure peer public key.");
             return key;
         };
-        const initiatorKey = validateKey(initiator.kind === "worker"
-            ? await this.initializeTrust(initiator.host)
-            : input.publicKey);
+        const initiatorKey = validateKey(
+            initiator.kind === "worker"
+                ? await this.initializeTrust(initiator.host)
+                : input.publicKey,
+        );
         const targetKey = await this.initializeTrust(target.host);
         input.signal?.throwIfAborted();
-        if (this.#nodes.get(initiator.host) !== initiator ||
+        if (
+            this.#nodes.get(initiator.host) !== initiator ||
             this.#nodes.get(target.host) !== target ||
-            initiator.isOnline?.() === false || target.isOnline?.() === false)
+            initiator.isOnline?.() === false ||
+            target.isOnline?.() === false
+        )
             throw new Error("Peer identity changed while issuing credential.");
         if (initiator.kind !== "worker") {
             const prior = this.#clientKeys.get(initiator);
@@ -589,23 +598,32 @@ export class PeerCoordinator {
         this.activeCredentials();
         const now = this.#now();
         const claims: PeerCredential = {
-            grantId: randomUUID(), initiatorHost: initiator.host, targetHost: target.host,
-            initiatorKey, targetKey, allowedPorts: [...new Set(decision.allowedPorts)],
-            expiresAt: now + (decision.ttlMs ?? this.#defaultTtlMs), metadata,
+            grantId: randomUUID(),
+            initiatorHost: initiator.host,
+            targetHost: target.host,
+            initiatorKey,
+            targetKey,
+            allowedPorts: [...new Set(decision.allowedPorts)],
+            expiresAt: now + (decision.ttlMs ?? this.#defaultTtlMs),
+            metadata,
         };
         const issued = this.#issueLease(claims);
         this.#credentials.set(claims.grantId, claims);
         try {
             await target.installCredential?.(issued.credential);
             if (initiator.kind === "worker") {
-                if (!initiator.installCredential) throw new Error("Worker cannot install credentials.");
+                if (!initiator.installCredential)
+                    throw new Error("Worker cannot install credentials.");
                 await initiator.installCredential(issued.credential);
             }
             input.signal?.throwIfAborted();
-            if (this.#nodes.get(initiator.host) !== initiator ||
+            if (
+                this.#nodes.get(initiator.host) !== initiator ||
                 this.#nodes.get(target.host) !== target ||
-                initiator.isOnline?.() === false || target.isOnline?.() === false ||
-                !this.#credentials.has(claims.grantId))
+                initiator.isOnline?.() === false ||
+                target.isOnline?.() === false ||
+                !this.#credentials.has(claims.grantId)
+            )
                 throw new Error("Peer identity changed while installing credential.");
         } catch (error) {
             this.revokeGrant(claims.grantId);
@@ -616,13 +634,24 @@ export class PeerCoordinator {
     }
 
     #issueLease(claims: PeerCredential): CredentialLease {
-        return { ...this.#trust.issue(claims), grantId: claims.grantId, expiresAt: claims.expiresAt };
+        return {
+            ...this.#trust.issue(claims),
+            grantId: claims.grantId,
+            expiresAt: claims.expiresAt,
+        };
     }
 
     renewCredential(host: Host, id: string): Promise<CredentialLease> {
         const claims = this.#credentials.get(id);
-        if (this.#closed || !claims || claims.initiatorHost !== host || claims.expiresAt <= this.#now())
-            return Promise.reject(new Error("Peer credential expired, revoked, or not owned by caller."));
+        if (
+            this.#closed ||
+            !claims ||
+            claims.initiatorHost !== host ||
+            claims.expiresAt <= this.#now()
+        )
+            return Promise.reject(
+                new Error("Peer credential expired, revoked, or not owned by caller."),
+            );
         const existing = this.#renewals.get(id);
         if (existing) return existing;
         const renewal = this.#renew(claims).finally(() => {
@@ -636,25 +665,42 @@ export class PeerCoordinator {
         const id = claims.grantId;
         const initiator = this.#nodes.get(claims.initiatorHost);
         const target = this.#nodes.get(claims.targetHost);
-        const current = () => !this.#closed && this.#credentials.get(id) === claims &&
-            initiator !== undefined && target !== undefined &&
-            this.#nodes.get(initiator.host) === initiator && this.#nodes.get(target.host) === target &&
-            initiator.isOnline?.() !== false && target.isOnline?.() !== false &&
+        const current = () =>
+            !this.#closed &&
+            this.#credentials.get(id) === claims &&
+            initiator !== undefined &&
+            target !== undefined &&
+            this.#nodes.get(initiator.host) === initiator &&
+            this.#nodes.get(target.host) === target &&
+            initiator.isOnline?.() !== false &&
+            target.isOnline?.() !== false &&
             claims.expiresAt > this.#now();
         try {
-            if (!initiator || !target || !current()) throw new Error("Peer identity is unavailable.");
+            if (!initiator || !target || !current())
+                throw new Error("Peer identity is unavailable.");
             const decision = await this.#policy({
-                initiator, target, requestedPorts: claims.allowedPorts, metadata: claims.metadata,
+                initiator,
+                target,
+                requestedPorts: claims.allowedPorts,
+                metadata: claims.metadata,
             });
-            if (!decision.allowed || !claims.allowedPorts.every(port => decision.allowedPorts.includes(port)))
+            if (
+                !decision.allowed ||
+                !claims.allowedPorts.every((port) => decision.allowedPorts.includes(port))
+            )
                 throw new Error("Peer credential is no longer authorized.");
             const scope = claims.metadata?.terminalScope as PeerTerminalScope | undefined;
             if (scope) {
                 const live = this.resolveTerminalScope(target.host, {
-                    terminalId: scope.terminalId, generation: scope.generation, takeover: scope.allowTakeover,
+                    terminalId: scope.terminalId,
+                    generation: scope.generation,
+                    takeover: scope.allowTakeover,
                 });
-                if (live.terminalId !== scope.terminalId || live.generation !== scope.generation ||
-                    (scope.allowTakeover && !live.allowTakeover))
+                if (
+                    live.terminalId !== scope.terminalId ||
+                    live.generation !== scope.generation ||
+                    (scope.allowTakeover && !live.allowTakeover)
+                )
                     throw new Error("Terminal authorization changed.");
             }
             const metadata = { ...decision.metadata };
@@ -676,10 +722,15 @@ export class PeerCoordinator {
             this.#credentials.set(id, renewed);
             await target.installCredential?.(issued.credential);
             if (initiator.kind === "worker") await initiator.installCredential?.(issued.credential);
-            if (this.#closed || this.#credentials.get(id) !== renewed ||
-                this.#nodes.get(initiator.host) !== initiator || this.#nodes.get(target.host) !== target ||
-                initiator.isOnline?.() === false || target.isOnline?.() === false ||
-                renewed.expiresAt <= this.#now())
+            if (
+                this.#closed ||
+                this.#credentials.get(id) !== renewed ||
+                this.#nodes.get(initiator.host) !== initiator ||
+                this.#nodes.get(target.host) !== target ||
+                initiator.isOnline?.() === false ||
+                target.isOnline?.() === false ||
+                renewed.expiresAt <= this.#now()
+            )
                 throw new Error("Peer credential revoked during renewal.");
             this.#scheduleWorkerRenewal(renewed);
             return issued;
@@ -696,11 +747,14 @@ export class PeerCoordinator {
         const delay = Math.max(1, Math.ceil((claims.expiresAt - this.#now()) / 2));
         const timer = setTimeout(() => {
             this.#leaseTimers.delete(id);
-            void this.renewCredential(claims.initiatorHost, id).then(() => {
-                // A clock adjustment may have turned this renewal into a heartbeat.
-                const live = this.#credentials.get(id);
-                if (live && !this.#leaseTimers.has(id)) this.#scheduleWorkerRenewal(live);
-            }, () => this.#revokeCredential(id));
+            void this.renewCredential(claims.initiatorHost, id).then(
+                () => {
+                    // A clock adjustment may have turned this renewal into a heartbeat.
+                    const live = this.#credentials.get(id);
+                    if (live && !this.#leaseTimers.has(id)) this.#scheduleWorkerRenewal(live);
+                },
+                () => this.#revokeCredential(id),
+            );
         }, delay);
         timer.unref?.();
         this.#leaseTimers.set(id, timer);
@@ -715,7 +769,7 @@ export class PeerCoordinator {
     }
 
     ownsCredential(host: Host, id: string): boolean {
-        return this.activeCredentials(host).some(c => c.grantId === id);
+        return this.activeCredentials(host).some((c) => c.grantId === id);
     }
 
     #revokeCredential(id: string): boolean {
@@ -766,7 +820,11 @@ export class PeerCoordinator {
                 } catch (error) {
                     // The signed lease is the fail-closed upper bound even
                     // if the management link is temporarily unavailable.
-                    if (this.#closed || c.expiresAt <= this.#now() || this.#nodes.get(host) !== node) {
+                    if (
+                        this.#closed ||
+                        c.expiresAt <= this.#now() ||
+                        this.#nodes.get(host) !== node
+                    ) {
                         return;
                     }
                     if (!loggedPending) {
@@ -954,10 +1012,12 @@ export class PeerCoordinator {
                 `Initiator host ${input.initiatorHost} does not support active peer dialing.`,
             );
         }
-        let credential:
-            | (CredentialLease & { terminalScope?: PeerTerminalScope })
-            | undefined;
-        if (initiator.configureTrust && input.allowedPorts !== undefined && input.allowedPorts.length > 0) {
+        let credential: (CredentialLease & { terminalScope?: PeerTerminalScope }) | undefined;
+        if (
+            initiator.configureTrust &&
+            input.allowedPorts !== undefined &&
+            input.allowedPorts.length > 0
+        ) {
             credential = await this.authorizeCredential({
                 initiatorHost: input.initiatorHost,
                 targetHost: input.targetHost,
@@ -974,10 +1034,7 @@ export class PeerCoordinator {
         let dialId: string;
         let offerSdp: string;
         try {
-            ({ dialId, offerSdp } = await initiator.dialOffer(
-                input.stunServers,
-                input.signal,
-            ));
+            ({ dialId, offerSdp } = await initiator.dialOffer(input.stunServers, input.signal));
         } catch (error) {
             revokeOrphanedCredential("Initiator failed to create peer dial offer.");
             throw error;
@@ -1010,9 +1067,7 @@ export class PeerCoordinator {
             return {
                 ...exchanged,
                 state: "active",
-                ...(credential === undefined
-                    ? {}
-                    : { credentialGrantId: credential.grantId }),
+                ...(credential === undefined ? {} : { credentialGrantId: credential.grantId }),
             };
         } catch (error) {
             revokeOrphanedCredential("Initiator failed to complete active peer dial.");
@@ -1065,9 +1120,7 @@ export class PeerCoordinator {
         }
     }
 
-    #recordAudit(
-        event: Omit<PeerAuditEvent, "timestamp">,
-    ): void {
+    #recordAudit(event: Omit<PeerAuditEvent, "timestamp">): void {
         const record: PeerAuditEvent = {
             ...event,
             timestamp: new Date(this.#now()).toISOString(),

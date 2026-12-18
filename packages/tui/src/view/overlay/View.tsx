@@ -1,7 +1,4 @@
-import type {
-    ApprovalRequest,
-    ToolCallRecord,
-} from "@portable-devshell/shared";
+import type { ApprovalRequest, ToolCallRecord } from "@portable-devshell/shared";
 import { Box, Text } from "ink";
 
 import type { TuiAppState } from "../../state/store/Model.js";
@@ -66,15 +63,11 @@ export function TuiOverlayView(props: TuiOverlayViewProps) {
         case "approval": {
             const approval = props.reader
                 .approval(overlay.instance)
-                .approvals.find(
-                    (candidate) => candidate.approvalId === overlay.approvalId,
-                );
+                .approvals.find((candidate) => candidate.approvalId === overlay.approvalId);
             const toolCall =
                 approval === undefined
                     ? undefined
-                    : props.reader.toolCalls.instances[
-                          overlay.instance
-                      ]?.calls.find(
+                    : props.reader.toolCalls.instances[overlay.instance]?.calls.find(
                           (candidate) => candidate.callId === approval.callId,
                       );
             return (
@@ -96,12 +89,7 @@ export function TuiOverlayView(props: TuiOverlayViewProps) {
             );
         case "tool-form":
             return (
-                <Box
-                    borderColor="cyan"
-                    borderStyle="round"
-                    flexDirection="column"
-                    paddingX={1}
-                >
+                <Box borderColor="cyan" borderStyle="round" flexDirection="column" paddingX={1}>
                     <Text bold>{`Call Tool: ${overlay.toolName}`}</Text>
                     <Text dimColor>{`instance ${overlay.instance}`}</Text>
                     <Text>{overlayTextWithCursor(overlay.input, overlay.cursor)}</Text>
@@ -145,7 +133,8 @@ function ApprovalOverlay(props: {
     }
 
     const body = tuiApprovalFields(props.approval, props.toolCall)
-        .map(([label, value]) => `${label}: ${value}`).join("\n");
+        .map(([label, value]) => `${label}: ${value}`)
+        .join("\n");
     const layout = tuiOverlayBodyLayout(body, props.width, props.viewportRows, props.scrollOffset);
 
     return (
@@ -158,15 +147,17 @@ function ApprovalOverlay(props: {
         >
             <Text bold>Approval</Text>
             <Box flexDirection="column" height={layout.rows} flexShrink={0}>
-                {layout.lines.map((line, index) => <Text key={index}>{line}</Text>)}
+                {layout.lines.map((line, index) => (
+                    <Text key={index}>{line}</Text>
+                ))}
             </Box>
-            <Text dimColor>{`PgUp/PgDn scroll · ${layout.offset + 1}-${layout.offset + layout.rows}/${layout.total}`}</Text>
+            <Text
+                dimColor
+            >{`PgUp/PgDn scroll · ${layout.offset + 1}-${layout.offset + layout.rows}/${layout.total}`}</Text>
             <Box flexShrink={0}>
                 {tuiApprovalActions.map((action) => (
                     <Text
-                        backgroundColor={
-                            props.selectedAction === action ? "cyan" : undefined
-                        }
+                        backgroundColor={props.selectedAction === action ? "cyan" : undefined}
                         key={action}
                     >
                         {tuiApprovalActionText(action)}

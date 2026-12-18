@@ -13,10 +13,7 @@ import type { ConfigEngine } from "../../../config/engine/index.js";
 import type { InstanceEditorCoordinatorOptions } from "../Options.js";
 import type { ObjectRegistry } from "../../../object/Api.js";
 import { closeDescriptorResourcesBestEffort } from "./State.js";
-import {
-    warnCommittedCleanupFailures,
-    type InstanceCleanupDebt,
-} from "./Debt.js";
+import { warnCommittedCleanupFailures, type InstanceCleanupDebt } from "./Debt.js";
 
 type InstanceDescriptor = Instance | undefined;
 
@@ -38,8 +35,7 @@ export class InstanceRetirementCoordinator {
 
     constructor(options: InstanceEditorCoordinatorOptions) {
         this.#detachContextInstance = options.detachContextInstance;
-        this.#reconcileContextInstanceCleanup =
-            options.reconcileContextInstanceCleanup;
+        this.#reconcileContextInstanceCleanup = options.reconcileContextInstanceCleanup;
         this.#engine = options.engine;
         this.#mcp = options.mcp;
         this.#objectRegistry = options.objectRegistry;
@@ -54,15 +50,25 @@ export class InstanceRetirementCoordinator {
         expectedInviteReservation?: string,
     ): Promise<JsonValue> {
         const { instanceName: requestedName } = this.#engine.readInput(() =>
-            parseConfigInstanceTargetRequest(params));
+            parseConfigInstanceTargetRequest(params),
+        );
         // Recovery may acquire a remote Worker and must precede the global
         // config transaction. Inside the lock, only validate the final state.
         await cleanup.assertInstanceCleanupSettled(requestedName);
         const committed = await this.#engine.runExclusive(
-            async () => await this.#commitDeleteInstance(params, cleanup, expectedInviteReservation),
+            async () =>
+                await this.#commitDeleteInstance(params, cleanup, expectedInviteReservation),
         );
-        const { instanceName, existing, descriptor, skipRuntimeRetirement,
-            cleanupFailures, retirementPending, result, finishCleanup } = committed;
+        const {
+            instanceName,
+            existing,
+            descriptor,
+            skipRuntimeRetirement,
+            cleanupFailures,
+            retirementPending,
+            result,
+            finishCleanup,
+        } = committed;
         // Remote retirement and Context reconciliation can wait for network or
         // accepted ToolCalls. Neither may hold the global configuration lock.
         try {
@@ -75,18 +81,20 @@ export class InstanceRetirementCoordinator {
             );
             cleanupFailures.push(...retirement.failures);
             if (retirement.warnings.length > 0) {
-                await cleanup.markRemoteAbandoned(instanceName)
+                await cleanup
+                    .markRemoteAbandoned(instanceName)
                     .catch((error) => cleanupFailures.push(error));
             }
             if (cleanupFailures.length === 0) {
-                await cleanup.clearDebt(instanceName)
-                    .catch((error) => cleanupFailures.push(error));
+                await cleanup.clearDebt(instanceName).catch((error) => cleanupFailures.push(error));
             }
             if (cleanupFailures.length > 0 || retirement.warnings.length > 0)
-                await cleanup.rememberCleanupFailure(
-                    instanceName,
-                    (cleanupFailures[0] ?? retirement.warnings[0]),
-                ).catch((error) => cleanupFailures.push(error));
+                await cleanup
+                    .rememberCleanupFailure(
+                        instanceName,
+                        cleanupFailures[0] ?? retirement.warnings[0],
+                    )
+                    .catch((error) => cleanupFailures.push(error));
             warnCommittedCleanupFailures(instanceName, "delete", cleanupFailures);
             for (const warning of retirement.warnings)
                 console.warn(`Instance ${instanceName} remote retirement incomplete:`, warning);
@@ -94,9 +102,11 @@ export class InstanceRetirementCoordinator {
             return {
                 ...(result as Record<string, JsonValue>),
                 cleanupPending: cleanupFailures.length > 0,
-                ...(warnings.length === 0 ? {} : {
-                    cleanupWarnings: warnings.map(describeCleanupFailure),
-                }),
+                ...(warnings.length === 0
+                    ? {}
+                    : {
+                          cleanupWarnings: warnings.map(describeCleanupFailure),
+                      }),
             };
         } finally {
             finishCleanup();
@@ -112,9 +122,7 @@ export class InstanceRetirementCoordinator {
             parseConfigInstanceTargetRequest(params),
         );
         const currentConfig = this.#engine.current;
-        const existing = currentConfig.instances.find(
-            (entry) => entry.name === instanceName,
-        );
+        const existing = currentConfig.instances.find((entry) => entry.name === instanceName);
         if (existing === undefined) {
             throw createRemoteError({
                 code: controlErrorCodes.instanceNotFound,
@@ -123,8 +131,16 @@ export class InstanceRetirementCoordinator {
                 retryable: false,
             });
         }
-        if (expectedInviteReservation !== undefined && (existing.provider !== "reverse" || existing.reverseInviteReservation !== expectedInviteReservation)) {
-            throw createRemoteError({ code: controlErrorCodes.configValidationFailed, message: `Instance ${instanceName} no longer belongs to this Invite reservation.`, retryable: false });
+        if (
+            expectedInviteReservation !== undefined &&
+            (existing.provider !== "reverse" ||
+                existing.reverseInviteReservation !== expectedInviteReservation)
+        ) {
+            throw createRemoteError({
+                code: controlErrorCodes.configValidationFailed,
+                message: `Instance ${instanceName} no longer belongs to this Invite reservation.`,
+                retryable: false,
+            });
         }
         await cleanup.assertInstanceCleanupSettled(instanceName, false);
 
@@ -134,9 +150,7 @@ export class InstanceRetirementCoordinator {
             assertInstanceDeletable(instanceName, descriptor);
         const nextConfig = this.#engine.validateConfig({
             ...currentConfig,
-            instances: currentConfig.instances.filter(
-                (entry) => entry.name !== instanceName,
-            ),
+            instances: currentConfig.instances.filter((entry) => entry.name !== instanceName),
         });
 
         // Reserve before the first persistence await. The deletion's cleanup
@@ -148,9 +162,7 @@ export class InstanceRetirementCoordinator {
                 await cleanup.recordDebt({
                     instance: existing,
                     operation: "delete",
-                    ...(skipRuntimeRetirement
-                        ? { skipRuntimeRetirement: true }
-                        : {}),
+                    ...(skipRuntimeRetirement ? { skipRuntimeRetirement: true } : {}),
                 });
             } catch (error) {
                 try {
@@ -169,7 +181,8 @@ export class InstanceRetirementCoordinator {
                 cleanup.retainDescriptor(instanceName, descriptor);
                 try {
                     retirementPending = this.#instanceRegistry.detach(
-                        instanceName, descriptor,
+                        instanceName,
+                        descriptor,
                         () => this.#objectRegistry.notify("instance", "registry"),
                     )?.retirement;
                 } catch (error) {
@@ -181,14 +194,18 @@ export class InstanceRetirementCoordinator {
             } catch (error) {
                 cleanupFailures.push(error);
             }
-            const result = this.#engine.finalizeApplyResult(
-                currentConfig,
-                nextConfig,
-                [{ kind: "instance.deleted", target: instanceName }],
-            );
+            const result = this.#engine.finalizeApplyResult(currentConfig, nextConfig, [
+                { kind: "instance.deleted", target: instanceName },
+            ]);
             return {
-                instanceName, existing, descriptor, skipRuntimeRetirement,
-                cleanupFailures, retirementPending, result, finishCleanup,
+                instanceName,
+                existing,
+                descriptor,
+                skipRuntimeRetirement,
+                cleanupFailures,
+                retirementPending,
+                result,
+                finishCleanup,
             };
         } catch (error) {
             finishCleanup();
@@ -210,17 +227,12 @@ export class InstanceRetirementCoordinator {
                     .retireGenerationResources(existing)
                     .catch((error) => failures.push(error));
                 if (instanceDisabled) {
-                    failures.push(
-                        ...(await this.hooks.retireDisable(existing)),
-                    );
+                    failures.push(...(await this.hooks.retireDisable(existing)));
                 }
             }
-            const workspaceDisabled =
-                existing.workspace.enabled && !next.workspace.enabled;
+            const workspaceDisabled = existing.workspace.enabled && !next.workspace.enabled;
             if (workspaceDisabled || instanceDisabled || mcpDisabled) {
-                await this.#mcp
-                    ?.retireMcpApp(existing.name)
-                    .catch((error) => failures.push(error));
+                await this.#mcp?.retireMcpApp(existing.name).catch((error) => failures.push(error));
             }
         }
 
@@ -250,18 +262,12 @@ export class InstanceRetirementCoordinator {
             return { failures, warnings };
         }
         try {
-            await this.#reconcileContextCleanup(
-                existing.name,
-                cleanupDescriptor,
-                cleanup,
-            );
+            await this.#reconcileContextCleanup(existing.name, cleanupDescriptor, cleanup);
         } catch (error) {
             failures.push(error);
             return { failures, warnings };
         }
-        await this.#mcp
-            ?.retireMcpApp(existing.name)
-            .catch((error) => failures.push(error));
+        await this.#mcp?.retireMcpApp(existing.name).catch((error) => failures.push(error));
         if (descriptor !== undefined && !descriptor.lifecycle.active) {
             await this.hooks
                 .retireGenerationResources(existing)
@@ -277,9 +283,7 @@ export class InstanceRetirementCoordinator {
         let workerRetirementSucceeded = cleanupDescriptor === undefined;
         if (cleanupDescriptor !== undefined) {
             try {
-                await cleanupDescriptor.retireWorkerResources(
-                    skipRuntimeRetirement,
-                );
+                await cleanupDescriptor.retireWorkerResources(skipRuntimeRetirement);
                 workerRetirementSucceeded = true;
             } catch (error) {
                 if (existing.provider === "local") failures.push(error);
@@ -304,10 +308,7 @@ export class InstanceRetirementCoordinator {
         return { failures, warnings };
     }
 
-    async prepareContextCleanup(
-        instance: string,
-        descriptor: InstanceDescriptor,
-    ): Promise<void> {
+    async prepareContextCleanup(instance: string, descriptor: InstanceDescriptor): Promise<void> {
         await this.#detachContextInstance?.(instance);
         await this.#reconcileContextCleanup(instance, descriptor);
     }
@@ -320,7 +321,8 @@ export class InstanceRetirementCoordinator {
         const reconcile = this.#reconcileContextInstanceCleanup;
         if (reconcile === undefined) return;
         if (descriptor?.supervision.managementMode === "selfManaged") {
-            if (cleanup === undefined) throw new Error("Context alert cleanup requires a durable retirement record.");
+            if (cleanup === undefined)
+                throw new Error("Context alert cleanup requires a durable retirement record.");
             await cleanup.reconcileSelfManagedContextCleanup(instance, descriptor);
             return;
         }

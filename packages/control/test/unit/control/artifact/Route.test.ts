@@ -25,7 +25,5 @@ test("artifact viewImage route accepts exactly one path or handle", () => {
             path: "./preview.png",
         }),
     );
-    assert.throws(() =>
-        readArtifactViewImageInput({ defaultInstance: "alpha" }),
-    );
+    assert.throws(() => readArtifactViewImageInput({ defaultInstance: "alpha" }));
 });

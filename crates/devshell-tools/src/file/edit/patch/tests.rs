@@ -57,12 +57,9 @@ fn canonical_hunks_match_in_both_snapshot_paths() {
         let full = super::apply(base, &patch).unwrap();
         assert_eq!(full.normalized, expected, "{source}");
         fs::write(&path, base).unwrap();
-        let plan = super::stream::plan_streaming(
-            fs::File::open(&path).unwrap(),
-            &patch,
-            &cancellation,
-        )
-        .unwrap();
+        let plan =
+            super::stream::plan_streaming(fs::File::open(&path).unwrap(), &patch, &cancellation)
+                .unwrap();
         let mut output = Vec::new();
         plan.write(fs::File::open(&path).unwrap(), &mut output, &cancellation)
             .unwrap();
@@ -137,8 +134,7 @@ fn canonical_nonoverlapping_hunks_preserve_content_and_exact_coverage() {
             let mut rows = Vec::new();
             let mut pos = 0;
             while pos <= source.len() {
-                if let Some(&(_, old_len, new_len, label)) =
-                    input.iter().find(|edit| edit.0 == pos)
+                if let Some(&(_, old_len, new_len, label)) = input.iter().find(|edit| edit.0 == pos)
                 {
                     for n in 0..new_len {
                         rows.push((format!("{label}{n}"), None));
@@ -245,13 +241,9 @@ fn canonical_anchor_and_boundary_errors_agree_in_both_snapshot_paths() {
         );
         fs::write(&path, base).unwrap();
         assert_eq!(
-            super::stream::plan_streaming(
-                fs::File::open(&path).unwrap(),
-                &patch,
-                &cancellation
-            )
-            .unwrap_err()
-            .code,
+            super::stream::plan_streaming(fs::File::open(&path).unwrap(), &patch, &cancellation)
+                .unwrap_err()
+                .code,
             code,
             "{source}"
         );

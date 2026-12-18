@@ -9,8 +9,7 @@ import {
     type WorkerArtifactApi,
 } from "@portable-devshell/shared";
 
-type ArtifactPayloadSourceInput =
-    { handle: string } | { path: string; workspace: string };
+type ArtifactPayloadSourceInput = { handle: string } | { path: string; workspace: string };
 
 export function requireArtifactEndpoint(
     resolveEndpoint: (
@@ -36,9 +35,7 @@ export function readImagePayloadSourceInput(
     return readPathOrHandle(input, "artifact_viewImage");
 }
 
-export function readSharePayloadSourceInput(
-    input: ArtifactShareInput,
-): ArtifactPayloadSourceInput {
+export function readSharePayloadSourceInput(input: ArtifactShareInput): ArtifactPayloadSourceInput {
     return readPathOrHandle(input, "artifact_share");
 }
 
@@ -57,14 +54,10 @@ export function readTransferPayloadSourceInput(
         input.sourcePath.length > 0 &&
         input.handle === undefined
     ) {
-        if (
-            typeof input.sourceWorkspace !== "string" ||
-            input.sourceWorkspace.length === 0
-        ) {
+        if (typeof input.sourceWorkspace !== "string" || input.sourceWorkspace.length === 0) {
             throw createRemoteError({
                 code: controlErrorCodes.invalidTarget,
-                message:
-                    "Artifact transfer sourcePath requires sourceWorkspace.",
+                message: "Artifact transfer sourcePath requires sourceWorkspace.",
                 retryable: false,
             });
         }
@@ -77,10 +70,7 @@ export function readTransferPayloadSourceInput(
     });
 }
 
-export function readSourceInstance(
-    instance: string | undefined,
-    defaultInstance: string,
-): string {
+export function readSourceInstance(instance: string | undefined, defaultInstance: string): string {
     const resolved = instance ?? defaultInstance;
     if (resolved.length === 0) {
         throw createRemoteError({
@@ -108,8 +98,7 @@ export function validateTransferStart(input: ArtifactTransferStartInput): void {
     ) {
         throw createRemoteError({
             code: controlErrorCodes.invalidTarget,
-            message:
-                "Artifact transfer requires targetInstance, targetPath, and targetWorkspace.",
+            message: "Artifact transfer requires targetInstance, targetPath, and targetWorkspace.",
             retryable: false,
         });
     }
@@ -126,9 +115,7 @@ export function sourceDescriptor(
             ? { handle: input.handle }
             : {
                   path: input.path,
-                  ...(input.workspace === undefined
-                      ? {}
-                      : { workspace: input.workspace }),
+                  ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
               }),
         type: sourceTypeFromPayload(payload),
     };
@@ -158,10 +145,7 @@ function readPathOrHandle(
         return { handle };
     }
     if (typeof path === "string" && path.length > 0 && handle === undefined) {
-        if (
-            typeof input.workspace !== "string" ||
-            input.workspace.length === 0
-        ) {
+        if (typeof input.workspace !== "string" || input.workspace.length === 0) {
             throw createRemoteError({
                 code: controlErrorCodes.invalidTarget,
                 message: `${toolName} path requires workspace.`,
@@ -177,8 +161,6 @@ function readPathOrHandle(
     });
 }
 
-function inputHasHandle(
-    input: ArtifactPayloadSourceInput,
-): input is { handle: string } {
+function inputHasHandle(input: ArtifactPayloadSourceInput): input is { handle: string } {
     return "handle" in input;
 }

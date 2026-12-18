@@ -82,13 +82,7 @@ export class ToolCallHistory {
         completedAt: string,
         result?: ToolCallCompletionResult,
     ): Promise<ToolCallRecord> {
-        return await this.#finishRunning(
-            callId,
-            completedAt,
-            "completed",
-            undefined,
-            result,
-        );
+        return await this.#finishRunning(callId, completedAt, "completed", undefined, result);
     }
 
     async failed(
@@ -97,26 +91,11 @@ export class ToolCallHistory {
         completedAt: string,
         result?: ToolCallCompletionResult,
     ): Promise<ToolCallRecord> {
-        return await this.#finishRunning(
-            callId,
-            completedAt,
-            "failed",
-            error,
-            result,
-        );
+        return await this.#finishRunning(callId, completedAt, "failed", error, result);
     }
 
-    async denied(
-        callId: string,
-        error: string,
-        completedAt: string,
-    ): Promise<ToolCallRecord> {
-        return await this.#finishNonRunning(
-            callId,
-            error,
-            completedAt,
-            "denied",
-        );
+    async denied(callId: string, error: string, completedAt: string): Promise<ToolCallRecord> {
+        return await this.#finishNonRunning(callId, error, completedAt, "denied");
     }
 
     async queueTimeout(
@@ -124,25 +103,11 @@ export class ToolCallHistory {
         error: string,
         completedAt: string,
     ): Promise<ToolCallRecord> {
-        return await this.#finishNonRunning(
-            callId,
-            error,
-            completedAt,
-            "queueTimeout",
-        );
+        return await this.#finishNonRunning(callId, error, completedAt, "queueTimeout");
     }
 
-    async cancelled(
-        callId: string,
-        error: string,
-        completedAt: string,
-    ): Promise<ToolCallRecord> {
-        return await this.#finishNonRunning(
-            callId,
-            error,
-            completedAt,
-            "cancelled",
-        );
+    async cancelled(callId: string, error: string, completedAt: string): Promise<ToolCallRecord> {
+        return await this.#finishNonRunning(callId, error, completedAt, "cancelled");
     }
 
     hasActive(callId: string): boolean {
@@ -156,8 +121,7 @@ export class ToolCallHistory {
 
     hasActiveForContext(ctxId: string, excludeCallId?: string): boolean {
         for (const call of this.#activeCalls.values()) {
-            if (call.ctxId === ctxId && call.callId !== excludeCallId)
-                return true;
+            if (call.ctxId === ctxId && call.callId !== excludeCallId) return true;
         }
         return false;
     }
@@ -176,47 +140,50 @@ export class ToolCallHistory {
     async #readCursorQuery(query: ToolCallQuery): Promise<ToolCallRecord[]> {
         const activeRecords = this.#readActiveRecords();
         const afterActiveIndex =
-            query.after === undefined
-                ? -1
-                : findCursorIndex(activeRecords, query.after);
+            query.after === undefined ? -1 : findCursorIndex(activeRecords, query.after);
         const beforeActiveIndex =
-            query.before === undefined
-                ? -1
-                : findCursorIndex(activeRecords, query.before);
+            query.before === undefined ? -1 : findCursorIndex(activeRecords, query.before);
         const afterPersisted =
             query.after === undefined || afterActiveIndex >= 0
                 ? false
-                : this.#store.readQuery({ callIds: [query.after], ctxId: query.ctxId,
-                    includeInput: false, includeOutput: false, limit: 1 }).length > 0;
+                : this.#store.readQuery({
+                      callIds: [query.after],
+                      ctxId: query.ctxId,
+                      includeInput: false,
+                      includeOutput: false,
+                      limit: 1,
+                  }).length > 0;
         const beforePersisted =
             query.before === undefined || beforeActiveIndex >= 0
                 ? false
-                : this.#store.readQuery({ callIds: [query.before], ctxId: query.ctxId,
-                    includeInput: false, includeOutput: false, limit: 1 }).length > 0;
+                : this.#store.readQuery({
+                      callIds: [query.before],
+                      ctxId: query.ctxId,
+                      includeInput: false,
+                      includeOutput: false,
+                      limit: 1,
+                  }).length > 0;
 
-        if (
-            query.after !== undefined &&
-            afterActiveIndex < 0 &&
-            !afterPersisted
-        )
+        if (query.after !== undefined && afterActiveIndex < 0 && !afterPersisted)
             throw new Error("ToolCall history cursor is unavailable in the requested Context.");
-        if (
-            query.before !== undefined &&
-            beforeActiveIndex < 0 &&
-            !beforePersisted
-        )
+        if (query.before !== undefined && beforeActiveIndex < 0 && !beforePersisted)
             throw new Error("ToolCall history cursor is unavailable in the requested Context.");
 
         for (const index of [afterActiveIndex, beforeActiveIndex]) {
-            if (index >= 0 && query.ctxId !== undefined && activeRecords[index]!.ctxId !== query.ctxId)
+            if (
+                index >= 0 &&
+                query.ctxId !== undefined &&
+                activeRecords[index]!.ctxId !== query.ctxId
+            )
                 throw new Error("ToolCall history cursor is unavailable in the requested Context.");
         }
 
         let persistedRecords: ToolCallRecord[] = [];
         if (afterActiveIndex < 0) {
-            const persistedQuery =
-                beforeActiveIndex < 0 ? query : { ...query, before: undefined };
-            persistedRecords = await this.#store.readQuery(persistedQuery, { deferFirstByteLimit: true });
+            const persistedQuery = beforeActiveIndex < 0 ? query : { ...query, before: undefined };
+            persistedRecords = await this.#store.readQuery(persistedQuery, {
+                deferFirstByteLimit: true,
+            });
         }
 
         let activeStart = 0;
@@ -226,10 +193,7 @@ export class ToolCallHistory {
         else if (beforePersisted) activeEnd = 0;
         if (activeStart > activeEnd) return [];
 
-        const activeSlice = sliceByFilters(
-            activeRecords.slice(activeStart, activeEnd),
-            query,
-        );
+        const activeSlice = sliceByFilters(activeRecords.slice(activeStart, activeEnd), query);
         return finalizeRecords([...persistedRecords, ...activeSlice], query);
     }
 
@@ -272,27 +236,15 @@ export class ToolCallHistory {
             ...(result?.executionCompleted === undefined
                 ? {}
                 : { executionCompleted: result.executionCompleted }),
-            ...(result?.exitCode === undefined
-                ? {}
-                : { exitCode: result.exitCode }),
-            ...(result?.failureStage === undefined
-                ? {}
-                : { failureStage: result.failureStage }),
+            ...(result?.exitCode === undefined ? {} : { exitCode: result.exitCode }),
+            ...(result?.failureStage === undefined ? {} : { failureStage: result.failureStage }),
             instance: this.#instanceName,
             ...(result?.output === undefined ? {} : { output: result.output }),
             status,
-            ...(result?.stderrBytes === undefined
-                ? {}
-                : { stderrBytes: result.stderrBytes }),
-            ...(result?.stdoutBytes === undefined
-                ? {}
-                : { stdoutBytes: result.stdoutBytes }),
-            ...(result?.termSignal === undefined
-                ? {}
-                : { termSignal: result.termSignal }),
-            ...(result?.termination === undefined
-                ? {}
-                : { termination: result.termination }),
+            ...(result?.stderrBytes === undefined ? {} : { stderrBytes: result.stderrBytes }),
+            ...(result?.stdoutBytes === undefined ? {} : { stdoutBytes: result.stdoutBytes }),
+            ...(result?.termSignal === undefined ? {} : { termSignal: result.termSignal }),
+            ...(result?.termination === undefined ? {} : { termination: result.termination }),
         };
 
         await this.#store.append(record);
@@ -304,10 +256,7 @@ export class ToolCallHistory {
         callId: string,
         error: string,
         completedAt: string,
-        status: Extract<
-            ToolCallRecord["status"],
-            "denied" | "queueTimeout" | "cancelled"
-        >,
+        status: Extract<ToolCallRecord["status"], "denied" | "queueTimeout" | "cancelled">,
     ): Promise<ToolCallRecord> {
         const startedRecord = this.#readActiveCall(callId);
         const record: ToolCallRecord = {
@@ -324,12 +273,8 @@ export class ToolCallHistory {
     }
 }
 
-function sliceByFilters(
-    records: ToolCallRecord[],
-    query: ToolCallQuery,
-): ToolCallRecord[] {
-    const callIds =
-        query.callIds === undefined ? undefined : new Set(query.callIds);
+function sliceByFilters(records: ToolCallRecord[], query: ToolCallQuery): ToolCallRecord[] {
+    const callIds = query.callIds === undefined ? undefined : new Set(query.callIds);
     return records.filter((record) => {
         if (callIds !== undefined && !callIds.has(record.callId)) {
             return false;
@@ -339,10 +284,7 @@ function sliceByFilters(
             return false;
         }
 
-        if (
-            query.workspace !== undefined &&
-            record.workspace !== query.workspace
-        ) {
+        if (query.workspace !== undefined && record.workspace !== query.workspace) {
             return false;
         }
 
@@ -354,10 +296,7 @@ function sliceByFilters(
             return false;
         }
 
-        if (
-            query.toolName !== undefined &&
-            record.toolName !== query.toolName
-        ) {
+        if (query.toolName !== undefined && record.toolName !== query.toolName) {
             return false;
         }
 
@@ -365,18 +304,10 @@ function sliceByFilters(
     });
 }
 
-function sliceByCursor(
-    records: ToolCallRecord[],
-    query: ToolCallQuery,
-): ToolCallRecord[] {
-    const startIndex =
-        query.after === undefined
-            ? 0
-            : findCursorIndex(records, query.after) + 1;
+function sliceByCursor(records: ToolCallRecord[], query: ToolCallQuery): ToolCallRecord[] {
+    const startIndex = query.after === undefined ? 0 : findCursorIndex(records, query.after) + 1;
     const endIndex =
-        query.before === undefined
-            ? records.length
-            : findCursorIndex(records, query.before);
+        query.before === undefined ? records.length : findCursorIndex(records, query.before);
 
     if (startIndex === 0 && query.after !== undefined) {
         return [];
@@ -393,10 +324,7 @@ function sliceByCursor(
     return records.slice(startIndex, endIndex);
 }
 
-function applyLimit(
-    records: ToolCallRecord[],
-    query: ToolCallQuery,
-): ToolCallRecord[] {
+function applyLimit(records: ToolCallRecord[], query: ToolCallQuery): ToolCallRecord[] {
     if (query.limit === undefined) {
         return records;
     }
@@ -408,30 +336,20 @@ function applyLimit(
     return records.slice(-query.limit);
 }
 
-function finalizeRecords(
-    records: ToolCallRecord[],
-    query: ToolCallQuery,
-): ToolCallRecord[] {
+function finalizeRecords(records: ToolCallRecord[], query: ToolCallQuery): ToolCallRecord[] {
     const projected = records.map((record) => projectRecord(record, query));
     return applyByteLimit(applyLimit(projected, query), query);
 }
 
-function projectRecord(
-    record: ToolCallRecord,
-    query: ToolCallQuery,
-): ToolCallRecord {
-    if (query.includeInput !== false && query.includeOutput !== false)
-        return record;
+function projectRecord(record: ToolCallRecord, query: ToolCallQuery): ToolCallRecord {
+    if (query.includeInput !== false && query.includeOutput !== false) return record;
     const projected = { ...record };
     if (query.includeInput === false) delete projected.input;
     if (query.includeOutput === false) delete projected.output;
     return projected;
 }
 
-function applyByteLimit(
-    records: ToolCallRecord[],
-    query: ToolCallQuery,
-): ToolCallRecord[] {
+function applyByteLimit(records: ToolCallRecord[], query: ToolCallQuery): ToolCallRecord[] {
     if (query.maxBytes === undefined) return records;
     const newestFirst = query.after === undefined;
     const candidates = newestFirst ? [...records].reverse() : records;
@@ -439,11 +357,12 @@ function applyByteLimit(
     let bytes = 2;
     for (const record of candidates) {
         const recordBytes =
-            Buffer.byteLength(JSON.stringify(record), "utf8") +
-            (accepted.length === 0 ? 0 : 1);
+            Buffer.byteLength(JSON.stringify(record), "utf8") + (accepted.length === 0 ? 0 : 1);
         if (bytes + recordBytes > query.maxBytes) {
             if (accepted.length === 0)
-                throw new RangeError(`ToolCall ${record.callId} exceeds maxBytes ${query.maxBytes}.`);
+                throw new RangeError(
+                    `ToolCall ${record.callId} exceeds maxBytes ${query.maxBytes}.`,
+                );
             break;
         }
         if (newestFirst) accepted.unshift(record);

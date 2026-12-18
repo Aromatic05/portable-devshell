@@ -34,19 +34,14 @@ export class ExtensionPathLayout {
         this.codeRoot = join(dataHome, "portable-devshell", "extensions");
         this.dataRoot = join(dataHome, "portable-devshell", "extension-data");
         this.stateRoot = join(
-            new ControlPathHome(options.homeDirectory, environment)
-                .controlHomeDir,
+            new ControlPathHome(options.homeDirectory, environment).controlHomeDir,
             "extensions",
         );
         this.registryFile = join(this.stateRoot, "registry.json");
         this.runtimeRoot =
             options.runtimeRoot ??
             join(
-                new ControlPathRuntime(
-                    options.xdgRuntimeDir,
-                    platform,
-                    environment,
-                ).runtimeDir,
+                new ControlPathRuntime(options.xdgRuntimeDir, platform, environment).runtimeDir,
                 "extensions",
             );
     }
@@ -58,10 +53,7 @@ export class ExtensionPathLayout {
     }
 
     manifestFile(id: string, generation: string): string {
-        return join(
-            this.generationDirectory(id, generation),
-            "devshell-extension.json",
-        );
+        return join(this.generationDirectory(id, generation), "devshell-extension.json");
     }
 
     dataDirectory(id: string): string {

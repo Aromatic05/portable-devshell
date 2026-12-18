@@ -9,10 +9,7 @@ import type { BoxModel } from "../../../layout/Box.js";
 import type { TuiDomainReader } from "../../../app/control/Reader.js";
 import type { TuiAppState } from "../../../state/store/Model.js";
 import { compactSummary, makeBox } from "../Support.js";
-import {
-        editorDraft,
-    readPath,
-} from "../../../state/editor/Draft.js";
+import { editorDraft, readPath } from "../../../state/editor/Draft.js";
 import {
     buttonLine,
     choiceLine,
@@ -27,9 +24,7 @@ export function buildConnectorPageBoxes(
     instanceName: string | undefined,
 ): BoxModel[] {
     const instanceConfig =
-        instanceName === undefined
-            ? undefined
-            : selectedInstanceDraft(reader, instanceName);
+        instanceName === undefined ? undefined : selectedInstanceDraft(reader, instanceName);
     const mcpConfig = globalMcpDraft(reader);
     const webConfig = globalWebDraft(reader);
     const instanceDraft =
@@ -39,8 +34,7 @@ export function buildConnectorPageBoxes(
     const mcpDraft = editorDraft(state, "connector", mcpConfig);
     const webDraft = editorDraft(state, "web", webConfig);
     const instanceDirty =
-        instanceName !== undefined &&
-        state.ui.dirtyForms[`config:${instanceName}`] === true;
+        instanceName !== undefined && state.ui.dirtyForms[`config:${instanceName}`] === true;
     const globalDirty = state.ui.dirtyForms["connector"] === true;
     const webDirty = state.ui.dirtyForms["web"] === true;
     const instanceUnsaved = instanceDirty ? " [UNSAVED]" : "";
@@ -57,48 +51,28 @@ export function buildConnectorPageBoxes(
     const endpoint =
         instanceName === undefined || instanceConfig === undefined
             ? globalPublicMcpEndpoint(mcpConfig)
-            : endpointPreview(
-                  mcpConfig,
-                  readPath(instanceConfig, "mcp.path"),
-                  instanceName,
-              );
+            : endpointPreview(mcpConfig, readPath(instanceConfig, "mcp.path"), instanceName);
     const localEndpoint =
         instanceName === undefined || instanceConfig === undefined
             ? globalMcpListener(mcpConfig)
-            : localMcpEndpoint(
-                  mcpConfig,
-                  readPath(instanceConfig, "mcp.path"),
-                  instanceName,
-              );
+            : localMcpEndpoint(mcpConfig, readPath(instanceConfig, "mcp.path"), instanceName);
     const webEndpoint = webUiEndpoint(webConfig);
     const runtime = runtimeStatus(reader, instanceConfig, mcpConfig, endpoint);
     const mcpStatus = reader.mcp.status;
-    const oauthBlocked =
-        mcpStatus?.authMode === "oauth2" && mcpStatus.oauthReady !== true;
+    const oauthBlocked = mcpStatus?.authMode === "oauth2" && mcpStatus.oauthReady !== true;
     const localValue =
-        runtime.runtime === "running" && !oauthBlocked
-            ? localEndpoint.value
-            : "unavailable";
+        runtime.runtime === "running" && !oauthBlocked ? localEndpoint.value : "unavailable";
     const publicValue =
-        runtime.runtime === "running" &&
-        !oauthBlocked &&
-        endpoint.reason === undefined
+        runtime.runtime === "running" && !oauthBlocked && endpoint.reason === undefined
             ? endpoint.value.replace(/^endpoint=/, "")
             : "unavailable";
     const currentAuthMode =
-        instanceConfig === undefined
-            ? undefined
-            : readPath(instanceConfig, "mcp.auth");
-    const authMode =
-        instanceDraft === undefined
-            ? undefined
-            : readPath(instanceDraft, "mcp.auth");
+        instanceConfig === undefined ? undefined : readPath(instanceConfig, "mcp.auth");
+    const authMode = instanceDraft === undefined ? undefined : readPath(instanceDraft, "mcp.auth");
     const webAuthMode = readPath(webDraft, "auth");
     const restartPending = state.ui.controlRestartRequired;
     const configuredPublicValue =
-        endpoint.reason === undefined
-            ? endpoint.value.replace(/^endpoint=/, "")
-            : "unavailable";
+        endpoint.reason === undefined ? endpoint.value.replace(/^endpoint=/, "") : "unavailable";
 
     const boxes = [
         makeBox(state, "connections", instanceName, {
@@ -114,21 +88,28 @@ export function buildConnectorPageBoxes(
                 : [
                       `Local MCP          ${localValue}`,
                       `Public MCP         ${publicValue}`,
-                      ...(instanceName === undefined ? [] : [
-                          "MCP modes          OpenAI: bare URL or /openai-session",
-                          ...([
-                              ["Explicit", "/explicit"],
-                              ["AGY", "/agy-session"],
-                              ["Stateless", "/stateless"],
-                          ] as const).flatMap(([label, suffix]) => [
-                              `Local ${label.padEnd(13)}${localValue === "unavailable" ? localValue : localValue + suffix}`,
-                              `Public ${label.padEnd(12)}${publicValue === "unavailable" ? publicValue : publicValue + suffix}`,
-                          ]),
-                          ...(instanceConfig !== undefined &&
-                              (readPath(instanceConfig, "security.effectiveMode") ?? readPath(instanceConfig, "security.mode")) === "workspace"
-                              ? ["Stateless          unavailable for absolute paths under workspace security"]
-                              : []),
-                      ]),
+                      ...(instanceName === undefined
+                          ? []
+                          : [
+                                "MCP modes          OpenAI: bare URL or /openai-session",
+                                ...(
+                                    [
+                                        ["Explicit", "/explicit"],
+                                        ["AGY", "/agy-session"],
+                                        ["Stateless", "/stateless"],
+                                    ] as const
+                                ).flatMap(([label, suffix]) => [
+                                    `Local ${label.padEnd(13)}${localValue === "unavailable" ? localValue : localValue + suffix}`,
+                                    `Public ${label.padEnd(12)}${publicValue === "unavailable" ? publicValue : publicValue + suffix}`,
+                                ]),
+                                ...(instanceConfig !== undefined &&
+                                (readPath(instanceConfig, "security.effectiveMode") ??
+                                    readPath(instanceConfig, "security.mode")) === "workspace"
+                                    ? [
+                                          "Stateless          unavailable for absolute paths under workspace security",
+                                      ]
+                                    : []),
+                            ]),
                       `Web UI             ${webEndpoint.value}`,
                       `Runtime            ${runtime.runtime}`,
                       `Auth               ${String(currentAuthMode ?? "none")}`,
@@ -170,9 +151,7 @@ export function buildConnectorPageBoxes(
                 fieldLine(
                     "instance.mcp.path",
                     "mcp.path",
-                    instanceDraft === undefined
-                        ? undefined
-                        : readPath(instanceDraft, "mcp.path"),
+                    instanceDraft === undefined ? undefined : readPath(instanceDraft, "mcp.path"),
                 ),
                 ...editorErrorLine(state, "connector", "mcp-endpoint", ["mcp"]),
             ],
@@ -185,8 +164,7 @@ export function buildConnectorPageBoxes(
                         String(
                             instanceDraft === undefined
                                 ? false
-                                : (readPath(instanceDraft, "mcp.enabled") ??
-                                      false),
+                                : (readPath(instanceDraft, "mcp.enabled") ?? false),
                         ),
                     ],
                     [
@@ -203,21 +181,9 @@ export function buildConnectorPageBoxes(
         }),
         makeBox(state, "connections", instanceName, {
             detailLines: [
-                fieldLine(
-                    "listenHost",
-                    "listenHost",
-                    readPath(mcpDraft, "listenHost"),
-                ),
-                fieldLine(
-                    "listenPort",
-                    "listenPort",
-                    readPath(mcpDraft, "listenPort"),
-                ),
-                fieldLine(
-                    "publicBaseUrl",
-                    "publicBaseUrl",
-                    readPath(mcpDraft, "publicBaseUrl"),
-                ),
+                fieldLine("listenHost", "listenHost", readPath(mcpDraft, "listenHost")),
+                fieldLine("listenPort", "listenPort", readPath(mcpDraft, "listenPort")),
+                fieldLine("publicBaseUrl", "publicBaseUrl", readPath(mcpDraft, "publicBaseUrl")),
                 fieldLine(
                     "additionalBaseUrls",
                     "additionalBaseUrls",
@@ -245,30 +211,17 @@ export function buildConnectorPageBoxes(
             summaryLines: [
                 compactSummary(
                     ["host", String(readPath(mcpDraft, "listenHost") ?? "-")],
-                    [
-                        "baseUrl",
-                        String(readPath(mcpDraft, "publicBaseUrl") ?? "-"),
-                    ],
+                    ["baseUrl", String(readPath(mcpDraft, "publicBaseUrl") ?? "-")],
                 ),
             ],
             title: `[Global] Public Base URL${globalUnsaved}`,
         }),
         makeBox(state, "connections", instanceName, {
             detailLines: [
-                choiceLine(
-                    "web.enabled",
-                    "enabled",
-                    readPath(webDraft, "enabled"),
-                ),
+                choiceLine("web.enabled", "enabled", readPath(webDraft, "enabled")),
                 choiceLine("web.auth", "auth", webAuthMode),
                 ...(webAuthMode === "token"
-                    ? [
-                          secretFieldLine(
-                              "web.token",
-                              "token",
-                              readPath(webDraft, "token"),
-                          ),
-                      ]
+                    ? [secretFieldLine("web.token", "token", readPath(webDraft, "token"))]
                     : []),
                 ...(webAuthMode === "oauth2"
                     ? [
@@ -289,27 +242,14 @@ export function buildConnectorPageBoxes(
                           ),
                       ]
                     : []),
-                fieldLine(
-                    "web.listenHost",
-                    "listenHost",
-                    readPath(webDraft, "listenHost"),
-                ),
-                fieldLine(
-                    "web.listenPort",
-                    "listenPort",
-                    readPath(webDraft, "listenPort"),
-                ),
+                fieldLine("web.listenHost", "listenHost", readPath(webDraft, "listenHost")),
+                fieldLine("web.listenPort", "listenPort", readPath(webDraft, "listenPort")),
                 fieldLine(
                     "web.publicBaseUrl",
                     "publicBaseUrl",
                     readPath(webDraft, "publicBaseUrl"),
                 ),
-                ...editorErrorLine(state, "connector", "web", [
-                    "web",
-                    "auth",
-                    "oauth2",
-                    "token",
-                ]),
+                ...editorErrorLine(state, "connector", "web", ["web", "auth", "oauth2", "token"]),
             ],
             id: "web",
             summaryLines: [
@@ -344,29 +284,18 @@ export function buildConnectorPageBoxes(
                               "resource",
                               instanceDraft === undefined
                                   ? undefined
-                                  : readPath(
-                                        instanceDraft,
-                                        "mcp.oauth2.resourceName",
-                                    ),
+                                  : readPath(instanceDraft, "mcp.oauth2.resourceName"),
                           ),
                           fieldLine(
                               "mcp.oauth2.requiredScopes",
                               "scopes",
                               instanceDraft === undefined
                                   ? undefined
-                                  : readPath(
-                                        instanceDraft,
-                                        "mcp.oauth2.requiredScopes",
-                                    ),
+                                  : readPath(instanceDraft, "mcp.oauth2.requiredScopes"),
                           ),
                       ]
                     : []),
-                ...editorErrorLine(state, "connector", "auth", [
-                    "mcp",
-                    "auth",
-                    "oauth2",
-                    "token",
-                ]),
+                ...editorErrorLine(state, "connector", "auth", ["mcp", "auth", "oauth2", "token"]),
             ],
             id: "auth",
             status: "normal",
@@ -385,21 +314,9 @@ export function buildConnectorPageBoxes(
                 `MCP changes        ${globalDirty ? "yes" : "no"}`,
                 `Web changes        ${webDirty ? "yes" : "no"}`,
                 ...editorErrorLine(state, "connector", "connector-actions", []),
-                buttonLine(
-                    "save",
-                    "Save",
-                    !instanceDirty && !globalDirty && !webDirty,
-                ),
-                buttonLine(
-                    "cancel",
-                    "Cancel",
-                    !instanceDirty && !globalDirty && !webDirty,
-                ),
-                buttonLine(
-                    "restart-control",
-                    "Restart Control",
-                    !state.ui.controlRestartRequired,
-                ),
+                buttonLine("save", "Save", !instanceDirty && !globalDirty && !webDirty),
+                buttonLine("cancel", "Cancel", !instanceDirty && !globalDirty && !webDirty),
+                buttonLine("restart-control", "Restart Control", !state.ui.controlRestartRequired),
             ],
             id: "connector-actions",
             status:
@@ -412,10 +329,7 @@ export function buildConnectorPageBoxes(
             summaryLines: [
                 compactSummary(
                     ["scopes", affectedScopes],
-                    [
-                        "dirty",
-                        instanceDirty || globalDirty || webDirty ? "yes" : "no",
-                    ],
+                    ["dirty", instanceDirty || globalDirty || webDirty ? "yes" : "no"],
                 ),
             ],
             title: "Page Actions",
@@ -510,10 +424,7 @@ function webUiEndpoint(web: Record<string, JsonValue>): {
     if (typeof publicBaseUrl === "string" && publicBaseUrl.length > 0) {
         try {
             const base = new URL(publicBaseUrl);
-            const value = new URL(
-                controlWebBasePath(publicBaseUrl),
-                base.origin,
-            )
+            const value = new URL(controlWebBasePath(publicBaseUrl), base.origin)
                 .toString()
                 .replace(/\/$/u, "");
             return { value };
@@ -625,8 +536,7 @@ function runtimeStatus(
     endpoint: { reason?: string; value: string },
 ): { reason: string; runtime: string } {
     if (
-        (instance !== undefined &&
-            readPath(instance, "mcp.enabled") !== true) ||
+        (instance !== undefined && readPath(instance, "mcp.enabled") !== true) ||
         readPath(mcp, "enabled") !== true
     ) {
         return { reason: "MCP is disabled", runtime: "disabled" };
@@ -635,9 +545,7 @@ function runtimeStatus(
     if (status?.running !== true) {
         return {
             reason:
-                typeof status?.reason === "string"
-                    ? status.reason
-                    : "MCP host is not listening",
+                typeof status?.reason === "string" ? status.reason : "MCP host is not listening",
             runtime: "stopped",
         };
     }

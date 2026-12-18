@@ -1,7 +1,4 @@
-export {
-    createDevshellPiExtension,
-    createDevshellPiWorkspaceBridge,
-} from "./Bridge.js";
+export { createDevshellPiExtension, createDevshellPiWorkspaceBridge } from "./Bridge.js";
 export type {
     DevshellPiExtensionAttachOptions,
     DevshellPiExtensionOptions,
@@ -24,9 +21,7 @@ export {
 } from "./StandaloneClient.js";
 export type { StandaloneDevshellPiOptions } from "./StandaloneClient.js";
 
-export {
-    buildDevshellPiSystemPrompt,
-} from "./StandaloneResources.js";
+export { buildDevshellPiSystemPrompt } from "./StandaloneResources.js";
 
 export {
     expandDevshellPiPromptTemplate,

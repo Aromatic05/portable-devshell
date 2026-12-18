@@ -95,25 +95,16 @@ test("review maps explicit ToolCall fields, forwards signal and holds until reso
         status: "pending",
         toolName: "shell",
     };
-    const evaluate = t.mock.method(
-        approval,
-        "evaluate",
-        async (): Promise<ApprovalEvaluation> => ({
-            decision: "ask",
-            request,
-            awaitDecision: outcome,
-        }),
-    );
+    const evaluate = t.mock.method(approval, "evaluate", async (): Promise<ApprovalEvaluation> => ({
+        decision: "ask",
+        request,
+        awaitDecision: outcome,
+    }));
     const controller = new AbortController();
     const addListener = t.mock.method(controller.signal, "addEventListener");
     const registered = review();
     let settled = false;
-    const pending = runReview(
-        registered,
-        input,
-        controller.signal,
-        "caller",
-    ).then((result) => {
+    const pending = runReview(registered, input, controller.signal, "caller").then((result) => {
         settled = true;
         return result;
     });
@@ -162,14 +153,11 @@ for (const [direction, kind] of [
             assert.fail("only inbound calls require approval");
         });
         assert.deepEqual(
-            await runReview(
-                review(),
-                {
-                    ...input,
-                    direction,
-                    value: { ...input.value, kind },
-                },
-            ),
+            await runReview(review(), {
+                ...input,
+                direction,
+                value: { ...input.value, kind },
+            }),
             { decision: "continue" },
         );
         assert.equal(evaluate.mock.callCount(), 0);
@@ -184,7 +172,8 @@ for (const decision of ["allow", "deny"] as const) {
             message: "policy denied",
         };
         t.mock.method(approval, "evaluate", async () => ({ decision, error }));
-        assert.deepEqual(await runReview(review(), input),
+        assert.deepEqual(
+            await runReview(review(), input),
             decision === "allow"
                 ? { decision: "continue" }
                 : {
@@ -212,9 +201,7 @@ for (const status of ["denied", "cancelled", "expired"] as const) {
             decision: "deny" as const,
         };
         const resolution: ApprovalResolution =
-            status === "denied"
-                ? { status, decision, error }
-                : { status, error };
+            status === "denied" ? { status, decision, error } : { status, error };
         t.mock.method(approval, "evaluate", async () => ({
             decision: "ask",
             awaitDecision: Promise.resolve(resolution),
@@ -247,15 +234,25 @@ test("MCP App approval resolution does not approve itself, but rejects other Con
         async getApproval(id: string) {
             return { approvalId: id, status: "pending", ctxId: "ctx-1", workspace: "/workspace" };
         },
-        async evaluate() { evaluated++; return { decision: "ask" }; },
+        async evaluate() {
+            evaluated++;
+            return { decision: "ask" };
+        },
     });
     const app = {
         ...input,
-        value: { ...input.value, toolName: "mcpapp_action", payload: { itemId: "approval-1", actionId: "approve" } },
+        value: {
+            ...input.value,
+            toolName: "mcpapp_action",
+            payload: { itemId: "approval-1", actionId: "approve" },
+        },
     };
     assert.deepEqual(await runReview(review(), app), { decision: "continue" });
     assert.equal(evaluated, 0);
-    const wrongContext = { ...app, value: { ...app.value, context: { ...app.value.context, ctxId: "ctx-other" } } };
+    const wrongContext = {
+        ...app,
+        value: { ...app.value, context: { ...app.value.context, ctxId: "ctx-other" } },
+    };
     assert.equal((await runReview(review(), wrongContext)).decision, "reject");
     assert.equal(evaluated, 0);
 });

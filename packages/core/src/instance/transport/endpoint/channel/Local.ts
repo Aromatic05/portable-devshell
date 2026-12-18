@@ -1,4 +1,8 @@
-import { type ChannelCommandOptions, type CommandOptions, type SpawnFunction } from "./worker/Command.js";
+import {
+    type ChannelCommandOptions,
+    type CommandOptions,
+    type SpawnFunction,
+} from "./worker/Command.js";
 import { createCommandContext } from "./worker/Error.js";
 import { ProcessRunner } from "./worker/Process.js";
 import { Worker, type WorkerConnection } from "./worker/index.js";
@@ -17,7 +21,12 @@ export class LocalConnection implements WorkerConnection {
     }
 
     runCommand(operation: string, command: readonly string[], options: CommandOptions = {}) {
-        const context = createCommandContext({ command, instance: options.instance, operation, provider: "local" });
+        const context = createCommandContext({
+            command,
+            instance: options.instance,
+            operation,
+            provider: "local",
+        });
         return this.#process.run(context, {
             env: createLocalWorkerEnvironment(options.env),
             input: options.input,
@@ -25,14 +34,28 @@ export class LocalConnection implements WorkerConnection {
         });
     }
 
-    async openChannel(operation: string, command: readonly string[], options: ChannelCommandOptions = {}): Promise<LocalChannel> {
-        const context = createCommandContext({ command, instance: options.instance, operation, provider: "local" });
+    async openChannel(
+        operation: string,
+        command: readonly string[],
+        options: ChannelCommandOptions = {},
+    ): Promise<LocalChannel> {
+        const context = createCommandContext({
+            command,
+            instance: options.instance,
+            operation,
+            provider: "local",
+        });
         if (this.#channel.connected) this.#channel.close();
         const channel = this.channel;
-        channel.attach(this.#process.createChannel(this.#process.spawn(context, {
-            env: createLocalWorkerEnvironment(options.env),
-            stdio: ["pipe", "pipe", "pipe"],
-        }), context));
+        channel.attach(
+            this.#process.createChannel(
+                this.#process.spawn(context, {
+                    env: createLocalWorkerEnvironment(options.env),
+                    stdio: ["pipe", "pipe", "pipe"],
+                }),
+                context,
+            ),
+        );
         return channel;
     }
 }

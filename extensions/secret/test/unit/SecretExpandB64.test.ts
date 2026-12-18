@@ -21,7 +21,10 @@ test("SecretExpand supports UTF-8, Base64, binary guard, and escaped literals", 
         },
         "inst-a",
     );
-    assert.equal(expanded, `doc example ${SEC}KEY} and ${SECB64}BIN} plus live-val and \\live-val and \\${SEC}KEY}`);
+    assert.equal(
+        expanded,
+        `doc example ${SEC}KEY} and ${SECB64}BIN} plus live-val and \\live-val and \\${SEC}KEY}`,
+    );
 
     const binBytes = Buffer.from([0x00, 0xff, 0x01, 0x02]);
     const binB64 = binBytes.toString("base64");
@@ -38,14 +41,10 @@ test("SecretExpand supports UTF-8, Base64, binary guard, and escaped literals", 
 test("SecretMask masks both plaintext and base64 representations without touching placeholders", () => {
     const raw = "line1\n'quote' $var";
     const b64 = Buffer.from(raw, "utf8").toString("base64");
-    const masked = maskSecretValues(
-        `raw=${raw} b64=${b64} ref=${SEC}KEY} ref64=${SECB64}KEY}`,
-        { KEY: { base64: b64, utf8: raw } },
-    );
-    assert.equal(
-        masked,
-        `raw=${SEC}KEY} b64=${SECB64}KEY} ref=${SEC}KEY} ref64=${SECB64}KEY}`,
-    );
+    const masked = maskSecretValues(`raw=${raw} b64=${b64} ref=${SEC}KEY} ref64=${SECB64}KEY}`, {
+        KEY: { base64: b64, utf8: raw },
+    });
+    assert.equal(masked, `raw=${SEC}KEY} b64=${SECB64}KEY} ref=${SEC}KEY} ref64=${SECB64}KEY}`);
 });
 
 test("createSecretRewrite unescapes literals without calling requestInterface when no unescaped refs exist", async () => {

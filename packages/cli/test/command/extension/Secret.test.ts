@@ -90,10 +90,7 @@ test("Extension json command result uses text rendering only in text output mode
     assert.equal(await cli.run(["secret", "scan", "."]), 0);
     assert.equal(stdout.flush(), "human readable\n");
 
-    assert.equal(
-        await cli.run(["--output", "json", "secret", "scan", "."]),
-        0,
-    );
+    assert.equal(await cli.run(["--output", "json", "secret", "scan", "."]), 0);
     assert.deepEqual(JSON.parse(stdout.flush()), { findings: [] });
     assert.equal(stderr.flush(), "");
 });

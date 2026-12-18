@@ -2,10 +2,7 @@ import { Format } from "@portable-devshell/shared";
 import { Box, Text } from "ink";
 
 import { TuiFocusItem } from "../../interaction/focus/Item.js";
-import {
-    TuiFocusGraph,
-    type TuiFocusNode,
-} from "../../interaction/focus/Graph.js";
+import { TuiFocusGraph, type TuiFocusNode } from "../../interaction/focus/Graph.js";
 import type { TuiAppState } from "../../state/store/Model.js";
 import type { TuiBoxModel } from "../../state/Ui.js";
 import {
@@ -46,9 +43,7 @@ export function TuiScreenRouter(props: TuiScreenRouterProps) {
         );
     }
     if (props.state.ui.selectedPage === "overview") {
-        const showOverview =
-            model.loadState.kind === "ready" ||
-            model.loadState.kind === "stale";
+        const showOverview = model.loadState.kind === "ready" || model.loadState.kind === "stale";
         const stateRows = model.loadState.kind === "ready" ? 0 : 1;
         const overviewRows = Math.max(
             0,
@@ -147,9 +142,7 @@ export function TuiScreenRouter(props: TuiScreenRouterProps) {
     );
 }
 
-function PageLoadState(props: {
-    state: ReturnType<typeof selectMainScreenModel>["loadState"];
-}) {
+function PageLoadState(props: { state: ReturnType<typeof selectMainScreenModel>["loadState"] }) {
     switch (props.state.kind) {
         case "ready":
             return null;
@@ -158,13 +151,9 @@ function PageLoadState(props: {
         case "empty":
             return <Text dimColor>No data available.</Text>;
         case "failed":
-            return (
-                <Text color="red">{`Load failed: ${props.state.error}`}</Text>
-            );
+            return <Text color="red">{`Load failed: ${props.state.error}`}</Text>;
         case "stale":
-            return (
-                <Text color="yellow">{`Showing stale data: ${props.state.reason}`}</Text>
-            );
+            return <Text color="yellow">{`Showing stale data: ${props.state.reason}`}</Text>;
     }
 }
 
@@ -222,13 +211,9 @@ export function buildFocusGraphForState(
                 { id: "deny", kind: "approvalAction" as const },
             ]);
         case "search":
-            return new TuiFocusGraph([
-                { item: { id: "search.query", kind: "field" } },
-            ]);
+            return new TuiFocusGraph([{ item: { id: "search.query", kind: "field" } }]);
         case "toolForm":
-            return new TuiFocusGraph([
-                { item: { id: "toolForm.input", kind: "field" } },
-            ]);
+            return new TuiFocusGraph([{ item: { id: "toolForm.input", kind: "field" } }]);
         case "form": {
             const boxes = selectMainScreenModel(state, reader).boxes.filter(
                 (candidate) => candidate.expanded,
@@ -239,8 +224,7 @@ export function buildFocusGraphForState(
                         .filter(
                             (line) =>
                                 line.disabled !== true &&
-                                (line.editable === true ||
-                                    line.id?.includes(":button:") === true),
+                                (line.editable === true || line.id?.includes(":button:") === true),
                         )
                         .map((line) => ({
                             id: line.id!,
@@ -258,9 +242,7 @@ export function buildFocusGraphForState(
             return buildLinearGraph(
                 (box?.expandedLines ?? []).map((line) => ({
                     id: line.id!,
-                    kind: line.id!.includes(":button:")
-                        ? ("button" as const)
-                        : ("field" as const),
+                    kind: line.id!.includes(":button:") ? ("button" as const) : ("field" as const),
                 })),
             );
         }
@@ -289,15 +271,14 @@ export function buildFocusGraphForState(
                 );
             }
             return buildLinearGraph(
-                selectMainScreenModel(state, reader).boxes.flatMap<TuiFocusItem>(
-                    (box) =>
-                        box.expanded
-                            ? box.expandedLines.map((line) => ({
-                                  boxId: box.id,
-                                  id: line.id ?? line.text,
-                                  kind: "line" as const,
-                              }))
-                            : [{ id: box.id, kind: "box" as const }],
+                selectMainScreenModel(state, reader).boxes.flatMap<TuiFocusItem>((box) =>
+                    box.expanded
+                        ? box.expandedLines.map((line) => ({
+                              boxId: box.id,
+                              id: line.id ?? line.text,
+                              kind: "line" as const,
+                          }))
+                        : [{ id: box.id, kind: "box" as const }],
                 ),
             );
         case "boxDetail": {

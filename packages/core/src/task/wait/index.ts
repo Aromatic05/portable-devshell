@@ -87,13 +87,14 @@ export class WaitService {
         this.#now = options.now ?? (() => new Date().toISOString());
         this.#waitId = options.waitId ?? (() => `wait-${randomUUID()}`);
         const document = readDocument(this.#filePath);
-        for (const record of document.waits)
-            this.#records.set(record.waitId, record);
+        for (const record of document.waits) this.#records.set(record.waitId, record);
         this.#notifications = document.notifications;
     }
 
     async beginCall(callId: string): Promise<void> {
-        await this.#serialize(async () => { this.#activeCalls.add(callId); });
+        await this.#serialize(async () => {
+            this.#activeCalls.add(callId);
+        });
     }
 
     async finishCall(callId: string): Promise<void> {
@@ -113,7 +114,11 @@ export class WaitService {
         try {
             if (process.platform !== "win32" && existsSync(dirname(this.#filePath))) {
                 const directory = await open(dirname(this.#filePath), "r");
-                try { await directory.sync(); } finally { await directory.close(); }
+                try {
+                    await directory.sync();
+                } finally {
+                    await directory.close();
+                }
             }
             const owners = new Set(this.#activeCalls);
             for (const record of this.#records.values())
@@ -129,7 +134,8 @@ export class WaitService {
         return await this.#exclusive(async () =>
             [...this.#records.values()]
                 .filter((record) => ctxId === undefined || record.ctxId === ctxId)
-                .map((record) => structuredClone(record)));
+                .map((record) => structuredClone(record)),
+        );
     }
 
     async detach(input: WaitDetachInput): Promise<WaitRecord> {
@@ -145,7 +151,10 @@ export class WaitService {
                 this.#start(existing);
                 return structuredClone(existing);
             }
-            if (this.#leases !== undefined && !await this.#leases.confirm(input.callId, input.targetId))
+            if (
+                this.#leases !== undefined &&
+                !(await this.#leases.confirm(input.callId, input.targetId))
+            )
                 throw new Error("Process Host has not retained this Wait target.");
             const now = this.#now();
             const record: WaitRecord = {
@@ -163,9 +172,11 @@ export class WaitService {
             };
             const next = new Map(this.#records);
             next.set(record.waitId, record);
-            const warning = await this.#persist(next, [
-                ...this.#notifications, { type: "wait.detached", record },
-            ], record);
+            const warning = await this.#persist(
+                next,
+                [...this.#notifications, { type: "wait.detached", record }],
+                record,
+            );
             this.#start(record);
             await this.#deliverNotifications();
             if (warning !== undefined) throw warning;
@@ -181,7 +192,8 @@ export class WaitService {
                 if (record.status === "detached") this.#start(record);
             await this.#deliverNotifications();
         }).catch((error: unknown) =>
-            console.warn("Wait recovery could not read committed state:", error));
+            console.warn("Wait recovery could not read committed state:", error),
+        );
     }
 
     close(): Promise<void> {
@@ -216,15 +228,9 @@ export class WaitService {
         );
     }
 
-    #finishMonitor(
-        waitId: string,
-        controller: AbortController,
-        task: Promise<void>,
-    ): void {
-        if (this.#monitors.get(waitId) === controller)
-            this.#monitors.delete(waitId);
-        if (this.#monitorTasks.get(waitId) === task)
-            this.#monitorTasks.delete(waitId);
+    #finishMonitor(waitId: string, controller: AbortController, task: Promise<void>): void {
+        if (this.#monitors.get(waitId) === controller) this.#monitors.delete(waitId);
+        if (this.#monitorTasks.get(waitId) === task) this.#monitorTasks.delete(waitId);
     }
 
     async #monitor(waitId: string, signal: AbortSignal): Promise<void> {
@@ -236,9 +242,7 @@ export class WaitService {
             const context: ToolCallContext = {
                 ...(record.ctxId === undefined ? {} : { ctxId: record.ctxId }),
                 source: record.source,
-                ...(record.workspace === undefined
-                    ? {}
-                    : { workspace: record.workspace }),
+                ...(record.workspace === undefined ? {} : { workspace: record.workspace }),
             };
             try {
                 const usedCursor = cursor;
@@ -283,9 +287,14 @@ export class WaitService {
                 if (signal.aborted) return;
                 const code = toRemoteErrorBody(error)?.code;
                 if (code !== undefined && TERMINAL_WAIT_ERROR_CODES.has(code)) {
-                    await this.#settleObserved(waitId, "failed", {
-                        error: errorMessage(error),
-                    }, signal);
+                    await this.#settleObserved(
+                        waitId,
+                        "failed",
+                        {
+                            error: errorMessage(error),
+                        },
+                        signal,
+                    );
                     return;
                 }
                 await delay(1_000, signal);
@@ -333,7 +342,8 @@ export class WaitService {
             next.set(waitId, record);
             this.#pruneTerminal(next);
             const warning = await this.#persist(next, [
-                ...this.#notifications, { type: `wait.${status}`, record },
+                ...this.#notifications,
+                { type: `wait.${status}`, record },
             ]);
             await this.#deliverNotifications();
             if (warning !== undefined)
@@ -346,8 +356,7 @@ export class WaitService {
         const terminal = [...records.values()]
             .filter((record) => record.status !== "detached")
             .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-        for (const record of terminal.slice(WAIT_TERMINAL_RETENTION))
-            records.delete(record.waitId);
+        for (const record of terminal.slice(WAIT_TERMINAL_RETENTION)) records.delete(record.waitId);
     }
 
     async #persist(
@@ -443,7 +452,9 @@ export class WaitService {
     async #serialize<T>(operation: () => Promise<T>): Promise<T> {
         const previous = this.#operation;
         let release!: () => void;
-        this.#operation = new Promise<void>((resolve) => { release = resolve; });
+        this.#operation = new Promise<void>((resolve) => {
+            release = resolve;
+        });
         await previous;
         try {
             return await operation();
@@ -461,10 +472,16 @@ export class WaitService {
         while (!this.#closed && this.#notifications.length > 0) {
             const notification = this.#notifications[0]!;
             try {
-                await this.#appendEvent(notification.type, notification.record as unknown as JsonValue);
+                await this.#appendEvent(
+                    notification.type,
+                    notification.record as unknown as JsonValue,
+                );
                 const warning = await this.#persist(this.#records, this.#notifications.slice(1));
                 if (warning !== undefined)
-                    console.warn("Wait event acknowledgement durability unconfirmed:", errorMessage(warning));
+                    console.warn(
+                        "Wait event acknowledgement durability unconfirmed:",
+                        errorMessage(warning),
+                    );
             } catch (error) {
                 // An event is acknowledged only after its durable queue entry
                 // is removed. A crash between append and ack may redeliver it;
@@ -484,11 +501,10 @@ export class WaitService {
             void this.#exclusive(async () => {
                 await this.#deliverNotifications();
                 await this.#reconcileLeases();
-            })
-                .catch((error: unknown) => {
-                    console.warn("Wait notification reconciliation failed:", errorMessage(error));
-                    this.#scheduleDelivery();
-                });
+            }).catch((error: unknown) => {
+                console.warn("Wait notification reconciliation failed:", errorMessage(error));
+                this.#scheduleDelivery();
+            });
         }, 1_000);
         this.#retryTimer.unref?.();
     }
@@ -509,9 +525,7 @@ function readDocument(filePath: string): WaitDocument {
 }
 
 function readString(value: JsonValue, field: string): string | undefined {
-    return Input.isRecord(value) && typeof value[field] === "string"
-        ? value[field]
-        : undefined;
+    return Input.isRecord(value) && typeof value[field] === "string" ? value[field] : undefined;
 }
 
 async function delay(ms: number, signal?: AbortSignal): Promise<void> {

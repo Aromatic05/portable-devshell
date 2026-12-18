@@ -12,11 +12,7 @@ import {
 
 async function createFixture(version, sources) {
     const root = await createTestTempDirectory("compat-expiry");
-    await writeFile(
-        join(root, "package.json"),
-        `${JSON.stringify({ version })}\n`,
-        "utf8",
-    );
+    await writeFile(join(root, "package.json"), `${JSON.stringify({ version })}\n`, "utf8");
     for (const [path, source] of Object.entries(sources)) {
         await mkdir(join(root, path, ".."), { recursive: true });
         await writeFile(join(root, path), source, "utf8");
@@ -169,10 +165,7 @@ test("annotation-like strings are not parsed as compatibility comments", () => {
 });
 
 test("removal annotations require a compat owner in the same source comment", () => {
-    const parsed = parseCompatibilityAnnotations(
-        "// @removeAt 0.7.10",
-        "src/config.ts",
-    );
+    const parsed = parseCompatibilityAnnotations("// @removeAt 0.7.10", "src/config.ts");
     assert.equal(parsed.annotations.length, 0);
     assert.deepEqual(parsed.issues, [
         {
@@ -184,22 +177,14 @@ test("removal annotations require a compat owner in the same source comment", ()
 });
 
 test("generated outputs are outside the compatibility expiry source surface", async () => {
-    const source = [
-        "/**",
-        " * @compat generated-copy",
-        " * @removeAt 0.1.0",
-        " */",
-    ].join("\n");
+    const source = ["/**", " * @compat generated-copy", " * @removeAt 0.1.0", " */"].join("\n");
     const root = await createFixture("0.7.6", {
         "packages/demo/dist/generated.js": source,
         "target/generated.rs": source,
     });
     try {
         const result = await checkCompatibilityExpiry({
-            files: [
-                "packages/demo/dist/generated.js",
-                "target/generated.rs",
-            ],
+            files: ["packages/demo/dist/generated.js", "target/generated.rs"],
             root,
         });
         assert.deepEqual(result.annotations, []);

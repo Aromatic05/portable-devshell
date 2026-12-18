@@ -90,19 +90,21 @@ export function installHostPrimitives(
 
     const helpFn = vm.newFunction("help", (targetHandle, filterHandle, labelHandle, idHandle) => {
         const target =
-            targetHandle === undefined ||
-            vm.typeof(targetHandle) === "undefined"
+            targetHandle === undefined || vm.typeof(targetHandle) === "undefined"
                 ? undefined
                 : vm.getString(targetHandle);
         const filter =
-            filterHandle === undefined ||
-            vm.typeof(filterHandle) === "undefined"
+            filterHandle === undefined || vm.typeof(filterHandle) === "undefined"
                 ? undefined
                 : vm.getString(filterHandle);
-        const label = labelHandle === undefined || vm.typeof(labelHandle) === "undefined"
-            ? undefined : vm.getString(labelHandle);
-        const handleId = idHandle === undefined || vm.typeof(idHandle) === "undefined"
-            ? undefined : vm.getString(idHandle);
+        const label =
+            labelHandle === undefined || vm.typeof(labelHandle) === "undefined"
+                ? undefined
+                : vm.getString(labelHandle);
+        const handleId =
+            idHandle === undefined || vm.typeof(idHandle) === "undefined"
+                ? undefined
+                : vm.getString(idHandle);
         return vm.newString(options.bridge.help(target, filter, label, handleId));
     });
     vm.setProp(hostObj, "help", helpFn);
@@ -120,15 +122,11 @@ export function installHostPrimitives(
             async () =>
                 await options.bridge.invoke({
                     input: payload.input,
-                    ...(payload.instance === undefined
-                        ? {}
-                        : { instance: payload.instance }),
+                    ...(payload.instance === undefined ? {} : { instance: payload.instance }),
                     method: payload.method,
                     objectId: payload.objectId,
                     signal: options.signal,
-                    ...(payload.workspace === undefined
-                        ? {}
-                        : { workspace: payload.workspace }),
+                    ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
                 }),
             true,
         );
@@ -146,15 +144,11 @@ export function installHostPrimitives(
         return options.scheduler.bridgeAsync(
             async () =>
                 await options.bridge.openHandle({
-                    ...(payload.instance === undefined
-                        ? {}
-                        : { instance: payload.instance }),
+                    ...(payload.instance === undefined ? {} : { instance: payload.instance }),
                     objectId: payload.objectId,
                     signal: options.signal,
                     target: payload.target,
-                    ...(payload.workspace === undefined
-                        ? {}
-                        : { workspace: payload.workspace }),
+                    ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
                 }),
             false,
         );
@@ -192,13 +186,9 @@ export function installHostPrimitives(
         return options.scheduler.bridgeAsync(
             async () =>
                 await options.bridge.ready({
-                    ...(payload.instance === undefined
-                        ? {}
-                        : { instance: payload.instance }),
+                    ...(payload.instance === undefined ? {} : { instance: payload.instance }),
                     signal: options.signal,
-                    ...(payload.workspace === undefined
-                        ? {}
-                        : { workspace: payload.workspace }),
+                    ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
                 }),
             false,
         );
@@ -209,9 +199,7 @@ export function installHostPrimitives(
     const sleepFn = vm.newFunction("sleep", (msHandle) => {
         const rawMs = vm.getNumber(msHandle);
         const ms =
-            Number.isFinite(rawMs) && rawMs > 0
-                ? Math.min(rawMs, options.limits.maxTimeoutMs)
-                : 0;
+            Number.isFinite(rawMs) && rawMs > 0 ? Math.min(rawMs, options.limits.maxTimeoutMs) : 0;
         return options.scheduler.bridgeAsync(
             () =>
                 new Promise<undefined>((resolve, reject) => {

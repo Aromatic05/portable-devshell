@@ -5,18 +5,18 @@ import { RemoteError, runtimeErrorCodes, Fs } from "@portable-devshell/shared";
 
 import { WorkerBinary } from "../../../Binary.js";
 import { type SpawnFunction } from "../../../../transport/endpoint/channel/worker/Command.js";
-import { createCommandContext, createProviderError } from "../../../../transport/endpoint/channel/worker/Error.js";
-import { LocalConnection, createLocalWorkerEnvironment } from "../../../../transport/endpoint/channel/Local.js";
+import {
+    createCommandContext,
+    createProviderError,
+} from "../../../../transport/endpoint/channel/worker/Error.js";
+import {
+    LocalConnection,
+    createLocalWorkerEnvironment,
+} from "../../../../transport/endpoint/channel/Local.js";
 import { WorkerAssetResolver } from "../../Asset.js";
 import { resolveWorkerDevshellHomeDirectory } from "../../Home.js";
-import {
-    workerInstalledAliasFileName,
-    probeLocalWorkerTarget,
-} from "../../Target.js";
-import {
-    WorkerInstallerLocal,
-    type WorkerInstallerLocalResult,
-} from "../Local.js";
+import { workerInstalledAliasFileName, probeLocalWorkerTarget } from "../../Target.js";
+import { WorkerInstallerLocal, type WorkerInstallerLocalResult } from "../Local.js";
 
 export interface LocalInstallOptions {
     installer?: WorkerInstallerLocal;
@@ -41,8 +41,7 @@ export class LocalInstall {
         this.#resolver = options.resolver ?? new WorkerAssetResolver();
         this.#workerBinary = options.workerBinary ?? new WorkerBinary();
         this.connection =
-            options.connection ??
-            new LocalConnection({ spawnFunction: options.spawnFunction });
+            options.connection ?? new LocalConnection({ spawnFunction: options.spawnFunction });
     }
 
     get workerBinary(): WorkerBinary {
@@ -62,9 +61,7 @@ export class LocalInstall {
         if (result.exitCode !== 0) {
             throw createProviderError(
                 context,
-                new Error(
-                    result.stderr || result.stdout || "worker install check failed",
-                ),
+                new Error(result.stderr || result.stdout || "worker install check failed"),
                 { errorCode: runtimeErrorCodes.workerProvisionFailed, result },
             );
         }
@@ -84,9 +81,7 @@ export class LocalInstall {
         return (await this.provisionExecutable(env)).executablePath;
     }
 
-    async provisionExecutable(
-        env?: NodeJS.ProcessEnv,
-    ): Promise<WorkerInstallerLocalResult> {
+    async provisionExecutable(env?: NodeJS.ProcessEnv): Promise<WorkerInstallerLocalResult> {
         if (this.#workerBinary.executable !== "devshell-worker") {
             return { executablePath: this.#workerBinary.executable, sha256: "" };
         }
@@ -98,19 +93,14 @@ export class LocalInstall {
             operation: "resolveExecutable",
             provider: "local",
         });
-        const asset = await this.#resolver.resolve(target, environment).catch(
-            (error) => {
-                if (error instanceof RemoteError) throw error;
-                throw createProviderError(context, error);
-            },
-        );
-        return await this.#installer
-            .ensureInstalled(home, asset, target)
-            .catch((error) => {
-                throw createProviderError(context, error, {
-                    errorCode: runtimeErrorCodes.workerProvisionFailed,
-                });
+        const asset = await this.#resolver.resolve(target, environment).catch((error) => {
+            if (error instanceof RemoteError) throw error;
+            throw createProviderError(context, error);
+        });
+        return await this.#installer.ensureInstalled(home, asset, target).catch((error) => {
+            throw createProviderError(context, error, {
+                errorCode: runtimeErrorCodes.workerProvisionFailed,
             });
+        });
     }
-
 }

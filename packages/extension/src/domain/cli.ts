@@ -1,11 +1,5 @@
-import type {
-    ExtensionJsonValue,
-    ExtensionPointDeclaration,
-} from "../ExtensionCore.js";
-export {
-    resolveCliInstance,
-    type ResolveCliInstanceOptions,
-} from "./capability.js";
+import type { ExtensionJsonValue, ExtensionPointDeclaration } from "../ExtensionCore.js";
+export { resolveCliInstance, type ResolveCliInstanceOptions } from "./capability.js";
 
 export interface CliCommandDeclaration extends ExtensionPointDeclaration {
     readonly id: string;
@@ -16,8 +10,7 @@ export interface CliCommandDeclaration extends ExtensionPointDeclaration {
 }
 
 export type CliCommandResult =
-    | { kind: "json"; text?: string; value: ExtensionJsonValue }
-    | { kind: "text"; text: string };
+    { kind: "json"; text?: string; value: ExtensionJsonValue } | { kind: "text"; text: string };
 
 export interface CliCommandInputOptions {
     readonly raw?: boolean;
@@ -43,9 +36,7 @@ export interface CliModelInstanceTargetResolution {
 
 /** Read-only Context projection available only to a model CLI invocation. */
 export interface CliModelCommandContext {
-    instanceReference(
-        instance: string,
-    ): Promise<CliModelInstanceReference | undefined>;
+    instanceReference(instance: string): Promise<CliModelInstanceReference | undefined>;
     resolveInstanceTarget?(
         target: string,
         options?: { autoAttach?: boolean; includeDisabled?: boolean },
@@ -65,9 +56,7 @@ export interface CliNativeCommandInvocationContext {
     readonly localOwner: boolean;
     readonly requestId: string;
     /** Host-owned Context secret store bridge, exposed only to the builtin Secret Extension. */
-    readonly secretStore?: (
-        request: ExtensionJsonValue,
-    ) => Promise<ExtensionJsonValue>;
+    readonly secretStore?: (request: ExtensionJsonValue) => Promise<ExtensionJsonValue>;
     readonly signal: AbortSignal;
     /** Native CLI working directory on the Control host, when supplied. */
     readonly workingDirectory?: string;
@@ -90,9 +79,7 @@ export interface CliModelCommandInvocationContext {
     readonly remoteAccess?: boolean;
     readonly requestId: string;
     /** Host-owned Context secret store bridge, exposed only to the builtin Secret Extension. */
-    readonly secretStore?: (
-        request: ExtensionJsonValue,
-    ) => Promise<ExtensionJsonValue>;
+    readonly secretStore?: (request: ExtensionJsonValue) => Promise<ExtensionJsonValue>;
     readonly signal: AbortSignal;
     /** Authoritative Workspace bound to the originating MCP Context. */
     readonly workspace: string;

@@ -43,7 +43,9 @@ export class ExtensionSandboxWorkerSessions {
         kind: "delegate" | "execute",
         input: SandboxWorkerOpenInput,
     ): Promise<ExtensionSandboxWorkerSessionDescriptor> {
-        const opened = await (kind === "delegate" ? this.#delegate : this.#execute).openSession(input);
+        const opened = await (kind === "delegate" ? this.#delegate : this.#execute).openSession(
+            input,
+        );
         const acceptanceError = this.#pool.checkAcceptance();
         if (acceptanceError !== undefined) {
             await opened.close();
@@ -59,7 +61,9 @@ export class ExtensionSandboxWorkerSessions {
         return {
             environment: opened.environment,
             instance: opened.instance,
-            ...(opened.modelExtensions === undefined ? {} : { modelExtensions: [...opened.modelExtensions] }),
+            ...(opened.modelExtensions === undefined
+                ? {}
+                : { modelExtensions: [...opened.modelExtensions] }),
             ...(opened.remoteAccess === undefined ? {} : { remoteAccess: opened.remoteAccess }),
             sessionId,
             tools: opened.listTools(),
@@ -67,10 +71,15 @@ export class ExtensionSandboxWorkerSessions {
         };
     }
 
-    async callTool(requestId: string, input: SandboxWorkerCallInput, signal: AbortSignal): Promise<unknown> {
+    async callTool(
+        requestId: string,
+        input: SandboxWorkerCallInput,
+        signal: AbortSignal,
+    ): Promise<unknown> {
         return await this.#pool.require(input.sessionId).callTool(input.toolName, input.input, {
             ...(input.operationId === undefined ? {} : { operationId: input.operationId }),
-            onProgress: (progress) => this.#send({ id: requestId, type: "capabilityProgress", value: progress }),
+            onProgress: (progress) =>
+                this.#send({ id: requestId, type: "capabilityProgress", value: progress }),
             signal,
         });
     }

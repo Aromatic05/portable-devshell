@@ -1,17 +1,8 @@
-import {
-    useEffect,
-    useMemo,
-    useRef,
-    useState,
-    useSyncExternalStore,
-} from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { ContextRecord } from "@portable-devshell/shared";
 
-import {
-    useDomainSnapshot,
-    useWebDomains,
-} from "../../../../app/domain/Context.js";
+import { useDomainSnapshot, useWebDomains } from "../../../../app/domain/Context.js";
 import type { WebStore } from "../../../../state/Store.js";
 import { ConfirmationDialog, trapDialogTab } from "../../../component/Confirm.js";
 
@@ -39,19 +30,15 @@ export function ContextBatchDisableDialog({
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
     const [confirming, setConfirming] = useState(false);
     const [failure, setFailure] = useState<string>();
-    const thresholdMinutes =
-        preset === "custom" ? customMinutes : Number(preset);
+    const thresholdMinutes = preset === "custom" ? customMinutes : Number(preset);
     const candidates = useMemo(() => {
         const cutoff = now - thresholdMinutes * 60_000;
         return contexts
             .filter(
                 (context) =>
-                    context.status !== "disabled" &&
-                    Date.parse(context.lastAccessedAt) <= cutoff,
+                    context.status !== "disabled" && Date.parse(context.lastAccessedAt) <= cutoff,
             )
-            .sort((left, right) =>
-                left.lastAccessedAt.localeCompare(right.lastAccessedAt),
-            );
+            .sort((left, right) => left.lastAccessedAt.localeCompare(right.lastAccessedAt));
     }, [contexts, now, thresholdMinutes]);
     const candidateIds = useMemo(
         () => new Set(candidates.map((context) => context.ctxId)),
@@ -60,22 +47,15 @@ export function ContextBatchDisableDialog({
 
     useEffect(() => {
         const previous =
-            document.activeElement instanceof HTMLElement
-                ? document.activeElement
-                : undefined;
+            document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
         closeRef.current?.focus();
         return () => previous?.focus();
     }, []);
 
     useEffect(() => {
         setSelected((current) => {
-            const next = new Set(
-                [...current].filter((ctxId) => candidateIds.has(ctxId)),
-            );
-            if (
-                next.size === current.size &&
-                [...next].every((ctxId) => current.has(ctxId))
-            ) {
+            const next = new Set([...current].filter((ctxId) => candidateIds.has(ctxId)));
+            if (next.size === current.size && [...next].every((ctxId) => current.has(ctxId))) {
                 return current;
             }
             return next;
@@ -129,8 +109,7 @@ export function ContextBatchDisableDialog({
     }
 
     const allSelected =
-        candidates.length > 0 &&
-        candidates.every((context) => selected.has(context.ctxId));
+        candidates.length > 0 && candidates.every((context) => selected.has(context.ctxId));
     const selectedCount = selected.size;
 
     return (
@@ -154,19 +133,10 @@ export function ContextBatchDisableDialog({
             >
                 <div className="context-batch-heading">
                     <div>
-                        <h2 id="context-batch-title">
-                            Disable inactive Contexts
-                        </h2>
-                        <p className="hint">
-                            Only explicitly selected Contexts are disabled.
-                        </p>
+                        <h2 id="context-batch-title">Disable inactive Contexts</h2>
+                        <p className="hint">Only explicitly selected Contexts are disabled.</p>
                     </div>
-                    <button
-                        disabled={busy}
-                        onClick={onClose}
-                        ref={closeRef}
-                        type="button"
-                    >
+                    <button disabled={busy} onClick={onClose} ref={closeRef} type="button">
                         Close
                     </button>
                 </div>
@@ -176,11 +146,7 @@ export function ContextBatchDisableDialog({
                         Inactive for
                         <select
                             disabled={busy || confirming}
-                            onChange={(event) =>
-                                setPreset(
-                                    event.target.value as InactivityPreset,
-                                )
-                            }
+                            onChange={(event) => setPreset(event.target.value as InactivityPreset)}
                             value={preset}
                         >
                             <option value="20">20 minutes</option>
@@ -197,12 +163,7 @@ export function ContextBatchDisableDialog({
                                 disabled={busy || confirming}
                                 min={1}
                                 onChange={(event) =>
-                                    setCustomMinutes(
-                                        Math.max(
-                                            1,
-                                            Number(event.target.value) || 1,
-                                        ),
-                                    )
+                                    setCustomMinutes(Math.max(1, Number(event.target.value) || 1))
                                 }
                                 type="number"
                                 value={customMinutes}
@@ -215,18 +176,12 @@ export function ContextBatchDisableDialog({
                             setSelected(
                                 allSelected
                                     ? new Set()
-                                    : new Set(
-                                          candidates.map(
-                                              (context) => context.ctxId,
-                                          ),
-                                      ),
+                                    : new Set(candidates.map((context) => context.ctxId)),
                             )
                         }
                         type="button"
                     >
-                        {allSelected
-                            ? "Clear selection"
-                            : "Select all matching"}
+                        {allSelected ? "Clear selection" : "Select all matching"}
                     </button>
                 </div>
 
@@ -243,8 +198,7 @@ export function ContextBatchDisableDialog({
 
                 {candidates.length === 0 ? (
                     <p className="empty">
-                        No non-disabled Contexts match this inactivity
-                        threshold.
+                        No non-disabled Contexts match this inactivity threshold.
                     </p>
                 ) : (
                     <div className="context-batch-table-wrap">
@@ -265,13 +219,9 @@ export function ContextBatchDisableDialog({
                                         <td>
                                             <input
                                                 aria-label={`Select ${context.ctxId}`}
-                                                checked={selected.has(
-                                                    context.ctxId,
-                                                )}
+                                                checked={selected.has(context.ctxId)}
                                                 disabled={busy || confirming}
-                                                onChange={() =>
-                                                    toggle(context.ctxId)
-                                                }
+                                                onChange={() => toggle(context.ctxId)}
                                                 type="checkbox"
                                             />
                                         </td>
@@ -282,10 +232,7 @@ export function ContextBatchDisableDialog({
                                             {context.environments.length === 0
                                                 ? "No attached environments"
                                                 : context.environments
-                                                      .map(
-                                                          (environment) =>
-                                                              environment.instance,
-                                                      )
+                                                      .map((environment) => environment.instance)
                                                       .join(", ")}
                                         </td>
                                         <td>
@@ -294,8 +241,7 @@ export function ContextBatchDisableDialog({
                                                 : context.environments
                                                       .map(
                                                           (environment) =>
-                                                              environment.workspace ??
-                                                              "—",
+                                                              environment.workspace ?? "—",
                                                       )
                                                       .join(", ")}
                                         </td>
@@ -307,19 +253,10 @@ export function ContextBatchDisableDialog({
                                             </span>
                                         </td>
                                         <td>
-                                            <time
-                                                dateTime={
-                                                    context.lastAccessedAt
-                                                }
-                                            >
+                                            <time dateTime={context.lastAccessedAt}>
                                                 {context.lastAccessedAt}
                                             </time>
-                                            <small>
-                                                {formatIdle(
-                                                    context.lastAccessedAt,
-                                                    now,
-                                                )}
-                                            </small>
+                                            <small>{formatIdle(context.lastAccessedAt, now)}</small>
                                         </td>
                                     </tr>
                                 ))}
@@ -329,14 +266,10 @@ export function ContextBatchDisableDialog({
                 )}
 
                 {confirming ? (
-                    <div
-                        className="context-batch-confirmation"
-                        aria-live="polite"
-                    >
+                    <div className="context-batch-confirmation" aria-live="polite">
                         <p>
                             Disable {selectedCount} selected Context
-                            {selectedCount === 1 ? "" : "s"}? Disabled Contexts
-                            cannot be renewed.
+                            {selectedCount === 1 ? "" : "s"}? Disabled Contexts cannot be renewed.
                         </p>
                         <div className="actions">
                             <button
@@ -348,9 +281,7 @@ export function ContextBatchDisableDialog({
                             </button>
                             <button
                                 className="danger"
-                                disabled={
-                                    busy || selectedCount === 0 || disabled
-                                }
+                                disabled={busy || selectedCount === 0 || disabled}
                                 onClick={() => void disableSelected()}
                                 type="button"
                             >
@@ -379,18 +310,13 @@ export function ContextBatchDisableDialog({
 
 function formatThreshold(minutes: number): string {
     if (minutes < 60) return `${minutes} minutes`;
-    if (minutes % 1_440 === 0)
-        return `${minutes / 1_440} day${minutes === 1_440 ? "" : "s"}`;
-    if (minutes % 60 === 0)
-        return `${minutes / 60} hour${minutes === 60 ? "" : "s"}`;
+    if (minutes % 1_440 === 0) return `${minutes / 1_440} day${minutes === 1_440 ? "" : "s"}`;
+    if (minutes % 60 === 0) return `${minutes / 60} hour${minutes === 60 ? "" : "s"}`;
     return `${minutes} minutes`;
 }
 
 function formatIdle(lastAccessedAt: string, now = Date.now()): string {
-    const minutes = Math.max(
-        0,
-        Math.floor((now - Date.parse(lastAccessedAt)) / 60_000),
-    );
+    const minutes = Math.max(0, Math.floor((now - Date.parse(lastAccessedAt)) / 60_000));
     if (minutes < 60) return `${minutes}m idle`;
     const hours = Math.floor(minutes / 60);
     if (hours < 48) return `${hours}h idle`;
@@ -419,15 +345,11 @@ export function ContextIntervention({
     const [disableConfirmation, setDisableConfirmation] = useState(false);
     const [failure, setFailure] = useState<string>();
     const [disableFailure, setDisableFailure] = useState<string>();
-    const context = contextState.contexts.find(
-        (record) => record.ctxId === ctxId,
-    );
+    const context = contextState.contexts.find((record) => record.ctxId === ctxId);
     const environment =
         context === undefined
             ? undefined
-            : (
-                  context.environments
-              ).find((candidate) => candidate.instance === instance);
+            : context.environments.find((candidate) => candidate.instance === instance);
     const interactive = server.status === "online" && !disabled;
     const renewOperation = `context-renew:${ctxId}`;
     const disableOperation = `context-disable:${ctxId}`;
@@ -439,10 +361,7 @@ export function ContextIntervention({
     }, [ctxId, instance]);
 
     return (
-        <section
-            className="card context-intervention"
-            aria-labelledby="context-intervention-title"
-        >
+        <section className="card context-intervention" aria-labelledby="context-intervention-title">
             <div className="context-intervention-heading">
                 <div>
                     <h3 id="context-intervention-title">Context controls</h3>
@@ -450,26 +369,20 @@ export function ContextIntervention({
                         {instance} · {ctxId}
                     </p>
                 </div>
-                {context === undefined ||
-                context.status === "disabled" ? null : (
+                {context === undefined || context.status === "disabled" ? null : (
                     <div className="actions">
                         <button
                             disabled={
-                                !interactive ||
-                                storeState.operations[renewOperation] !==
-                                    undefined
+                                !interactive || storeState.operations[renewOperation] !== undefined
                             }
                             onClick={() => {
                                 setFailure(undefined);
-                                void store
-                                    .renewContext(ctxId)
-                                    .then((succeeded) => {
-                                        if (!succeeded)
-                                            setFailure(
-                                                storeState.error ??
-                                                    "Context could not be renewed.",
-                                            );
-                                    });
+                                void store.renewContext(ctxId).then((succeeded) => {
+                                    if (!succeeded)
+                                        setFailure(
+                                            storeState.error ?? "Context could not be renewed.",
+                                        );
+                                });
                             }}
                             type="button"
                         >
@@ -526,8 +439,7 @@ export function ContextIntervention({
                                 setDisableConfirmation(false);
                             } else {
                                 setDisableFailure(
-                                    storeState.error ??
-                                        "Context could not be disabled.",
+                                    storeState.error ?? "Context could not be disabled.",
                                 );
                             }
                         });

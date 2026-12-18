@@ -1,5 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
+import {
+    createServer as createNetServer,
+    type AddressInfo,
+    type Server as NetServer,
+    type Socket,
+} from "node:net";
 import { STATUS_CODES } from "node:http";
 import { applyStaticSecurityHeaders, serveContainedStaticFile } from "./Static.js";
 import type {
@@ -28,10 +33,16 @@ function matches(path: string, target: string, prefix: boolean): boolean {
     const wildcard = target.endsWith("/*");
     const base = wildcard ? target.slice(0, -2) : target;
     if (!base.includes(":"))
-        return path === base || ((prefix || wildcard) && path.startsWith(`${base.replace(/\/+$/u, "")}/`));
+        return (
+            path === base ||
+            ((prefix || wildcard) && path.startsWith(`${base.replace(/\/+$/u, "")}/`))
+        );
     const pattern = base.split("/");
     const actual = path.split("/");
-    if (actual.length < pattern.length || (actual.length !== pattern.length && !(prefix || wildcard)))
+    if (
+        actual.length < pattern.length ||
+        (actual.length !== pattern.length && !(prefix || wildcard))
+    )
         return false;
     return pattern.every((segment, index) =>
         segment.startsWith(":") ? actual[index] !== "" : segment === actual[index],
@@ -84,8 +95,10 @@ export class Host {
         this.server.on("upgrade", (req, socket, head) => {
             const route = this.routes().find(
                 (x) =>
-                    (x.kind === "upgrade" && matches(req.url?.split("?")[0] ?? "/", x.path, false)) ||
-                    (x.kind === "upgradePrefix" && matches(req.url?.split("?")[0] ?? "/", x.path, true)),
+                    (x.kind === "upgrade" &&
+                        matches(req.url?.split("?")[0] ?? "/", x.path, false)) ||
+                    (x.kind === "upgradePrefix" &&
+                        matches(req.url?.split("?")[0] ?? "/", x.path, true)),
             );
             if (!route) {
                 socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
@@ -280,7 +293,9 @@ export class Host {
             }
             try {
                 if (route.kind === "middleware") {
-                    void Promise.resolve((route.handler as MiddlewareHandler)(req, res, next)).catch(fail);
+                    void Promise.resolve(
+                        (route.handler as MiddlewareHandler)(req, res, next),
+                    ).catch(fail);
                 } else if (route.kind === "static") {
                     void this.serveStatic(req, res, route, path).catch(fail);
                 } else {
@@ -318,7 +333,9 @@ export class Host {
         }
         await serveContainedStaticFile(req, res, {
             directory: route.directory!,
-            encodedRelativePath: requestPath.slice(route.path === "/" ? 0 : route.path.length).replace(/^\/+/, ""),
+            encodedRelativePath: requestPath
+                .slice(route.path === "/" ? 0 : route.path.length)
+                .replace(/^\/+/, ""),
         });
     }
 }

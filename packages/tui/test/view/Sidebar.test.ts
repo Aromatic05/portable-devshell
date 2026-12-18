@@ -39,16 +39,9 @@ import {
     test("sidebar geometry reserves the divider between independently scrollable sections", () => {
         const regions = tuiSidebarRegions({ columns: 120, rows: 40 });
         assert.ok(regions);
+        assert.equal(regions.instances.y, regions.context.y + regions.context.height + 1);
         assert.equal(
-            regions.instances.y,
-            regions.context.y + regions.context.height + 1,
-        );
-        assert.equal(
-            tuiSidebarSectionAt(
-                { columns: 120, rows: 40 },
-                regions.context.x,
-                regions.context.y,
-            ),
+            tuiSidebarSectionAt({ columns: 120, rows: 40 }, regions.context.x, regions.context.y),
             "context",
         );
         assert.equal(
@@ -84,13 +77,7 @@ import {
             x: 1,
             y: 5,
         });
-        assert.equal(
-            tuiSidebarSectionAt({ columns: 80, rows: 20 }, 10, 4),
-            "context",
-        );
-        assert.equal(
-            tuiSidebarSectionAt({ columns: 80, rows: 20 }, 10, 5),
-            "instances",
-        );
+        assert.equal(tuiSidebarSectionAt({ columns: 80, rows: 20 }, 10, 4), "context");
+        assert.equal(tuiSidebarSectionAt({ columns: 80, rows: 20 }, 10, 5), "instances");
     });
 }

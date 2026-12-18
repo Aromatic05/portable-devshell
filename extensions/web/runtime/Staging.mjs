@@ -53,7 +53,9 @@ export async function stageFetchArtifact(workDir, record) {
         ...(record.pageCount !== undefined ? [`- **Pages**: ${record.pageCount}`] : []),
         ...(record.cached ? ["- **Cache**: hit"] : []),
         ...(record.needsBrowser
-            ? [`- **Needs Browser**: true (${record.needsBrowserReason ?? "JS-heavy page detected"})`]
+            ? [
+                  `- **Needs Browser**: true (${record.needsBrowserReason ?? "JS-heavy page detected"})`,
+              ]
             : []),
         "",
         "## Files",
@@ -131,7 +133,7 @@ export async function stageSearchArtifact(workDir, record) {
     const resultsMdLines = [
         `# Search Results: ${record.query}`,
         "",
-        ...record.results.flatMap(item => [
+        ...record.results.flatMap((item) => [
             `## ${item.rank}. ${item.title}`,
             "",
             `- **URL**: ${item.url}`,
@@ -146,7 +148,11 @@ export async function stageSearchArtifact(workDir, record) {
 
     await writeFile(join(stagingPath, "index.md"), `${indexLines.join("\n")}\n`, "utf8");
     await writeFile(join(stagingPath, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
-    await writeFile(join(stagingPath, "results.json"), `${JSON.stringify(record.results, null, 2)}\n`, "utf8");
+    await writeFile(
+        join(stagingPath, "results.json"),
+        `${JSON.stringify(record.results, null, 2)}\n`,
+        "utf8",
+    );
     await writeFile(join(stagingPath, "results.md"), `${resultsMdLines.join("\n")}\n`, "utf8");
 
     return {

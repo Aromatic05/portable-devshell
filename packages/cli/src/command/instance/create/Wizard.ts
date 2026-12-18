@@ -34,19 +34,12 @@ export class CliWizardInstanceCreate {
 
     async run(
         schema: InstanceCreateSchema,
-        validateDraft: (
-            draft: InstanceCreateDraft,
-        ) => Promise<InstanceCreateSummary>,
-    ): Promise<
-        | { draft: InstanceCreateDraft; summary: InstanceCreateSummary }
-        | undefined
-    > {
+        validateDraft: (draft: InstanceCreateDraft) => Promise<InstanceCreateSummary>,
+    ): Promise<{ draft: InstanceCreateDraft; summary: InstanceCreateSummary } | undefined> {
         const readline = createInterface({ input: this.#input });
         const lines = readline[Symbol.asyncIterator]();
         try {
-            this.#output.write(
-                "Create instance (enter ':q' at any prompt to cancel)\n",
-            );
+            this.#output.write("Create instance (enter ':q' at any prompt to cancel)\n");
             const draft = await this.#collectDraft(lines, schema);
             const summary = await validateDraft(draft);
             return { draft, summary };
@@ -98,8 +91,7 @@ export class CliWizardInstanceCreate {
         }> = [];
         if (schema.providers.includes("local"))
             options.push({ key: "local", label: "This computer" });
-        if (schema.providers.includes("ssh"))
-            options.push({ key: "ssh", label: "SSH" });
+        if (schema.providers.includes("ssh")) options.push({ key: "ssh", label: "SSH" });
         if (containerProviders.length > 0)
             options.push({ key: "container", label: "Docker / Podman" });
         if (schema.providers.includes("reverse"))
@@ -108,8 +100,7 @@ export class CliWizardInstanceCreate {
             this.#output.write(`${index + 1}. ${option.label}\n`);
         }
         const defaultKey =
-            schema.defaultProvider === "docker" ||
-            schema.defaultProvider === "podman"
+            schema.defaultProvider === "docker" || schema.defaultProvider === "podman"
                 ? "container"
                 : schema.defaultProvider;
         const defaultIndex = Math.max(
@@ -117,26 +108,20 @@ export class CliWizardInstanceCreate {
             options.findIndex((option) => option.key === defaultKey),
         );
         while (true) {
-            const answer = await this.#optional(
-                lines,
-                "selection",
-                String(defaultIndex + 1),
-            );
+            const answer = await this.#optional(lines, "selection", String(defaultIndex + 1));
             const numeric = Number(answer);
             const selected = Number.isInteger(numeric)
                 ? options[numeric - 1]
                 : options.find((option) => option.key === answer);
             if (selected?.key === "container") {
-                if (containerProviders.length === 1)
-                    return containerProviders[0]!;
+                if (containerProviders.length === 1) return containerProviders[0]!;
                 return await this.#containerProvider(
                     lines,
                     containerProviders,
                     schema.defaultProvider,
                 );
             }
-            if (selected !== undefined)
-                return selected.key as InstanceCreateProvider;
+            if (selected !== undefined) return selected.key as InstanceCreateProvider;
             this.#output.write("Select one of the listed providers.\n");
         }
     }
@@ -146,9 +131,7 @@ export class CliWizardInstanceCreate {
         providers: readonly InstanceCreateProvider[],
         defaultProvider: InstanceCreateProvider,
     ): Promise<InstanceCreateProvider> {
-        const fallback = providers.includes(defaultProvider)
-            ? defaultProvider
-            : providers[0]!;
+        const fallback = providers.includes(defaultProvider) ? defaultProvider : providers[0]!;
         while (true) {
             const answer = await this.#optional(lines, "engine", fallback);
             if (providers.includes(answer as InstanceCreateProvider))
@@ -169,38 +152,21 @@ export class CliWizardInstanceCreate {
                 return {};
             case "ssh": {
                 if ((schema.sshHosts?.length ?? 0) > 0) {
-                    this.#output.write(
-                        `SSH config hosts: ${schema.sshHosts!.join(", ")}\n`,
-                    );
+                    this.#output.write(`SSH config hosts: ${schema.sshHosts!.join(", ")}\n`);
                 }
                 const sshHosts = schema.sshHosts ?? [];
-                const preferred = sshHosts.includes(instanceName)
-                    ? instanceName
-                    : sshHosts[0];
+                const preferred = sshHosts.includes(instanceName) ? instanceName : sshHosts[0];
                 const host =
                     preferred === undefined
-                        ? await this.#required(
-                              lines,
-                              "ssh host (or full ssh command)",
-                          )
-                        : await this.#optional(
-                              lines,
-                              "ssh host (or full ssh command)",
-                              preferred,
-                          );
-                const command = /^ssh(?:\s|$)/u.test(host)
-                    ? host
-                    : `ssh ${Format.quoteArg(host)}`;
+                        ? await this.#required(lines, "ssh host (or full ssh command)")
+                        : await this.#optional(lines, "ssh host (or full ssh command)", preferred);
+                const command = /^ssh(?:\s|$)/u.test(host) ? host : `ssh ${Format.quoteArg(host)}`;
                 return { ssh: { command } };
             }
             case "docker":
             case "podman":
                 return {
-                    container: await this.#containerConfig(
-                        lines,
-                        schema,
-                        instanceName,
-                    ),
+                    container: await this.#containerConfig(lines, schema, instanceName),
                 };
         }
     }
@@ -229,10 +195,7 @@ export class CliWizardInstanceCreate {
                 };
             case "existingStoppedContainer":
                 return {
-                    containerName: await this.#required(
-                        lines,
-                        "existing container",
-                    ),
+                    containerName: await this.#required(lines, "existing container"),
                     mode,
                 };
             case "dockerfile":
@@ -274,11 +237,7 @@ export class CliWizardInstanceCreate {
             schema.container.modes.indexOf(schema.container.defaultMode),
         );
         while (true) {
-            const answer = await this.#optional(
-                lines,
-                "selection",
-                String(defaultIndex + 1),
-            );
+            const answer = await this.#optional(lines, "selection", String(defaultIndex + 1));
             const numeric = Number(answer);
             const selected = Number.isInteger(numeric)
                 ? schema.container.modes[numeric - 1]
@@ -292,27 +251,17 @@ export class CliWizardInstanceCreate {
         lines: AsyncIterator<string>,
         presets: readonly InstanceContainerPresetSchema[],
     ): Promise<InstanceContainerPresetSchema> {
-        if (presets.length === 0)
-            throw new Error("No container presets are available.");
-        this.#output.write(
-            `Presets: ${presets.map((entry) => entry.preset).join(", ")}\n`,
-        );
+        if (presets.length === 0) throw new Error("No container presets are available.");
+        this.#output.write(`Presets: ${presets.map((entry) => entry.preset).join(", ")}\n`);
         while (true) {
-            const answer = await this.#optional(
-                lines,
-                "preset",
-                presets[0]!.preset,
-            );
+            const answer = await this.#optional(lines, "preset", presets[0]!.preset);
             const preset = presets.find((entry) => entry.preset === answer);
             if (preset !== undefined) return preset;
             this.#output.write("Select one of the listed presets.\n");
         }
     }
 
-    async #required(
-        lines: AsyncIterator<string>,
-        label: string,
-    ): Promise<string> {
+    async #required(lines: AsyncIterator<string>, label: string): Promise<string> {
         while (true) {
             const value = (await this.#ask(lines, `${label}: `)).trim();
             if (value.length > 0) return value;
@@ -325,9 +274,7 @@ export class CliWizardInstanceCreate {
         label: string,
         defaultValue: string,
     ): Promise<string> {
-        const answer = (
-            await this.#ask(lines, `${label} [${defaultValue}]: `)
-        ).trim();
+        const answer = (await this.#ask(lines, `${label} [${defaultValue}]: `)).trim();
         return answer.length === 0 ? defaultValue : answer;
     }
 

@@ -45,10 +45,7 @@ export async function resolveAccessTarget(
             ...(publicBaseUrl === undefined
                 ? {}
                 : {
-                      publicBaseUrl: readString(
-                          publicBaseUrl,
-                          `${kind}.publicBaseUrl`,
-                      ),
+                      publicBaseUrl: readString(publicBaseUrl, `${kind}.publicBaseUrl`),
                   }),
         }),
     };
@@ -71,14 +68,7 @@ function readString(value: ExtensionJsonValue | undefined, field: string): strin
 }
 
 function readPort(value: ExtensionJsonValue | undefined, field: string): number {
-    if (
-        typeof value === "number" &&
-        Number.isSafeInteger(value) &&
-        value >= 0 &&
-        value <= 65535
-    )
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 65535)
         return value;
-    throw new TypeError(
-        `Access requires integer Config path ${field} between 0 and 65535.`,
-    );
+    throw new TypeError(`Access requires integer Config path ${field} between 0 and 65535.`);
 }

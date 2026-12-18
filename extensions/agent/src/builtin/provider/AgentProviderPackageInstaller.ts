@@ -1,12 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-    lstat,
-    mkdir,
-    readFile,
-    rename,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { ExtensionProcessCapability } from "@portable-devshell/extension/process";
@@ -69,14 +62,8 @@ export class AgentProviderPackageInstaller {
             recursive: true,
         });
         const transactionId = randomUUID();
-        const staging = join(
-            runtime.providerDirectory,
-            `.prefix-install-${transactionId}`,
-        );
-        const backup = join(
-            runtime.providerDirectory,
-            `.prefix-replaced-${transactionId}`,
-        );
+        const staging = join(runtime.providerDirectory, `.prefix-install-${transactionId}`);
+        const backup = join(runtime.providerDirectory, `.prefix-replaced-${transactionId}`);
         let previousMoved = false;
         try {
             await mkdir(staging, { mode: 0o700 });
@@ -103,17 +90,13 @@ export class AgentProviderPackageInstaller {
                 { mode: 0o600 },
             );
 
-            const existing = await lstat(runtime.prefixDirectory).catch(
-                (error: unknown) => {
-                    if (isMissing(error)) return undefined;
-                    throw error;
-                },
-            );
+            const existing = await lstat(runtime.prefixDirectory).catch((error: unknown) => {
+                if (isMissing(error)) return undefined;
+                throw error;
+            });
             if (existing !== undefined) {
                 if (existing.isSymbolicLink() || !existing.isDirectory()) {
-                    throw new Error(
-                        `Agent provider ${spec.id} prefix is not a plain directory.`,
-                    );
+                    throw new Error(`Agent provider ${spec.id} prefix is not a plain directory.`);
                 }
                 await rename(runtime.prefixDirectory, backup);
                 previousMoved = true;
@@ -139,9 +122,7 @@ export class AgentProviderPackageInstaller {
             }
             if (previousMoved) {
                 previousMoved = false;
-                await rm(backup, { force: true, recursive: true }).catch(
-                    () => undefined,
-                );
+                await rm(backup, { force: true, recursive: true }).catch(() => undefined);
             }
         } finally {
             await rm(staging, { force: true, recursive: true });
@@ -199,12 +180,7 @@ async function assertInstalledDependencies(
     spec: AgentProviderPackageSpec,
 ): Promise<void> {
     for (const [name, version] of Object.entries(spec.dependencies)) {
-        const manifestPath = join(
-            root,
-            "node_modules",
-            ...name.split("/"),
-            "package.json",
-        );
+        const manifestPath = join(root, "node_modules", ...name.split("/"), "package.json");
         const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
             name?: unknown;
             version?: unknown;
@@ -218,12 +194,10 @@ async function assertInstalledDependencies(
 }
 
 async function readMarker(root: string): Promise<unknown | undefined> {
-    const source = await readFile(join(root, INSTALL_MARKER), "utf8").catch(
-        (error: unknown) => {
-            if (isMissing(error)) return undefined;
-            throw error;
-        },
-    );
+    const source = await readFile(join(root, INSTALL_MARKER), "utf8").catch((error: unknown) => {
+        if (isMissing(error)) return undefined;
+        throw error;
+    });
     return source === undefined ? undefined : JSON.parse(source);
 }
 
@@ -236,10 +210,7 @@ function markerFor(spec: AgentProviderPackageSpec): Record<string, unknown> {
     };
 }
 
-function markerMatches(
-    value: unknown,
-    spec: AgentProviderPackageSpec,
-): boolean {
+function markerMatches(value: unknown, spec: AgentProviderPackageSpec): boolean {
     if (!isRecord(value)) return false;
     if (
         value.schemaVersion !== 1 ||

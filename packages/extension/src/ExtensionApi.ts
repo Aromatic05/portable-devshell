@@ -126,9 +126,6 @@ export interface ExtensionModule {
 }
 
 function requireExtensionErrorCode(value: string): string {
-    if (/^[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/u.test(value))
-        return value;
-    throw new TypeError(
-        "Extension error code must be a namespaced identifier.",
-    );
+    if (/^[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/u.test(value)) return value;
+    throw new TypeError("Extension error code must be a namespaced identifier.");
 }

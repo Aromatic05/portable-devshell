@@ -54,10 +54,7 @@ function instance(
 interface OverviewEndpointInstance {
     approvals?: () => unknown[];
     calls?: (query: unknown) => ToolCallRecord[];
-    failures?: (
-        sinceMs: number,
-        untilMs: number,
-    ) => { count: number; latest?: ToolCallRecord };
+    failures?: (sinceMs: number, untilMs: number) => { count: number; latest?: ToolCallRecord };
     snapshot: () => InstanceProcessEnvelope;
 }
 
@@ -72,9 +69,7 @@ function processEnvelope(
     };
 }
 
-function overviewEndpoint(
-    instances: Record<string, OverviewEndpointInstance>,
-): Endpoint {
+function overviewEndpoint(instances: Record<string, OverviewEndpointInstance>): Endpoint {
     const endpoint = new Endpoint({ host: "control" });
     endpoint.connect = async (host, port) =>
         endpoint.bind(`client-${host}-${port}`).connect(host, port);
@@ -222,9 +217,7 @@ test("operational overview prioritizes failures, approvals, activity, without ra
         pendingApprovals: 2,
     });
     assert.equal(overview.alerts[0]?.severity, "critical");
-    assert.ok(
-        overview.alerts.some((alert) => alert.kind === "approval.oauthPending"),
-    );
+    assert.ok(overview.alerts.some((alert) => alert.kind === "approval.oauthPending"));
     assert.deepEqual(overview.activity, [
         {
             callId: "call-1",
@@ -239,26 +232,22 @@ test("operational overview prioritizes failures, approvals, activity, without ra
     ]);
     assert.equal("input" in overview.activity[0]!, false);
     assert.equal("output" in overview.activity[0]!, false);
-    assert.deepEqual(
-        overview.instances.find((instance) => instance.name === "ready-one")
-            ?.worker,
-        {
-            capabilities: { cancel: true, streaming: true, tools: true },
-            platform: {
-                arch: "x64",
-                distribution: { id: "arch", name: "Arch Linux" },
-                os: "linux",
-                packageManager: "pacman",
-                shell: {
-                    executable: "/bin/bash",
-                    kind: "bash",
-                    version: "5.3",
-                },
+    assert.deepEqual(overview.instances.find((instance) => instance.name === "ready-one")?.worker, {
+        capabilities: { cancel: true, streaming: true, tools: true },
+        platform: {
+            arch: "x64",
+            distribution: { id: "arch", name: "Arch Linux" },
+            os: "linux",
+            packageManager: "pacman",
+            shell: {
+                executable: "/bin/bash",
+                kind: "bash",
+                version: "5.3",
             },
-            protocolVersion: "2",
-            version: "0.4.10",
         },
-    );
+        protocolVersion: "2",
+        version: "0.4.10",
+    });
 });
 
 test("operational overview treats a deliberately stopped instance as neutral while keeping transitional non-ready instances actionable", async () => {
@@ -314,36 +303,27 @@ test("operational overview treats a deliberately stopped instance as neutral whi
 });
 
 test("operational overview counts the full 24 hour failure window while bounding activity", async () => {
-    const completedCalls: ToolCallRecord[] = Array.from(
-        { length: 25 },
-        (_, index) => {
-            const timestamp = new Date(
-                now.getTime() - index * 60_000,
-            ).toISOString();
-            return {
-                callId: `completed-${index}`,
-                completedAt: timestamp,
-                inputSummary: "completed call",
-                instance: asInstanceName("busy-one"),
-                source: "mcp",
-                startedAt: timestamp,
-                status: "completed",
-                toolName: "bash_run",
-            };
-        },
-    );
+    const completedCalls: ToolCallRecord[] = Array.from({ length: 25 }, (_, index) => {
+        const timestamp = new Date(now.getTime() - index * 60_000).toISOString();
+        return {
+            callId: `completed-${index}`,
+            completedAt: timestamp,
+            inputSummary: "completed call",
+            instance: asInstanceName("busy-one"),
+            source: "mcp",
+            startedAt: timestamp,
+            status: "completed",
+            toolName: "bash_run",
+        };
+    });
     const olderFailure: ToolCallRecord = {
         callId: "older-failure",
-        completedAt: new Date(
-            now.getTime() - 23 * 60 * 60 * 1_000,
-        ).toISOString(),
+        completedAt: new Date(now.getTime() - 23 * 60 * 60 * 1_000).toISOString(),
         error: "failed before the latest twenty calls",
         inputSummary: "older failed call",
         instance: asInstanceName("busy-one"),
         source: "mcp",
-        startedAt: new Date(
-            now.getTime() - 23 * 60 * 60 * 1_000 - 1_000,
-        ).toISOString(),
+        startedAt: new Date(now.getTime() - 23 * 60 * 60 * 1_000 - 1_000).toISOString(),
         status: "failed",
         toolName: "bash_run",
     };
@@ -388,9 +368,7 @@ test("operational overview counts the full 24 hour failure window while bounding
     assert.equal(overview.counts.failedCalls24h, 1);
     assert.equal(overview.activity.length, 20);
     assert.equal(
-        overview.activity.some(
-            (activity) => activity.callId === "older-failure",
-        ),
+        overview.activity.some((activity) => activity.callId === "older-failure"),
         false,
     );
     assert.equal(overview.activity[0]?.callId, "future-failure");
@@ -400,10 +378,7 @@ test("operational overview counts the full 24 hour failure window while bounding
         limit: 20,
         maxBytes: 128 * 1024,
     });
-    assert.deepEqual(failureWindow, [
-        now.getTime() - 24 * 60 * 60 * 1_000,
-        now.getTime(),
-    ]);
+    assert.deepEqual(failureWindow, [now.getTime() - 24 * 60 * 60 * 1_000, now.getTime()]);
 });
 
 test("operational overview coalesces concurrent reads without caching later refreshes", async () => {
@@ -494,7 +469,6 @@ test("controller resource alerts participate in overall health", async () => {
     assert.equal(overview.controller.system?.diskPercent, 96);
 });
 
-
 test("operational overview remains available when one collection source fails", async () => {
     const descriptor = instance("local-one");
     const endpoint = overviewEndpoint({
@@ -549,37 +523,66 @@ function oauthApproval(
     };
 }
 
-
 test("overview isolates RPC collection failure to one instance and clears its alert after recovery", async (t) => {
     let unavailable = true;
-    const snapshot = (name: string) => processEnvelope({
-        connectionState: "connected", daemonState: "running", lastSeq: 4,
-        name: asInstanceName(name), ready: true, status: "ready",
-    });
+    const snapshot = (name: string) =>
+        processEnvelope({
+            connectionState: "connected",
+            daemonState: "running",
+            lastSeq: 4,
+            name: asInstanceName(name),
+            ready: true,
+            status: "ready",
+        });
     const endpoint = overviewEndpoint({
-        "recovering": {
-            snapshot: () => { if (unavailable) throw new Error("snapshot service unavailable"); return snapshot("recovering"); },
+        recovering: {
+            snapshot: () => {
+                if (unavailable) throw new Error("snapshot service unavailable");
+                return snapshot("recovering");
+            },
             approvals: () => [{ id: "recovering-approval" }],
         },
-        "healthy": { snapshot: () => snapshot("healthy"), approvals: () => [{ id: "healthy-approval" }] },
+        healthy: {
+            snapshot: () => snapshot("healthy"),
+            approvals: () => [{ id: "healthy-approval" }],
+        },
     });
     t.after(() => endpoint.close());
     const service = createOperationalOverviewRuntime({
         instances: { list: () => [instance("recovering"), instance("healthy")] },
-        instanceCollector: collector(endpoint), now: () => now, systemCollector: healthySystemCollector,
+        instanceCollector: collector(endpoint),
+        now: () => now,
+        systemCollector: healthySystemCollector,
     });
     const degraded = await service.read();
     assert.equal(degraded.counts.instancesTotal, 2);
     assert.equal(degraded.counts.instancesReady, 1);
     assert.equal(degraded.counts.pendingApprovals, 2);
-    assert.equal(degraded.instances.find((entry) => entry.name === "healthy")!.snapshot.ready, true);
-    assert.ok(degraded.alerts.some((alert) => alert.instance === "recovering" && alert.detail?.includes("snapshot service unavailable")));
-    assert.equal(degraded.alerts.some((alert) => alert.instance === "healthy" && alert.severity === "critical"), false);
+    assert.equal(
+        degraded.instances.find((entry) => entry.name === "healthy")!.snapshot.ready,
+        true,
+    );
+    assert.ok(
+        degraded.alerts.some(
+            (alert) =>
+                alert.instance === "recovering" &&
+                alert.detail?.includes("snapshot service unavailable"),
+        ),
+    );
+    assert.equal(
+        degraded.alerts.some(
+            (alert) => alert.instance === "healthy" && alert.severity === "critical",
+        ),
+        false,
+    );
 
     unavailable = false;
     const recovered = await service.read();
     assert.equal(recovered.counts.instancesReady, 2);
     assert.equal(recovered.counts.instancesCritical, 0);
     assert.equal(recovered.counts.pendingApprovals, 2);
-    assert.equal(recovered.alerts.some((alert) => alert.detail?.includes("snapshot service unavailable")), false);
+    assert.equal(
+        recovered.alerts.some((alert) => alert.detail?.includes("snapshot service unavailable")),
+        false,
+    );
 });

@@ -6,14 +6,8 @@ import {
     isWindowsNamedPipePath,
     removeControlIpcEndpoint,
 } from "@portable-devshell/shared";
-import type {
-    ControlClientKind,
-    ControlPeerSubject,
-} from "@portable-devshell/shared";
-import type {
-    ControlAcceptedChannel,
-    ControlTransportListener,
-} from "./Listener.js";
+import type { ControlClientKind, ControlPeerSubject } from "@portable-devshell/shared";
+import type { ControlAcceptedChannel, ControlTransportListener } from "./Listener.js";
 
 export interface ControlSocketListenerOptions {
     allowedPeers?: readonly ControlClientKind[];
@@ -33,9 +27,7 @@ export class ControlSocketListener implements ControlTransportListener {
         this.#subject = options.subject ?? localControlSubject();
     }
 
-    async start(
-        accept: (connection: ControlAcceptedChannel) => void,
-    ): Promise<void> {
+    async start(accept: (connection: ControlAcceptedChannel) => void): Promise<void> {
         if (this.#server !== undefined) {
             return;
         }
@@ -67,9 +59,7 @@ export class ControlSocketListener implements ControlTransportListener {
             return;
         }
         await new Promise<void>((resolve, reject) => {
-            server.close((error) =>
-                error === undefined ? resolve() : reject(error),
-            );
+            server.close((error) => (error === undefined ? resolve() : reject(error)));
         });
     }
 
@@ -88,9 +78,7 @@ export class ControlSocketListener implements ControlTransportListener {
     }
 }
 
-function localControlSubject(
-    environment: NodeJS.ProcessEnv = process.env,
-): ControlPeerSubject {
+function localControlSubject(environment: NodeJS.ProcessEnv = process.env): ControlPeerSubject {
     const identity =
         typeof process.getuid === "function"
             ? `uid:${process.getuid()}`

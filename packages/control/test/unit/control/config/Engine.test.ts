@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    controlErrorCodes,
-    type ControlConfig,
-} from "@portable-devshell/shared";
+import { controlErrorCodes, type ControlConfig } from "@portable-devshell/shared";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import { createDefaultControlConfig } from "@portable-devshell/shared";
 
@@ -26,31 +23,38 @@ test("commit validation and preflight failures do not persist or publish", async
     let runtimeCalls = 0;
     const preflightFailure = new Error("occupied");
     const engine = new ConfigEngine({
-        onConfigChange: (paths) => { published.push(paths); },
-        configStore: { async write() { writes += 1; } },
+        onConfigChange: (paths) => {
+            published.push(paths);
+        },
+        configStore: {
+            async write() {
+                writes += 1;
+            },
+        },
         getConfig: () => current,
-        runtimeApply: { async apply() { runtimeCalls += 1; return true; } },
+        runtimeApply: {
+            async apply() {
+                runtimeCalls += 1;
+                return true;
+            },
+        },
         runtimePreflight: {
             async assertAvailable() {
                 preflightCalls += 1;
                 throw preflightFailure;
             },
         },
-        setConfig: (config) => { current = config; },
+        setConfig: (config) => {
+            current = config;
+        },
     });
     const invalid = nextConfig(initial);
     invalid.web.listenPort = 70_000;
 
-    await assert.rejects(
-        engine.commit(initial, invalid, [], runtimeChanges),
-        (error: unknown) => {
-            assert.equal(
-                (error as { code?: string }).code,
-                controlErrorCodes.configValidationFailed,
-            );
-            return true;
-        },
-    );
+    await assert.rejects(engine.commit(initial, invalid, [], runtimeChanges), (error: unknown) => {
+        assert.equal((error as { code?: string }).code, controlErrorCodes.configValidationFailed);
+        return true;
+    });
     assert.equal(preflightCalls, 0);
     await assert.rejects(
         engine.commit(initial, nextConfig(initial), [], runtimeChanges),
@@ -70,11 +74,27 @@ test("commit persists before runtime apply and publishes only after success", as
     let current = previous;
     const events: string[] = [];
     const engine = new ConfigEngine({
-        onConfigChange: () => { events.push("publish"); },
-        configStore: { async write(config) { events.push("persist"); assert.equal(current, previous); assert.equal(config.web.listenPort, next.web.listenPort); } },
+        onConfigChange: () => {
+            events.push("publish");
+        },
+        configStore: {
+            async write(config) {
+                events.push("persist");
+                assert.equal(current, previous);
+                assert.equal(config.web.listenPort, next.web.listenPort);
+            },
+        },
         getConfig: () => current,
-        runtimeApply: { async apply() { events.push("runtime"); assert.equal(current.web.listenPort, next.web.listenPort); return true; } },
-        setConfig: (config) => { current = config; },
+        runtimeApply: {
+            async apply() {
+                events.push("runtime");
+                assert.equal(current.web.listenPort, next.web.listenPort);
+                return true;
+            },
+        },
+        setConfig: (config) => {
+            current = config;
+        },
     });
 
     await engine.commit(previous, next, [], runtimeChanges, false);
@@ -91,11 +111,23 @@ test("runtime failure restores persisted and current config without publishing",
     let publishedCount = 0;
     const failure = new Error("runtime failed");
     const engine = new ConfigEngine({
-        onConfigChange: () => { publishedCount += 1; },
-        configStore: { async write(config) { persisted.push(config); } },
+        onConfigChange: () => {
+            publishedCount += 1;
+        },
+        configStore: {
+            async write(config) {
+                persisted.push(config);
+            },
+        },
         getConfig: () => current,
-        runtimeApply: { async apply() { throw failure; } },
-        setConfig: (config) => { current = config; },
+        runtimeApply: {
+            async apply() {
+                throw failure;
+            },
+        },
+        setConfig: (config) => {
+            current = config;
+        },
     });
 
     await assert.rejects(engine.commit(previous, next, [], runtimeChanges, false), failure);
@@ -114,7 +146,9 @@ test("failed restore write reports both errors without publishing", async () => 
     const runtimeFailure = new Error("runtime failed");
     const restoreFailure = new Error("restore write failed");
     const engine = new ConfigEngine({
-        onConfigChange: (paths) => { published.push(paths); },
+        onConfigChange: (paths) => {
+            published.push(paths);
+        },
         configStore: {
             async write() {
                 writes += 1;
@@ -127,7 +161,9 @@ test("failed restore write reports both errors without publishing", async () => 
                 throw runtimeFailure;
             },
         },
-        setConfig: (config) => { current = config; },
+        setConfig: (config) => {
+            current = config;
+        },
     });
 
     await assert.rejects(

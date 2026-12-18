@@ -98,9 +98,9 @@ export class TuiTestDomains {
         }),
         {
             loadContext: async (instance: string, ctxId: string) => {
-                const entries = (
-                    this.messages.state.instances[instance]?.entries ?? []
-                ).filter((entry: any) => entry.ctxId === ctxId);
+                const entries = (this.messages.state.instances[instance]?.entries ?? []).filter(
+                    (entry: any) => entry.ctxId === ctxId,
+                );
                 this.messages.patch({
                     context: {
                         ctxId,
@@ -149,9 +149,7 @@ export class TuiTestDomains {
     readonly reader: TuiDomainReader;
     readonly projection: TuiInteractionProjection;
 
-    constructor(
-        attach: (source: TuiRenderSource) => () => void = () => () => undefined,
-    ) {
+    constructor(attach: (source: TuiRenderSource) => () => void = () => () => undefined) {
         this.domains = {
             server: this.server,
             config: this.config,
@@ -281,24 +279,15 @@ export class TuiTestDomains {
 
     setMcp(input: { approvals?: readonly any[]; status?: any }): void {
         this.mcp.patch({
-            ...(input.approvals === undefined
-                ? {}
-                : { approvals: [...input.approvals] }),
+            ...(input.approvals === undefined ? {} : { approvals: [...input.approvals] }),
             ...(input.status === undefined ? {} : { status: input.status }),
         });
     }
 
-    setArtifacts(input: {
-        shares?: readonly any[];
-        transfers?: readonly any[];
-    }): void {
+    setArtifacts(input: { shares?: readonly any[]; transfers?: readonly any[] }): void {
         this.artifact.patch({
-            ...(input.shares === undefined
-                ? {}
-                : { shares: [...input.shares] }),
-            ...(input.transfers === undefined
-                ? {}
-                : { transfers: [...input.transfers] }),
+            ...(input.shares === undefined ? {} : { shares: [...input.shares] }),
+            ...(input.transfers === undefined ? {} : { transfers: [...input.transfers] }),
         });
     }
 
@@ -308,12 +297,8 @@ export class TuiTestDomains {
         tuiSnapshots?: ReadonlyMap<string, any>;
     }): void {
         this.extension.patch({
-            ...(input.extensions === undefined
-                ? {}
-                : { extensions: [...input.extensions] }),
-            ...(input.tuiPages === undefined
-                ? {}
-                : { tuiPages: [...input.tuiPages] }),
+            ...(input.extensions === undefined ? {} : { extensions: [...input.extensions] }),
+            ...(input.tuiPages === undefined ? {} : { tuiPages: [...input.tuiPages] }),
             ...(input.tuiSnapshots === undefined
                 ? {}
                 : { tuiSnapshots: new Map(input.tuiSnapshots) }),
@@ -427,9 +412,7 @@ export class TuiDomainHarness {
 
         // Server callbacks are declared before their transport is assembled.
         // eslint-disable-next-line prefer-const
-        let runServerHandshake!: (
-            source: TestDomainSource<any>,
-        ) => Promise<void>;
+        let runServerHandshake!: (source: TestDomainSource<any>) => Promise<void>;
         const server = Object.assign(
             new TestDomainSource({
                 capabilities: [] as any[],
@@ -468,8 +451,7 @@ export class TuiDomainHarness {
                 },
                 update: async (request: unknown) => {
                     this.#configUpdates.push(request);
-                    return (this.#options.configUpdate?.(request) ??
-                        {}) as ConfigView;
+                    return (this.#options.configUpdate?.(request) ?? {}) as ConfigView;
                 },
                 updateInstance: async (request: unknown) => {
                     this.#configUpdates.push(request);
@@ -564,17 +546,14 @@ export class TuiDomainHarness {
                 refresh: async () => undefined,
             },
         );
-        const context = Object.assign(
-            new TestDomainSource({ contexts: [] as any[] }),
-            {
-                close: () => undefined,
-                disable: async (ctxId: string) => ({ ctxId }),
-                refresh: async () => {
-                    context.patch({ contexts: [...this.#contextRecords] });
-                },
-                renew: async (ctxId: string) => ({ ctxId }),
+        const context = Object.assign(new TestDomainSource({ contexts: [] as any[] }), {
+            close: () => undefined,
+            disable: async (ctxId: string) => ({ ctxId }),
+            refresh: async () => {
+                context.patch({ contexts: [...this.#contextRecords] });
             },
-        );
+            renew: async (ctxId: string) => ({ ctxId }),
+        });
         const messagePreferences = Object.assign(
             new TestDomainSource({
                 loading: false,
@@ -639,9 +618,7 @@ export class TuiDomainHarness {
                 },
                 readDetail: async (instance: string, callId: string) =>
                     this.#toolCallRecords.filter(
-                        (call) =>
-                            call.instance === instance &&
-                            call.callId === callId,
+                        (call) => call.instance === instance && call.callId === callId,
                     ),
                 release: () => undefined,
             },
@@ -656,11 +633,7 @@ export class TuiDomainHarness {
                 if (this.#options.image === undefined) {
                     throw new Error("No image fixture configured.");
                 }
-                const {
-                    name: _name,
-                    source: _source,
-                    ...stored
-                } = this.#options.image;
+                const { name: _name, source: _source, ...stored } = this.#options.image;
                 return stored;
             },
             revokeShare: async () => ({}) as any,
@@ -717,10 +690,7 @@ export class TuiDomainHarness {
                 throw new Error("Instance subscription is not supported.");
             },
             updateInstance: config.updateInstance,
-            validateInstanceCreate: async (draft: {
-                name: string;
-                provider: string;
-            }) =>
+            validateInstanceCreate: async (draft: { name: string; provider: string }) =>
                 ({
                     enabled: true,
                     extensions: {},
@@ -736,8 +706,7 @@ export class TuiDomainHarness {
         };
         const configTransport = {
             get: async () => this.#configView as unknown as ConfigView,
-            getMessagePreferences: async () =>
-                messagePreferences.state.preferences,
+            getMessagePreferences: async () => messagePreferences.state.preferences,
             snapshot: async () =>
                 ({
                     revision: 0,
@@ -788,18 +757,13 @@ export class TuiDomainHarness {
             }),
             revokeToken: async () => undefined,
             rotateToken: async (instance: string) => ({ instance }),
-            startMigration: async (input: {
-                controllerUrl: string;
-                spkiSha256?: string;
-            }) => ({
+            startMigration: async (input: { controllerUrl: string; spkiSha256?: string }) => ({
                 completedInstances: [],
                 controllerUrl: input.controllerUrl,
                 createdAt: "2026-07-17T00:00:00.000Z",
                 failedInstances: {},
                 migrationId: "mig-1",
-                ...(input.spkiSha256 === undefined
-                    ? {}
-                    : { spkiSha256: input.spkiSha256 }),
+                ...(input.spkiSha256 === undefined ? {} : { spkiSha256: input.spkiSha256 }),
                 targetInstances: [],
             }),
             ...this.#options.reverse,
@@ -845,23 +809,15 @@ export class TuiDomainHarness {
             },
         };
         const toolTransport = (instance: string) => ({
-            call: async (
-                toolName: string,
-                input: JsonValue,
-                _workspace: string,
-            ) => {
+            call: async (toolName: string, input: JsonValue, _workspace: string) => {
                 this.#toolCalls.push({ input, instance, toolName });
-                return (this.#options.toolCall?.(instance, toolName, input) ??
-                    {}) as JsonValue;
+                return (this.#options.toolCall?.(instance, toolName, input) ?? {}) as JsonValue;
             },
             callStreaming: async (toolName: string, input: JsonValue) =>
-                (this.#options.toolCall?.(instance, toolName, input) ??
-                    {}) as JsonValue,
+                (this.#options.toolCall?.(instance, toolName, input) ?? {}) as JsonValue,
             closeSession: async () => ({}) as Record<string, never>,
             listCalls: async () =>
-                this.#toolCallRecords.filter(
-                    (call) => call.instance === instance,
-                ),
+                this.#toolCallRecords.filter((call) => call.instance === instance),
             openSession: async () => ({}) as any,
         });
         const terminalTransport = (() => ({
@@ -1088,12 +1044,9 @@ export class TuiDomainHarness {
     #runtimeSnapshot(instance: string): Record<string, unknown> & {
         lastSeq: number;
     } {
-        const entry = this.#instanceList.find(
-            (candidate) => candidate.name === instance,
-        );
-        return (entry?.snapshot ?? readySnapshot(instance)) as Record<
-            string,
-            unknown
-        > & { lastSeq: number };
+        const entry = this.#instanceList.find((candidate) => candidate.name === instance);
+        return (entry?.snapshot ?? readySnapshot(instance)) as Record<string, unknown> & {
+            lastSeq: number;
+        };
     }
 }

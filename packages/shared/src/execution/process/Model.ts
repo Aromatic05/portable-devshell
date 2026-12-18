@@ -47,17 +47,10 @@ export interface ReverseInstanceStatus {
 }
 
 export type DaemonState =
-    | "running"
-    | "starting"
-    | "stopped"
-    | "stale"
-    | "stopping"
-    | "failed"
-    | "unknown";
+    "running" | "starting" | "stopped" | "stale" | "stopping" | "failed" | "unknown";
 export type ConnectionState =
     "connected" | "connecting" | "disconnected" | "reconnecting" | "failed";
-export type ProcessStatus =
-    "ready" | "running" | "stale" | "stopped" | "failed" | "offline";
+export type ProcessStatus = "ready" | "running" | "stale" | "stopped" | "failed" | "offline";
 export type EffectiveSecurityMode = "disabled" | "workspace";
 
 export interface InstanceSnapshot {
@@ -76,10 +69,14 @@ export interface InstanceSnapshot {
 
 // An offline reverse binding can be replaced on Control without claiming the remote daemon stopped.
 export function canRebuildWorker(snapshot: InstanceSnapshot): boolean {
-    if (snapshot.reverse?.managementMode !== "selfManaged") return snapshot.daemonState === "stopped";
-    return !snapshot.ready && snapshot.connectionState === "disconnected" &&
+    if (snapshot.reverse?.managementMode !== "selfManaged")
+        return snapshot.daemonState === "stopped";
+    return (
+        !snapshot.ready &&
+        snapshot.connectionState === "disconnected" &&
         snapshot.reverse.availability === "offline" &&
-        (snapshot.daemonState === "unknown" || snapshot.daemonState === "stopped");
+        (snapshot.daemonState === "unknown" || snapshot.daemonState === "stopped")
+    );
 }
 
 export interface InstanceWorkerInfo {

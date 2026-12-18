@@ -98,9 +98,5 @@ test("WorkerProtocolClient routes core and tool calls by Endpoint port", async (
         WORKER_PROTOCOL_VERSION,
     );
     assert.deepEqual(await worker.listTools(), { tools: [] });
-    assert.deepEqual(calls, [
-        "core:worker.ping",
-        "core:worker.handshake",
-        "tool:tools.list",
-    ]);
+    assert.deepEqual(calls, ["core:worker.ping", "core:worker.handshake", "tool:tools.list"]);
 });

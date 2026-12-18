@@ -1,7 +1,7 @@
 mod platform;
-mod types;
 #[cfg(test)]
 mod tests;
+mod types;
 
 use std::fs;
 use std::io;
@@ -15,14 +15,12 @@ use cap_std::fs::Dir as CapabilityDir;
 use super::{PathError, PathErrorKind};
 use crate::instance::sandbox::path::{PathNamespace, RequestedPath};
 
-pub use types::{
-    ResolvedDirectory, ResolvedEntry, ResolvedMetadata, ResolvedPath, ResolvedTarget,
-};
 #[cfg(any(unix, windows))]
 use platform::{
     resolve_workspace_create, resolve_workspace_entry, resolve_workspace_existing,
     workspace_segments,
 };
+pub use types::{ResolvedDirectory, ResolvedEntry, ResolvedMetadata, ResolvedPath, ResolvedTarget};
 
 pub fn resolve_existing_target(
     workspace: &Path,

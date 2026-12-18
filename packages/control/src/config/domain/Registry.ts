@@ -41,10 +41,7 @@ export class ConfigRegistry {
     assertCanReplace(definition: ConfigDomainDefinition): void {
         const normalized = normalizeConfigDomainDefinition(definition);
         const existing = this.#domains.get(normalized.id);
-        if (
-            existing !== undefined &&
-            !sameConfigOwnerIdentity(existing.owner, normalized.owner)
-        ) {
+        if (existing !== undefined && !sameConfigOwnerIdentity(existing.owner, normalized.owner)) {
             throw new Error(
                 `Config domain ${normalized.id} is already registered by ${formatOwner(existing.owner)}.`,
             );
@@ -54,10 +51,7 @@ export class ConfigRegistry {
     replace(definition: ConfigDomainDefinition): void {
         const normalized = normalizeConfigDomainDefinition(definition);
         const existing = this.#domains.get(normalized.id);
-        if (
-            existing !== undefined &&
-            !sameConfigOwnerIdentity(existing.owner, normalized.owner)
-        ) {
+        if (existing !== undefined && !sameConfigOwnerIdentity(existing.owner, normalized.owner)) {
             throw new Error(
                 `Config domain ${normalized.id} is already registered by ${formatOwner(existing.owner)}.`,
             );
@@ -89,9 +83,7 @@ export class ConfigRegistry {
 
     list(): readonly ConfigDomainDefinition[] {
         return Object.freeze(
-            [...this.#domains.values()].sort((left, right) =>
-                left.id.localeCompare(right.id),
-            ),
+            [...this.#domains.values()].sort((left, right) => left.id.localeCompare(right.id)),
         );
     }
 
@@ -156,15 +148,11 @@ export function createCoreConfigRegistry(): ConfigRegistry {
 
 function assertDomainId(id: string): void {
     if (/^[a-z][a-z0-9-]*$/u.test(id)) return;
-    throw new TypeError(
-        `Config domain id ${JSON.stringify(id)} must match [a-z][a-z0-9-]*.`,
-    );
+    throw new TypeError(`Config domain id ${JSON.stringify(id)} must match [a-z][a-z0-9-]*.`);
 }
 
 function formatOwner(owner: ConfigDomainOwner): string {
-    return owner.kind === "core"
-        ? "core"
-        : `extension:${owner.extensionId}@${owner.generation}`;
+    return owner.kind === "core" ? "core" : `extension:${owner.extensionId}@${owner.generation}`;
 }
 
 export function normalizeConfigDomainDefinition(
@@ -183,19 +171,13 @@ export function normalizeConfigDomainDefinition(
         }
     }
     const exportedPaths = normalizeExports(definition.id, definition.exports);
-    if (
-        (definition.schema === undefined) !==
-        (definition.defaultValue === undefined)
-    ) {
+    if ((definition.schema === undefined) !== (definition.defaultValue === undefined)) {
         throw new TypeError(
             `Config domain ${definition.id} must declare schema and defaultValue together.`,
         );
     }
     if (definition.schema !== undefined) {
-        if (
-            typeof definition.schema !== "boolean" &&
-            !Input.isRecord(definition.schema)
-        ) {
+        if (typeof definition.schema !== "boolean" && !Input.isRecord(definition.schema)) {
             throw new TypeError(
                 `Config domain ${definition.id} schema must be a JSON Schema object or boolean.`,
             );
@@ -216,20 +198,13 @@ export function normalizeConfigDomainDefinition(
         definition.defaultValue === undefined
             ? undefined
             : structuredClone(definition.defaultValue);
-    const schema =
-        definition.schema === undefined
-            ? undefined
-            : structuredClone(definition.schema);
+    const schema = definition.schema === undefined ? undefined : structuredClone(definition.schema);
     return Object.freeze({
-        ...(defaultValue === undefined
-            ? {}
-            : { defaultValue: deepFreezeJsonRecord(defaultValue) }),
+        ...(defaultValue === undefined ? {} : { defaultValue: deepFreezeJsonRecord(defaultValue) }),
         ...(exportedPaths === undefined ? {} : { exports: exportedPaths }),
         id: definition.id,
         owner: Object.freeze({ ...definition.owner }),
-        ...(schema === undefined
-            ? {}
-            : { schema: deepFreezeJsonSchema(schema) }),
+        ...(schema === undefined ? {} : { schema: deepFreezeJsonSchema(schema) }),
     });
 }
 
@@ -240,17 +215,11 @@ function normalizeExports(
     if (exports === undefined) return undefined;
     const normalized: Record<string, ConfigPathPermission> = {};
     for (const [path, permission] of Object.entries(exports)) {
-        if (
-            !/^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)*$/u.test(path)
-        ) {
-            throw new TypeError(
-                `Config domain ${id} export path ${path} is invalid.`,
-            );
+        if (!/^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)*$/u.test(path)) {
+            throw new TypeError(`Config domain ${id} export path ${path} is invalid.`);
         }
         if (permission !== "read" && permission !== "read-write") {
-            throw new TypeError(
-                `Config domain ${id} export ${path} has an invalid permission.`,
-            );
+            throw new TypeError(`Config domain ${id} export ${path} has an invalid permission.`);
         }
         normalized[path] = permission;
     }
@@ -262,14 +231,10 @@ export function assertConfigDomainValue(
     value: unknown,
 ): asserts value is Readonly<Record<string, JsonValue>> {
     if (definition.schema === undefined) {
-        throw new Error(
-            `Config domain ${definition.id} does not declare a schema.`,
-        );
+        throw new Error(`Config domain ${definition.id} does not declare a schema.`);
     }
     if (!Input.isRecord(value)) {
-        throw new TypeError(
-            `Config domain ${definition.id} value must be a JSON object.`,
-        );
+        throw new TypeError(`Config domain ${definition.id} value must be a JSON object.`);
     }
     assertSchemaValue(
         definition.id,
@@ -279,22 +244,13 @@ export function assertConfigDomainValue(
     );
 }
 
-export function sameConfigOwner(
-    left: ConfigDomainOwner,
-    right: ConfigDomainOwner,
-): boolean {
+export function sameConfigOwner(left: ConfigDomainOwner, right: ConfigDomainOwner): boolean {
     if (left.kind !== right.kind) return false;
     if (left.kind === "core" || right.kind === "core") return true;
-    return (
-        left.extensionId === right.extensionId &&
-        left.generation === right.generation
-    );
+    return left.extensionId === right.extensionId && left.generation === right.generation;
 }
 
-function sameConfigOwnerIdentity(
-    left: ConfigDomainOwner,
-    right: ConfigDomainOwner,
-): boolean {
+function sameConfigOwnerIdentity(left: ConfigDomainOwner, right: ConfigDomainOwner): boolean {
     if (left.kind !== right.kind) return false;
     if (left.kind === "core" || right.kind === "core") return true;
     return left.extensionId === right.extensionId;
@@ -315,9 +271,7 @@ function assertSchemaValue(
         });
     }
     if (!valid) {
-        throw new TypeError(
-            `Config domain ${id} ${label} does not match its declared schema.`,
-        );
+        throw new TypeError(`Config domain ${id} ${label} does not match its declared schema.`);
     }
 }
 

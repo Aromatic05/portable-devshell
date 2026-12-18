@@ -59,10 +59,7 @@ export async function packageWebRuntime(options = {}) {
     const outputDirectory = resolve(repoRoot, options.outputDirectory ?? "release-assets");
     const stagingRoot = await mkdtemp(join(tmpdir(), "portable-devshell-web-runtime-"));
     const runtimeDir = join(stagingRoot, "runtime");
-    const archivePath = resolve(
-        outputDirectory,
-        `portable-devshell-web-runtime-${target}.tar.gz`,
-    );
+    const archivePath = resolve(outputDirectory, `portable-devshell-web-runtime-${target}.tar.gz`);
 
     try {
         await mkdir(outputDirectory, { recursive: true });
@@ -76,10 +73,7 @@ export async function packageWebRuntime(options = {}) {
     }
 }
 
-if (
-    process.argv[1] !== undefined &&
-    import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const args = process.argv.slice(2);
     const result = await packageWebRuntime({
         outputDirectory: readOption(args, "--output-dir"),

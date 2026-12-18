@@ -29,18 +29,13 @@ export function TuiComponentTextDetail(props: TuiComponentTextDetailProps) {
     const width = Math.max(20, props.width);
     const hasImage = props.detail.image !== undefined;
     const gallery =
-        props.detail.imageGallery !== undefined &&
-        props.detail.imageGallery.count > 1
+        props.detail.imageGallery !== undefined && props.detail.imageGallery.count > 1
             ? props.detail.imageGallery
             : undefined;
     const imageRows = hasImage ? tuiTextDetailImageRows(props.viewportRows) : 0;
     const viewport = tuiTextDetailBodyRows(props.viewportRows, hasImage);
     const lines = wrapTerminalText(props.detail.body, width);
-    const offset = Format.clamp(
-        props.detail.scrollOffset,
-        0,
-        Math.max(0, lines.length - viewport),
-    );
+    const offset = Format.clamp(props.detail.scrollOffset, 0, Math.max(0, lines.length - viewport));
 
     useEffect(() => {
         props.onImageVisibility?.(hasImage);
@@ -48,9 +43,7 @@ export function TuiComponentTextDetail(props: TuiComponentTextDetailProps) {
     }, [hasImage, props.detail.image, props.onImageVisibility]);
 
     const galleryBadge =
-        gallery === undefined
-            ? ""
-            : `[${gallery.activeIndex + 1}/${gallery.count}] `;
+        gallery === undefined ? "" : `[${gallery.activeIndex + 1}/${gallery.count}] `;
     const footerImageHint =
         gallery === undefined
             ? ""
@@ -70,10 +63,7 @@ export function TuiComponentTextDetail(props: TuiComponentTextDetailProps) {
                       <Text key={`image:${row}`}>{" ".repeat(width)}</Text>
                   ))}
             {lines.slice(offset, offset + viewport).map((line, index) => (
-                <Text
-                    color={detailLineColor(line)}
-                    key={`${offset + index}:${line}`}
-                >
+                <Text color={detailLineColor(line)} key={`${offset + index}:${line}`}>
                     {line}
                 </Text>
             ))}

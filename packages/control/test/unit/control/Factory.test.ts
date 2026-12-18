@@ -42,11 +42,17 @@ test("Control Factory releases an acquired HTTP Lease when MCP construction fail
         } as never,
     });
     try {
-        await assert.rejects(factory.create({
-            config, homeDirectory, instances,
-            socketPath: join(homeDirectory, "control.sock"),
-            restart: async () => {}, shutdown: async () => {},
-        }), /MCP construction failed/u);
+        await assert.rejects(
+            factory.create({
+                config,
+                homeDirectory,
+                instances,
+                socketPath: join(homeDirectory, "control.sock"),
+                restart: async () => {},
+                shutdown: async () => {},
+            }),
+            /MCP construction failed/u,
+        );
         assert.ok(acquired);
         await assert.rejects(acquired.start(), /disposed/u);
     } finally {
@@ -65,7 +71,9 @@ test("Control Factory closes composed MCP and HTTP owners if runtime attachment 
     document.web.enabled = false;
     config.set(document);
     const instances = new ControlInstances();
-    instances.attachRuntime = () => { throw new Error("runtime attachment failed"); };
+    instances.attachRuntime = () => {
+        throw new Error("runtime attachment failed");
+    };
     const production = new McpRuntimeFactory();
     let acquired: { start(): Promise<void> } | undefined;
     const factory = new ControlFactory({
@@ -79,11 +87,17 @@ test("Control Factory closes composed MCP and HTTP owners if runtime attachment 
         } as never,
     });
     try {
-        await assert.rejects(factory.create({
-            config, homeDirectory, instances,
-            socketPath: join(homeDirectory, "control.sock"),
-            restart: async () => {}, shutdown: async () => {},
-        }), /runtime attachment failed/u);
+        await assert.rejects(
+            factory.create({
+                config,
+                homeDirectory,
+                instances,
+                socketPath: join(homeDirectory, "control.sock"),
+                restart: async () => {},
+                shutdown: async () => {},
+            }),
+            /runtime attachment failed/u,
+        );
         assert.ok(acquired);
         await assert.rejects(acquired.start(), /disposed/u);
     } finally {

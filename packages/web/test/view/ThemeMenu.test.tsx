@@ -16,12 +16,8 @@ describe("Material Design 3 theme menu", () => {
         initTheme();
         render(<ThemeMenu />);
 
-        fireEvent.click(
-            screen.getByRole("button", { name: "Appearance settings" }),
-        );
-        expect(
-            screen.getByRole("button", { name: "Light" }),
-        ).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Appearance settings" }));
+        expect(screen.getByRole("button", { name: "Light" })).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole("button", { name: "Light" }));
         expect(getTheme()).toEqual({ mode: "light", palette: "slate" });
@@ -37,8 +33,6 @@ describe("Material Design 3 theme menu", () => {
         expect(screen.getByRole("button", { name: "Light" })).toBeDisabled();
 
         fireEvent.keyDown(document, { key: "Escape" });
-        expect(
-            screen.queryByRole("button", { name: "AMOLED" }),
-        ).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "AMOLED" })).not.toBeInTheDocument();
     });
 });

@@ -24,7 +24,7 @@ export class Tabs {
             return;
         }
 
-        const tabs = state.tabs.map(tab => {
+        const tabs = state.tabs.map((tab) => {
             const active = tab.index === state.active;
             const item = document.createElement("div");
             item.className = "browser-tab" + (active ? " active" : "");
@@ -50,14 +50,18 @@ export class Tabs {
             close.append(icon("close"));
             close.addEventListener("click", () => {
                 close.disabled = true;
-                void this.close(tab.index).catch(this.report).finally(() => { close.disabled = false; });
+                void this.close(tab.index)
+                    .catch(this.report)
+                    .finally(() => {
+                        close.disabled = false;
+                    });
             });
 
             item.append(select, close);
             return item;
         });
         this.root.replaceChildren(...tabs);
-        const current = tabs.find(item => item.classList.contains("active"));
+        const current = tabs.find((item) => item.classList.contains("active"));
         current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
 }

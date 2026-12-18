@@ -1,7 +1,4 @@
-import type {
-    ExtensionJsonValue,
-    ExtensionPointDeclaration,
-} from "../ExtensionCore.js";
+import type { ExtensionJsonValue, ExtensionPointDeclaration } from "../ExtensionCore.js";
 import type { CapabilityMethodVisibility } from "./capability.js";
 import type { CliCommandIo } from "./cli.js";
 
@@ -74,9 +71,7 @@ export interface CodeObjectInvocationContext {
         options?: { autoAttach?: boolean; includeDisabled?: boolean },
     ) => Promise<CodeInstanceTargetResolution | undefined>;
     /** Host-owned Context secret store bridge, exposed only to the builtin Secret Extension. */
-    readonly secretStore?: (
-        request: ExtensionJsonValue,
-    ) => Promise<ExtensionJsonValue>;
+    readonly secretStore?: (request: ExtensionJsonValue) => Promise<ExtensionJsonValue>;
     readonly signal: AbortSignal;
     readonly workingDirectory?: string;
     readonly workspace?: string;

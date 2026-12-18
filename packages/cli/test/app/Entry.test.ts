@@ -6,10 +6,7 @@ import { Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 
-import {
-    flushWritableStream,
-    isCliEntrypoint,
-} from "../../src/app/Entry.js";
+import { flushWritableStream, isCliEntrypoint } from "../../src/app/Entry.js";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.js";
 
 test("isCliEntrypoint compares the module URL with the platform-native argv path", () => {
@@ -17,10 +14,7 @@ test("isCliEntrypoint compares the module URL with the platform-native argv path
     const moduleUrl = pathToFileURL(argvPath).href;
 
     assert.equal(isCliEntrypoint(moduleUrl, argvPath), true);
-    assert.equal(
-        isCliEntrypoint("file:///different-entry.js", argvPath),
-        false,
-    );
+    assert.equal(isCliEntrypoint("file:///different-entry.js", argvPath), false);
     assert.equal(isCliEntrypoint(moduleUrl, undefined), false);
 });
 
@@ -33,13 +27,7 @@ test(
 
         try {
             await symlink(process.execPath, commandPath);
-            assert.equal(
-                isCliEntrypoint(
-                    pathToFileURL(process.execPath).href,
-                    commandPath,
-                ),
-                true,
-            );
+            assert.equal(isCliEntrypoint(pathToFileURL(process.execPath).href, commandPath), true);
         } finally {
             await rm(directory, { force: true, recursive: true });
         }
@@ -82,10 +70,8 @@ test(
     "CLI handles a closed pipe without losing the command exit code",
     { skip: process.platform === "win32" },
     () => {
-        const loader = new URL(
-            "../../../mcp/test/RegisterWorkspacePackages.mjs",
-            import.meta.url,
-        ).href;
+        const loader = new URL("../../../mcp/test/RegisterWorkspacePackages.mjs", import.meta.url)
+            .href;
         const entry = fileURLToPath(new URL("../../src/app/Entry.ts", import.meta.url));
         const main = new URL("../../src/app/Main.ts", import.meta.url).href;
         const finite = `
@@ -129,10 +115,8 @@ test(
     "CLI watch cleans up the subscription and connection on a closed pipe",
     { skip: process.platform === "win32" },
     () => {
-        const loader = new URL(
-            "../../../mcp/test/RegisterWorkspacePackages.mjs",
-            import.meta.url,
-        ).href;
+        const loader = new URL("../../../mcp/test/RegisterWorkspacePackages.mjs", import.meta.url)
+            .href;
         const entry = fileURLToPath(new URL("../../src/app/Entry.ts", import.meta.url));
         const fixture = `
 const snapshot = { name: "demo-local", status: "ready", ready: true };
@@ -180,13 +164,21 @@ registerHooks({
                     `"$@" | ${reader}; exit "\${PIPESTATUS[0]}"`,
                     "cli-watch",
                     process.execPath,
-                    "--import", "tsx",
-                    "--import", loader,
-                    "--import", `data:text/javascript,${encodeURIComponent(preload)}`,
-                    entry, "watch", "status", "demo-local",
+                    "--import",
+                    "tsx",
+                    "--import",
+                    loader,
+                    "--import",
+                    `data:text/javascript,${encodeURIComponent(preload)}`,
+                    entry,
+                    "watch",
+                    "status",
+                    "demo-local",
                 ],
                 {
-                    encoding: "utf8", timeout: 20_000, windowsHide: true,
+                    encoding: "utf8",
+                    timeout: 20_000,
+                    windowsHide: true,
                     env: { ...process.env, TEST_CLOSE_BEFORE_SUBSCRIBE: early ? "1" : "" },
                 },
             );
@@ -198,10 +190,7 @@ registerHooks({
 );
 
 test("CLI version and topic help do not load Control or bundled extensions", () => {
-    const loader = new URL(
-        "../../../mcp/test/RegisterWorkspacePackages.mjs",
-        import.meta.url,
-    ).href;
+    const loader = new URL("../../../mcp/test/RegisterWorkspacePackages.mjs", import.meta.url).href;
     const main = new URL("../../src/app/Main.ts", import.meta.url).href;
     const result = spawnSync(
         process.execPath,

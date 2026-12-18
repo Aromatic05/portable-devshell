@@ -24,14 +24,8 @@ test("release preflight permits a missing tag and rejects an already published t
         },
     });
     assert.equal(requests.length, 1);
-    assert.match(
-        requests[0].url,
-        /\/owner\/project\/releases\/tags\/v1\.2\.3$/u,
-    );
-    assert.equal(
-        requests[0].options.headers.Authorization,
-        "Bearer test-token",
-    );
+    assert.match(requests[0].url, /\/owner\/project\/releases\/tags\/v1\.2\.3$/u);
+    assert.equal(requests[0].options.headers.Authorization, "Bearer test-token");
 
     await assert.rejects(
         assertReleaseAbsent({
@@ -77,11 +71,7 @@ test("Core release assets include the platform-neutral Agent Extension and no Pr
             ? `devshell-worker-${target}.exe`
             : `devshell-worker-${target}`;
         assert.equal(names.includes(application), true, application);
-        assert.equal(
-            names.includes(`${application}.sha256`),
-            true,
-            `${application}.sha256`,
-        );
+        assert.equal(names.includes(`${application}.sha256`), true, `${application}.sha256`);
         assert.equal(names.includes(computerRuntime), true, computerRuntime);
         assert.equal(
             names.includes(`${computerRuntime}.sha256`),
@@ -89,11 +79,7 @@ test("Core release assets include the platform-neutral Agent Extension and no Pr
             `${computerRuntime}.sha256`,
         );
         assert.equal(names.includes(webRuntime), true, webRuntime);
-        assert.equal(
-            names.includes(`${webRuntime}.sha256`),
-            true,
-            `${webRuntime}.sha256`,
-        );
+        assert.equal(names.includes(`${webRuntime}.sha256`), true, `${webRuntime}.sha256`);
         assert.equal(names.includes(worker), true, worker);
         assert.equal(names.includes(`${worker}.sha256`), true, `${worker}.sha256`);
     }
@@ -113,13 +99,12 @@ test("Core release assets include the platform-neutral Agent Extension and no Pr
         "portable-devshell-web.dsext",
     ]) {
         assert.equal(names.includes(extensionAsset), true, extensionAsset);
-        assert.equal(
-            names.includes(`${extensionAsset}.sha256`),
-            true,
-            `${extensionAsset}.sha256`,
-        );
+        assert.equal(names.includes(`${extensionAsset}.sha256`), true, `${extensionAsset}.sha256`);
     }
-    assert.equal(names.some((name) => name.endsWith(".dsprovider")), false);
+    assert.equal(
+        names.some((name) => name.endsWith(".dsprovider")),
+        false,
+    );
 });
 
 async function createReleaseAssets() {
@@ -132,11 +117,7 @@ async function createReleaseAssets() {
         const content = Buffer.from(`release asset ${name}\n`, "utf8");
         await writeFile(resolve(directory, name), content);
         const sha256 = createHash("sha256").update(content).digest("hex");
-        await writeFile(
-            resolve(directory, `${name}.sha256`),
-            `${sha256}  ${name}\n`,
-            "utf8",
-        );
+        await writeFile(resolve(directory, `${name}.sha256`), `${sha256}  ${name}\n`, "utf8");
     }
     return { directory, root };
 }
@@ -144,15 +125,8 @@ async function createReleaseAssets() {
 test("release asset validation rejects bytes that do not match the published checksum", async () => {
     const fixture = await createReleaseAssets();
     try {
-        const asset = resolve(
-            fixture.directory,
-            "portable-devshell-app-linux-x64.tar.gz",
-        );
-        await writeFile(
-            asset,
-            `${await readFile(asset, "utf8")}corrupted`,
-            "utf8",
-        );
+        const asset = resolve(fixture.directory, "portable-devshell-app-linux-x64.tar.gz");
+        await writeFile(asset, `${await readFile(asset, "utf8")}corrupted`, "utf8");
         await assert.rejects(
             verifyReleaseAssets(fixture.directory),
             /release checksum mismatch for portable-devshell-app-linux-x64\.tar\.gz/u,
@@ -176,11 +150,7 @@ test("publishing creates one immutable release and has no upload or clobber fall
         });
         assert.equal(calls.length, 1);
         assert.equal(calls[0].command, "gh");
-        assert.deepEqual(calls[0].args.slice(0, 3), [
-            "release",
-            "create",
-            "v1.2.3",
-        ]);
+        assert.deepEqual(calls[0].args.slice(0, 3), ["release", "create", "v1.2.3"]);
         assert.equal(calls[0].args.includes("upload"), false);
         assert.equal(calls[0].args.includes("--clobber"), false);
         assert.equal(calls[0].args.includes("--verify-tag"), true);

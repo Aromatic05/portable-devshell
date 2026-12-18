@@ -21,7 +21,10 @@ export interface CliRenderedControlMemory {
     rssBytes: number;
 }
 
-export interface CliControlInstanceStartFailure { instance: string; message: string; }
+export interface CliControlInstanceStartFailure {
+    instance: string;
+    message: string;
+}
 
 export interface CliRenderedControlStatus {
     failedInstances?: readonly CliControlInstanceStartFailure[];
@@ -51,8 +54,10 @@ export function renderControlStatus(status: CliRenderedControlStatus): string {
     const lines = ["control: running"];
     if (status.pid !== undefined) lines.push(`pid: ${status.pid}`);
     lines.push(`instances: ${status.instanceCount}`);
-    if (status.startedInstances?.length) lines.push(`instances.started: ${status.startedInstances.join(", ")}`);
-    if (status.failedInstances?.length) lines.push(`instances.failed: ${formatFailures(status.failedInstances)}`);
+    if (status.startedInstances?.length)
+        lines.push(`instances.started: ${status.startedInstances.join(", ")}`);
+    if (status.failedInstances?.length)
+        lines.push(`instances.failed: ${formatFailures(status.failedInstances)}`);
     else if (status.instanceLoadFailures?.length)
         lines.push(`instances.loadFailures: ${formatFailures(status.instanceLoadFailures)}`);
     if (status.instanceDiscoveryError !== undefined)
@@ -67,7 +72,9 @@ export function renderControlStatus(status: CliRenderedControlStatus): string {
             `memory.external: ${formatMiB(mem.externalBytes)} (arrayBuffers ${formatMiB(mem.arrayBuffersBytes)})`,
         );
         if (mem.activeExtensions !== undefined)
-            lines.push(`extensions.active: ${mem.activeExtensions.length === 0 ? "none" : mem.activeExtensions.join(", ")}`);
+            lines.push(
+                `extensions.active: ${mem.activeExtensions.length === 0 ? "none" : mem.activeExtensions.join(", ")}`,
+            );
     }
     return `${lines.join("\n")}\n`;
 }
@@ -85,7 +92,9 @@ export async function executeControlLifecycle(
     };
     switch (command.kind) {
         case "control.start": {
-            const status = await (await context.lifecycle()).start(command.noSandbox ? { noSandbox: true } : undefined);
+            const status = await (
+                await context.lifecycle()
+            ).start(command.noSandbox ? { noSandbox: true } : undefined);
             return writeStatus(
                 command.noInstances || !status.running
                     ? surfaceLoadFailures(status, context)
@@ -95,7 +104,11 @@ export async function executeControlLifecycle(
         case "control.stop":
             return writeStatus(await (await context.lifecycle()).stop());
         case "control.status":
-            return writeStatus(await (await context.lifecycle()).status(command.memory ? { includeMemory: true } : undefined));
+            return writeStatus(
+                await (
+                    await context.lifecycle()
+                ).status(command.memory ? { includeMemory: true } : undefined),
+            );
         case "control.logs": {
             const logs = await (await context.lifecycle()).logs();
             context.writeValue(logs, renderControlLogs(logs));
@@ -108,19 +121,27 @@ export async function executeControlLifecycle(
                 ? await collectRestartRestoreNames(clients, context)
                 : [];
             await lifecycle.stop();
-            const status = await lifecycle.start(command.noSandbox ? { noSandbox: true } : undefined);
-            return writeStatus(await runPostStartBatch(status, context, { mode: "restore", names: restore }));
+            const status = await lifecycle.start(
+                command.noSandbox ? { noSandbox: true } : undefined,
+            );
+            return writeStatus(
+                await runPostStartBatch(status, context, { mode: "restore", names: restore }),
+            );
         }
         default:
             return false;
     }
 }
 
-async function collectRestartRestoreNames(clients: CliClients, context: CliDispatchContext): Promise<string[]> {
+async function collectRestartRestoreNames(
+    clients: CliClients,
+    context: CliDispatchContext,
+): Promise<string[]> {
     try {
         await negotiateLifecycle(clients, context);
     } catch (error) {
-        if (!(error instanceof CliRenderError) || error.code !== "control.protocolVersionMismatch") throw error;
+        if (!(error instanceof CliRenderError) || error.code !== "control.protocolVersionMismatch")
+            throw error;
         throw new CliRenderError(error.code, `${error.message}\n${RESTART_MISMATCH_GUIDANCE}`);
     }
     const enabled = (await clients.instance.listInstances()).filter((entry) => entry.enabled);
@@ -131,15 +152,24 @@ async function collectRestartRestoreNames(clients: CliClients, context: CliDispa
         })),
     );
     return snapshots
-        .filter(({ snapshot }) => snapshot.reverse === undefined && (snapshot.daemonState === "running" || snapshot.daemonState === "starting"))
+        .filter(
+            ({ snapshot }) =>
+                snapshot.reverse === undefined &&
+                (snapshot.daemonState === "running" || snapshot.daemonState === "starting"),
+        )
         .map(({ name }) => name);
 }
 
-function surfaceLoadFailures(status: CliRenderedControlStatus, context: CliDispatchContext): CliRenderedControlStatus {
+function surfaceLoadFailures(
+    status: CliRenderedControlStatus,
+    context: CliDispatchContext,
+): CliRenderedControlStatus {
     const loadFailures = status.instanceLoadFailures ?? [];
     if (loadFailures.length === 0) return status;
     for (const failure of loadFailures)
-        context.stderr?.write(`warning: failed to load instance config ${failure.instance}: ${failure.message}\n`);
+        context.stderr?.write(
+            `warning: failed to load instance config ${failure.instance}: ${failure.message}\n`,
+        );
     return {
         ...status,
         failedInstances: [
@@ -170,10 +200,17 @@ async function runPostStartBatch(
     } else {
         try {
             await reconnectAndNegotiate();
-            const enabled = (await clients.instance.listInstances()).filter((entry) => entry.enabled);
+            const enabled = (await clients.instance.listInstances()).filter(
+                (entry) => entry.enabled,
+            );
             if (enabled.some((entry) => entry.provider === undefined))
-                throw new Error("Control instance list did not report instance provider metadata; upgrade Control or pass --no-instances.");
-            names = enabled.filter((e) => e.provider === "local").map((e) => e.name).sort((a, b) => a.localeCompare(b));
+                throw new Error(
+                    "Control instance list did not report instance provider metadata; upgrade Control or pass --no-instances.",
+                );
+            names = enabled
+                .filter((e) => e.provider === "local")
+                .map((e) => e.name)
+                .sort((a, b) => a.localeCompare(b));
         } catch (error) {
             const message = Errors.message(error);
             context.stderr?.write(`warning: could not auto-start local instances: ${message}\n`);
@@ -192,7 +229,11 @@ async function runPostStartBatch(
     };
 }
 
-async function negotiateLifecycle(clients: CliClients, context: CliDispatchContext, force = false): Promise<void> {
+async function negotiateLifecycle(
+    clients: CliClients,
+    context: CliDispatchContext,
+    force = false,
+): Promise<void> {
     if (clients !== context.clients) return await negotiateCliControl(clients);
     if (force || !context.controlNegotiated) await context.negotiate();
 }
@@ -206,26 +247,39 @@ async function startInstancesBatch(
     const timeoutMs = context.instanceStartTimeoutMs ?? DEFAULT_INSTANCE_START_TIMEOUT_MS;
     const label = isAutoStart ? "local instance" : "instance";
     const outcomes = await Promise.all(
-        names.map(async (name): Promise<{ failed?: CliControlInstanceStartFailure; started?: string }> => {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(new Error(`Instance start timed out after ${timeoutMs}ms.`)), timeoutMs);
-            timer.unref();
-            try {
-                const runtime = clients.runtime(name);
-                if (isAutoStart) {
-                    const { snapshot } = await runtime.snapshot(controller.signal);
-                    if (snapshot.ready === true || snapshot.daemonState === "starting") return {};
+        names.map(
+            async (
+                name,
+            ): Promise<{ failed?: CliControlInstanceStartFailure; started?: string }> => {
+                const controller = new AbortController();
+                const timer = setTimeout(
+                    () =>
+                        controller.abort(
+                            new Error(`Instance start timed out after ${timeoutMs}ms.`),
+                        ),
+                    timeoutMs,
+                );
+                timer.unref();
+                try {
+                    const runtime = clients.runtime(name);
+                    if (isAutoStart) {
+                        const { snapshot } = await runtime.snapshot(controller.signal);
+                        if (snapshot.ready === true || snapshot.daemonState === "starting")
+                            return {};
+                    }
+                    await runtime.start(undefined, { signal: controller.signal });
+                    return { started: name };
+                } catch (error) {
+                    const message = Errors.message(error);
+                    context.stderr?.write(
+                        `warning: failed to start ${label} ${name}: ${message}\n`,
+                    );
+                    return { failed: { instance: name, message } };
+                } finally {
+                    clearTimeout(timer);
                 }
-                await runtime.start(undefined, { signal: controller.signal });
-                return { started: name };
-            } catch (error) {
-                const message = Errors.message(error);
-                context.stderr?.write(`warning: failed to start ${label} ${name}: ${message}\n`);
-                return { failed: { instance: name, message } };
-            } finally {
-                clearTimeout(timer);
-            }
-        }),
+            },
+        ),
     );
     return {
         failedInstances: outcomes.flatMap((o) => (o.failed ? [o.failed] : [])),

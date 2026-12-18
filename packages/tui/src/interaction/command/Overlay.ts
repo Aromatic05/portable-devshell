@@ -1,5 +1,9 @@
 import type { TuiInteractionProjection } from "../Projection.js";
-import { tuiApprovalFields, tuiConfirmationBodyText, tuiOverlayBodyLayout } from "../../layout/Overlay.js";
+import {
+    tuiApprovalFields,
+    tuiConfirmationBodyText,
+    tuiOverlayBodyLayout,
+} from "../../layout/Overlay.js";
 import { editText, type TextEdit } from "./TextEdit.js";
 import type { TuiUiIntent } from "../../state/Interaction.js";
 import { errorMessage } from "@portable-devshell/shared";
@@ -73,9 +77,7 @@ export class TuiCommandDispatcherOverlay {
     }
 
     cancelPassiveScope(): boolean {
-        const overlay = topTuiOverlay(
-            this.#store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (overlay === undefined) return false;
         if (overlay.kind === "confirmation") return this.#closeConfirmation();
         return this.#closeOverlay(overlay.kind);
@@ -88,18 +90,31 @@ export class TuiCommandDispatcherOverlay {
         if (overlay.kind === "confirmation") {
             body = tuiConfirmationBodyText(overlay);
         } else {
-            const approval = this.#projection.domains.approval(overlay.instance).approvals
-                .find((item) => item.approvalId === overlay.approvalId);
+            const approval = this.#projection.domains
+                .approval(overlay.instance)
+                .approvals.find((item) => item.approvalId === overlay.approvalId);
             if (approval === undefined) return false;
-            const call = this.#projection.domains.toolCalls.instances[overlay.instance]?.calls
-                .find((item) => item.callId === approval.callId);
-            body = tuiApprovalFields(approval, call).map(([label, value]) => `${label}: ${value}`).join("\n");
+            const call = this.#projection.domains.toolCalls.instances[overlay.instance]?.calls.find(
+                (item) => item.callId === approval.callId,
+            );
+            body = tuiApprovalFields(approval, call)
+                .map(([label, value]) => `${label}: ${value}`)
+                .join("\n");
         }
-        const layout = tuiOverlayBodyLayout(body, this.#focus.mainContentColumns(),
-            this.#focus.mainViewportRows(), overlay.scrollOffset,
+        const layout = tuiOverlayBodyLayout(
+            body,
+            this.#focus.mainContentColumns(),
+            this.#focus.mainViewportRows(),
+            overlay.scrollOffset,
             overlay.kind === "confirmation"
-                ? wrapTerminalText(overlay.title, Math.max(1, this.#focus.mainContentColumns() - 4)).length : 1);
-        const scrollOffset = Math.max(0, Math.min(layout.offset + delta, layout.total - layout.rows));
+                ? wrapTerminalText(overlay.title, Math.max(1, this.#focus.mainContentColumns() - 4))
+                      .length
+                : 1,
+        );
+        const scrollOffset = Math.max(
+            0,
+            Math.min(layout.offset + delta, layout.total - layout.rows),
+        );
         this.#store.replaceTopOverlay({ ...overlay, scrollOffset });
         return true;
     }
@@ -127,9 +142,7 @@ export class TuiCommandDispatcherOverlay {
         return true;
     }
 
-    #openConfirmation(
-        intent: Extract<TuiUiIntent, { type: "overlay.openConfirm" }>,
-    ): void {
+    #openConfirmation(intent: Extract<TuiUiIntent, { type: "overlay.openConfirm" }>): void {
         this.#focusManager.pushRestore("confirm");
         this.#store.pushOverlay({
             body: intent.body,
@@ -143,9 +156,7 @@ export class TuiCommandDispatcherOverlay {
     }
 
     #focusConfirmation(button: "cancel" | "confirm"): boolean {
-        const overlay = topTuiOverlay(
-            this.#store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (overlay?.kind !== "confirmation") return false;
         if (overlay.busy === true) return true;
         this.#store.replaceTopOverlay({ ...overlay, selectedAction: button });
@@ -153,13 +164,10 @@ export class TuiCommandDispatcherOverlay {
     }
 
     async #acceptConfirm(): Promise<boolean> {
-        const overlay = topTuiOverlay(
-            this.#store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (overlay?.kind !== "confirmation") return false;
         if (overlay.busy === true) return true;
-        if (overlay.selectedAction === "cancel")
-            return this.#closeOverlay("confirmation");
+        if (overlay.selectedAction === "cancel") return this.#closeOverlay("confirmation");
         const confirmIntent = overlay.confirmIntent;
         if (this.#dispatch === undefined) return false;
         const operation: TuiConfirmationOverlay = {
@@ -170,11 +178,8 @@ export class TuiCommandDispatcherOverlay {
         this.#store.replaceTopOverlay(operation);
         try {
             const succeeded = await this.#dispatch(confirmIntent);
-            const actionChangedFocus =
-                this.#focusManager.currentMode() !== "confirm";
-            const current = topTuiOverlay(
-                this.#store.getState().interaction.overlays,
-            );
+            const actionChangedFocus = this.#focusManager.currentMode() !== "confirm";
+            const current = topTuiOverlay(this.#store.getState().interaction.overlays);
             if (current !== operation) return succeeded;
             if (succeeded) {
                 const closed = actionChangedFocus
@@ -192,9 +197,7 @@ export class TuiCommandDispatcherOverlay {
             });
             return true;
         } catch (error) {
-            const current = topTuiOverlay(
-                this.#store.getState().interaction.overlays,
-            );
+            const current = topTuiOverlay(this.#store.getState().interaction.overlays);
             if (current === operation) {
                 this.#store.replaceTopOverlay({
                     ...current,
@@ -207,35 +210,25 @@ export class TuiCommandDispatcherOverlay {
     }
 
     #closeConfirmation(): boolean {
-        const overlay = topTuiOverlay(
-            this.#store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (overlay?.kind !== "confirmation") return false;
-        return overlay.busy === true
-            ? true
-            : this.#closeOverlay("confirmation");
+        return overlay.busy === true ? true : this.#closeOverlay("confirmation");
     }
 
     #closeConfirmationWithoutRestore(): boolean {
-        const overlay = topTuiOverlay(
-            this.#store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (overlay?.kind !== "confirmation") return false;
         this.#store.popOverlay();
         this.#focusManager.discardRestore();
         return true;
     }
 
-    #openTextDetail(
-        intent: Extract<TuiUiIntent, { type: "textDetail.open" }>,
-    ): void {
+    #openTextDetail(intent: Extract<TuiUiIntent, { type: "textDetail.open" }>): void {
         this.#focusManager.pushRestore("textDetail");
         this.#store.pushOverlay({
             body: intent.body,
             image: intent.image,
-            ...(intent.imageGallery === undefined
-                ? {}
-                : { imageGallery: intent.imageGallery }),
+            ...(intent.imageGallery === undefined ? {} : { imageGallery: intent.imageGallery }),
             ...(intent.imageSessionId === undefined
                 ? {}
                 : { imageSessionId: intent.imageSessionId }),
@@ -246,23 +239,15 @@ export class TuiCommandDispatcherOverlay {
     }
 
     #scrollTextDetail(delta: number): boolean {
-        const overlay = topTuiOverlay(
-            this.#store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (overlay?.kind !== "text-detail") return false;
         const width = Math.max(20, this.#focus.mainContentColumns());
         const viewportRows = tuiTextDetailBodyRows(
             this.#focus.mainViewportRows(),
             overlay.image !== undefined,
         );
-        const maxOffset = Math.max(
-            0,
-            wrapTerminalText(overlay.body, width).length - viewportRows,
-        );
-        const nextOffset = Math.min(
-            Math.max(0, overlay.scrollOffset + delta),
-            maxOffset,
-        );
+        const maxOffset = Math.max(0, wrapTerminalText(overlay.body, width).length - viewportRows);
+        const nextOffset = Math.min(Math.max(0, overlay.scrollOffset + delta), maxOffset);
         if (nextOffset === overlay.scrollOffset) return true;
         this.#store.replaceTopOverlay({
             ...overlay,
@@ -281,9 +266,7 @@ export class TuiCommandDispatcherOverlay {
             | "reverse-invites"
             | "reverse-migration",
     ): boolean {
-        const overlay = topTuiOverlay(
-            this.#store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (overlay?.kind !== expectedKind) return false;
         this.#store.popOverlay();
         this.#focusManager.restore();
@@ -292,8 +275,5 @@ export class TuiCommandDispatcherOverlay {
 }
 
 function confirmationOwnsApprovalDetail(intent: TuiUiIntent): boolean {
-    return (
-        intent.type === "approval.decide" ||
-        intent.type === "approval.confirmDeny"
-    );
+    return intent.type === "approval.decide" || intent.type === "approval.confirmDeny";
 }

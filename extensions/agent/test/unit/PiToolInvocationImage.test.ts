@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    extractToolResultPresentation,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import { extractToolResultPresentation, type JsonValue } from "@portable-devshell/shared";
 
 import {
     createPiToolDefinition,
@@ -12,7 +9,9 @@ import {
     type ProjectedStructuredToolError,
 } from "../../src/provider/pi/adapt/ToolInvocation.js";
 
-const SAMPLE_BASE64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64");
+const SAMPLE_BASE64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString(
+    "base64",
+);
 
 function createStubSession(result: JsonValue): PiToolInvocationSession {
     return {

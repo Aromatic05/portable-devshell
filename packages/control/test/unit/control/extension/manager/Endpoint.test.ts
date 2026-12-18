@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 
-import type { ControlPortContext, ExtensionRuntimeRecord, MessageStream } from "@portable-devshell/shared";
+import type {
+    ControlPortContext,
+    ExtensionRuntimeRecord,
+    MessageStream,
+} from "@portable-devshell/shared";
 
 import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
 import { ObjectRegistry } from "../../../../../src/object/Public.ts";
-import {
-    createExtensionControlObject,
-} from "../../../../../src/extension/manager/Endpoint.ts";
+import { createExtensionControlObject } from "../../../../../src/extension/manager/Endpoint.ts";
 
 import type { ExtensionControlPort } from "../../../../../src/extension/Api.ts";
 
@@ -27,9 +29,13 @@ function createPort(): ExtensionControlPort {
                 version: "1.0.0",
             };
         },
-        async list() { return []; },
+        async list() {
+            return [];
+        },
         async reload() {},
-        async remove(id, purge) { return { id, purged: purge, removed: true }; },
+        async remove(id, purge) {
+            return { id, purged: purge, removed: true };
+        },
     };
 }
 
@@ -38,15 +44,27 @@ function streamRecorder() {
     let close!: () => void;
     let cancel!: () => void;
     const stream = {
-        async send(message: unknown) { sent.push(message); },
-        onClose(listener: () => void) { close = listener; },
-        onCancel(listener: () => void) { cancel = listener; },
-        async close() { close?.(); },
+        async send(message: unknown) {
+            sent.push(message);
+        },
+        onClose(listener: () => void) {
+            close = listener;
+        },
+        onCancel(listener: () => void) {
+            cancel = listener;
+        },
+        async close() {
+            close?.();
+        },
     } as unknown as MessageStream;
     return { cancel: () => cancel(), close: () => close(), sent, stream };
 }
 
-function subscribe(spec: ReturnType<typeof createExtensionControlObject>, stream: MessageStream, fromRevision: number): void {
+function subscribe(
+    spec: ReturnType<typeof createExtensionControlObject>,
+    stream: MessageStream,
+    fromRevision: number,
+): void {
     const handler = spec.subscribe;
     assert.ok(handler);
     handler(stream, { id: "req", name: "subscribe", payload: { fromRevision } }, {} as never);
@@ -54,12 +72,23 @@ function subscribe(spec: ReturnType<typeof createExtensionControlObject>, stream
 
 test("extension route snapshot delegates to its contextual atomic snapshot provider", async () => {
     const objectRegistry = new ObjectRegistry();
-    const expected = { extensions: [], revision: 4, tuiPages: [], tuiSupported: true, webApplications: [], webPages: [], webSupported: true };
+    const expected = {
+        extensions: [],
+        revision: 4,
+        tuiPages: [],
+        tuiSupported: true,
+        webApplications: [],
+        webPages: [],
+        webSupported: true,
+    };
     const context = { requestId: "snapshot-request" };
     let received: unknown;
     const spec = createExtensionControlObject(createPort(), {
         objectRegistry,
-        async snapshot(value) { received = value; return expected; },
+        async snapshot(value) {
+            received = value;
+            return expected;
+        },
     });
     assert.deepEqual(
         await spec.handler(
@@ -80,9 +109,15 @@ test("extension subscription serializes replay and live sends until the prior se
     let releaseFirst!: () => void;
     let markFirstEntered!: () => void;
     let markSecondEntered!: () => void;
-    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
-    const firstEntered = new Promise<void>((resolve) => { markFirstEntered = resolve; });
-    const secondEntered = new Promise<void>((resolve) => { markSecondEntered = resolve; });
+    const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+    });
+    const firstEntered = new Promise<void>((resolve) => {
+        markFirstEntered = resolve;
+    });
+    const secondEntered = new Promise<void>((resolve) => {
+        markSecondEntered = resolve;
+    });
     let sendCount = 0;
     let close!: () => void;
     let cancel!: () => void;
@@ -96,11 +131,26 @@ test("extension subscription serializes replay and live sends until the prior se
             }
             if (sendCount === 2) markSecondEntered();
         },
-        onClose(listener: () => void) { close = listener; },
-        onCancel(listener: () => void) { cancel = listener; },
-        async close() { close?.(); },
+        onClose(listener: () => void) {
+            close = listener;
+        },
+        onCancel(listener: () => void) {
+            cancel = listener;
+        },
+        async close() {
+            close?.();
+        },
     } as unknown as MessageStream;
-    subscribe(createExtensionControlObject(createPort(), { objectRegistry, async snapshot() { throw new Error("unused"); } }), stream, 1);
+    subscribe(
+        createExtensionControlObject(createPort(), {
+            objectRegistry,
+            async snapshot() {
+                throw new Error("unused");
+            },
+        }),
+        stream,
+        1,
+    );
     await firstEntered;
     objectRegistry.notify("extension", { extensionIds: ["second"] }, "/extensions");
     await Promise.resolve();
@@ -123,7 +173,16 @@ test("extension subscription reports replay gaps and cancel stops later events",
     objectRegistry.notify("extension", { extensionIds: ["old"] }, "/extensions");
     objectRegistry.notify("extension", { extensionIds: ["current"] }, "/extensions");
     const recorder = streamRecorder();
-    subscribe(createExtensionControlObject(createPort(), { objectRegistry, async snapshot() { throw new Error("unused"); } }), recorder.stream, 1);
+    subscribe(
+        createExtensionControlObject(createPort(), {
+            objectRegistry,
+            async snapshot() {
+                throw new Error("unused");
+            },
+        }),
+        recorder.stream,
+        1,
+    );
     await new Promise<void>((resolve) => setImmediate(resolve));
     recorder.cancel();
     objectRegistry.notify("extension", { extensionIds: ["later"] }, "/extensions");
@@ -143,11 +202,26 @@ test("extension subscription detaches after send rejection", async () => {
             sendCount += 1;
             throw new Error("stream send failed");
         },
-        onClose(listener: () => void) { close = listener; },
-        onCancel(listener: () => void) { cancel = listener; },
-        async close() { close?.(); },
+        onClose(listener: () => void) {
+            close = listener;
+        },
+        onCancel(listener: () => void) {
+            cancel = listener;
+        },
+        async close() {
+            close?.();
+        },
     } as unknown as MessageStream;
-    subscribe(createExtensionControlObject(createPort(), { objectRegistry, async snapshot() { throw new Error("unused"); } }), stream, 1);
+    subscribe(
+        createExtensionControlObject(createPort(), {
+            objectRegistry,
+            async snapshot() {
+                throw new Error("unused");
+            },
+        }),
+        stream,
+        1,
+    );
     objectRegistry.notify("extension", { extensionIds: ["first"] }, "/extensions");
     await new Promise<void>((resolve) => setImmediate(resolve));
     objectRegistry.notify("extension", { extensionIds: ["second"] }, "/extensions");
@@ -162,16 +236,18 @@ test("extension subscription rejects a negative fromRevision", () => {
     const recorder = streamRecorder();
     const module = createExtensionControlObject(createPort(), {
         objectRegistry,
-        async snapshot() { throw new Error("unused"); },
+        async snapshot() {
+            throw new Error("unused");
+        },
     });
-    assert.throws(() => subscribe(module, recorder.stream, -1), /non-negative integer fromRevision/u);
+    assert.throws(
+        () => subscribe(module, recorder.stream, -1),
+        /non-negative integer fromRevision/u,
+    );
     assert.deepEqual(recorder.sent, []);
 });
 
-function context(
-    peer: "cli" | "tui" | "web",
-    subjectKind: string,
-): ControlPortContext {
+function context(peer: "cli" | "tui" | "web", subjectKind: string): ControlPortContext {
     return {
         connectionId: "conn-1",
         sourceHost: "conn-1",
@@ -225,13 +301,14 @@ function port(events: string[] = []): ExtensionControlPort {
     };
 }
 
-function operation(
-    spec: ReturnType<typeof createExtensionControlObject>,
-    name: string,
-) {
+function operation(spec: ReturnType<typeof createExtensionControlObject>, name: string) {
     if (!spec.definition.methods.some((candidate) => candidate.name === name))
         throw new Error(`extension.${name} operation is missing`);
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/extensions" };
+    const handle = {
+        definitionId: spec.definition.id,
+        objectId: spec.objectId,
+        path: "/extensions",
+    };
     return {
         name,
         handle: async (
@@ -453,7 +530,8 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
     const fetchedUrls: string[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
         init?.signal?.throwIfAborted();
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         fetchedUrls.push(url);
         if (url.endsWith("portable-devshell-web.dsext.sha256")) {
             return new Response(`${bundleDigest}  portable-devshell-web.dsext\n`, { status: 200 });
@@ -490,9 +568,13 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
                 version: "0.1.0",
             };
         },
-        async list() { return [{ ...record(), id: "web" }]; },
+        async list() {
+            return [{ ...record(), id: "web" }];
+        },
         async reload() {},
-        async remove(id, purge) { return { id, purged: purge, removed: true }; },
+        async remove(id, purge) {
+            return { id, purged: purge, removed: true };
+        },
     };
 
     // 1. Runtime install failure is surfaced (never swallowed) with re-runnable official retry hint.
@@ -537,7 +619,8 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
     const abortController = new AbortController();
     const abortedUrls: string[] = [];
     const abortFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         abortedUrls.push(url);
         abortController.abort(new Error("client disconnected"));
         init?.signal?.throwIfAborted();
@@ -599,13 +682,18 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
     );
 
     fetchedUrls.length = 0;
-    const offline = await installFromCatalog.handle(
-        { id: "4", name: "installFromCatalog", payload: { extensionId: "web", instance: "offline" } },
+    const offline = (await installFromCatalog.handle(
+        {
+            id: "4",
+            name: "installFromCatalog",
+            payload: { extensionId: "web", instance: "offline" },
+        },
         context("cli", "local-owner"),
-    ) as unknown as typeof result;
+    )) as unknown as typeof result;
     assert.equal(offline.runtimeInstall?.status, "skipped");
     assert.match(offline.runtimeInstall?.reason ?? "", /Worker platform.*offline/u);
-    assert.deepEqual(fetchedUrls.map((url) => url.split("/").pop()), [
-        "portable-devshell-web.dsext.sha256", "portable-devshell-web.dsext",
-    ]);
+    assert.deepEqual(
+        fetchedUrls.map((url) => url.split("/").pop()),
+        ["portable-devshell-web.dsext.sha256", "portable-devshell-web.dsext"],
+    );
 });

@@ -16,10 +16,7 @@ function uniqueSorted(values: readonly string[]): string[] {
 }
 
 function buildMemberRule(obj: CodeObjectDescriptor): string {
-    const methodNames = uniqueSorted([
-        ...obj.methods.map((method) => method.name),
-        "help",
-    ]);
+    const methodNames = uniqueSorted([...obj.methods.map((method) => method.name), "help"]);
     const methodUnion = methodNames.map(quote).join(" | ");
     const methodAccess = `"." WS? (${methodUnion}) WS? "("`;
     if (obj.callable === true) {
@@ -37,9 +34,7 @@ function buildMemberRule(obj: CodeObjectDescriptor): string {
  * Intentionally decoupled from per-instance mounts, extension toggles, and
  * caller permissions so KV-cache / prefix grammar state remains byte-stable.
  */
-export function emitCodeModeLarkGrammar(
-    objects: readonly CodeObjectDescriptor[],
-): string {
+export function emitCodeModeLarkGrammar(objects: readonly CodeObjectDescriptor[]): string {
     const instanceObjects = objects
         .filter((obj) => obj.scopeLevel === "instance")
         .sort((a, b) => a.id.localeCompare(b.id));
@@ -100,9 +95,7 @@ export function emitCodeModeLarkGrammar(
             'instance_handle_builtin: "ready" WS? "(" | "withWorkspace" WS? "(" | "name" | "workspace"',
         );
         if (instanceBranches.length > 0) {
-            lines.push(
-                "instance_handle_member: instance_handle_builtin | instance_ns_access",
-            );
+            lines.push("instance_handle_member: instance_handle_builtin | instance_ns_access");
         }
         lines.push(
             'balanced_parens: (devshell_access | DOUBLE_STRING | SINGLE_STRING | TEMPLATE | LINE_COMMENT | BLOCK_COMMENT | OTHER_IDENT | PAREN_CHAR | WS | "(" balanced_parens ")")*',
@@ -113,9 +106,7 @@ export function emitCodeModeLarkGrammar(
     if (instanceBranches.length > 0) {
         lines.push(
             "instance_ns_access:",
-            ...instanceBranches.map(
-                (branch, index) => `    ${index === 0 ? "  " : "| "}${branch}`,
-            ),
+            ...instanceBranches.map((branch, index) => `    ${index === 0 ? "  " : "| "}${branch}`),
             "",
         );
     }
@@ -123,9 +114,7 @@ export function emitCodeModeLarkGrammar(
     if (controlBranches.length > 0) {
         lines.push(
             "control_ns_access:",
-            ...controlBranches.map(
-                (branch, index) => `    ${index === 0 ? "  " : "| "}${branch}`,
-            ),
+            ...controlBranches.map((branch, index) => `    ${index === 0 ? "  " : "| "}${branch}`),
             "",
         );
     }
@@ -138,9 +127,9 @@ export function emitCodeModeLarkGrammar(
         "BLOCK_COMMENT: /\\/\\*(?:[^*]|\\*+[^*\\/])*\\*+\\//",
         `OTHER_IDENT: ${OTHER_IDENT_REGEX}`,
         // Disallow backtick at the first non-whitespace byte so markdown ```js fences cannot open.
-        'FIRST_OTHER: /[^A-Za-z_$\'"`\\s]/',
-        'OTHER_CHAR: /[^A-Za-z_$\'"`\\s]/',
-        'PAREN_CHAR: /[^A-Za-z_$\'"`\\s()]/',
+        "FIRST_OTHER: /[^A-Za-z_$'\"`\\s]/",
+        "OTHER_CHAR: /[^A-Za-z_$'\"`\\s]/",
+        "PAREN_CHAR: /[^A-Za-z_$'\"`\\s()]/",
         "WS: /\\s+/",
     );
 

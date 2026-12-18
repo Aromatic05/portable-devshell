@@ -71,23 +71,26 @@ export class ReverseConnections {
             generation = this.#acquireIdentityGeneration(identity);
             return await this.#exclusive(identity.descriptor.config.name, async () => {
                 this.#assertRunning(channel);
-                const connection = this.#requireReverseConnection(
-                    identity.descriptor,
-                );
+                const connection = this.#requireReverseConnection(identity.descriptor);
                 const previous = this.#active.get(identity.descriptor.config.name);
                 const active = this.#prepareActivation(
-                    identity, transport, channel, options.credentialReplacement === true,
+                    identity,
+                    transport,
+                    channel,
+                    options.credentialReplacement === true,
                 );
                 const controller = new AbortController();
                 const timeout = setTimeout(
-                    () => controller.abort(new Error(
-                        "Reverse candidate handshake timed out; previous connection retained.",
-                    )),
+                    () =>
+                        controller.abort(
+                            new Error(
+                                "Reverse candidate handshake timed out; previous connection retained.",
+                            ),
+                        ),
                     REVERSE_ACTIVATION_TIMEOUT_MS,
                 );
-                const onClose = () => controller.abort(
-                    new Error("Reverse candidate disconnected during handshake."),
-                );
+                const onClose = () =>
+                    controller.abort(new Error("Reverse candidate disconnected during handshake."));
                 const offClose = channel.onClose(onClose);
                 let ready = true;
                 try {
@@ -100,7 +103,8 @@ export class ReverseConnections {
                         handshakeCompleted: () => clearTimeout(timeout),
                         linkMode: options.linkMode,
                         signalState: (state) => {
-                            if (controller.signal.aborted || !this.#ownsChannel(identity, channel)) return;
+                            if (controller.signal.aborted || !this.#ownsChannel(identity, channel))
+                                return;
                             options.signalState?.(state);
                         },
                         transport,
@@ -124,8 +128,7 @@ export class ReverseConnections {
                 // handshake and peer cutover acknowledgement have succeeded.
                 if (active.closed) throw new Error("Reverse candidate closed before promotion.");
                 this.#active.set(identity.descriptor.config.name, active);
-                if (previous !== undefined && previous !== active)
-                    previous.channel.close();
+                if (previous !== undefined && previous !== active) previous.channel.close();
                 return ready;
             });
         } catch (error) {
@@ -136,33 +139,27 @@ export class ReverseConnections {
         }
     }
 
-    acceptUpstream(
-        identity: ReverseConnectionIdentity,
-        batch: ReverseUpstreamBatch,
-    ): JsonValue {
+    acceptUpstream(identity: ReverseConnectionIdentity, batch: ReverseUpstreamBatch): JsonValue {
         const generation = this.#acquireIdentityGeneration(identity);
         try {
             if (batch.generation !== identity.generation) {
                 throw createRemoteError({
                     code: runtimeErrorCodes.reverseGenerationInvalid,
-                    message:
-                        "Upstream generation does not match request generation.",
+                    message: "Upstream generation does not match request generation.",
                     retryable: true,
                 });
             }
 
             const name = identity.descriptor.config.name;
             const active = [this.#active.get(name), this.#candidates.get(name)].find(
-                (connection) => connection !== undefined &&
+                (connection) =>
+                    connection !== undefined &&
                     connection.transport === "sse" &&
                     connection.identity.descriptor === identity.descriptor &&
                     connection.identity.generation === identity.generation &&
                     connection.identity.credentialId === identity.credentialId,
             );
-            if (
-                active === undefined ||
-                !(active.channel instanceof ReverseSseChannel)
-            ) {
+            if (active === undefined || !(active.channel instanceof ReverseSseChannel)) {
                 throw createRemoteError({
                     code: runtimeErrorCodes.reverseConnectionSuperseded,
                     message: "SSE connection is not the active generation.",
@@ -172,10 +169,7 @@ export class ReverseConnections {
 
             let acceptedThrough = active.channel.acceptedUpstreamSeq;
             for (const frame of batch.frames) {
-                acceptedThrough = active.channel.acceptUpstream(
-                    frame.seq,
-                    frame.frame,
-                );
+                acceptedThrough = active.channel.acceptUpstream(frame.seq, frame.frame);
             }
             return {
                 acceptedThrough,
@@ -187,8 +181,10 @@ export class ReverseConnections {
     }
 
     isActive(identity: ReverseConnectionIdentity, channel: Channel): boolean {
-        return this.#ownsChannel(identity, channel) &&
-            this.#active.get(identity.descriptor.config.name)?.channel === channel;
+        return (
+            this.#ownsChannel(identity, channel) &&
+            this.#active.get(identity.descriptor.config.name)?.channel === channel
+        );
     }
 
     updateRtt(identity: ReverseConnectionIdentity, channel: Channel, rttMs: number): void {
@@ -236,10 +232,17 @@ export class ReverseConnections {
 
     #ownsChannel(identity: ReverseConnectionIdentity, channel: Channel): boolean {
         const name = identity.descriptor.config.name;
-        return !this.#stopped && !channel.closed && this.#instances.get(name) === identity.descriptor &&
+        return (
+            !this.#stopped &&
+            !channel.closed &&
+            this.#instances.get(name) === identity.descriptor &&
             [this.#active.get(name), this.#candidates.get(name)].some(
-                (connection) => connection?.channel === channel && connection.identity === identity && !connection.closed,
-            );
+                (connection) =>
+                    connection?.channel === channel &&
+                    connection.identity === identity &&
+                    !connection.closed,
+            )
+        );
     }
 
     disconnect(instance: string): void {
@@ -291,7 +294,8 @@ export class ReverseConnections {
         // Reject only that ambiguous SSE overlap before starting its handshake;
         // the existing stream keeps its route and watermark. WSS owns its bytes.
         if (
-            transport === "sse" && previous?.transport === "sse" &&
+            transport === "sse" &&
+            previous?.transport === "sse" &&
             previous.identity.descriptor === identity.descriptor &&
             previousGeneration === identity.generation &&
             previous.identity.credentialId === identity.credentialId
@@ -318,9 +322,7 @@ export class ReverseConnections {
         return active;
     }
 
-    #acquireIdentityGeneration(
-        identity: ReverseConnectionIdentity,
-    ): ReverseGenerationLease {
+    #acquireIdentityGeneration(identity: ReverseConnectionIdentity): ReverseGenerationLease {
         const name = identity.descriptor.config.name;
         const instance = this.#instances.get(name);
         if (instance === undefined) throw retiredGeneration(name);
@@ -353,10 +355,7 @@ export class ReverseConnections {
         return connection;
     }
 
-    async #exclusive<T>(
-        instance: string,
-        operation: () => Promise<T>,
-    ): Promise<T> {
+    async #exclusive<T>(instance: string, operation: () => Promise<T>): Promise<T> {
         const previous = this.#activationQueues.get(instance) ?? Promise.resolve();
         const next = previous.then(operation, operation);
         const tracked = next

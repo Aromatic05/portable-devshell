@@ -1,4 +1,10 @@
-import { Errors, decideInstanceApproval, loadInstanceAudit, loadSessionMessages, runInstanceProcess } from "@portable-devshell/shared";
+import {
+    Errors,
+    decideInstanceApproval,
+    loadInstanceAudit,
+    loadSessionMessages,
+    runInstanceProcess,
+} from "@portable-devshell/shared";
 import type {
     ConfigBatchUpdateRequest,
     ConfigDraft,
@@ -89,9 +95,7 @@ export class WebStore {
         this.#auditAbort?.abort();
         this.#auditRefresh = undefined;
         const generation = this.#generation;
-        this.#operations.cancelAll(
-            new Error("Web connection is reconnecting."),
-        );
+        this.#operations.cancelAll(new Error("Web connection is reconnecting."));
         this.#set({
             ...this.#state,
             error: undefined,
@@ -104,17 +108,14 @@ export class WebStore {
                 this.#requestTimeoutMs,
                 "control.reconnect",
             );
-            if (this.#current(generation))
-                this.#set({ ...this.#state, error: undefined });
+            if (this.#current(generation)) this.#set({ ...this.#state, error: undefined });
         } catch (error) {
             if (this.#current(generation))
                 this.#set({ ...this.#state, error: Errors.message(error) });
         }
     }
 
-    async updateMessagePreferences(
-        patch: MessagePreferencesPatch,
-    ): Promise<boolean> {
+    async updateMessagePreferences(patch: MessagePreferencesPatch): Promise<boolean> {
         const generation = this.#generation;
         const run = async (): Promise<boolean> => {
             if (!this.#current(generation)) return false;
@@ -152,10 +153,13 @@ export class WebStore {
         const generation = this.#generation;
         const controller = new AbortController();
         this.#auditAbort = controller;
-        const refresh = withRequestTimeout(this.#refreshAudit(controller.signal), this.#requestTimeoutMs, "Audit refresh").then(
+        const refresh = withRequestTimeout(
+            this.#refreshAudit(controller.signal),
+            this.#requestTimeoutMs,
+            "Audit refresh",
+        ).then(
             () => {
-                if (this.#current(generation))
-                    this.#set({ ...this.#state, error: undefined });
+                if (this.#current(generation)) this.#set({ ...this.#state, error: undefined });
             },
             (error: unknown) => {
                 if (this.#current(generation))
@@ -182,12 +186,16 @@ export class WebStore {
             this.domains.context.refresh(signal),
         ]);
         signal.throwIfAborted();
-        await Promise.all(this.domains.instances.state.instances.map(({ name }) =>
-            loadInstanceAudit(this.domains, name, signal),
-        ));
+        await Promise.all(
+            this.domains.instances.state.instances.map(({ name }) =>
+                loadInstanceAudit(this.domains, name, signal),
+            ),
+        );
     }
 
-    refreshMessages(): Promise<void> { return loadSessionMessages(this.domains); }
+    refreshMessages(): Promise<void> {
+        return loadSessionMessages(this.domains);
+    }
 
     async decideTool(
         instance: string,
@@ -199,22 +207,24 @@ export class WebStore {
             approvalOperationKey(instance, approvalId),
             "Approval recorded.",
             generation,
-            (signal) => decideInstanceApproval(this.domains, instance, approvalId, decision, signal),
+            (signal) =>
+                decideInstanceApproval(this.domains, instance, approvalId, decision, signal),
         );
     }
 
-    async queueContextMessage(
-        instance: string,
-        ctxId: string,
-        text: string,
-    ): Promise<boolean> {
+    async queueContextMessage(instance: string, ctxId: string, text: string): Promise<boolean> {
         const generation = this.#generation;
         return await this.#operations.run(
             `context-message:${instance}:${ctxId}`,
             undefined,
             generation,
             async (signal) => {
-                await this.domains.messages.queue(instance, ctxId, text, this.domains.instanceSignal(instance, signal));
+                await this.domains.messages.queue(
+                    instance,
+                    ctxId,
+                    text,
+                    this.domains.instanceSignal(instance, signal),
+                );
             },
         );
     }
@@ -280,10 +290,7 @@ export class WebStore {
         return await this.#lifecycle(instance, "restart");
     }
 
-    async setInstanceEnabled(
-        instance: string,
-        enabled: boolean,
-    ): Promise<boolean> {
+    async setInstanceEnabled(instance: string, enabled: boolean): Promise<boolean> {
         const generation = this.#generation;
         let cleanupNotice: string | undefined;
         const succeeded = await this.#operations.run(
@@ -296,7 +303,8 @@ export class WebStore {
                     ? await this.domains.instances.enable(instance, signal)
                     : await this.domains.instances.disable(instance, signal);
                 if (result?.cleanupPending === true)
-                    cleanupNotice = instance + " configuration committed; lifecycle cleanup is still pending.";
+                    cleanupNotice =
+                        instance + " configuration committed; lifecycle cleanup is still pending.";
             },
         );
         if (succeeded && cleanupNotice !== undefined && this.#current(generation))
@@ -312,7 +320,10 @@ export class WebStore {
             `${instance} deleted.`,
             generation,
             async (signal) => {
-                const result = await this.domains.instances.delete(instance, this.domains.instanceSignal(instance, signal));
+                const result = await this.domains.instances.delete(
+                    instance,
+                    this.domains.instanceSignal(instance, signal),
+                );
                 if (result?.cleanupPending === true) {
                     cleanupNotice = `${instance} deregistered, but lifecycle cleanup is still pending. Review Control logs before reusing this name.`;
                 } else if (
@@ -323,11 +334,7 @@ export class WebStore {
                 }
             },
         );
-        if (
-            succeeded &&
-            cleanupNotice !== undefined &&
-            this.#current(generation)
-        )
+        if (succeeded && cleanupNotice !== undefined && this.#current(generation))
             this.#set({ ...this.#state, notice: cleanupNotice });
         return succeeded;
     }
@@ -429,7 +436,8 @@ export class WebStore {
             "Configuration saved.",
             generation,
             async (signal) => {
-                if (request.instance !== undefined) signal = this.domains.instanceSignal(request.instance.instanceName, signal);
+                if (request.instance !== undefined)
+                    signal = this.domains.instanceSignal(request.instance.instanceName, signal);
                 await this.domains.config.update(request, signal);
                 if (request.mcp !== undefined) await this.domains.mcp.refresh();
             },
@@ -439,7 +447,11 @@ export class WebStore {
     async createReverseCode(instance: string): Promise<string | undefined> {
         try {
             const result = await this.#writeRequest(
-                (signal) => this.domains.reverse.createCode(instance, this.domains.instanceSignal(instance, signal)),
+                (signal) =>
+                    this.domains.reverse.createCode(
+                        instance,
+                        this.domains.instanceSignal(instance, signal),
+                    ),
                 this.#requestTimeoutMs,
                 "Creating the enrollment code",
                 "uncertain",
@@ -469,7 +481,10 @@ export class WebStore {
             `${instance} device token rotated.`,
             generation,
             async (signal) => {
-                await this.domains.reverse.rotateToken(instance, this.domains.instanceSignal(instance, signal));
+                await this.domains.reverse.rotateToken(
+                    instance,
+                    this.domains.instanceSignal(instance, signal),
+                );
             },
         );
     }
@@ -481,17 +496,18 @@ export class WebStore {
             `${instance} device token revoked.`,
             generation,
             async (signal) => {
-                await this.domains.reverse.revokeToken(instance, this.domains.instanceSignal(instance, signal));
+                await this.domains.reverse.revokeToken(
+                    instance,
+                    this.domains.instanceSignal(instance, signal),
+                );
             },
         );
     }
 
     async restartControl(): Promise<boolean> {
-        if (this.#controlRestartPromise !== undefined)
-            return await this.#controlRestartPromise;
+        if (this.#controlRestartPromise !== undefined) return await this.#controlRestartPromise;
         const request = this.#restartControl().finally(() => {
-            if (this.#controlRestartPromise === request)
-                this.#controlRestartPromise = undefined;
+            if (this.#controlRestartPromise === request) this.#controlRestartPromise = undefined;
         });
         this.#controlRestartPromise = request;
         return await request;
@@ -518,10 +534,7 @@ export class WebStore {
         this.#listeners.clear();
     }
 
-    async #lifecycle(
-        instance: string,
-        action: "start" | "stop" | "restart",
-    ): Promise<boolean> {
+    async #lifecycle(instance: string, action: "start" | "stop" | "restart"): Promise<boolean> {
         const generation = this.#generation;
         return await this.#operations.run(
             `${action}:${instance}`,
@@ -531,10 +544,20 @@ export class WebStore {
         );
     }
 
-    async #writeRequest<T>(action: (signal: AbortSignal) => Promise<T>, timeoutMs: number, label: string, outcome: "uncertain"): Promise<T> {
+    async #writeRequest<T>(
+        action: (signal: AbortSignal) => Promise<T>,
+        timeoutMs: number,
+        label: string,
+        outcome: "uncertain",
+    ): Promise<T> {
         const controller = new AbortController();
         try {
-            return await withRequestTimeout(action(AbortSignal.any([controller.signal, this.#writes.signal])), timeoutMs, label, outcome);
+            return await withRequestTimeout(
+                action(AbortSignal.any([controller.signal, this.#writes.signal])),
+                timeoutMs,
+                label,
+                outcome,
+            );
         } finally {
             controller.abort();
         }

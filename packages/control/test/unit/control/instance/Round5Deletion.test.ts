@@ -13,15 +13,24 @@ async function home(t: test.TestContext) {
 
 function capture(t: test.TestContext) {
     const warnings: string[] = [];
-    t.mock.method(console, "warn", (...args: unknown[]) => { warnings.push(inspect(args, { depth: 12 })); });
+    t.mock.method(console, "warn", (...args: unknown[]) => {
+        warnings.push(inspect(args, { depth: 12 }));
+    });
     return warnings;
 }
 
 test("Round5 failed retirement commits deletion, retains identity and original cleanup log", async (t) => {
     const warnings = capture(t);
-    const f = await deletionFixture(await home(t), { retireRuntime: async () => { throw new Error("round5 injected retire exit 23"); } });
+    const f = await deletionFixture(await home(t), {
+        retireRuntime: async () => {
+            throw new Error("round5 injected retire exit 23");
+        },
+    });
     t.after(() => f.close());
-    const result = await f.editor.deleteInstance({ instanceName: f.draft.name }) as Record<string, unknown>;
+    const result = (await f.editor.deleteInstance({ instanceName: f.draft.name })) as Record<
+        string,
+        unknown
+    >;
     assert.equal(result.cleanupPending, true);
     assert.equal(f.registry.get(f.draft.name), undefined);
     assert.deepEqual((await f.store.readOrCreate(f.home)).instances, []);
@@ -30,13 +39,17 @@ test("Round5 failed retirement commits deletion, retains identity and original c
     assert.match(debt.reason!, /round5 injected retire exit 23/);
     assert.match(warnings.join("\n"), /delete committed but cleanup was incomplete/);
     assert.match(warnings.join("\n"), /round5 injected retire exit 23/);
-    await assert.rejects(f.editor.assertInstanceCleanupSettled(f.draft.name, false), { code: "instance.conflict" });
+    await assert.rejects(f.editor.assertInstanceCleanupSettled(f.draft.name, false), {
+        code: "instance.conflict",
+    });
 });
 
 test("Round5 repeated failed retry after coordinator restart preserves generation and timestamp", async (t) => {
     capture(t);
     const directory = await home(t);
-    const fail = async () => { throw new Error("round5 retained runtime failure"); };
+    const fail = async () => {
+        throw new Error("round5 retained runtime failure");
+    };
     const first = await deletionFixture(directory, { retireRuntime: fail });
     t.after(() => first.close());
     await first.editor.deleteInstance({ instanceName: first.draft.name });
@@ -57,12 +70,24 @@ test("Round5 repeated failed retry after coordinator restart preserves generatio
 test("Round5 user retry settles retained debt with already gone Worker and allows recreation", async (t) => {
     capture(t);
     const directory = await home(t);
-    const first = await deletionFixture(directory, { retireRuntime: async () => { throw new Error("transient retire failure"); } });
+    const first = await deletionFixture(directory, {
+        retireRuntime: async () => {
+            throw new Error("transient retire failure");
+        },
+    });
     t.after(() => first.close());
     await first.editor.deleteInstance({ instanceName: first.draft.name });
     await first.close();
     let retireCalls = 0;
-    const second = await deletionFixture(directory, { retireRuntime: async () => { retireCalls++; } }, true);
+    const second = await deletionFixture(
+        directory,
+        {
+            retireRuntime: async () => {
+                retireCalls++;
+            },
+        },
+        true,
+    );
     t.after(() => second.close());
     await second.editor.reconcileCleanupDebt(first.draft.name);
     assert.equal(retireCalls, 1);
@@ -72,54 +97,90 @@ test("Round5 user retry settles retained debt with already gone Worker and allow
     assert.equal((await second.store.readOrCreate(directory)).instances[0]!.name, first.draft.name);
 });
 
-test("Round5 concurrent retries join one retirement and retain the name barrier", { timeout: 10000 }, async (t) => {
-    capture(t);
-    let fail = true;
-    let calls = 0;
-    const entered = gate();
-    const release = gate();
-    const f = await deletionFixture(await home(t), { retireRuntime: async () => {
-        calls++;
-        if (fail) throw new Error("initial debt");
-        entered.resolve();
-        await release.promise;
-    } });
-    t.after(async () => { release.resolve(); await f.close(); });
-    await f.editor.deleteInstance({ instanceName: f.draft.name });
-    fail = false;
-    const retry = f.editor.reconcileCleanupDebt(f.draft.name);
-    await entered.promise;
-    const joined = f.editor.reconcileCleanupDebt(f.draft.name);
-    await assert.rejects(f.editor.assertInstanceCleanupSettled(f.draft.name, false), { code: "instance.conflict" });
-    assert.equal(calls, 2);
-    release.resolve();
-    await Promise.all([retry, joined]);
-    assert.equal(calls, 2);
-    assert.deepEqual(await f.editor.listCleanupDebts(), []);
-});
+test(
+    "Round5 concurrent retries join one retirement and retain the name barrier",
+    { timeout: 10000 },
+    async (t) => {
+        capture(t);
+        let fail = true;
+        let calls = 0;
+        const entered = gate();
+        const release = gate();
+        const f = await deletionFixture(await home(t), {
+            retireRuntime: async () => {
+                calls++;
+                if (fail) throw new Error("initial debt");
+                entered.resolve();
+                await release.promise;
+            },
+        });
+        t.after(async () => {
+            release.resolve();
+            await f.close();
+        });
+        await f.editor.deleteInstance({ instanceName: f.draft.name });
+        fail = false;
+        const retry = f.editor.reconcileCleanupDebt(f.draft.name);
+        await entered.promise;
+        const joined = f.editor.reconcileCleanupDebt(f.draft.name);
+        await assert.rejects(f.editor.assertInstanceCleanupSettled(f.draft.name, false), {
+            code: "instance.conflict",
+        });
+        assert.equal(calls, 2);
+        release.resolve();
+        await Promise.all([retry, joined]);
+        assert.equal(calls, 2);
+        assert.deepEqual(await f.editor.listCleanupDebts(), []);
+    },
+);
 
-test("Round5 blocked old cleanup does not hold global config lock for unrelated creation", { timeout: 10000 }, async (t) => {
-    const entered = gate();
-    const release = gate();
-    const f = await deletionFixture(await home(t), { retireProviderResources: async () => { entered.resolve(); await release.promise; } });
-    t.after(async () => { release.resolve(); await f.close(); });
-    const deleting = f.editor.deleteInstance({ instanceName: f.draft.name });
-    await entered.promise;
-    try {
-        await f.creator.createInstance({ name: "round5-unrelated", provider: "ssh", ssh: { command: "ssh round5.invalid" }, mcp: { enabled: false } });
-        assert.ok(f.registry.get("round5-unrelated"));
-        assert.equal(f.registry.get(f.draft.name), undefined);
-        assert.equal((await f.editor.listCleanupDebts())[0]!.state, "pending");
-    } finally { release.resolve(); await deleting; }
-    assert.deepEqual(await f.editor.listCleanupDebts(), []);
-});
+test(
+    "Round5 blocked old cleanup does not hold global config lock for unrelated creation",
+    { timeout: 10000 },
+    async (t) => {
+        const entered = gate();
+        const release = gate();
+        const f = await deletionFixture(await home(t), {
+            retireProviderResources: async () => {
+                entered.resolve();
+                await release.promise;
+            },
+        });
+        t.after(async () => {
+            release.resolve();
+            await f.close();
+        });
+        const deleting = f.editor.deleteInstance({ instanceName: f.draft.name });
+        await entered.promise;
+        try {
+            await f.creator.createInstance({
+                name: "round5-unrelated",
+                provider: "ssh",
+                ssh: { command: "ssh round5.invalid" },
+                mcp: { enabled: false },
+            });
+            assert.ok(f.registry.get("round5-unrelated"));
+            assert.equal(f.registry.get(f.draft.name), undefined);
+            assert.equal((await f.editor.listCleanupDebts())[0]!.state, "pending");
+        } finally {
+            release.resolve();
+            await deleting;
+        }
+        assert.deepEqual(await f.editor.listCleanupDebts(), []);
+    },
+);
 
 test("Round5 provider cleanup still executes when runtime retirement fails", async (t) => {
     capture(t);
     const order: string[] = [];
     const f = await deletionFixture(await home(t), {
-        retireRuntime: async () => { order.push("runtime"); throw new Error("runtime fault"); },
-        retireProviderResources: async () => { order.push("provider"); },
+        retireRuntime: async () => {
+            order.push("runtime");
+            throw new Error("runtime fault");
+        },
+        retireProviderResources: async () => {
+            order.push("provider");
+        },
     });
     t.after(() => f.close());
     await f.editor.deleteInstance({ instanceName: f.draft.name });
@@ -132,10 +193,19 @@ test("Round5 provider cleanup still executes when runtime retirement fails", asy
 test("Round5 cleanup hook failure survives runtime success and retry replays only removed generation", async (t) => {
     capture(t);
     let runtimeCalls = 0;
-    const f = await deletionFixture(await home(t), { retireRuntime: async () => { runtimeCalls++; } });
+    const f = await deletionFixture(await home(t), {
+        retireRuntime: async () => {
+            runtimeCalls++;
+        },
+    });
     t.after(() => f.close());
-    const unregister = f.editor.registerInstanceDeleteRetirement(async () => { throw new Error("round5 context deletion fault"); });
-    const result = await f.editor.deleteInstance({ instanceName: f.draft.name }) as Record<string, unknown>;
+    const unregister = f.editor.registerInstanceDeleteRetirement(async () => {
+        throw new Error("round5 context deletion fault");
+    });
+    const result = (await f.editor.deleteInstance({ instanceName: f.draft.name })) as Record<
+        string,
+        unknown
+    >;
     assert.equal(result.cleanupPending, true);
     assert.match((await f.editor.listCleanupDebts())[0]!.reason!, /round5 context deletion fault/);
     unregister();
@@ -146,37 +216,56 @@ test("Round5 cleanup hook failure survives runtime success and retry replays onl
     assert.deepEqual((await f.store.readOrCreate(f.home)).instances, []);
 });
 
-test("Round5 canceled accepted stop releases its lease so deletion drains and retains failed Worker cleanup", { timeout: 10000 }, async (t) => {
-    capture(t);
-    const stopEntered = gate();
-    const canceled = gate();
-    let retirementCalls = 0;
-    const f = await deletionFixture(await home(t), {
-        stop: async () => { stopEntered.resolve(); await canceled.promise; throw new Error("round5 stop request canceled"); },
-        retireRuntime: async () => { retirementCalls++; throw new Error("Worker still running after canceled stop"); },
-    });
-    const descriptor = f.registry.get(f.draft.name)!;
-    const lease = descriptor.lifecycle.acquireLease();
-    t.after(async () => { canceled.resolve(); lease.release(); await f.close(); });
-    const stopping = descriptor.supervision.lifecycle.stop().finally(() => lease.release());
-    const stopRejected = assert.rejects(stopping, /round5 stop request canceled/);
-    await stopEntered.promise;
-    const detached = gate();
-    const originalDetach = f.registry.detach.bind(f.registry);
-    t.mock.method(f.registry, "detach", (name: string, expected?: typeof descriptor, onRemoved?: () => void) => {
-        const result = originalDetach(name, expected, onRemoved);
-        detached.resolve();
-        return result;
-    });
-    const deleting = f.editor.deleteInstance({ instanceName: f.draft.name });
-    await detached.promise;
-    assert.equal(descriptor.lifecycle.phase, "retiring");
-    assert.equal(retirementCalls, 0);
-    assert.equal(f.registry.get(f.draft.name), undefined);
-    canceled.resolve();
-    await stopRejected;
-    const result = await deleting as Record<string, unknown>;
-    assert.equal(result.cleanupPending, true);
-    assert.equal(retirementCalls, 1);
-    assert.equal((await f.editor.listCleanupDebts())[0]!.state, "pending");
-});
+test(
+    "Round5 canceled accepted stop releases its lease so deletion drains and retains failed Worker cleanup",
+    { timeout: 10000 },
+    async (t) => {
+        capture(t);
+        const stopEntered = gate();
+        const canceled = gate();
+        let retirementCalls = 0;
+        const f = await deletionFixture(await home(t), {
+            stop: async () => {
+                stopEntered.resolve();
+                await canceled.promise;
+                throw new Error("round5 stop request canceled");
+            },
+            retireRuntime: async () => {
+                retirementCalls++;
+                throw new Error("Worker still running after canceled stop");
+            },
+        });
+        const descriptor = f.registry.get(f.draft.name)!;
+        const lease = descriptor.lifecycle.acquireLease();
+        t.after(async () => {
+            canceled.resolve();
+            lease.release();
+            await f.close();
+        });
+        const stopping = descriptor.supervision.lifecycle.stop().finally(() => lease.release());
+        const stopRejected = assert.rejects(stopping, /round5 stop request canceled/);
+        await stopEntered.promise;
+        const detached = gate();
+        const originalDetach = f.registry.detach.bind(f.registry);
+        t.mock.method(
+            f.registry,
+            "detach",
+            (name: string, expected?: typeof descriptor, onRemoved?: () => void) => {
+                const result = originalDetach(name, expected, onRemoved);
+                detached.resolve();
+                return result;
+            },
+        );
+        const deleting = f.editor.deleteInstance({ instanceName: f.draft.name });
+        await detached.promise;
+        assert.equal(descriptor.lifecycle.phase, "retiring");
+        assert.equal(retirementCalls, 0);
+        assert.equal(f.registry.get(f.draft.name), undefined);
+        canceled.resolve();
+        await stopRejected;
+        const result = (await deleting) as Record<string, unknown>;
+        assert.equal(result.cleanupPending, true);
+        assert.equal(retirementCalls, 1);
+        assert.equal((await f.editor.listCleanupDebts())[0]!.state, "pending");
+    },
+);

@@ -21,7 +21,9 @@ test("running client cancellation records cancelled but does not advertise a saf
     });
     const controller = new AbortController();
     const pending = h.runtime.api.call(
-        "round4", "local_effect", {},
+        "round4",
+        "local_effect",
+        {},
         { source: "cli", ctxId: "cancel-context", requestId: "cancel-request" },
         controller.signal,
     );

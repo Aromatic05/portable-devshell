@@ -1,15 +1,16 @@
 /* Use Folio's rail offsets, scroll regions and active-section marker. */
 @media screen {
     :is(.site-sidebar, .page-toc) h2 {
-        gap: .55rem;
+        gap: 0.55rem;
         background: var(--side-surface);
         color: var(--md-on-surface-variant);
     }
 
-    :is(.site-sidebar, .page-toc) h2::before, .mobile-toc summary::before {
+    :is(.site-sidebar, .page-toc) h2::before,
+    .mobile-toc summary::before {
         content: "#" / "";
         color: var(--md-primary);
-        font: 700 .95rem var(--font-mono);
+        font: 700 0.95rem var(--font-mono);
     }
 
     .site-sidebar h2::before {
@@ -28,16 +29,20 @@
 
     [data-toc] a {
         opacity: 1;
-        padding-right: .55rem;
+        padding-right: 0.55rem;
     }
 
-    .sidebar-category a[aria-current="page"], [data-toc] a[aria-current="location"] {
+    .sidebar-category a[aria-current="page"],
+    [data-toc] a[aria-current="location"] {
         color: var(--md-primary);
         background: color-mix(in oklab, var(--md-primary-container) 65%, var(--md-surface-lowest));
     }
 
     /* Only emphasize the shortcut when the current category is folded. */
-    .site-sidebar nav:has(.sidebar-category[open] [aria-current]) .sidebar-shortcuts a[aria-current]:not(:hover) {
+    .site-sidebar
+        nav:has(.sidebar-category[open] [aria-current])
+        .sidebar-shortcuts
+        a[aria-current]:not(:hover) {
         background: transparent;
         color: var(--md-on-surface-variant);
         box-shadow: none;
@@ -60,7 +65,7 @@
     .article-body :not(pre) > code {
         color: var(--md-on-surface);
         background: var(--md-surface-container);
-        padding: .12em .32em;
+        padding: 0.12em 0.32em;
         border-radius: 4px;
     }
 
@@ -79,18 +84,19 @@
     }
 
     .code-toolbar {
-        padding: .4rem 1rem;
+        padding: 0.4rem 1rem;
     }
 
     .code-language {
         color: #c5d7fb;
-        font-size: .82rem;
+        font-size: 0.82rem;
         font-weight: 600;
     }
 
-    :is([data-language="bash"], [data-language="sh"], [data-language="powershell"]) .code-language::before {
+    :is([data-language="bash"], [data-language="sh"], [data-language="powershell"])
+        .code-language::before {
         content: "❯" / "";
-        margin-right: .55rem;
+        margin-right: 0.55rem;
         color: var(--prompt);
     }
 
@@ -122,7 +128,7 @@
     }
 
     .article-body :is(th, td) {
-        padding-inline: .65rem;
+        padding-inline: 0.65rem;
         border: 0;
     }
 
@@ -154,7 +160,10 @@
 
     .mermaid-viewport {
         border-radius: var(--shape-sm) var(--shape-sm) 0 0;
-        background-image: radial-gradient(color-mix(in srgb, var(--md-primary) 18%, transparent) 1px, transparent 1px);
+        background-image: radial-gradient(
+            color-mix(in srgb, var(--md-primary) 18%, transparent) 1px,
+            transparent 1px
+        );
         background-size: 18px 18px;
     }
 
@@ -187,7 +196,7 @@
     }
 
     .article-body .custom-container-title + p {
-        margin-top: .35rem;
+        margin-top: 0.35rem;
     }
 
     /* Keep the original header accessible and show its labels next to each value. */
@@ -213,7 +222,7 @@
             display: block;
             min-width: 0;
             border: 0;
-            padding: .6rem .85rem;
+            padding: 0.6rem 0.85rem;
             background: var(--md-surface-lowest);
         }
 
@@ -229,16 +238,16 @@
         }
 
         .article-body .choice-table td:last-child {
-            padding-block: 0 .9rem;
+            padding-block: 0 0.9rem;
         }
 
         .choice-table td[data-label]::before {
             content: attr(data-label) / "";
             display: block;
-            font-size: .76rem;
+            font-size: 0.76rem;
             font-weight: 600;
             color: var(--md-on-surface-variant);
-            margin-bottom: .15rem;
+            margin-bottom: 0.15rem;
         }
     }
 }
@@ -249,9 +258,15 @@
         margin-bottom: 0;
     }
 
-    .article-tools { justify-content: flex-end; }
-    .article-tools .tonal-btn { height: 40px; }
-    .breadcrumb { display: none; }
+    .article-tools {
+        justify-content: flex-end;
+    }
+    .article-tools .tonal-btn {
+        height: 40px;
+    }
+    .breadcrumb {
+        display: none;
+    }
 }
 
 @media screen and (width < 960px) {
@@ -273,13 +288,19 @@
         --scroll-shade: color-mix(in oklab, var(--md-outline) 24%, transparent);
         top: 100%;
         /* Leave room for the introduction before Folio needs to scroll the page. */
-        max-height: min(38dvh, clamp(8.25rem, 100dvh - 32rem, 18.25rem), 100dvh - var(--reading-offset));
-        padding-block: .25rem;
+        max-height: min(
+            38dvh,
+            clamp(8.25rem, 100dvh - 32rem, 18.25rem),
+            100dvh - var(--reading-offset)
+        );
+        padding-block: 0.25rem;
         border-color: var(--quiet-edge);
         border-radius: 0 0 var(--shape-sm) var(--shape-sm);
         background:
-            linear-gradient(var(--md-surface-lowest) 45%, transparent) top / 100% 22px no-repeat local,
-            linear-gradient(transparent, var(--md-surface-lowest) 55%) bottom / 100% 22px no-repeat local,
+            linear-gradient(var(--md-surface-lowest) 45%, transparent) top / 100% 22px no-repeat
+                local,
+            linear-gradient(transparent, var(--md-surface-lowest) 55%) bottom / 100% 22px no-repeat
+                local,
             linear-gradient(var(--scroll-shade), transparent) top / 100% 11px no-repeat scroll,
             linear-gradient(transparent, var(--scroll-shade)) bottom / 100% 11px no-repeat scroll,
             var(--md-surface-lowest);
@@ -287,7 +308,7 @@
 
     .mobile-toc nav a {
         min-height: 2.5rem;
-        padding-block: .6rem;
+        padding-block: 0.6rem;
     }
 }
 

@@ -1,7 +1,4 @@
-import {
-    type BrowserTransportLinkInfo,
-    type Channel,
-} from "@portable-devshell/shared";
+import { type BrowserTransportLinkInfo, type Channel } from "@portable-devshell/shared";
 
 import { WebDomainSession } from "../domain/Session.js";
 import { connectBrowserWebChannel } from "./Socket.js";
@@ -14,9 +11,7 @@ export type WebChannelConnector = (
     },
 ) => Promise<Channel>;
 
-export function createWebDomainSession(
-    connectChannel?: WebChannelConnector,
-): WebDomainSession {
+export function createWebDomainSession(connectChannel?: WebChannelConnector): WebDomainSession {
     if (connectChannel !== undefined) {
         return new WebDomainSession({
             connectChannel,

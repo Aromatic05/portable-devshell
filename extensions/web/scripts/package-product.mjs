@@ -8,7 +8,10 @@ import { runtimeDependencies, stageRuntime } from "./Runtime.mjs";
 
 const run = promisify(execFile);
 const output = process.argv[2];
-if (!output) throw new Error("Usage: pnpm package-product <new product directory> [prepared runtime directory]");
+if (!output)
+    throw new Error(
+        "Usage: pnpm package-product <new product directory> [prepared runtime directory]",
+    );
 
 const destination = resolve(output);
 try {
@@ -36,15 +39,22 @@ try {
             await cp(join(source, directory), join(runtime, directory), { recursive: true });
         }
         await stageRuntime(runtime);
-        await writeFile(join(runtime, "package.json"), JSON.stringify({ private: true, type: "module" }));
+        await writeFile(
+            join(runtime, "package.json"),
+            JSON.stringify({ private: true, type: "module" }),
+        );
         await writeFile(
             join(runtime, "runtime.json"),
             `${JSON.stringify({ ...manifest, dependencies: runtimeDependencies }, null, 4)}\n`,
         );
     } else {
-        await run(process.execPath, [fileURLToPath(new URL("./prepare-runtime.mjs", import.meta.url)), runtime], {
-            timeout: 300_000,
-        });
+        await run(
+            process.execPath,
+            [fileURLToPath(new URL("./prepare-runtime.mjs", import.meta.url)), runtime],
+            {
+                timeout: 300_000,
+            },
+        );
     }
     await rename(staging, destination);
     console.log(destination);

@@ -2,10 +2,7 @@ import type { InstanceEventRecord } from "../../client/Stream.js";
 import { STREAM_GAP_CODE } from "../../client/Stream.js";
 import { controlErrorCodes } from "../../types/Error.js";
 import type { JsonValue } from "../../types/Json.js";
-import {
-    createRemoteError,
-    RemoteError,
-} from "../../transport/Error.js";
+import { createRemoteError, RemoteError } from "../../transport/Error.js";
 import type { MessageStream } from "../../transport/packet/Stream.js";
 import {
     routeModule,
@@ -13,11 +10,7 @@ import {
     type ControlPortContext,
     type ControlPortDefinition,
 } from "../../control/server/Route.js";
-import type {
-    ToolCallDispatchRequest,
-    ToolCallIngressPort,
-    ToolCallProvenanceApi,
-} from "./Api.js";
+import type { ToolCallDispatchRequest, ToolCallIngressPort, ToolCallProvenanceApi } from "./Api.js";
 import {
     isToolCallEvent,
     type ToolCallQuery,
@@ -49,10 +42,7 @@ interface ToolRouteInstancePort {
     name?: string;
     worker: {
         readWorkerTools(): Promise<readonly ToolDefinition[]>;
-        prepareWorkspace(
-            workspace: string,
-            connectionId: string,
-        ): Promise<{ workspace: string }>;
+        prepareWorkspace(workspace: string, connectionId: string): Promise<{ workspace: string }>;
         readToolCalls(query: ToolCallQuery): Promise<ToolCallRecord[]>;
         readToolCallFailureSummary(
             sinceMs: number,
@@ -74,28 +64,15 @@ interface ToolRouteSubscriptionPort {
     ): Promise<void>;
 }
 
-export function createToolIngressRouteModule(
-    ingress: ToolCallIngressPort,
-): ControlPortDefinition {
+export function createToolIngressRouteModule(ingress: ToolCallIngressPort): ControlPortDefinition {
     return routeModule(
         "tool",
         {
             call: async (request, context) => {
-                const {
-                    autoRemote,
-                    ctxId,
-                    input,
-                    recording,
-                    source,
-                    toolName,
-                    workspace,
-                } = readToolCall(request.payload);
+                const { autoRemote, ctxId, input, recording, source, toolName, workspace } =
+                    readToolCall(request.payload);
                 try {
-                    const effectiveSource = resolveToolCallSource(
-                        context.peer,
-                        source,
-                        ctxId,
-                    );
+                    const effectiveSource = resolveToolCallSource(context.peer, source, ctxId);
                     return await ingress.call(
                         context.host,
                         toolName,
@@ -138,11 +115,7 @@ export function createToolIngressRouteModule(
                 };
                 let result: JsonValue;
                 try {
-                    const effectiveSource = resolveToolCallSource(
-                        context.peer,
-                        source,
-                        ctxId,
-                    );
+                    const effectiveSource = resolveToolCallSource(context.peer, source, ctxId);
                     result = await ingress.call(
                         context.host,
                         toolName,
@@ -150,9 +123,7 @@ export function createToolIngressRouteModule(
                         {
                             requestId: context.requestId,
                             ...(autoRemote === true ? { autoRemote: true } : {}),
-                            ...(operationId === undefined
-                                ? {}
-                                : { operationId }),
+                            ...(operationId === undefined ? {} : { operationId }),
                             ctxId: ctxId ?? context.sourceHost,
                             source: effectiveSource,
                             workspace,
@@ -173,9 +144,7 @@ export function createToolIngressRouteModule(
     );
 }
 
-export function createToolIngressHost(
-    ingress: ToolCallIngressPort,
-): ControlHostDefinition {
+export function createToolIngressHost(ingress: ToolCallIngressPort): ControlHostDefinition {
     return {
         host: "*",
         ports: [createToolIngressRouteModule(ingress)],
@@ -191,8 +160,7 @@ function resolveToolCallSource(
     if (peer !== "cli" || ctxId === undefined) {
         throw createRemoteError({
             code: controlErrorCodes.invalidTarget,
-            message:
-                "tool.call source mcp requires a cli peer with ctxId.",
+            message: "tool.call source mcp requires a cli peer with ctxId.",
             retryable: false,
         });
     }
@@ -228,13 +196,8 @@ export function createToolRouteModule(
                 const decorated =
                     provenance === undefined || instance.name === undefined
                         ? records
-                        : await provenance
-                              .decorate(instance.name, records)
-                              .catch(() => records);
-                return limitToolCallResponse(
-                    decorated,
-                    query,
-                ) as unknown as JsonValue;
+                        : await provenance.decorate(instance.name, records).catch(() => records);
+                return limitToolCallResponse(decorated, query) as unknown as JsonValue;
             },
             failureSummary: async (request) => {
                 const payload = request.payload;
@@ -283,9 +246,7 @@ export function createToolRouteModule(
                               requireSubscriptionWorker(instance.worker),
                               readToolSubscriptionFromSeq(request.payload),
                               (event) =>
-                                  isToolCallEvent(event.type)
-                                      ? (event as ToolEvent)
-                                      : undefined,
+                                  isToolCallEvent(event.type) ? (event as ToolEvent) : undefined,
                           ),
                   }),
         },
@@ -321,8 +282,13 @@ function toolCallFailure(error: unknown): JsonValue {
 }
 
 function toolCallExecutionDetails(details: JsonValue | undefined): { details?: JsonValue } {
-    if (details === undefined || details === null ||
-        typeof details !== "object" || Array.isArray(details)) return {};
+    if (
+        details === undefined ||
+        details === null ||
+        typeof details !== "object" ||
+        Array.isArray(details)
+    )
+        return {};
     const record = details as Record<string, JsonValue>;
     const safe: Record<string, JsonValue> = {};
     if (typeof record.executionCompleted === "boolean")
@@ -335,32 +301,23 @@ function toolCallExecutionDetails(details: JsonValue | undefined): { details?: J
         safe.taskId = record.taskId;
         if (record.taskStart === "confirmed" || record.taskStart === "unknown")
             safe.taskStart = record.taskStart;
-        if (typeof record.cursor === "string")
-            safe.cursor = record.cursor;
+        if (typeof record.cursor === "string") safe.cursor = record.cursor;
     }
     return Object.keys(safe).length === 0 ? {} : { details: safe };
 }
 
 function toolCallErrorComment(error: unknown): { comment?: readonly string[] } {
     const payload = readToolCallErrorPayload(error);
-    if (
-        typeof payload !== "object" ||
-        payload === null ||
-        Array.isArray(payload)
-    )
-        return {};
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return {};
     const comment = payload.comment;
     if (!Array.isArray(comment)) return {};
     const entries = comment.filter(
-        (entry): entry is string =>
-            typeof entry === "string" && entry.length > 0,
+        (entry): entry is string => typeof entry === "string" && entry.length > 0,
     );
     return entries.length === 0 ? {} : { comment: entries };
 }
 
-function requireSubscriptionWorker(
-    worker: ToolRouteInstancePort["worker"],
-): ToolRouteEventPort {
+function requireSubscriptionWorker(worker: ToolRouteInstancePort["worker"]): ToolRouteEventPort {
     if (worker.subscribe !== undefined) return worker as ToolRouteEventPort;
     throw createRemoteError({
         code: controlErrorCodes.invalidTarget,

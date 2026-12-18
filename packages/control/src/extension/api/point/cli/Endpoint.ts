@@ -1,11 +1,25 @@
 import { isAbsolute } from "node:path";
 
-import type { CliCommandIo, CliCommandResult, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
+import type {
+    CliCommandIo,
+    CliCommandResult,
+    CliNativeCommandInvocationContext,
+} from "@portable-devshell/extension/cli";
 import {
-    Errors, Input, controlErrorCodes, isLocalHostControlSubject, isOwnerControlSubject,
-    requirePort, routeModule, toRemoteErrorBody,
-    type CliCommandDescriptor, type CliCommandWireResult, type ControlPortContext,
-    type ControlPortDefinition, type ControlStreamMessage, type JsonValue,
+    Errors,
+    Input,
+    controlErrorCodes,
+    isLocalHostControlSubject,
+    isOwnerControlSubject,
+    requirePort,
+    routeModule,
+    toRemoteErrorBody,
+    type CliCommandDescriptor,
+    type CliCommandWireResult,
+    type ControlPortContext,
+    type ControlPortDefinition,
+    type ControlStreamMessage,
+    type JsonValue,
 } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../../../../context/Api.js";
@@ -13,10 +27,18 @@ import type { InstanceRegistry } from "../../../../instance/Api.js";
 import type { ObjectCoreRuntime } from "../../../../object/Api.js";
 import { ownerPrincipalFromControlSubject } from "../../../../object/Public.js";
 import {
-    fallbackAuditPrincipal, recordAllowAudit, recordErrorAudit, requireCli, resolveDowngradedOwnerSpace,
+    fallbackAuditPrincipal,
+    recordAllowAudit,
+    recordErrorAudit,
+    requireCli,
+    resolveDowngradedOwnerSpace,
 } from "../../../../server/auth/Route.js";
 import { resolveInstanceDefaults } from "../../../InstanceDefaults.js";
-import { extractExplicitInstanceArg, firstCommandMethod, type DowngradedModelCommandRequest } from "./command/Broker.js";
+import {
+    extractExplicitInstanceArg,
+    firstCommandMethod,
+    type DowngradedModelCommandRequest,
+} from "./command/Broker.js";
 import { CliCommandStreamIo } from "./command/Io.js";
 import type { CliCommandExecutionOptions } from "./command/Service.js";
 
@@ -46,41 +68,69 @@ export interface CliRouteModuleOptions {
 
 const CLI_ONLY_MSG = "CLI command access is available only to CLI clients.";
 
-export function createCliRouteModule(port: CliCommandPort, options: CliRouteModuleOptions = {}): ControlPortDefinition {
+export function createCliRouteModule(
+    port: CliCommandPort,
+    options: CliRouteModuleOptions = {},
+): ControlPortDefinition {
     return routeModule(
         "extension",
         {
             cliCommands: (_request, context) => {
-                requireCli(context, controlErrorCodes.cliAccessDenied, CLI_ONLY_MSG, { method: "list", objectCore: options.objectCore, path: "/control/cli" });
+                requireCli(context, controlErrorCodes.cliAccessDenied, CLI_ONLY_MSG, {
+                    method: "list",
+                    objectCore: options.objectCore,
+                    path: "/control/cli",
+                });
                 return [...port.list()] as unknown as JsonValue;
             },
             cliCommand: async (request, context) => {
-                requireCli(context, controlErrorCodes.cliAccessDenied, CLI_ONLY_MSG, { method: "command", objectCore: options.objectCore, path: "/control/cli" });
+                requireCli(context, controlErrorCodes.cliAccessDenied, CLI_ONLY_MSG, {
+                    method: "command",
+                    objectCore: options.objectCore,
+                    path: "/control/cli",
+                });
                 const input = readAuthorizedCommand(request.payload, context);
-                return assertCommandResult(await runCliCommand(port, options, input, context), input.commandId) as unknown as JsonValue;
+                return assertCommandResult(
+                    await runCliCommand(port, options, input, context),
+                    input.commandId,
+                ) as unknown as JsonValue;
             },
         },
         {
             cliCommandStream: async (stream, request, context) => {
-                requireCli(context, controlErrorCodes.cliAccessDenied, CLI_ONLY_MSG, { method: "command", objectCore: options.objectCore, path: "/control/cli" });
+                requireCli(context, controlErrorCodes.cliAccessDenied, CLI_ONLY_MSG, {
+                    method: "command",
+                    objectCore: options.objectCore,
+                    path: "/control/cli",
+                });
                 const input = readAuthorizedCommand(request.payload, context);
                 const io = new CliCommandStreamIo();
-                const offData = stream.onData((message) => io.accept(message as ControlStreamMessage));
+                const offData = stream.onData((message) =>
+                    io.accept(message as ControlStreamMessage),
+                );
                 const offClose = stream.onClose(() => io.closeInput());
                 const offCancel = stream.onCancel(() => io.closeInput());
                 io.bind(stream);
                 try {
-                    const result = assertCommandResult(await runCliCommand(port, options, input, context, io), input.commandId);
+                    const result = assertCommandResult(
+                        await runCliCommand(port, options, input, context, io),
+                        input.commandId,
+                    );
                     await stream.close(result as unknown as JsonValue);
                 } catch (error) {
-                    const body = toRemoteErrorBody(error) ?? Errors.remote(
-                        controlErrorCodes.cliCommandFailed,
-                        `CLI command ${input.commandId} failed.`,
-                        { commandId: input.commandId },
-                    ).toBody();
+                    const body =
+                        toRemoteErrorBody(error) ??
+                        Errors.remote(
+                            controlErrorCodes.cliCommandFailed,
+                            `CLI command ${input.commandId} failed.`,
+                            { commandId: input.commandId },
+                        ).toBody();
                     await stream.cancel(body);
                 } finally {
-                    offData(); offClose(); offCancel(); io.closeInput();
+                    offData();
+                    offClose();
+                    offCancel();
+                    io.closeInput();
                 }
             },
         },
@@ -89,7 +139,10 @@ export function createCliRouteModule(port: CliCommandPort, options: CliRouteModu
 
 function readAuthorizedCommand(payload: JsonValue | undefined, context: ControlPortContext) {
     const input = readCommand(payload);
-    if (input.workingDirectory !== undefined && !(context.peer === "cli" && isLocalHostControlSubject(context.subject))) {
+    if (
+        input.workingDirectory !== undefined &&
+        !(context.peer === "cli" && isLocalHostControlSubject(context.subject))
+    ) {
         throw Errors.remote(
             controlErrorCodes.cliAccessDenied,
             "CLI command workingDirectory is restricted to the local owner CLI.",
@@ -101,16 +154,35 @@ function readAuthorizedCommand(payload: JsonValue | undefined, context: ControlP
 const cliInput = Input.parser(controlErrorCodes.cliCommandInvalid);
 
 function readCommand(payload: JsonValue | undefined): {
-    argv: string[]; asSpace?: string; commandId: string; defaultInstance?: string; workingDirectory?: string;
+    argv: string[];
+    asSpace?: string;
+    commandId: string;
+    defaultInstance?: string;
+    workingDirectory?: string;
 } {
     const value = cliInput.record(payload, "cli.command");
-    cliInput.onlyKeys(value, ["argv", "asSpace", "commandId", "defaultInstance", "workingDirectory"], "cli.command");
+    cliInput.onlyKeys(
+        value,
+        ["argv", "asSpace", "commandId", "defaultInstance", "workingDirectory"],
+        "cli.command",
+    );
     if (!Array.isArray(value.argv) || value.argv.some((c) => typeof c !== "string")) {
         throw cliInput.fail("cli.command argv must be an array of strings.");
     }
-    const asSpace = cliInput.optionalString(value.asSpace, "cli.command asSpace", { nonEmpty: true, trim: true });
-    const defaultInstance = cliInput.optionalString(value.defaultInstance, "cli.command defaultInstance", { nonEmpty: true, trim: true });
-    const workingDirectory = cliInput.optionalString(value.workingDirectory, "cli.command workingDirectory", { nonEmpty: false });
+    const asSpace = cliInput.optionalString(value.asSpace, "cli.command asSpace", {
+        nonEmpty: true,
+        trim: true,
+    });
+    const defaultInstance = cliInput.optionalString(
+        value.defaultInstance,
+        "cli.command defaultInstance",
+        { nonEmpty: true, trim: true },
+    );
+    const workingDirectory = cliInput.optionalString(
+        value.workingDirectory,
+        "cli.command workingDirectory",
+        { nonEmpty: false },
+    );
     if (workingDirectory !== undefined && !isAbsolute(workingDirectory)) {
         throw cliInput.fail("cli.command workingDirectory must be an absolute path.");
     }
@@ -127,44 +199,92 @@ function readCommand(payload: JsonValue | undefined): {
 }
 
 async function runCliCommand(
-    port: CliCommandPort, options: CliRouteModuleOptions, input: ReturnType<typeof readCommand>, context: ControlPortContext, io?: CliCommandIo,
+    port: CliCommandPort,
+    options: CliRouteModuleOptions,
+    input: ReturnType<typeof readCommand>,
+    context: ControlPortContext,
+    io?: CliCommandIo,
 ): Promise<CliCommandResult> {
     const { explicitInstance, rest } = extractExplicitInstanceArg(input.argv, { strict: false });
     const auditMethod = firstCommandMethod(rest);
     if (input.asSpace !== undefined) {
         const { principal, resolved } = resolveDowngradedOwnerSpace(
-            input.asSpace, context, options, `/control/${input.commandId}`, auditMethod, controlErrorCodes.cliAccessDenied,
+            input.asSpace,
+            context,
+            options,
+            `/control/${input.commandId}`,
+            auditMethod,
+            controlErrorCodes.cliAccessDenied,
         );
-        const broker = requirePort(options.modelCommands, "Model CLI command broker is not available for --as downgrade.");
+        const broker = requirePort(
+            options.modelCommands,
+            "Model CLI command broker is not available for --as downgrade.",
+        );
         return await broker.executeDowngraded({
-            argv: input.argv, commandId: input.commandId, ctxId: resolved.ctxId, entryInstance: resolved.entryInstanceName,
-            ...(io === undefined ? {} : { io }), principal, requestId: context.requestId, signal: context.signal, stateless: resolved.stateless,
+            argv: input.argv,
+            commandId: input.commandId,
+            ctxId: resolved.ctxId,
+            entryInstance: resolved.entryInstanceName,
+            ...(io === undefined ? {} : { io }),
+            principal,
+            requestId: context.requestId,
+            signal: context.signal,
+            stateless: resolved.stateless,
         });
     }
 
     const configuredDefault = options.configuredDefault?.();
-    const resolved = resolveInstanceDefaults(input.defaultInstance, options.instances, configuredDefault === undefined ? {} : { configuredDefault });
+    const resolved = resolveInstanceDefaults(
+        input.defaultInstance,
+        options.instances,
+        configuredDefault === undefined ? {} : { configuredDefault },
+    );
     const invCtx: CliNativeCommandInvocationContext = Object.freeze({
-        ...(resolved.availableInstances === undefined ? {} : { availableInstances: Object.freeze([...resolved.availableInstances]) }),
-        ...(resolved.defaultInstance === undefined ? {} : { defaultInstance: resolved.defaultInstance }),
-        ...(resolved.invalidConfiguredDefault === undefined ? {} : { invalidDefaultInstance: resolved.invalidConfiguredDefault }),
+        ...(resolved.availableInstances === undefined
+            ? {}
+            : { availableInstances: Object.freeze([...resolved.availableInstances]) }),
+        ...(resolved.defaultInstance === undefined
+            ? {}
+            : { defaultInstance: resolved.defaultInstance }),
+        ...(resolved.invalidConfiguredDefault === undefined
+            ? {}
+            : { invalidDefaultInstance: resolved.invalidConfiguredDefault }),
         localOwner: isOwnerControlSubject(context.subject),
         requestId: context.requestId,
         signal: context.signal,
-        ...(input.workingDirectory === undefined ? {} : { workingDirectory: input.workingDirectory }),
+        ...(input.workingDirectory === undefined
+            ? {}
+            : { workingDirectory: input.workingDirectory }),
     });
-    const auditPrincipal = ownerPrincipalFromControlSubject(context.subject) ?? fallbackAuditPrincipal(context);
+    const auditPrincipal =
+        ownerPrincipalFromControlSubject(context.subject) ?? fallbackAuditPrincipal(context);
     const targetInstance = explicitInstance ?? invCtx.defaultInstance;
-    const auditPath = targetInstance === undefined ? `/control/${input.commandId}` : `/instances/${targetInstance}/${input.commandId}`;
+    const auditPath =
+        targetInstance === undefined
+            ? `/control/${input.commandId}`
+            : `/instances/${targetInstance}/${input.commandId}`;
     let resolvedMethod: string | undefined;
     try {
         const result = await port.command(input.commandId, input.argv, invCtx, io, {
-            authorizeMethod: (canonicalMethod) => { resolvedMethod = canonicalMethod; },
+            authorizeMethod: (canonicalMethod) => {
+                resolvedMethod = canonicalMethod;
+            },
         });
-        recordAllowAudit(options.objectCore, auditPrincipal, auditPath, resolvedMethod ?? auditMethod);
+        recordAllowAudit(
+            options.objectCore,
+            auditPrincipal,
+            auditPath,
+            resolvedMethod ?? auditMethod,
+        );
         return result;
     } catch (error) {
-        recordErrorAudit(options.objectCore, auditPrincipal, auditPath, resolvedMethod ?? auditMethod, error);
+        recordErrorAudit(
+            options.objectCore,
+            auditPrincipal,
+            auditPath,
+            resolvedMethod ?? auditMethod,
+            error,
+        );
         throw error;
     }
 }
@@ -173,11 +293,16 @@ function assertCommandResult(value: CliCommandResult, commandId: string): CliCom
     const failed = (message: string): never => {
         throw Errors.remote(controlErrorCodes.cliCommandFailed, message, { commandId });
     };
-    if (value.kind === "text" && typeof value.text === "string") return { kind: "text", text: value.text };
+    if (value.kind === "text" && typeof value.text === "string")
+        return { kind: "text", text: value.text };
     if (value.kind === "json") {
-        if (value.text !== undefined && typeof value.text !== "string") failed(`CLI command ${commandId} returned an invalid text rendering.`);
+        if (value.text !== undefined && typeof value.text !== "string")
+            failed(`CLI command ${commandId} returned an invalid text rendering.`);
         if (!Input.isJsonValue(value.value)) {
-            throw Errors.remote(controlErrorCodes.cliCommandFailed, `CLI command ${commandId} result is not JSON serializable.`);
+            throw Errors.remote(
+                controlErrorCodes.cliCommandFailed,
+                `CLI command ${commandId} result is not JSON serializable.`,
+            );
         }
         return {
             kind: "json",

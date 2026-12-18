@@ -31,10 +31,9 @@ export async function readMessageControlState(
     database: ExtensionDatabaseConnection,
     ctxId: string,
 ): Promise<MessageControlState> {
-    const row = (await database.get(
-        "SELECT value FROM message_metadata WHERE key = ?",
-        [controlStateMetadataKey(ctxId)],
-    )) as { value: string } | undefined;
+    const row = (await database.get("SELECT value FROM message_metadata WHERE key = ?", [
+        controlStateMetadataKey(ctxId),
+    ])) as { value: string } | undefined;
     if (row === undefined) return {};
     return normalizeMessageControlState(JSON.parse(row.value) as unknown);
 }
@@ -77,9 +76,7 @@ export async function readMessageControlCommentIds(
             [`${CONTROL_STATE_METADATA_PREFIX}%`, offset],
         )) as Array<{ value: string }>;
         for (const row of rows) {
-            const state = normalizeMessageControlState(
-                JSON.parse(row.value) as unknown,
-            );
+            const state = normalizeMessageControlState(JSON.parse(row.value) as unknown);
             for (const id of [
                 state.pendingPushCommentId,
                 state.pendingReplyCommentId,
@@ -94,18 +91,14 @@ export async function readMessageControlCommentIds(
     return ids;
 }
 
-export function applyQueuedControl(
-    state: MessageControlState,
-    record: ContextMessageRecord,
-): void {
+export function applyQueuedControl(state: MessageControlState, record: ContextMessageRecord): void {
     const directive = parseContextMessageDirective(record.text).directive;
     const pushActive = state.pushMessage !== undefined;
     if (pushActive) {
         state.pushMessage = `${state.pushMessage}\n\n${record.text}`;
         state.pushToolCallsRemaining = Math.max(
             0,
-            (state.pushToolCallsRemaining ?? CONTEXT_MESSAGE_PUSH_TOOL_BUDGET) -
-                1,
+            (state.pushToolCallsRemaining ?? CONTEXT_MESSAGE_PUSH_TOOL_BUDGET) - 1,
         );
     } else if (directive === "push") {
         state.pushMessage = record.text;
@@ -116,10 +109,7 @@ export function applyQueuedControl(
     if (directive === "stop") {
         state.stoppedByCommentId ??= record.id;
         state.pendingResumeCommentId = undefined;
-    } else if (
-        directive === "resume" &&
-        state.stoppedByCommentId !== undefined
-    ) {
+    } else if (directive === "resume" && state.stoppedByCommentId !== undefined) {
         state.pendingResumeCommentId = record.id;
     }
 }
@@ -149,9 +139,7 @@ export function applyDeliveredControls(
     }
 }
 
-export function normalizeMessageControlState(
-    value: unknown,
-): MessageControlState {
+export function normalizeMessageControlState(value: unknown): MessageControlState {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
         throw new Error("message control state must be an object");
     }
@@ -173,12 +161,8 @@ export function normalizeMessageControlState(
         ...(typeof state.pendingResumeCommentId === "string"
             ? { pendingResumeCommentId: state.pendingResumeCommentId }
             : {}),
-        ...(typeof state.pushMessage === "string"
-            ? { pushMessage: state.pushMessage }
-            : {}),
-        ...(remaining === undefined
-            ? {}
-            : { pushToolCallsRemaining: remaining as number }),
+        ...(typeof state.pushMessage === "string" ? { pushMessage: state.pushMessage } : {}),
+        ...(remaining === undefined ? {} : { pushToolCallsRemaining: remaining as number }),
         ...(typeof state.stoppedByCommentId === "string"
             ? { stoppedByCommentId: state.stoppedByCommentId }
             : {}),

@@ -4,8 +4,19 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
 
-import { SecurePeer, CREDENTIAL_HEADER, SECURE_PORT, type PeerCredential } from "../../../src/transport/endpoint/SecurePeer.js";
-import { encodeWireEnvelope, decodeWireEnvelope, decodeSecureRecordPayload, isSecurePacket, type Envelope } from "../../../src/transport/envelope/Wire.js";
+import {
+    SecurePeer,
+    CREDENTIAL_HEADER,
+    SECURE_PORT,
+    type PeerCredential,
+} from "../../../src/transport/endpoint/SecurePeer.js";
+import {
+    encodeWireEnvelope,
+    decodeWireEnvelope,
+    decodeSecureRecordPayload,
+    isSecurePacket,
+    type Envelope,
+} from "../../../src/transport/envelope/Wire.js";
 
 test("secure peer establishes HPKE session and protects steady-state records with AES-256-GCM", async () => {
     const a = new SecurePeer("a", { maxSessionPackets: 3 });
@@ -13,40 +24,71 @@ test("secure peer establishes HPKE session and protects steady-state records wit
     const router = new SecurePeer("router");
     const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const jwk = key.publicKey.export({ format: "jwk" });
-    const authorityKey = Buffer.concat([Buffer.of(4), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]).toString("base64url");
+    const authorityKey = Buffer.concat([
+        Buffer.of(4),
+        Buffer.from(jwk.x!, "base64url"),
+        Buffer.from(jwk.y!, "base64url"),
+    ]).toString("base64url");
     const claims: PeerCredential = {
-        grantId: "g", initiatorHost: "a", targetHost: "b",
-        initiatorKey: await a.publicKey(), targetKey: await b.publicKey(),
-        allowedPorts: ["terminal"], expiresAt: Date.now() + 60_000,
-        metadata: { terminalScope: { terminalId: "t", generation: 1, seqOffset: 4, allowTakeover: false } },
+        grantId: "g",
+        initiatorHost: "a",
+        targetHost: "b",
+        initiatorKey: await a.publicKey(),
+        targetKey: await b.publicKey(),
+        allowedPorts: ["terminal"],
+        expiresAt: Date.now() + 60_000,
+        metadata: {
+            terminalScope: { terminalId: "t", generation: 1, seqOffset: 4, allowTakeover: false },
+        },
     };
     const issue = (claims: PeerCredential) => {
-        const signed = CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
-        return { authorityKey, credential: signed + "." + sign("sha256", Buffer.from(signed), {
-            key: key.privateKey, dsaEncoding: "ieee-p1363",
-        }).toString("base64url") };
+        const signed =
+            CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        return {
+            authorityKey,
+            credential:
+                signed +
+                "." +
+                sign("sha256", Buffer.from(signed), {
+                    key: key.privateKey,
+                    dsaEncoding: "ieee-p1363",
+                }).toString("base64url"),
+        };
     };
     const credential = issue(claims);
     await a.install(credential);
     await b.install(credential);
     await assert.rejects(router.install(credential));
     const request = (id: string, terminalId = "t"): Envelope => ({
-        source: { host: "a", port: "terminal" }, dest: { host: "b", port: "terminal" },
-        packet: { protocol: "stream", type: "open", id, name: "attach",
-            message: { terminalId, generation: 1, seqOffset: 4 } },
+        source: { host: "a", port: "terminal" },
+        dest: { host: "b", port: "terminal" },
+        packet: {
+            protocol: "stream",
+            type: "open",
+            id,
+            name: "attach",
+            message: { terminalId, generation: 1, seqOffset: 4 },
+        },
     });
     await assert.rejects(a.seal(request("bad", "other")));
     const failures: Envelope[] = [];
-    const encrypted = await a.seal(request("s"), failure => failures.push(failure));
+    const encrypted = await a.seal(request("s"), (failure) => failures.push(failure));
     assert.equal(encrypted.dest.port, SECURE_PORT);
     assert.ok(isSecurePacket(encrypted.packet) && encrypted.packet.kind === "init");
-    await assert.rejects(router.open({ ...encrypted, dest: { host: "router", port: SECURE_PORT } }));
+    await assert.rejects(
+        router.open({ ...encrypted, dest: { host: "router", port: SECURE_PORT } }),
+    );
     const corrupted = encrypted.packet.ciphertext.slice();
     corrupted[0] ^= 1;
-    await assert.rejects(b.open({ ...encrypted, packet: { ...encrypted.packet, ciphertext: corrupted } }));
+    await assert.rejects(
+        b.open({ ...encrypted, packet: { ...encrypted.packet, ciphertext: corrupted } }),
+    );
     // A transit node can change only the hop count. The inner business address
     // and authorization are authenticated independently of the physical route.
-    const relayed = { ...encrypted, packet: { ...encrypted.packet, hops: encrypted.packet.hops - 1 } };
+    const relayed = {
+        ...encrypted,
+        packet: { ...encrypted.packet, hops: encrypted.packet.hops - 1 },
+    };
     const decoded = decodeWireEnvelope(encodeWireEnvelope(relayed));
     assert.deepEqual(await b.open(decoded!.envelope), request("s"));
 
@@ -54,13 +96,18 @@ test("secure peer establishes HPKE session and protects steady-state records wit
     const renewed = issue({ ...claims, expiresAt: claims.expiresAt + 60_000 });
     await a.install(renewed);
     await assert.rejects(b.open(encrypted), /Replayed/);
-    await assert.rejects(a.install(issue({ ...claims, allowedPorts: ["core"],
-        expiresAt: claims.expiresAt + 120_000 })), /scope changed/);
+    await assert.rejects(
+        a.install(
+            issue({ ...claims, allowedPorts: ["core"], expiresAt: claims.expiresAt + 120_000 }),
+        ),
+        /scope changed/,
+    );
 
     // Subsequent packets use compact symmetric AES-256-GCM records, accept
     // out-of-order delivery within the window, and reject replayed records.
     const makeReply = (seq: number, bytes: Uint8Array): Envelope => ({
-        source: { host: "b", port: "terminal" }, dest: { host: "a", port: "terminal" },
+        source: { host: "b", port: "terminal" },
+        dest: { host: "a", port: "terminal" },
         packet: { protocol: "stream", type: "data", id: "s", seq, bytes },
     });
     const r1 = await b.seal(makeReply(1, Uint8Array.of(0, 1, 255)));
@@ -81,7 +128,8 @@ test("secure peer establishes HPKE session and protects steady-state records wit
     // Sender propagates renewed token on the next symmetric record and rotates
     // automatically via HPKE Init once maxSessionPackets (3) is reached.
     const makeData = (seq: number): Envelope => ({
-        source: { host: "a", port: "terminal" }, dest: { host: "b", port: "terminal" },
+        source: { host: "a", port: "terminal" },
+        dest: { host: "b", port: "terminal" },
         packet: { protocol: "stream", type: "data", id: "s", seq, bytes: Uint8Array.of(seq) },
     });
     const d1 = await a.seal(makeData(1));
@@ -107,25 +155,45 @@ test("secure peer establishes HPKE session and protects steady-state records wit
     await assert.rejects(b.open(await a.seal(request("next"))));
     a.revoke("g");
     assert.equal(failures.length, 1);
-    assert.deepEqual(failures[0].packet, { protocol: "stream", type: "cancel", id: "s",
-        error: { code: "transport.credentialInvalidated", message: "Peer authorization expired or was revoked.", retryable: false } });
+    assert.deepEqual(failures[0].packet, {
+        protocol: "stream",
+        type: "cancel",
+        id: "s",
+        error: {
+            code: "transport.credentialInvalidated",
+            message: "Peer authorization expired or was revoked.",
+            retryable: false,
+        },
+    });
     await assert.rejects(a.install(renewed));
-    a.reset(); b.reset(); router.reset();
+    a.reset();
+    b.reset();
+    router.reset();
 });
 
 test("TypeScript opens the Rust-produced secure session Record interoperability vector", async () => {
-    const vector = JSON.parse(readFileSync(new URL("./fixtures/secure-envelope.json", import.meta.url), "utf8"));
+    const vector = JSON.parse(
+        readFileSync(new URL("./fixtures/secure-envelope.json", import.meta.url), "utf8"),
+    );
     const encoder = new TextEncoder();
-    const suite = new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
+    const suite = new CipherSuite({
+        kem: new DhkemX25519HkdfSha256(),
+        kdf: new HkdfSha256(),
+        aead: new Aes256Gcm(),
+    });
     const tsId = await suite.kem.deriveKeyPair(new Uint8Array(32).fill(1));
     const rustId = await suite.kem.deriveKeyPair(new Uint8Array(32).fill(2));
 
-    const initOuter = decodeWireEnvelope(Buffer.from(vector.typescriptInitEnvelope, "base64url"))!.envelope;
+    const initOuter = decodeWireEnvelope(
+        Buffer.from(vector.typescriptInitEnvelope, "base64url"),
+    )!.envelope;
     assert.ok(isSecurePacket(initOuter.packet) && initOuter.packet.kind === "init");
     const sessionId = initOuter.packet.sessionId;
     const tagged = (domain: string, src: string, dst: string) => {
         const parts = [encoder.encode(domain), encoder.encode(src), encoder.encode(dst)];
-        const out = new Uint8Array(12 + parts.reduce((n, p) => n + p.byteLength, 0) + sessionId.byteLength);
+        const out = new Uint8Array(
+            12 + parts.reduce((n, p) => n + p.byteLength, 0) + sessionId.byteLength,
+        );
         const view = new DataView(out.buffer);
         let offset = 0;
         for (const part of parts) {
@@ -144,10 +212,16 @@ test("TypeScript opens the Rust-produced secure session Record interoperability 
         info: tagged("devshell-secure-session-v1", "typescript", "rust"),
     });
     const r2sKeyRaw = await ctx.export(encoder.encode("devshell-session-r2s-key-v1"), 32);
-    const r2sIv = new Uint8Array(await ctx.export(encoder.encode("devshell-session-r2s-iv-v1"), 12));
-    const r2sKey = await crypto.subtle.importKey("raw", r2sKeyRaw, { name: "AES-GCM" }, false, ["decrypt"]);
+    const r2sIv = new Uint8Array(
+        await ctx.export(encoder.encode("devshell-session-r2s-iv-v1"), 12),
+    );
+    const r2sKey = await crypto.subtle.importKey("raw", r2sKeyRaw, { name: "AES-GCM" }, false, [
+        "decrypt",
+    ]);
 
-    const rustOuter = decodeWireEnvelope(Buffer.from(vector.rustRecordEnvelope, "base64url"))!.envelope;
+    const rustOuter = decodeWireEnvelope(
+        Buffer.from(vector.rustRecordEnvelope, "base64url"),
+    )!.envelope;
     assert.ok(isSecurePacket(rustOuter.packet) && rustOuter.packet.kind === "record");
     assert.deepEqual(rustOuter.packet.sessionId, sessionId);
     assert.equal(rustOuter.packet.sequence, 1);
@@ -157,51 +231,78 @@ test("TypeScript opens the Rust-produced secure session Record interoperability 
     const aad = new Uint8Array(aadPrefix.byteLength + 8);
     aad.set(aadPrefix, 0);
     aad[aad.byteLength - 1] = 1;
-    const plaintext = new Uint8Array(await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, additionalData: aad },
-        r2sKey,
-        Uint8Array.from(rustOuter.packet.ciphertext),
-    ));
+    const plaintext = new Uint8Array(
+        await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv, additionalData: aad },
+            r2sKey,
+            Uint8Array.from(rustOuter.packet.ciphertext),
+        ),
+    );
     const decoded = decodeSecureRecordPayload(plaintext);
     assert.equal(decoded.credential, undefined);
     assert.deepEqual(decoded.envelope, {
-        source: { host: "rust", port: "artifact" }, dest: { host: "typescript", port: "artifact" },
-        packet: { protocol: "stream", type: "data", id: "interop", seq: 1, bytes: Uint8Array.of(0, 1, 255) },
+        source: { host: "rust", port: "artifact" },
+        dest: { host: "typescript", port: "artifact" },
+        packet: {
+            protocol: "stream",
+            type: "data",
+            id: "interop",
+            seq: 1,
+            bytes: Uint8Array.of(0, 1, 255),
+        },
     });
 });
 
 test("secure peer bounds accepted Init count and retries dropped renewedToken records", async () => {
     const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const jwk = key.publicKey.export({ format: "jwk" });
-    const authorityKey = Buffer.concat([Buffer.of(4), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]).toString("base64url");
+    const authorityKey = Buffer.concat([
+        Buffer.of(4),
+        Buffer.from(jwk.x!, "base64url"),
+        Buffer.from(jwk.y!, "base64url"),
+    ]).toString("base64url");
     const issue = (claims: PeerCredential) => {
-        const signed = CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
-        return { authorityKey, credential: signed + "." + sign("sha256", Buffer.from(signed), {
-            key: key.privateKey, dsaEncoding: "ieee-p1363",
-        }).toString("base64url") };
+        const signed =
+            CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        return {
+            authorityKey,
+            credential:
+                signed +
+                "." +
+                sign("sha256", Buffer.from(signed), {
+                    key: key.privateKey,
+                    dsaEncoding: "ieee-p1363",
+                }).toString("base64url"),
+        };
     };
 
     const a = new SecurePeer("a", { maxSessionPackets: 1, renewalRetryMs: 1 });
     const b = new SecurePeer("b", { maxInitsPerGrant: 2, maxSeenSessions: 2 });
     const baseExpiry = Date.now() + 60_000;
     const claims: PeerCredential = {
-        grantId: "g-hardened", initiatorHost: "a", targetHost: "b",
-        initiatorKey: await a.publicKey(), targetKey: await b.publicKey(),
-        allowedPorts: ["artifact"], expiresAt: baseExpiry,
+        grantId: "g-hardened",
+        initiatorHost: "a",
+        targetHost: "b",
+        initiatorKey: await a.publicKey(),
+        targetKey: await b.publicKey(),
+        allowedPorts: ["artifact"],
+        expiresAt: baseExpiry,
     };
     const cred = issue(claims);
     await a.install(cred);
     await b.install(cred);
 
     const open: Envelope = {
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        source: { host: "a", port: "artifact" },
+        dest: { host: "b", port: "artifact" },
         packet: { protocol: "stream", type: "open", id: "s1", name: "pull" },
     };
     const init1 = await a.seal(open);
     assert.deepEqual(await b.open(init1), open);
     // Confirm bidirectional session via reply.
     const reply1 = await b.seal({
-        source: { host: "b", port: "artifact" }, dest: { host: "a", port: "artifact" },
+        source: { host: "b", port: "artifact" },
+        dest: { host: "a", port: "artifact" },
         packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(1) },
     });
     await a.open(reply1);
@@ -212,91 +313,130 @@ test("secure peer bounds accepted Init count and retries dropped renewedToken re
     const a2 = new SecurePeer("a", { maxSessionPackets: 10, renewalRetryMs: 5 });
     const b2 = new SecurePeer("b", { maxInitsPerGrant: 2, maxSeenSessions: 2 });
     const claims2: PeerCredential = {
-        ...claims, grantId: "g-retry",
-        initiatorKey: await a2.publicKey(), targetKey: await b2.publicKey(),
+        ...claims,
+        grantId: "g-retry",
+        initiatorKey: await a2.publicKey(),
+        targetKey: await b2.publicKey(),
     };
     const cred2 = issue(claims2);
     await a2.install(cred2);
     await b2.install(cred2);
     await b2.open(await a2.seal(open));
-    await a2.open(await b2.seal({
-        source: { host: "b", port: "artifact" }, dest: { host: "a", port: "artifact" },
-        packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(1) },
-    }));
+    await a2.open(
+        await b2.seal({
+            source: { host: "b", port: "artifact" },
+            dest: { host: "a", port: "artifact" },
+            packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(1) },
+        }),
+    );
     const renewed2 = issue({ ...claims2, expiresAt: baseExpiry + 180_000 });
     await a2.install(renewed2);
     // Drop first record that carries renewedToken.
     const dropped = await a2.seal({
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        source: { host: "a", port: "artifact" },
+        dest: { host: "b", port: "artifact" },
         packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(2) },
     });
     assert.ok(isSecurePacket(dropped.packet) && dropped.packet.kind === "record");
     await new Promise((r) => setTimeout(r, 10));
     // Subsequent record after renewalRetryMs re-attaches renewedToken.
     const retried = await a2.seal({
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        source: { host: "a", port: "artifact" },
+        dest: { host: "b", port: "artifact" },
         packet: { protocol: "stream", type: "data", id: "s1", seq: 2, bytes: Uint8Array.of(3) },
     });
     assert.ok(isSecurePacket(retried.packet) && retried.packet.kind === "record");
     assert.deepEqual(await b2.open(retried), {
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        source: { host: "a", port: "artifact" },
+        dest: { host: "b", port: "artifact" },
         packet: { protocol: "stream", type: "data", id: "s1", seq: 2, bytes: Uint8Array.of(3) },
     });
 
     // Per-grant / global Init cap rejects excessive Init floods on b.
-    await b.open(await a.seal({
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
-        packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(1) },
-    }));
+    await b.open(
+        await a.seal({
+            source: { host: "a", port: "artifact" },
+            dest: { host: "b", port: "artifact" },
+            packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(1) },
+        }),
+    );
     // maxSessionPackets=1 -> next seal emits a 2nd Init (accepted: count reaches cap 2).
     const init2 = await a.seal({
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        source: { host: "a", port: "artifact" },
+        dest: { host: "b", port: "artifact" },
         packet: { protocol: "stream", type: "data", id: "s1", seq: 2, bytes: Uint8Array.of(2) },
     });
     assert.ok(isSecurePacket(init2.packet) && init2.packet.kind === "init");
     await b.open(init2);
     // Confirm init2 then exhaust it to produce init3 -> exceeds b's cap (2).
-    await a.open(await b.seal({
-        source: { host: "b", port: "artifact" }, dest: { host: "a", port: "artifact" },
-        packet: { protocol: "stream", type: "data", id: "s1", seq: 2, bytes: Uint8Array.of(2) },
-    }));
-    await b.open(await a.seal({
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
-        packet: { protocol: "stream", type: "data", id: "s1", seq: 3, bytes: Uint8Array.of(3) },
-    }));
+    await a.open(
+        await b.seal({
+            source: { host: "b", port: "artifact" },
+            dest: { host: "a", port: "artifact" },
+            packet: { protocol: "stream", type: "data", id: "s1", seq: 2, bytes: Uint8Array.of(2) },
+        }),
+    );
+    await b.open(
+        await a.seal({
+            source: { host: "a", port: "artifact" },
+            dest: { host: "b", port: "artifact" },
+            packet: { protocol: "stream", type: "data", id: "s1", seq: 3, bytes: Uint8Array.of(3) },
+        }),
+    );
     const init3 = await a.seal({
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        source: { host: "a", port: "artifact" },
+        dest: { host: "b", port: "artifact" },
         packet: { protocol: "stream", type: "data", id: "s1", seq: 4, bytes: Uint8Array.of(4) },
     });
     assert.ok(isSecurePacket(init3.packet) && init3.packet.kind === "init");
     await assert.rejects(b.open(init3), /Too many/);
-    a.reset(); b.reset(); a2.reset(); b2.reset();
+    a.reset();
+    b.reset();
+    a2.reset();
+    b2.reset();
 });
 
 test("secure peer avoids Init blackholes, handles pre-confirmation pipelining, confirms via Ack, and rolls back failed sends", async () => {
     const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const jwk = key.publicKey.export({ format: "jwk" });
-    const authorityKey = Buffer.concat([Buffer.of(4), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]).toString("base64url");
+    const authorityKey = Buffer.concat([
+        Buffer.of(4),
+        Buffer.from(jwk.x!, "base64url"),
+        Buffer.from(jwk.y!, "base64url"),
+    ]).toString("base64url");
     const issue = (claims: PeerCredential) => {
-        const signed = CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
-        return { authorityKey, credential: signed + "." + sign("sha256", Buffer.from(signed), {
-            key: key.privateKey, dsaEncoding: "ieee-p1363",
-        }).toString("base64url") };
+        const signed =
+            CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        return {
+            authorityKey,
+            credential:
+                signed +
+                "." +
+                sign("sha256", Buffer.from(signed), {
+                    key: key.privateKey,
+                    dsaEncoding: "ieee-p1363",
+                }).toString("base64url"),
+        };
     };
 
     const a = new SecurePeer("a");
     const b = new SecurePeer("b");
     const claims: PeerCredential = {
-        grantId: "g-reliable", initiatorHost: "a", targetHost: "b",
-        initiatorKey: await a.publicKey(), targetKey: await b.publicKey(),
-        allowedPorts: ["artifact"], expiresAt: Date.now() + 60_000,
+        grantId: "g-reliable",
+        initiatorHost: "a",
+        targetHost: "b",
+        initiatorKey: await a.publicKey(),
+        targetKey: await b.publicKey(),
+        allowedPorts: ["artifact"],
+        expiresAt: Date.now() + 60_000,
     };
     const cred = issue(claims);
     await a.install(cred);
     await b.install(cred);
 
     const req = (id: string): Envelope => ({
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        source: { host: "a", port: "artifact" },
+        dest: { host: "b", port: "artifact" },
         packet: { protocol: "rpc", type: "request", id, method: "artifact.stat" },
     });
 
@@ -332,21 +472,35 @@ test("secure peer avoids Init blackholes, handles pre-confirmation pipelining, c
     assert.ok(isSecurePacket(r4.packet) && r4.packet.kind === "record");
     assert.deepEqual(r4.packet.sessionId, r2.packet.sessionId);
     assert.deepEqual(await b.open(r4), req("r-4"));
-    a.reset(); b.reset();
+    a.reset();
+    b.reset();
 });
 
 test("secure peer avoids 1ms expiry spin after renewal, serializes mid-await revoke/reset, and handles >4 pipelined Inits with out-of-order Acks", async () => {
     const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const jwk = key.publicKey.export({ format: "jwk" });
-    const authorityKey = Buffer.concat([Buffer.of(4), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]).toString("base64url");
+    const authorityKey = Buffer.concat([
+        Buffer.of(4),
+        Buffer.from(jwk.x!, "base64url"),
+        Buffer.from(jwk.y!, "base64url"),
+    ]).toString("base64url");
     const issue = (claims: PeerCredential) => {
-        const signed = CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
-        return { authorityKey, credential: signed + "." + sign("sha256", Buffer.from(signed), {
-            key: key.privateKey, dsaEncoding: "ieee-p1363",
-        }).toString("base64url") };
+        const signed =
+            CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        return {
+            authorityKey,
+            credential:
+                signed +
+                "." +
+                sign("sha256", Buffer.from(signed), {
+                    key: key.privateKey,
+                    dsaEncoding: "ieee-p1363",
+                }).toString("base64url"),
+        };
     };
     const req = (id: string): Envelope => ({
-        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        source: { host: "a", port: "artifact" },
+        dest: { host: "b", port: "artifact" },
         packet: { protocol: "rpc", type: "request", id, method: "artifact.stat" },
     });
 
@@ -354,15 +508,19 @@ test("secure peer avoids 1ms expiry spin after renewal, serializes mid-await rev
     const aRace = new SecurePeer("a");
     const bRace = new SecurePeer("b");
     const raceClaims: PeerCredential = {
-        grantId: "g-race", initiatorHost: "a", targetHost: "b",
-        initiatorKey: await aRace.publicKey(), targetKey: await bRace.publicKey(),
-        allowedPorts: ["artifact"], expiresAt: Date.now() + 60_000,
+        grantId: "g-race",
+        initiatorHost: "a",
+        targetHost: "b",
+        initiatorKey: await aRace.publicKey(),
+        targetKey: await bRace.publicKey(),
+        allowedPorts: ["artifact"],
+        expiresAt: Date.now() + 60_000,
     };
     const raceCred = issue(raceClaims);
     await aRace.install(raceCred);
     await bRace.install(raceCred);
     const raceFailures: Envelope[] = [];
-    const inflightSeal = aRace.seal(req("r-revoked"), f => raceFailures.push(f));
+    const inflightSeal = aRace.seal(req("r-revoked"), (f) => raceFailures.push(f));
     // Yield one microtask so #seal() enters #run() and suspends mid-HPKE await.
     await Promise.resolve();
     aRace.revoke("g-race", raceClaims.expiresAt);
@@ -372,9 +530,13 @@ test("secure peer avoids 1ms expiry spin after renewal, serializes mid-await rev
     // Pre-seal a valid Init from another fresh sender, then race b.open() with b.revoke() mid-await.
     const aRace2 = new SecurePeer("a");
     const raceClaims2: PeerCredential = {
-        grantId: "g-race-open", initiatorHost: "a", targetHost: "b",
-        initiatorKey: await aRace2.publicKey(), targetKey: await bRace.publicKey(),
-        allowedPorts: ["artifact"], expiresAt: Date.now() + 60_000,
+        grantId: "g-race-open",
+        initiatorHost: "a",
+        targetHost: "b",
+        initiatorKey: await aRace2.publicKey(),
+        targetKey: await bRace.publicKey(),
+        allowedPorts: ["artifact"],
+        expiresAt: Date.now() + 60_000,
     };
     const raceCred2 = issue(raceClaims2);
     await aRace2.install(raceCred2);
@@ -391,15 +553,21 @@ test("secure peer avoids 1ms expiry spin after renewal, serializes mid-await rev
     aRace2.reset();
     await assert.rejects(inflightResetSeal, /reset/);
     await aRace2.install(raceCred2);
-    aRace.reset(); aRace2.reset(); bRace.reset();
+    aRace.reset();
+    aRace2.reset();
+    bRace.reset();
 
     // 2. >4 pipelined Inits before 1 RTT + out-of-order Ack must not evict or downgrade activeSession.
     const aPipe = new SecurePeer("a");
     const bPipe = new SecurePeer("b");
     const pipeClaims: PeerCredential = {
-        grantId: "g-pipe", initiatorHost: "a", targetHost: "b",
-        initiatorKey: await aPipe.publicKey(), targetKey: await bPipe.publicKey(),
-        allowedPorts: ["artifact"], expiresAt: Date.now() + 60_000,
+        grantId: "g-pipe",
+        initiatorHost: "a",
+        targetHost: "b",
+        initiatorKey: await aPipe.publicKey(),
+        targetKey: await bPipe.publicKey(),
+        allowedPorts: ["artifact"],
+        expiresAt: Date.now() + 60_000,
     };
     const pipeCred = issue(pipeClaims);
     await aPipe.install(pipeCred);
@@ -422,16 +590,21 @@ test("secure peer avoids 1ms expiry spin after renewal, serializes mid-await rev
     assert.ok(isSecurePacket(inits[5]!.packet));
     assert.deepEqual(nextRecord.packet.sessionId, inits[5]!.packet.sessionId);
     assert.deepEqual(await bPipe.open(nextRecord), req("p-after"));
-    aPipe.reset(); bPipe.reset();
+    aPipe.reset();
+    bPipe.reset();
 
     // 3. Renewing a credential past initial expiresAt must not cause 1ms expiry timer spin.
     const aSpin = new SecurePeer("a");
     const bSpin = new SecurePeer("b");
     const shortExpiry = Date.now() + 25;
     const spinClaims: PeerCredential = {
-        grantId: "g-spin", initiatorHost: "a", targetHost: "b",
-        initiatorKey: await aSpin.publicKey(), targetKey: await bSpin.publicKey(),
-        allowedPorts: ["artifact"], expiresAt: shortExpiry,
+        grantId: "g-spin",
+        initiatorHost: "a",
+        targetHost: "b",
+        initiatorKey: await aSpin.publicKey(),
+        targetKey: await bSpin.publicKey(),
+        allowedPorts: ["artifact"],
+        expiresAt: shortExpiry,
     };
     await aSpin.install(issue(spinClaims));
     await bSpin.install(issue(spinClaims));
@@ -442,7 +615,11 @@ test("secure peer avoids 1ms expiry spin after renewal, serializes mid-await rev
     await bSpin.install(issue({ ...spinClaims, expiresAt: longExpiry }));
     const origSetTimeout = globalThis.setTimeout;
     let shortTimers = 0;
-    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    globalThis.setTimeout = ((
+        fn: (...args: unknown[]) => void,
+        delay?: number,
+        ...args: unknown[]
+    ) => {
         if (typeof delay === "number" && delay <= 5) shortTimers++;
         return origSetTimeout(fn, delay, ...args);
     }) as typeof setTimeout;
@@ -451,6 +628,11 @@ test("secure peer avoids 1ms expiry spin after renewal, serializes mid-await rev
     } finally {
         globalThis.setTimeout = origSetTimeout;
     }
-    assert.equal(shortTimers, 0, `Expected no 1ms expiry timer spin after renewal, saw ${shortTimers}`);
-    aSpin.reset(); bSpin.reset();
+    assert.equal(
+        shortTimers,
+        0,
+        `Expected no 1ms expiry timer spin after renewal, saw ${shortTimers}`,
+    );
+    aSpin.reset();
+    bSpin.reset();
 });

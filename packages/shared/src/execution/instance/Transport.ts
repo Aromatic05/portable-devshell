@@ -16,9 +16,7 @@ export const INSTANCE_RUNTIME_PORT = "instance";
 export interface InstanceRuntimeTransport {
     acquireReference(reference: string): Promise<Record<string, JsonValue>>;
     appendEvent(type: string, data?: JsonValue): Promise<void>;
-    readEvents(
-        fromSeq: number,
-    ): Promise<InstanceEventStreamGap | InstanceEventStreamSlice>;
+    readEvents(fromSeq: number): Promise<InstanceEventStreamGap | InstanceEventStreamSlice>;
     releaseReference(reference: string): Promise<void>;
     subscribeEvents(
         fromSeq: number,
@@ -30,11 +28,7 @@ export function createInstanceRuntimeTransport(
     endpoint: Endpoint,
     instance: string,
 ): InstanceRuntimeTransport {
-    const port = createPortClient(
-        endpoint,
-        asInstanceName(instance),
-        INSTANCE_RUNTIME_PORT,
-    );
+    const port = createPortClient(endpoint, asInstanceName(instance), INSTANCE_RUNTIME_PORT);
     return {
         acquireReference: (reference) =>
             port.request<Record<string, JsonValue>>("acquireReference", {
@@ -47,10 +41,9 @@ export function createInstanceRuntimeTransport(
             });
         },
         readEvents: (fromSeq) =>
-            port.request<InstanceEventStreamGap | InstanceEventStreamSlice>(
-                "readEvents",
-                { fromSeq },
-            ),
+            port.request<InstanceEventStreamGap | InstanceEventStreamSlice>("readEvents", {
+                fromSeq,
+            }),
         releaseReference: async (reference) => {
             await port.request("releaseReference", { reference });
         },
@@ -67,9 +60,7 @@ export function createInstanceRuntimeTransport(
 
 function readInstanceEvent(value: JsonValue | undefined): InstanceEventRecord {
     const record =
-        typeof value === "object" && value !== null && !Array.isArray(value)
-            ? value
-            : undefined;
+        typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
     if (
         record === undefined ||
         typeof record.at !== "string" ||

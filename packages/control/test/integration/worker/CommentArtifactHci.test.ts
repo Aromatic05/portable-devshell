@@ -4,21 +4,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { createCommentAdvice, createCommentDelivery, createCommentRetention } from "@portable-devshell/comment-extension";
+import {
+    createCommentAdvice,
+    createCommentDelivery,
+    createCommentRetention,
+} from "@portable-devshell/comment-extension";
 import { asInstanceName } from "@portable-devshell/shared";
 
 import { createWorkerArtifact } from "../../../../core/src/instance/runtime/execution/capability/artifact/Artifact.ts";
 import { createTestInstance } from "../../../../mcp/test/ContextRuntime.ts";
-import { presentMcpEndpointResult, McpNativeToolResult } from "../../../../mcp/src/protocol/call/Boundary.ts";
+import {
+    presentMcpEndpointResult,
+    McpNativeToolResult,
+} from "../../../../mcp/src/protocol/call/Boundary.ts";
 import { CommentService } from "../../../../../extensions/comment/src/comment/CommentService.ts";
 import { MessageStore } from "../../../../../extensions/comment/src/message/store/MessageStore.ts";
 import { databaseConnection } from "../../../../../extensions/comment/test/helpers/Database.ts";
-import { realWorkerTestOptions, resolveTestWorkerBinary } from "../../../../../test/TestPlatformSupport.ts";
+import {
+    realWorkerTestOptions,
+    resolveTestWorkerBinary,
+} from "../../../../../test/TestPlatformSupport.ts";
 
 const workerBinary = resolveTestWorkerBinary();
 
-test("long queued Comment survives native MCP presentation and is recovered with real Worker file_read",
-    realWorkerTestOptions(workerBinary), async (t) => {
+test(
+    "long queued Comment survives native MCP presentation and is recovered with real Worker file_read",
+    realWorkerTestOptions(workerBinary),
+    async (t) => {
         assert.ok(workerBinary);
         const directory = await mkdtemp(join(tmpdir(), "devshell-comment-model-hci-"));
         const name = asInstanceName("comment-model-hci");
@@ -45,8 +57,9 @@ test("long queued Comment survives native MCP presentation and is recovered with
             instanceName: name,
             appendEvent: async () => undefined,
         });
-        const text = Array.from({ length: 90 }, (_, i) =>
-            `用户 Comment 第 ${i + 1} 行：完整保留指令 ${"测试内容".repeat(10)}`,
+        const text = Array.from(
+            { length: 90 },
+            (_, i) => `用户 Comment 第 ${i + 1} 行：完整保留指令 ${"测试内容".repeat(10)}`,
         ).join("\n");
         const queued = await comment.queue({ ctxId: "ctx-model", text });
         const input = {
@@ -70,7 +83,8 @@ test("long queued Comment survives native MCP presentation and is recovered with
         };
         const advice = await createCommentAdvice()(input, invocation);
         const delivery = createCommentDelivery({
-            consumePending: async (_instance, ctxId, callId) => await comment.consumePending(ctxId, callId),
+            consumePending: async (_instance, ctxId, callId) =>
+                await comment.consumePending(ctxId, callId),
         });
         const delivered = await delivery({ ...input, value: advice }, invocation);
         const artifacts = createWorkerArtifact(instance.worker.endpoint, `${name}-worker`);
@@ -97,12 +111,19 @@ test("long queued Comment survives native MCP presentation and is recovered with
         assert.ok(typeof commentPath === "string");
         assert.match(commentPath, /^\/.devshell\/tool-results\/[a-z0-9-]+\/stdout$/u);
         assert.deepEqual(presented.content, input.value.payload.content);
-        const read = await instance.runtime.execution.invokeInternal("file_read", {
-            files: [{ path: commentPath, view: "content", selector: "1-90:raw" }],
-        }, { source: "extension", workspace: directory });
+        const read = await instance.runtime.execution.invokeInternal(
+            "file_read",
+            {
+                files: [{ path: commentPath, view: "content", selector: "1-90:raw" }],
+            },
+            { source: "extension", workspace: directory },
+        );
         const files = (read as { files: Array<{ path: string; content: string }> }).files;
         assert.equal(files[0]?.path, model.commentPath);
-        const original = files[0]!.content.split("\n").map((line) => line.replace(/^\d+:/u, "")).join("\n");
+        const original = files[0]!.content
+            .split("\n")
+            .map((line) => line.replace(/^\d+:/u, ""))
+            .join("\n");
         assert.equal(original, text);
         const [record] = await comment.list("ctx-model");
         assert.equal(record?.id, queued.id);

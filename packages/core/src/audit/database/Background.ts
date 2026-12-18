@@ -52,10 +52,7 @@ export function startAuditPayloadBackfill(
     return startAuditWorker(
         { filePath, highWater, operation: "payloadBackfill" },
         (message) => {
-            if (
-                !Number.isSafeInteger(message.payloadBytes) ||
-                message.payloadBytes! < 0
-            ) {
+            if (!Number.isSafeInteger(message.payloadBytes) || message.payloadBytes! < 0) {
                 onFailure();
                 return;
             }

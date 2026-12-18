@@ -1,5 +1,4 @@
-export type ExtensionArtifactShareState =
-    "active" | "exhausted" | "expired" | "revoked";
+export type ExtensionArtifactShareState = "active" | "exhausted" | "expired" | "revoked";
 
 export type ExtensionArtifactTransferStatus =
     | "queued"
@@ -153,24 +152,17 @@ export interface ExtensionArtifactCapability {
         instance: string,
         artifactId: string,
     ): Promise<ExtensionArtifactDirectoryRecord | undefined>;
-    listDirectories(
+    listDirectories(instance: string): Promise<readonly ExtensionArtifactDirectoryRecord[]>;
+    retainText(
         instance: string,
-    ): Promise<readonly ExtensionArtifactDirectoryRecord[]>;
-    retainText(instance: string, text: string): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }>;
-    cancelTransfer(
-        transferId: string,
-    ): Promise<ExtensionArtifactTransferResult>;
-    createShare(
-        input: ExtensionArtifactShareInput,
-    ): Promise<ExtensionArtifactShareRecord>;
+        text: string,
+    ): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }>;
+    cancelTransfer(transferId: string): Promise<ExtensionArtifactTransferResult>;
+    createShare(input: ExtensionArtifactShareInput): Promise<ExtensionArtifactShareRecord>;
     getTransfer(transferId: string): Promise<ExtensionArtifactTransferRecord>;
     listShares(): Promise<readonly ExtensionArtifactShareRecord[]>;
     listTransfers(): Promise<readonly ExtensionArtifactTransferRecord[]>;
     revokeShare(shareId: string): Promise<ExtensionArtifactShareRevokeResult>;
-    startTransfer(
-        input: ExtensionArtifactTransferInput,
-    ): Promise<ExtensionArtifactTransferResult>;
-    waitForTransfer(
-        transferId: string,
-    ): Promise<ExtensionArtifactTransferRecord>;
+    startTransfer(input: ExtensionArtifactTransferInput): Promise<ExtensionArtifactTransferResult>;
+    waitForTransfer(transferId: string): Promise<ExtensionArtifactTransferRecord>;
 }

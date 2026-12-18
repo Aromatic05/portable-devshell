@@ -43,9 +43,7 @@ export function parseMobilePairUri(raw: string): MobilePairUriPayload | undefine
     }
     const rawAuth = parsed.searchParams.get("auth");
     const authMode: MobilePairAuthMode =
-        rawAuth === "none" || rawAuth === "oauth2" || rawAuth === "token"
-            ? rawAuth
-            : "token";
+        rawAuth === "none" || rawAuth === "oauth2" || rawAuth === "token" ? rawAuth : "token";
     const code = parsed.searchParams.get("code")?.trim();
     return {
         authMode,

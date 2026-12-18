@@ -1,23 +1,23 @@
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::sync::Arc;
-    use std::thread;
-    use std::time::{Duration, Instant};
-    use crate::capability::rpc::router::RpcRouter;
-    use crate::instance::storage::InstancePaths;
-    use crate::instance::{InstanceLock, InstanceName, WorkerReverseConfig};
-    use crate::transport::reverse::{ReverseConnector, state};
     use crate::capability::artifact::payload::ArtifactPayloadStore;
     use crate::capability::artifact::receive::ArtifactReceiveStore;
     use crate::capability::artifact::store::ArtifactStore;
     use crate::capability::rpc::request::RpcRequest;
+    use crate::capability::rpc::router::RpcRouter;
     use crate::instance::runtime::{PlatformInfo, WorkerRuntimeContext};
     use crate::instance::sandbox::SecurityMode;
     use crate::instance::storage::ExtensionResourceStore;
+    use crate::instance::storage::InstancePaths;
+    use crate::instance::{InstanceLock, InstanceName, WorkerReverseConfig};
     use crate::instance::{build_config, write_config};
     use crate::tool::ToolRegistry;
+    use crate::transport::reverse::{ReverseConnector, state};
+    use std::fs;
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     pub(super) fn test_router(
         root: &std::path::Path,

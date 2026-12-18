@@ -9,8 +9,7 @@ export function coupledRuntimeChanges(
 ): ConfigRuntimeChangeSet {
     if (!changes.mcp || changes.web) return changes;
     const oauth2Changed =
-        diffConfigPaths(previous.mcp.oauth2, next.mcp.oauth2, "mcp.oauth2")
-            .length > 0;
+        diffConfigPaths(previous.mcp.oauth2, next.mcp.oauth2, "mcp.oauth2").length > 0;
     const webUsesOAuth2 = [previous, next].some(
         (config) => config.web.enabled && config.web.auth.mode === "oauth2",
     );

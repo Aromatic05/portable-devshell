@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::{ToolCall, ToolError};
 use devshell_worker_core::instance::sandbox::path::{
     FilesystemCapability, PathNamespace, RequestedPath, ResolvedEntry, ResolvedPath,
     create_parent_directories as create_sandbox_parent_directories, normalize_requested_path,
     parse_requested_path, resolve_create_candidate, resolve_create_target, resolve_entry,
     resolve_existing_target,
 };
-use crate::{ToolCall, ToolError};
 
 pub struct FileToolState {
     pub(crate) glob_cursors: Mutex<state::CursorStore<search::glob::GlobContinuation>>,

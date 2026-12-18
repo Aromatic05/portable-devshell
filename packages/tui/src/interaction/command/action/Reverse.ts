@@ -23,11 +23,7 @@ import { wrapTerminalText } from "../../../terminal/Public.js";
 import type { TuiFocusManager } from "../../focus/Manager.js";
 import type { TuiCommandDispatcherFocus } from "../navigation/Focus.js";
 
-const INVITE_FORM_FIELDS: readonly TuiReverseInviteFormField[] = [
-    "label",
-    "maxUses",
-    "ttlSeconds",
-];
+const INVITE_FORM_FIELDS: readonly TuiReverseInviteFormField[] = ["label", "maxUses", "ttlSeconds"];
 
 const MIGRATION_FORM_FIELDS: readonly TuiReverseMigrationFormField[] = [
     "controllerUrl",
@@ -42,16 +38,12 @@ export interface TuiCommandDispatcherReverseOptions {
     focus?: Pick<TuiCommandDispatcherFocus, "mainContentColumns" | "mainViewportRows">;
     focusManager: TuiFocusManager;
     onCancelReverseMigration?(): Promise<{ cancelled: boolean }>;
-    onCreateReverseInvite?(
-        input?: ReverseInviteCreateInput,
-    ): Promise<ReverseInviteCreateResult>;
+    onCreateReverseInvite?(input?: ReverseInviteCreateInput): Promise<ReverseInviteCreateResult>;
     onGetReverseMigrationStatus?(): Promise<{
         migration: ReverseMigrationDirective | null;
     }>;
     onListReverseInvites?(): Promise<{ invites: ReverseInviteRecord[] }>;
-    onRevokeReverseInvite?(
-        inviteId: string,
-    ): Promise<{ inviteId: string; revoked: true }>;
+    onRevokeReverseInvite?(inviteId: string): Promise<{ inviteId: string; revoked: true }>;
     onStartReverseMigration?(input: {
         controllerUrl: string;
         spkiSha256?: string;
@@ -105,16 +97,16 @@ export class TuiCommandDispatcherReverse {
             case "reverseMigration.requestCancel":
                 return await this.#requestCancelMigration();
             case "reverseMigration.start":
-                return await this.#startMigration(
-                    intent.controllerUrl,
-                    intent.spkiSha256,
-                );
+                return await this.#startMigration(intent.controllerUrl, intent.spkiSha256);
             case "reverseMigration.cancel":
                 return await this.#cancelMigration();
             case "reverseMigration.form.moveField":
                 return this.#moveMigrationFormField(intent.direction);
             case "reverseMigration.form.append":
-                return this.#editMigrationForm({ ...intent, text: intent.text.replace(/[\r\n]+/gu, "") });
+                return this.#editMigrationForm({
+                    ...intent,
+                    text: intent.text.replace(/[\r\n]+/gu, ""),
+                });
             case "reverseMigration.form.backspace":
             case "reverseMigration.form.delete":
             case "reverseMigration.form.cursorMove":
@@ -154,12 +146,7 @@ export class TuiCommandDispatcherReverse {
     async #openInvites(): Promise<boolean> {
         const state = this.#options.store.getState();
         if (state.ui.selectedPage !== "instances") return false;
-        if (
-            findTuiOverlayByKind(
-                state.interaction.overlays,
-                "reverse-invites",
-            ) !== undefined
-        ) {
+        if (findTuiOverlayByKind(state.interaction.overlays, "reverse-invites") !== undefined) {
             return true;
         }
         this.#options.focusManager.pushRestore("reverseInvites");
@@ -192,31 +179,22 @@ export class TuiCommandDispatcherReverse {
             }
             const result = await this.#options.onListReverseInvites();
             if (revision !== this.#inviteRevision) return true;
-            this.#options.store.updateOverlayByKind(
-                "reverse-invites",
-                (current) => ({
-                    ...current,
-                    error: undefined,
-                    invites: result.invites,
-                    loading: false,
-                    selectedIndex: clampIndex(
-                        current.selectedIndex,
-                        result.invites.length,
-                    ),
-                    ...(explicit ? { status: "Invites refreshed." } : {}),
-                }),
-            );
+            this.#options.store.updateOverlayByKind("reverse-invites", (current) => ({
+                ...current,
+                error: undefined,
+                invites: result.invites,
+                loading: false,
+                selectedIndex: clampIndex(current.selectedIndex, result.invites.length),
+                ...(explicit ? { status: "Invites refreshed." } : {}),
+            }));
             return true;
         } catch (error) {
             if (revision !== this.#inviteRevision) return true;
-            this.#options.store.updateOverlayByKind(
-                "reverse-invites",
-                (current) => ({
-                    ...current,
-                    error: errorMessage(error),
-                    loading: false,
-                }),
-            );
+            this.#options.store.updateOverlayByKind("reverse-invites", (current) => ({
+                ...current,
+                error: errorMessage(error),
+                loading: false,
+            }));
             return true;
         }
     }
@@ -225,10 +203,7 @@ export class TuiCommandDispatcherReverse {
         const overlay = this.#topInvitesOverlay();
         if (overlay === undefined || overlay.form !== undefined) return false;
         if (overlay.invites.length === 0) return true;
-        const nextIndex = clampIndex(
-            overlay.selectedIndex + delta,
-            overlay.invites.length,
-        );
+        const nextIndex = clampIndex(overlay.selectedIndex + delta, overlay.invites.length);
         if (nextIndex === overlay.selectedIndex) return true;
         this.#options.store.replaceTopOverlay({
             ...overlay,
@@ -263,8 +238,7 @@ export class TuiCommandDispatcherReverse {
         const current = INVITE_FORM_FIELDS.indexOf(form.focusedField);
         const offset = direction === "next" ? 1 : -1;
         const nextIndex =
-            (current + offset + INVITE_FORM_FIELDS.length) %
-            INVITE_FORM_FIELDS.length;
+            (current + offset + INVITE_FORM_FIELDS.length) % INVITE_FORM_FIELDS.length;
         this.#options.store.replaceTopOverlay({
             ...overlay,
             form: {
@@ -297,9 +271,7 @@ export class TuiCommandDispatcherReverse {
                 form: {
                     ...form,
                     error: undefined,
-                    ttlSeconds: String(
-                        TUI_REVERSE_INVITE_TTL_PRESETS[nextIndex]!.seconds,
-                    ),
+                    ttlSeconds: String(TUI_REVERSE_INVITE_TTL_PRESETS[nextIndex]!.seconds),
                 },
             });
             return true;
@@ -369,9 +341,7 @@ export class TuiCommandDispatcherReverse {
         if (form.submitting === true) return true;
 
         const maxUsesRaw = form.maxUses.trim();
-        const maxUses = /^\d+$/u.test(maxUsesRaw)
-            ? Number.parseInt(maxUsesRaw, 10)
-            : Number.NaN;
+        const maxUses = /^\d+$/u.test(maxUsesRaw) ? Number.parseInt(maxUsesRaw, 10) : Number.NaN;
         if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 100) {
             this.#options.store.replaceTopOverlay({
                 ...overlay,
@@ -384,9 +354,7 @@ export class TuiCommandDispatcherReverse {
         }
 
         const ttlRaw = form.ttlSeconds.trim();
-        const ttlSeconds = /^\d+$/u.test(ttlRaw)
-            ? Number.parseInt(ttlRaw, 10)
-            : Number.NaN;
+        const ttlSeconds = /^\d+$/u.test(ttlRaw) ? Number.parseInt(ttlRaw, 10) : Number.NaN;
         if (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0) {
             this.#options.store.replaceTopOverlay({
                 ...overlay,
@@ -420,9 +388,7 @@ export class TuiCommandDispatcherReverse {
 
             let invites = [
                 created.invite,
-                ...overlay.invites.filter(
-                    (item) => item.inviteId !== created.invite.inviteId,
-                ),
+                ...overlay.invites.filter((item) => item.inviteId !== created.invite.inviteId),
             ];
             let refreshError: string | undefined;
             if (this.#options.onListReverseInvites !== undefined) {
@@ -443,18 +409,15 @@ export class TuiCommandDispatcherReverse {
             );
             if (current === undefined) return true;
 
-            this.#options.store.updateOverlayByKind(
-                "reverse-invites",
-                (existing) => ({
-                    ...existing,
-                    error: refreshError,
-                    form: undefined,
-                    invites,
-                    loading: false,
-                    selectedIndex: 0,
-                    status: `Invite ${created.invite.inviteId} created.`,
-                }),
-            );
+            this.#options.store.updateOverlayByKind("reverse-invites", (existing) => ({
+                ...existing,
+                error: refreshError,
+                form: undefined,
+                invites,
+                loading: false,
+                selectedIndex: 0,
+                status: `Invite ${created.invite.inviteId} created.`,
+            }));
             this.#options.store.setFocusScope("reverseInvites");
             await this.#options.dispatch({
                 body: formatCreatedReverseInviteBody(created),
@@ -463,19 +426,17 @@ export class TuiCommandDispatcherReverse {
             });
             return true;
         } catch (error) {
-            this.#options.store.updateOverlayByKind(
-                "reverse-invites",
-                (existing) =>
-                    existing.form === undefined
-                        ? existing
-                        : {
-                              ...existing,
-                              form: {
-                                  ...existing.form,
-                                  error: errorMessage(error),
-                                  submitting: false,
-                              },
+            this.#options.store.updateOverlayByKind("reverse-invites", (existing) =>
+                existing.form === undefined
+                    ? existing
+                    : {
+                          ...existing,
+                          form: {
+                              ...existing.form,
+                              error: errorMessage(error),
+                              submitting: false,
                           },
+                      },
             );
             return false;
         }
@@ -532,19 +493,14 @@ export class TuiCommandDispatcherReverse {
             const nextInvites =
                 refreshedInvites ??
                 current.invites.map((item) =>
-                    item.inviteId === inviteId
-                        ? { ...item, revoked: true }
-                        : item,
+                    item.inviteId === inviteId ? { ...item, revoked: true } : item,
                 );
             return {
                 ...current,
                 error: refreshError,
                 invites: nextInvites,
                 loading: false,
-                selectedIndex: clampIndex(
-                    current.selectedIndex,
-                    nextInvites.length,
-                ),
+                selectedIndex: clampIndex(current.selectedIndex, nextInvites.length),
                 status: `Invite ${inviteId} revoked.`,
             };
         });
@@ -554,12 +510,7 @@ export class TuiCommandDispatcherReverse {
     async #openMigration(): Promise<boolean> {
         const state = this.#options.store.getState();
         if (state.ui.selectedPage !== "instances") return false;
-        if (
-            findTuiOverlayByKind(
-                state.interaction.overlays,
-                "reverse-migration",
-            ) !== undefined
-        ) {
+        if (findTuiOverlayByKind(state.interaction.overlays, "reverse-migration") !== undefined) {
             return true;
         }
         this.#options.focusManager.pushRestore("reverseMigration");
@@ -580,46 +531,33 @@ export class TuiCommandDispatcherReverse {
         );
         if (existing === undefined) return false;
         const revision = ++this.#migrationRevision;
-        this.#options.store.updateOverlayByKind(
-            "reverse-migration",
-            (current) => ({
-                ...current,
-                error: undefined,
-                loading: true,
-                ...(explicit ? { status: undefined } : {}),
-            }),
-        );
+        this.#options.store.updateOverlayByKind("reverse-migration", (current) => ({
+            ...current,
+            error: undefined,
+            loading: true,
+            ...(explicit ? { status: undefined } : {}),
+        }));
         try {
             if (this.#options.onGetReverseMigrationStatus === undefined) {
-                throw new Error(
-                    "Reverse address migration management is unavailable.",
-                );
+                throw new Error("Reverse address migration management is unavailable.");
             }
             const result = await this.#options.onGetReverseMigrationStatus();
             if (revision !== this.#migrationRevision) return true;
-            this.#options.store.updateOverlayByKind(
-                "reverse-migration",
-                (current) => ({
-                    ...current,
-                    error: undefined,
-                    loading: false,
-                    migration: result.migration,
-                    ...(explicit
-                        ? { status: "Migration status refreshed." }
-                        : {}),
-                }),
-            );
+            this.#options.store.updateOverlayByKind("reverse-migration", (current) => ({
+                ...current,
+                error: undefined,
+                loading: false,
+                migration: result.migration,
+                ...(explicit ? { status: "Migration status refreshed." } : {}),
+            }));
             return true;
         } catch (error) {
             if (revision !== this.#migrationRevision) return true;
-            this.#options.store.updateOverlayByKind(
-                "reverse-migration",
-                (current) => ({
-                    ...current,
-                    error: errorMessage(error),
-                    loading: false,
-                }),
-            );
+            this.#options.store.updateOverlayByKind("reverse-migration", (current) => ({
+                ...current,
+                error: errorMessage(error),
+                loading: false,
+            }));
             return true;
         }
     }
@@ -632,10 +570,7 @@ export class TuiCommandDispatcherReverse {
             this.#options.focus?.mainContentColumns() ?? 84,
             this.#options.focus?.mainViewportRows() ?? 20,
         );
-        const nextOffset = Math.max(
-            0,
-            Math.min(maxOffset, overlay.scrollOffset + delta),
-        );
+        const nextOffset = Math.max(0, Math.min(maxOffset, overlay.scrollOffset + delta));
         if (nextOffset === overlay.scrollOffset) return true;
         this.#options.store.replaceTopOverlay({
             ...overlay,
@@ -682,8 +617,7 @@ export class TuiCommandDispatcherReverse {
         const current = MIGRATION_FORM_FIELDS.indexOf(form.focusedField);
         const offset = direction === "next" ? 1 : -1;
         const nextIndex =
-            (current + offset + MIGRATION_FORM_FIELDS.length) %
-            MIGRATION_FORM_FIELDS.length;
+            (current + offset + MIGRATION_FORM_FIELDS.length) % MIGRATION_FORM_FIELDS.length;
         const nextField = MIGRATION_FORM_FIELDS[nextIndex]!;
         this.#options.store.replaceTopOverlay({
             ...overlay,
@@ -747,10 +681,7 @@ export class TuiCommandDispatcherReverse {
         });
     }
 
-    async #startMigration(
-        controllerUrl: string,
-        spkiSha256?: string,
-    ): Promise<boolean> {
+    async #startMigration(controllerUrl: string, spkiSha256?: string): Promise<boolean> {
         if (this.#options.onStartReverseMigration === undefined) {
             throw new Error("Reverse address migration start is unavailable.");
         }
@@ -759,18 +690,15 @@ export class TuiCommandDispatcherReverse {
             ...(spkiSha256 === undefined ? {} : { spkiSha256 }),
         });
         this.#migrationRevision += 1;
-        this.#options.store.updateOverlayByKind(
-            "reverse-migration",
-            (current) => ({
-                ...current,
-                error: undefined,
-                form: undefined,
-                loading: false,
-                migration: directive,
-                scrollOffset: 0,
-                status: `Migration ${directive.migrationId} started.`,
-            }),
-        );
+        this.#options.store.updateOverlayByKind("reverse-migration", (current) => ({
+            ...current,
+            error: undefined,
+            form: undefined,
+            loading: false,
+            migration: directive,
+            scrollOffset: 0,
+            status: `Migration ${directive.migrationId} started.`,
+        }));
         this.#options.store.setFocusScope("reverseMigration");
         return true;
     }
@@ -801,56 +729,41 @@ export class TuiCommandDispatcherReverse {
 
     async #cancelMigration(): Promise<boolean> {
         if (this.#options.onCancelReverseMigration === undefined) {
-            throw new Error(
-                "Reverse address migration cancellation is unavailable.",
-            );
+            throw new Error("Reverse address migration cancellation is unavailable.");
         }
         await this.#options.onCancelReverseMigration();
         this.#migrationRevision += 1;
-        this.#options.store.updateOverlayByKind(
-            "reverse-migration",
-            (current) => ({
-                ...current,
-                error: undefined,
-                loading: false,
-                migration: null,
-                scrollOffset: 0,
-                status: "Migration cancelled.",
-            }),
-        );
+        this.#options.store.updateOverlayByKind("reverse-migration", (current) => ({
+            ...current,
+            error: undefined,
+            loading: false,
+            migration: null,
+            scrollOffset: 0,
+            status: "Migration cancelled.",
+        }));
         return true;
     }
 
     #topInvitesOverlay(): TuiReverseInvitesOverlay | undefined {
-        const overlay = topTuiOverlay(
-            this.#options.store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#options.store.getState().interaction.overlays);
         return overlay?.kind === "reverse-invites" ? overlay : undefined;
     }
 
     #topMigrationOverlay(): TuiReverseMigrationOverlay | undefined {
-        const overlay = topTuiOverlay(
-            this.#options.store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#options.store.getState().interaction.overlays);
         return overlay?.kind === "reverse-migration" ? overlay : undefined;
     }
 }
 
-export function formatCreatedReverseInviteBody(
-    created: ReverseInviteCreateResult,
-): string {
+export function formatCreatedReverseInviteBody(created: ReverseInviteCreateResult): string {
     return [
         `Invite ID: ${created.invite.inviteId}`,
-        ...(created.invite.label === undefined
-            ? []
-            : [`Label: ${created.invite.label}`]),
+        ...(created.invite.label === undefined ? [] : [`Label: ${created.invite.label}`]),
         `Invite Code: ${created.inviteCode}`,
         `Controller URL: ${created.controllerUrl}`,
         `Uses: ${created.invite.usedCount}/${created.invite.maxUses}`,
         `Expires: ${created.invite.expiresAt}`,
-        ...(created.shareUrl === undefined
-            ? []
-            : ["", "Share URL:", `  ${created.shareUrl}`]),
+        ...(created.shareUrl === undefined ? [] : ["", "Share URL:", `  ${created.shareUrl}`]),
         "",
         "Linux:",
         `  ${created.commands.linux}`,
@@ -872,9 +785,7 @@ function migrationContentMaxOffset(
 ): number {
     const innerWidth = Math.max(1, contentColumns - 4);
     const reservedRows =
-        4 +
-        (overlay.error === undefined ? 0 : 1) +
-        (overlay.status === undefined ? 0 : 1);
+        4 + (overlay.error === undefined ? 0 : 1) + (overlay.status === undefined ? 0 : 1);
     const bodyRows = Math.max(1, viewportRows - reservedRows);
     const migration = overlay.migration;
     const bodyLines =
@@ -899,9 +810,7 @@ function migrationContentMaxOffset(
                         ([instance, reason]) => `  - ${instance}: ${reason}`,
                     ),
                 ];
-    const wrapped = bodyLines.flatMap((line) =>
-        wrapTerminalText(line, innerWidth),
-    );
+    const wrapped = bodyLines.flatMap((line) => wrapTerminalText(line, innerWidth));
     return Math.max(0, wrapped.length - bodyRows);
 }
 

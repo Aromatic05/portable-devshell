@@ -15,7 +15,10 @@ export class KeyedMutex {
     async run<Result>(key: string, operation: () => Promise<Result>): Promise<Result> {
         const previous = this.#chains.get(key) ?? Promise.resolve();
         const current = previous.then(operation, operation);
-        const completion = current.then(() => undefined, () => undefined);
+        const completion = current.then(
+            () => undefined,
+            () => undefined,
+        );
         this.#chains.set(key, completion);
         try {
             return await current;
@@ -34,12 +37,20 @@ export class KeyedReadWriteLock {
 
     async runExclusive<Result>(key: string, operation: () => Promise<Result>): Promise<Result> {
         await this.#acquire(key, true);
-        try { return await operation(); } finally { this.#release(key, true); }
+        try {
+            return await operation();
+        } finally {
+            this.#release(key, true);
+        }
     }
 
     async runShared<Result>(key: string, operation: () => Promise<Result>): Promise<Result> {
         await this.#acquire(key, false);
-        try { return await operation(); } finally { this.#release(key, false); }
+        try {
+            return await operation();
+        } finally {
+            this.#release(key, false);
+        }
     }
 
     #acquire(key: string, exclusive: boolean): Promise<void> | void {
@@ -57,7 +68,9 @@ export class KeyedReadWriteLock {
             state.activeShared += 1;
             return;
         }
-        return new Promise<void>((resolve) => { state.queue.push({ exclusive, grant: resolve }); });
+        return new Promise<void>((resolve) => {
+            state.queue.push({ exclusive, grant: resolve });
+        });
     }
 
     #release(key: string, exclusive: boolean): void {

@@ -25,8 +25,12 @@ test("hot enabling and disabling MCP updates status and OAuth approval exposure"
     });
     const host = {
         server: {},
-        async start() { running = true; },
-        async stop() { running = false; },
+        async start() {
+            running = true;
+        },
+        async stop() {
+            running = false;
+        },
         status,
     };
     let config = createDefaultControlConfig();

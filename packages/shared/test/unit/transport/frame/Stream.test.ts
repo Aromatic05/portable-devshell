@@ -142,8 +142,7 @@ test("DATA write emits bounded chunks for the single stream", async () => {
     await first.local.write(new Uint8Array(streamBytes));
 
     const data = decodeWrites(leftChannel.writes).filter(
-        (frame): frame is Extract<Frame, { type: "data" }> =>
-            frame.type === "data",
+        (frame): frame is Extract<Frame, { type: "data" }> => frame.type === "data",
     );
     assert.deepEqual(
         data.map((frame) => [frame.streamId, frame.data.byteLength]),
@@ -209,7 +208,10 @@ test("RESET aborts both directions without closing FrameProtocol", async () => {
 
 test("RESET releases a backpressured write and pending read without closing the protocol", async (t) => {
     const { opener, acceptor } = pair();
-    t.after(() => { opener.close(); acceptor.close(); });
+    t.after(() => {
+        opener.close();
+        acceptor.close();
+    });
     const blocked = await open(opener, acceptor, "blocked", 1);
     await blocked.local.write(Uint8Array.of(1));
     let settled = false;
@@ -239,11 +241,16 @@ test("RESET releases a backpressured write and pending read without closing the 
 
 test("receive window backpressure releases the next write when the peer consumes data", async (t) => {
     const { opener, acceptor } = pair();
-    t.after(() => { opener.close(); acceptor.close(); });
+    t.after(() => {
+        opener.close();
+        acceptor.close();
+    });
     const { local, remote } = await open(opener, acceptor, "window-release", 1);
     await local.write(Uint8Array.of(1));
     let released = false;
-    const secondWrite = local.write(Uint8Array.of(2)).then(() => { released = true; });
+    const secondWrite = local.write(Uint8Array.of(2)).then(() => {
+        released = true;
+    });
 
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(released, false);
@@ -254,7 +261,10 @@ test("receive window backpressure releases the next write when the peer consumes
 
 test("pending readers receive consecutive DATA in wire order", async (t) => {
     const { opener, acceptor } = pair();
-    t.after(() => { opener.close(); acceptor.close(); });
+    t.after(() => {
+        opener.close();
+        acceptor.close();
+    });
     const { local, remote } = await open(opener, acceptor, "reader-order", 8);
     const first = remote.read();
     const second = remote.read();
@@ -268,7 +278,10 @@ test("pending readers receive consecutive DATA in wire order", async (t) => {
 
 test("FIN resolves all pending readers after queued DATA", async (t) => {
     const { opener, acceptor } = pair();
-    t.after(() => { opener.close(); acceptor.close(); });
+    t.after(() => {
+        opener.close();
+        acceptor.close();
+    });
     const { local, remote } = await open(opener, acceptor, "fin-pending-readers", 8);
     await local.write(Uint8Array.of(7));
     const first = remote.read();
@@ -283,8 +296,10 @@ test("batched DATA and FIN settle concurrent readers without resetting or releas
     const { leftChannel, rightChannel, opener, acceptor } = pair();
     const sibling = pair();
     t.after(() => {
-        opener.close(); acceptor.close();
-        sibling.opener.close(); sibling.acceptor.close();
+        opener.close();
+        acceptor.close();
+        sibling.opener.close();
+        sibling.acceptor.close();
     });
     const { local, remote } = await open(opener, acceptor, "batched-fin", 1);
     const independent = await open(sibling.opener, sibling.acceptor, "independent", 1);
@@ -294,8 +309,14 @@ test("batched DATA and FIN settle concurrent readers without resetting or releas
         writeSettled = true;
     });
     const results: (Uint8Array | undefined)[] = [];
-    const first = remote.read().then((value) => { results.push(value); return value; });
-    const second = remote.read().then((value) => { results.push(value); return value; });
+    const first = remote.read().then((value) => {
+        results.push(value);
+        return value;
+    });
+    const second = remote.read().then((value) => {
+        results.push(value);
+        return value;
+    });
     leftChannel.holdWrites();
     await local.write(Uint8Array.of(7));
     await local.finish();
@@ -307,7 +328,11 @@ test("batched DATA and FIN settle concurrent readers without resetting or releas
     assert.deepEqual(await Promise.all([first, second]), [Uint8Array.of(7), undefined]);
     assert.equal(await remote.read(), undefined);
     assert.equal(writeSettled, false, "FIN must leave the opposite write waiting for WINDOW");
-    assert.deepEqual(rightChannel.writes, [], "consumption after FIN sends neither WINDOW nor RESET");
+    assert.deepEqual(
+        rightChannel.writes,
+        [],
+        "consumption after FIN sends neither WINDOW nor RESET",
+    );
     assert.equal(local.closed, false);
     assert.equal(remote.closed, false);
 
@@ -334,7 +359,10 @@ test("batched DATA and FIN settle concurrent readers without resetting or releas
 
 test("batched FIN preserves queued DATA until consumption", async (t) => {
     const { leftChannel, rightChannel, opener, acceptor } = pair();
-    t.after(() => { opener.close(); acceptor.close(); });
+    t.after(() => {
+        opener.close();
+        acceptor.close();
+    });
     const { local, remote } = await open(opener, acceptor, "queued-batched-fin", 3);
     const first = remote.read();
     leftChannel.holdWrites();
@@ -349,7 +377,11 @@ test("batched FIN preserves queued DATA until consumption", async (t) => {
     const second = remote.read();
     const third = remote.read();
     const eof = remote.read();
-    assert.deepEqual(await Promise.all([second, third, eof]), [Uint8Array.of(2), Uint8Array.of(3), undefined]);
+    assert.deepEqual(await Promise.all([second, third, eof]), [
+        Uint8Array.of(2),
+        Uint8Array.of(3),
+        undefined,
+    ]);
     assert.deepEqual(rightChannel.writes, []);
     assert.equal(opener.closed, false);
     assert.equal(acceptor.closed, false);
@@ -357,7 +389,10 @@ test("batched FIN preserves queued DATA until consumption", async (t) => {
 
 test("reset rejects an already pending read with its remote error", async (t) => {
     const { opener, acceptor } = pair();
-    t.after(() => { opener.close(); acceptor.close(); });
+    t.after(() => {
+        opener.close();
+        acceptor.close();
+    });
     const { local, remote } = await open(opener, acceptor, "pending-reset", 8);
     const pending = remote.read();
     const rejected = assert.rejects(pending, (error: unknown) => {
@@ -371,25 +406,32 @@ test("reset rejects an already pending read with its remote error", async (t) =>
     await rejected;
 });
 
-test("CHANNEL remote FIN closes with a zero-credit write and queued waiters", { timeout: 3000 }, async (t) => {
-    const { opener, acceptor } = pair();
-    t.after(() => { opener.close(); acceptor.close(); });
-    const { local, remote } = await open(opener, acceptor, "fin-blocked-write", 8);
-    const channel = new FrameStreamChannel(local);
-    const closed = new Promise<Error | undefined>((resolve) => channel.onClose(resolve));
-    const writing = assert.rejects(channel.write(new Uint8Array(9)), /Channel closed/u);
-    const queued = assert.rejects(channel.write(Uint8Array.of(1)), /closed/u);
-    const finishing = assert.rejects(local.finish(), /closed/u);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(channel.closed, false);
-    // The peer leaves all eight received bytes unread and returns no WINDOW.
-    await remote.write(Uint8Array.of(7));
-    await remote.finish();
-    assert.equal(await closed, undefined);
-    await Promise.all([writing, queued, finishing]);
-    assert.equal(channel.closed, true);
-    assert.equal(local.closed, true);
-    assert.equal(opener.closed, false);
-    assert.equal(acceptor.closed, false);
-    await assert.rejects(remote.read(), /Channel closed/u);
-});
+test(
+    "CHANNEL remote FIN closes with a zero-credit write and queued waiters",
+    { timeout: 3000 },
+    async (t) => {
+        const { opener, acceptor } = pair();
+        t.after(() => {
+            opener.close();
+            acceptor.close();
+        });
+        const { local, remote } = await open(opener, acceptor, "fin-blocked-write", 8);
+        const channel = new FrameStreamChannel(local);
+        const closed = new Promise<Error | undefined>((resolve) => channel.onClose(resolve));
+        const writing = assert.rejects(channel.write(new Uint8Array(9)), /Channel closed/u);
+        const queued = assert.rejects(channel.write(Uint8Array.of(1)), /closed/u);
+        const finishing = assert.rejects(local.finish(), /closed/u);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(channel.closed, false);
+        // The peer leaves all eight received bytes unread and returns no WINDOW.
+        await remote.write(Uint8Array.of(7));
+        await remote.finish();
+        assert.equal(await closed, undefined);
+        await Promise.all([writing, queued, finishing]);
+        assert.equal(channel.closed, true);
+        assert.equal(local.closed, true);
+        assert.equal(opener.closed, false);
+        assert.equal(acceptor.closed, false);
+        await assert.rejects(remote.read(), /Channel closed/u);
+    },
+);

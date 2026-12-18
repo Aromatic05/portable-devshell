@@ -20,10 +20,7 @@ function run(path, overrides = {}) {
 }
 
 test("release CI gate accepts a successful target-matrix dev-tag run for the exact commit", () => {
-    const result = evaluateDevelopmentCiRuns(
-        [run(".github/workflows/ci.yml")],
-        sha,
-    );
+    const result = evaluateDevelopmentCiRuns([run(".github/workflows/ci.yml")], sha);
 
     assert.equal(result.ok, true);
     assert.equal(

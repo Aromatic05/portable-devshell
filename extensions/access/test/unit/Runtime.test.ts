@@ -130,8 +130,7 @@ class SelectiveFailSshProvider implements AccessProvider {
 
     async open(input: AccessProviderOpenInput): Promise<AccessProviderSession> {
         this.opens.push(input);
-        if (input.endpoint.id === "slow-failure")
-            throw new Error("provider unavailable");
+        if (input.endpoint.id === "slow-failure") throw new Error("provider unavailable");
         const session = new FakeSession(
             `https://${input.endpoint.id}-${this.opens.length}.example.test/`,
         );
@@ -148,8 +147,7 @@ function scopedConfig(config: MemoryConfig, owner: "access" | "core"): Extension
             ? path.startsWith("access.")
             : path.startsWith("mcp.") || path.startsWith("web.");
     const requireAccess = (path: string): void => {
-        if (!allowed(path))
-            throw new Error(`${owner} Config does not own path ${path}.`);
+        if (!allowed(path)) throw new Error(`${owner} Config does not own path ${path}.`);
     };
     return {
         async get(path) {
@@ -293,27 +291,18 @@ test("AccessRuntime publishes a discovered Cloudflare URL without overwriting a 
             target: "mcp",
             token: "tunnel-token",
         });
-        assert.equal(
-            config.values.get("mcp.publicBaseUrl"),
-            "http://127.0.0.1:47123",
-        );
+        assert.equal(config.values.get("mcp.publicBaseUrl"), "http://127.0.0.1:47123");
 
         provider.sessions[0]!.setPublicUrl("https://auto.example.test/");
         await new Promise<void>((resolve) => setImmediate(resolve));
-        assert.equal(
-            config.values.get("mcp.publicBaseUrl"),
-            "https://auto.example.test/",
-        );
+        assert.equal(config.values.get("mcp.publicBaseUrl"), "https://auto.example.test/");
 
         await config.update({
             "mcp.publicBaseUrl": "https://manual.example.test/",
         });
         provider.sessions[0]!.setPublicUrl("https://changed.example.test/");
         await new Promise<void>((resolve) => setImmediate(resolve));
-        assert.equal(
-            config.values.get("mcp.publicBaseUrl"),
-            "https://manual.example.test/",
-        );
+        assert.equal(config.values.get("mcp.publicBaseUrl"), "https://manual.example.test/");
     } finally {
         await runtime.dispose();
         await rm(directory, { force: true, recursive: true });
@@ -343,10 +332,7 @@ test("AccessRuntime never starts a replacement tunnel while the previous session
         await runtime.reconcile();
         assert.equal(provider.opens.length, 2);
         assert.equal(first.stops, 2);
-        assert.equal(
-            provider.opens[1]?.target.origin.href,
-            "http://127.0.0.1:49123/",
-        );
+        assert.equal(provider.opens[1]?.target.origin.href, "http://127.0.0.1:49123/");
     } finally {
         await runtime.dispose();
         await rm(directory, { force: true, recursive: true });
@@ -369,12 +355,9 @@ test("AccessRuntime keeps the earliest retry deadline across endpoints", async (
         reconcileDelayMs: 60_000,
     });
     try {
-        for (let attempt = 0; attempt < 6; attempt += 1)
-            await runtime.reconcile();
+        for (let attempt = 0; attempt < 6; attempt += 1) await runtime.reconcile();
         assert.equal(
-            provider.opens.filter(
-                (input) => input.endpoint.id === "slow-failure",
-            ).length,
+            provider.opens.filter((input) => input.endpoint.id === "slow-failure").length,
             6,
         );
         assert.equal(provider.sessions.get("fast-recovery")?.length, 1);
@@ -394,9 +377,7 @@ test("AccessRuntime keeps the earliest retry deadline across endpoints", async (
             "the 1s retry must preempt the existing 30s retry deadline",
         );
         assert.equal(
-            provider.opens.filter(
-                (input) => input.endpoint.id === "slow-failure",
-            ).length,
+            provider.opens.filter((input) => input.endpoint.id === "slow-failure").length,
             6,
             "the fast endpoint retry must not bypass the slow endpoint backoff",
         );
@@ -416,7 +397,13 @@ test("AccessRuntime ignores public URL callbacks from a stopped tunnel generatio
         reconcileDelayMs: 60_000,
     });
     try {
-        await runtime.upsert({ enabled: true, id: "cf", provider: "cloudflared", target: "mcp", token: "token" });
+        await runtime.upsert({
+            enabled: true,
+            id: "cf",
+            provider: "cloudflared",
+            target: "mcp",
+            token: "token",
+        });
         const old = provider.sessions[0]!;
         await runtime.setEnabled("cf", false);
         old.setPublicUrl("https://stale.example.test/");
@@ -434,7 +421,10 @@ test("AccessRuntime explicitly reconciles an unexpectedly closed session", async
     const directory = await createTestTempDirectory("access-runtime-close-retry");
     const config = new MemoryConfig();
     const provider = new FakeSshProvider();
-    const runtime = new AccessRuntime(context(directory, config), { providers: [provider], reconcileDelayMs: 60_000 });
+    const runtime = new AccessRuntime(context(directory, config), {
+        providers: [provider],
+        reconcileDelayMs: 60_000,
+    });
     try {
         await runtime.upsert(sshEndpoint);
         provider.sessions[0]!.closeUnexpectedly();
@@ -443,7 +433,11 @@ test("AccessRuntime explicitly reconciles an unexpectedly closed session", async
         assert.equal(runtime.get("ssh-main")?.state, "error");
         await runtime.reconcile();
         assert.equal(provider.opens.length, 2);
-        assert.equal(provider.sessions[0]?.stops, 0, "an already closed process needs no stop call");
+        assert.equal(
+            provider.sessions[0]?.stops,
+            0,
+            "an already closed process needs no stop call",
+        );
         assert.equal(runtime.get("ssh-main")?.state, "running");
     } finally {
         await runtime.dispose();
@@ -459,13 +453,14 @@ test("Access CLI restricts mutations to the local owner and exposes runtime stat
         signal: abort.signal,
     };
     const runAccess = (runtime: AccessRuntime) =>
-        projectCapabilityObjectToCli(accessCapability.descriptor, createAccessCapabilityBinding(runtime), "native");
+        projectCapabilityObjectToCli(
+            accessCapability.descriptor,
+            createAccessCapabilityBinding(runtime),
+            "native",
+        );
     await assert.rejects(
         async () =>
-            await runAccess({} as AccessRuntime)(
-                ["set", JSON.stringify(sshEndpoint)],
-                remote,
-            ),
+            await runAccess({} as AccessRuntime)(["set", JSON.stringify(sshEndpoint)], remote),
         /Owner authority/u,
     );
 
@@ -530,7 +525,8 @@ test("Access CLI configures Cloudflare from one interactive tunnel token", async
         signal: new AbortController().signal,
     };
 
-    const result = await projectCapabilityObjectToCli(accessCapability.descriptor, 
+    const result = await projectCapabilityObjectToCli(
+        accessCapability.descriptor,
         createAccessCapabilityBinding(fake),
         "native",
     )(["cloudflare"], local);
@@ -591,7 +587,8 @@ test("Access CLI configures SSH reverse interactively", async () => {
         signal: new AbortController().signal,
     };
 
-    const result = await projectCapabilityObjectToCli(accessCapability.descriptor, 
+    const result = await projectCapabilityObjectToCli(
+        accessCapability.descriptor,
         createAccessCapabilityBinding(fake),
         "native",
     )(["ssh"], local);

@@ -20,7 +20,5 @@ export function tuiAppReducer(
         reduceTuiStoreReducerInstance(state, action) ??
         state;
 
-    return domains === undefined
-        ? nextState
-        : reconcileTuiRouteResources(nextState, domains);
+    return domains === undefined ? nextState : reconcileTuiRouteResources(nextState, domains);
 }

@@ -1,27 +1,17 @@
-import {
-    createRemoteError,
-    runtimeErrorCodes,
-} from "@portable-devshell/shared";
+import { createRemoteError, runtimeErrorCodes } from "@portable-devshell/shared";
 
 import type { WorkerInstanceConnection } from "../../supervision/Connection.js";
-import type {
-    InstanceSnapshot,
-    InstanceStateUpdate,
-} from "../../supervision/State.js";
+import type { InstanceSnapshot, InstanceStateUpdate } from "../../supervision/State.js";
 
 export class ReverseExecution {
     readonly #name: string;
     readonly #connection: WorkerInstanceConnection;
-    readonly #applyStateUpdate: (
-        update: InstanceStateUpdate,
-    ) => Promise<InstanceSnapshot>;
+    readonly #applyStateUpdate: (update: InstanceStateUpdate) => Promise<InstanceSnapshot>;
 
     constructor(options: {
         name: string;
         connection: WorkerInstanceConnection;
-        applyStateUpdate(
-            update: InstanceStateUpdate,
-        ): Promise<InstanceSnapshot>;
+        applyStateUpdate(update: InstanceStateUpdate): Promise<InstanceSnapshot>;
     }) {
         this.#name = options.name;
         this.#connection = options.connection;

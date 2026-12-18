@@ -26,7 +26,10 @@ export const Http = Object.freeze({
         }
         return undefined;
     },
-    async readJsonBody(request: IncomingMessage, maxBytes = DEFAULT_MAX_JSON_BODY_BYTES): Promise<JsonValue> {
+    async readJsonBody(
+        request: IncomingMessage,
+        maxBytes = DEFAULT_MAX_JSON_BODY_BYTES,
+    ): Promise<JsonValue> {
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const chunk of request) {
@@ -63,7 +66,12 @@ export const Http = Object.freeze({
         }
         response.end(payload);
     },
-    writeUpgradeError(socket: Duplex, statusCode: number, statusText: string, message?: string): void {
+    writeUpgradeError(
+        socket: Duplex,
+        statusCode: number,
+        statusText: string,
+        message?: string,
+    ): void {
         const body = message === undefined ? "" : `${message}\n`;
         socket.end(
             `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,

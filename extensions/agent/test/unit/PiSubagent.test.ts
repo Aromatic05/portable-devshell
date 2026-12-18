@@ -29,13 +29,7 @@ class FakeSession implements PiSessionLike {
     readonly agent: NonNullable<PiSessionLike["agent"]>;
     disposed = false;
     aborted = 0;
-    #activeTools = [
-        "file_read",
-        "task_input",
-        "task_inspect",
-        "task_manage",
-        "bash_run",
-    ];
+    #activeTools = ["file_read", "task_input", "task_inspect", "task_manage", "bash_run"];
     #streaming = false;
     #turn?: ReturnType<typeof deferred>;
     #listeners = new Set<(event: unknown) => void>();
@@ -121,9 +115,7 @@ function fakeRuntime() {
             return { type: "api_key" };
         },
         getModel(providerId, modelId) {
-            return providerId === "openai" && modelId === "review"
-                ? childModel
-                : undefined;
+            return providerId === "openai" && modelId === "review" ? childModel : undefined;
         },
         getModels() {
             return [mainModel, childModel];
@@ -138,21 +130,37 @@ function fakeRuntime() {
         DefaultResourceLoader: class {
             async reload() {}
         },
-        ModelRuntime: { async create() { return modelRuntime; } },
-        SessionManager: { create() { return {}; } },
+        ModelRuntime: {
+            async create() {
+                return modelRuntime;
+            },
+        },
+        SessionManager: {
+            create() {
+                return {};
+            },
+        },
         SettingsManager: {
             create() {
                 return {
                     async flush() {},
-                    getDefaultModel() { return undefined; },
-                    getDefaultProvider() { return undefined; },
-                    getDefaultThinkingLevel() { return undefined; },
+                    getDefaultModel() {
+                        return undefined;
+                    },
+                    getDefaultProvider() {
+                        return undefined;
+                    },
+                    getDefaultThinkingLevel() {
+                        return undefined;
+                    },
                     setDefaultModelAndProvider() {},
                     setDefaultThinkingLevel() {},
                 };
             },
         },
-        getAgentDir() { return "/tmp/pi-agent"; },
+        getAgentDir() {
+            return "/tmp/pi-agent";
+        },
         async createAgentSession(options: Record<string, unknown>) {
             const session = new FakeSession(
                 `child-${children.length + 1}`,
@@ -181,7 +189,9 @@ function fakeRuntime() {
         target: { instance: "local", workspace: "workspace" },
         modelTools: [],
         tools: [],
-        async callTool() { return null; },
+        async callTool() {
+            return null;
+        },
         async close() {},
     } as DevshellPiToolSession;
     const attached: PiSessionLike[] = [];
@@ -234,9 +244,7 @@ test("Pi Subagent runtime spawns an isolated profiled child and keeps /root/main
     const userWake = await waiting;
     assert.equal(userWake.timedOut, false);
     assert.equal(
-        userWake.events.some(
-            (event) => event.agent === "/root/main" && event.type === "input",
-        ),
+        userWake.events.some((event) => event.agent === "/root/main" && event.type === "input"),
         true,
     );
 
@@ -287,25 +295,52 @@ test("Pi Subagent runtime reserves fork=true for future full-context cloning", a
 
 test("Pi Subagent concurrent children keep independent identity, turns, and tool events", async () => {
     const harness = fakeRuntime();
-    const first = await harness.runtime.spawn({ name: "review_one", profile: "reviewer", task: "Inspect one" });
-    const second = await harness.runtime.spawn({ name: "review_two", profile: "reviewer", task: "Inspect two" });
-    assert.deepEqual(harness.children.map((child) => child.prompts), [["Inspect one"], ["Inspect two"]]);
+    const first = await harness.runtime.spawn({
+        name: "review_one",
+        profile: "reviewer",
+        task: "Inspect one",
+    });
+    const second = await harness.runtime.spawn({
+        name: "review_two",
+        profile: "reviewer",
+        task: "Inspect two",
+    });
+    assert.deepEqual(
+        harness.children.map((child) => child.prompts),
+        [["Inspect one"], ["Inspect two"]],
+    );
     assert.notEqual(first.agent, second.agent);
     const baseline = await harness.runtime.poll({ timeoutMs: 0 });
     harness.children[1]!.emitTool("file_grep");
     const events = await harness.runtime.poll({ cursor: baseline.cursor, timeoutMs: 0 });
-    assert.equal(events.events.some((event) => event.agent === second.agent && event.detail === "file_grep"), true);
-    assert.equal(events.events.some((event) => event.agent === first.agent && event.detail === "file_grep"), false);
+    assert.equal(
+        events.events.some((event) => event.agent === second.agent && event.detail === "file_grep"),
+        true,
+    );
+    assert.equal(
+        events.events.some((event) => event.agent === first.agent && event.detail === "file_grep"),
+        false,
+    );
     harness.children[0]!.resolveTurn("first complete");
     await new Promise<void>((resolve) => setImmediate(resolve));
     const snapshots = await harness.runtime.poll({ timeoutMs: 0 });
-    assert.equal(snapshots.agents.find((agent) => agent.agent === first.agent)?.lastTurn?.result, "first complete");
-    assert.equal(snapshots.agents.find((agent) => agent.agent === second.agent)?.activity, "running");
+    assert.equal(
+        snapshots.agents.find((agent) => agent.agent === first.agent)?.lastTurn?.result,
+        "first complete",
+    );
+    assert.equal(
+        snapshots.agents.find((agent) => agent.agent === second.agent)?.activity,
+        "running",
+    );
 });
 
 test("Pi Subagent interrupt aborts only the addressed child and leaves it reusable", async () => {
     const harness = fakeRuntime();
-    const first = await harness.runtime.spawn({ name: "review_one", profile: "reviewer", task: "Inspect one" });
+    const first = await harness.runtime.spawn({
+        name: "review_one",
+        profile: "reviewer",
+        task: "Inspect one",
+    });
     await harness.runtime.spawn({ name: "review_two", profile: "reviewer", task: "Inspect two" });
     const interrupted = await harness.runtime.manage({ action: "interrupt", agent: first.agent });
     assert.equal(interrupted.activity, "idle");

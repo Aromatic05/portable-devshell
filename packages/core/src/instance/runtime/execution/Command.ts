@@ -27,7 +27,11 @@ export function runWorkerCommand(
     options: WorkerCommandOptions,
     interactiveSession?: WorkerCommandInteractiveSession,
 ): Promise<WorkerCommandResult> {
-    const built = new WorkerBinary(executable).buildCommand(command, options.instanceName, options.extraArgs);
+    const built = new WorkerBinary(executable).buildCommand(
+        command,
+        options.instanceName,
+        options.extraArgs,
+    );
     return connection.runCommand(command, [built.command, ...built.args], {
         env: options.env,
         instance: options.instanceName,
@@ -43,9 +47,7 @@ export interface WorkerRuntime {
         options: WorkerCommandOptions,
         interactiveSession?: WorkerCommandInteractiveSession,
     ): Promise<WorkerCommandResult>;
-    installWorker(
-        interactiveSession?: WorkerCommandInteractiveSession,
-    ): Promise<void>;
+    installWorker(interactiveSession?: WorkerCommandInteractiveSession): Promise<void>;
 }
 
 export class WorkerCommandClient {
@@ -54,11 +56,7 @@ export class WorkerCommandClient {
     readonly #env?: NodeJS.ProcessEnv;
     #resolveExecutionConfig?: () => Promise<string | undefined>;
 
-    constructor(
-        runtime: WorkerRuntime,
-        instanceName: string,
-        env?: NodeJS.ProcessEnv,
-    ) {
+    constructor(runtime: WorkerRuntime, instanceName: string, env?: NodeJS.ProcessEnv) {
         this.#runtime = runtime;
         this.#instanceName = instanceName;
         this.#env = env;
@@ -68,27 +66,46 @@ export class WorkerCommandClient {
         this.#resolveExecutionConfig = resolve;
     }
 
-    async start(interactiveSession?: WorkerCommandInteractiveSession): Promise<WorkerCommandResult> {
+    async start(
+        interactiveSession?: WorkerCommandInteractiveSession,
+    ): Promise<WorkerCommandResult> {
         const config = await this.#resolveExecutionConfig?.();
-        const env = config === undefined
-            ? this.#env
-            : { ...this.#env, DEVSHELL_WORKER_EXECUTION_CONFIG: config };
-        return await this.#runtime.runWorkerCommand("start", {
-            instanceName: this.#instanceName,
-            env,
-        }, interactiveSession);
+        const env =
+            config === undefined
+                ? this.#env
+                : { ...this.#env, DEVSHELL_WORKER_EXECUTION_CONFIG: config };
+        return await this.#runtime.runWorkerCommand(
+            "start",
+            {
+                instanceName: this.#instanceName,
+                env,
+            },
+            interactiveSession,
+        );
     }
     status(): Promise<WorkerCommandResult> {
-        return this.#runtime.runWorkerCommand("status", { instanceName: this.#instanceName, env: this.#env });
+        return this.#runtime.runWorkerCommand("status", {
+            instanceName: this.#instanceName,
+            env: this.#env,
+        });
     }
     stop(): Promise<WorkerCommandResult> {
-        return this.#runtime.runWorkerCommand("stop", { instanceName: this.#instanceName, env: this.#env });
+        return this.#runtime.runWorkerCommand("stop", {
+            instanceName: this.#instanceName,
+            env: this.#env,
+        });
     }
     logs(): Promise<WorkerCommandResult> {
-        return this.#runtime.runWorkerCommand("logs", { instanceName: this.#instanceName, env: this.#env });
+        return this.#runtime.runWorkerCommand("logs", {
+            instanceName: this.#instanceName,
+            env: this.#env,
+        });
     }
     retireRuntime(): Promise<WorkerCommandResult> {
-        return this.#runtime.runWorkerCommand("retire", { instanceName: this.#instanceName, env: this.#env });
+        return this.#runtime.runWorkerCommand("retire", {
+            instanceName: this.#instanceName,
+            env: this.#env,
+        });
     }
     async retireProviderResources(): Promise<void> {
         await this.#runtime.retireProviderResources?.();

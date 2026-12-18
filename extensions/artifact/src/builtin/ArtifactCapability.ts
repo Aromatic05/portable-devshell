@@ -5,8 +5,16 @@ import type {
     ExtensionArtifactSource,
     ExtensionArtifactTransferRecord,
 } from "@portable-devshell/extension/artifact";
-import { Type, defineCapabilityObject, type TSchema } from "@portable-devshell/extension/capability";
-import type { CodeInstanceTargetResolution, CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
+import {
+    Type,
+    defineCapabilityObject,
+    type TSchema,
+} from "@portable-devshell/extension/capability";
+import type {
+    CodeInstanceTargetResolution,
+    CodeObjectBinding,
+    CodeObjectInvocationContext,
+} from "@portable-devshell/extension/code";
 
 const nonEmpty = Type.String({ minLength: 1 });
 const optStr = Type.Optional(nonEmpty);
@@ -45,7 +53,8 @@ export const artifactCapability = defineCapabilityObject({
             input: listAllSchema,
             maintenanceWhenDisabled: true,
             name: "shares",
-            summary: "List artifact shares owned by the target instance (or all instances with --all for Owner).",
+            summary:
+                "List artifact shares owned by the target instance (or all instances with --all for Owner).",
         },
         {
             cli: { aliases: ["share-url"], positionals: ["shareId"] },
@@ -67,19 +76,31 @@ export const artifactCapability = defineCapabilityObject({
         {
             cli: {
                 flagNames: {
-                    sourceHandle: "source-handle", sourcePath: "source-path", sourceWorkspace: "source-workspace",
-                    targetInstance: "target-instance", targetPath: "target-path", targetWorkspace: "target-workspace",
+                    sourceHandle: "source-handle",
+                    sourcePath: "source-path",
+                    sourceWorkspace: "source-workspace",
+                    targetInstance: "target-instance",
+                    targetPath: "target-path",
+                    targetWorkspace: "target-workspace",
                 },
                 positionals: ["source", "targetInstance", "targetPath"],
             },
-            example: 'await devshell.instance("box-a").artifact.transfer({ sourcePath: "./dist.tar.gz", targetInstance: "box-b", targetPath: "./dist.tar.gz" })',
+            example:
+                'await devshell.instance("box-a").artifact.transfer({ sourcePath: "./dist.tar.gz", targetInstance: "box-b", targetPath: "./dist.tar.gz" })',
             input: obj({
-                overwrite: optBool, source: optStr, sourceHandle: optStr, sourcePath: optStr,
-                sourceWorkspace: optStr, targetInstance: nonEmpty, targetPath: nonEmpty, targetWorkspace: optStr,
+                overwrite: optBool,
+                source: optStr,
+                sourceHandle: optStr,
+                sourcePath: optStr,
+                sourceWorkspace: optStr,
+                targetInstance: nonEmpty,
+                targetPath: nonEmpty,
+                targetWorkspace: optStr,
             }),
             mutating: true,
             name: "transfer",
-            summary: "Start an artifact transfer from the target source instance to a destination instance.",
+            summary:
+                "Start an artifact transfer from the target source instance to a destination instance.",
         },
         {
             cli: { optionalInstance: true },
@@ -87,11 +108,13 @@ export const artifactCapability = defineCapabilityObject({
             input: listAllSchema,
             maintenanceWhenDisabled: true,
             name: "transfers",
-            summary: "List artifact transfers owned by the target instance (or all instances with --all for Owner).",
+            summary:
+                "List artifact transfers owned by the target instance (or all instances with --all for Owner).",
         },
         {
             cli: { aliases: ["transfer-status"], positionals: ["transferId"] },
-            example: 'await devshell.instance("local").artifact.transferStatus({ transferId: "xfer-id" })',
+            example:
+                'await devshell.instance("local").artifact.transferStatus({ transferId: "xfer-id" })',
             input: transferIdSchema,
             maintenanceWhenDisabled: true,
             name: "transferStatus",
@@ -99,7 +122,8 @@ export const artifactCapability = defineCapabilityObject({
         },
         {
             cli: { aliases: ["cancel-transfer"], positionals: ["transferId"] },
-            example: 'await devshell.instance("local").artifact.cancelTransfer({ transferId: "xfer-id" })',
+            example:
+                'await devshell.instance("local").artifact.cancelTransfer({ transferId: "xfer-id" })',
             input: transferIdSchema,
             maintenanceWhenDisabled: true,
             mutating: true,
@@ -117,33 +141,58 @@ export const artifactCapabilityDescriptor = artifactCapability.descriptor;
 type Args = Record<string, ExtensionJsonValue>;
 const asJson = <T>(value: T): ExtensionJsonValue => value as unknown as ExtensionJsonValue;
 
-export function createArtifactCapabilityBinding(artifacts: ExtensionArtifactCapability): CodeObjectBinding {
-    const findVisibleShare = async (args: Args, ctx: CodeObjectInvocationContext, label: string) => {
+export function createArtifactCapabilityBinding(
+    artifacts: ExtensionArtifactCapability,
+): CodeObjectBinding {
+    const findVisibleShare = async (
+        args: Args,
+        ctx: CodeObjectInvocationContext,
+        label: string,
+    ) => {
         ctx.signal.throwIfAborted();
         const instance = requireBoundInstance(ctx, label);
         const shareId = requireNonEmpty(args.shareId, "shareId");
-        const share = (await artifacts.listShares()).find((e) => e.shareId === shareId && isShareVisible(e, instance, ctx));
+        const share = (await artifacts.listShares()).find(
+            (e) => e.shareId === shareId && isShareVisible(e, instance, ctx),
+        );
         return { instance, share, shareId };
     };
 
-    const getVisibleTransfer = async (args: Args, ctx: CodeObjectInvocationContext, label: string) => {
+    const getVisibleTransfer = async (
+        args: Args,
+        ctx: CodeObjectInvocationContext,
+        label: string,
+    ) => {
         ctx.signal.throwIfAborted();
         const instance = requireBoundInstance(ctx, label);
         const transferId = requireNonEmpty(args.transferId, "transferId");
         const record = await artifacts.getTransfer(transferId);
         if (!(await isTransferVisible(record, instance, ctx))) {
-            throw new Error(`Artifact transfer ${transferId} is unavailable on instance ${instance}.`);
+            throw new Error(
+                `Artifact transfer ${transferId} is unavailable on instance ${instance}.`,
+            );
         }
         return record;
     };
 
     return artifactCapability.bind({
         cancelTransfer: async (args, ctx) =>
-            asJson(await artifacts.cancelTransfer((await getVisibleTransfer(args, ctx, "artifact.cancelTransfer")).transferId)),
+            asJson(
+                await artifacts.cancelTransfer(
+                    (await getVisibleTransfer(args, ctx, "artifact.cancelTransfer")).transferId,
+                ),
+            ),
 
         revoke: async (args, ctx) => {
-            const { instance, share, shareId } = await findVisibleShare(args, ctx, "artifact.revoke");
-            if (share === undefined) throw new Error(`Artifact share ${shareId} is unavailable on instance ${instance}.`);
+            const { instance, share, shareId } = await findVisibleShare(
+                args,
+                ctx,
+                "artifact.revoke",
+            );
+            if (share === undefined)
+                throw new Error(
+                    `Artifact share ${shareId} is unavailable on instance ${instance}.`,
+                );
             return asJson(await artifacts.revokeShare(shareId));
         },
 
@@ -151,13 +200,29 @@ export function createArtifactCapabilityBinding(artifacts: ExtensionArtifactCapa
             ctx.signal.throwIfAborted();
             const bound = requireBoundInstance(ctx, "artifact.share");
             assertNotHost(bound, "instance");
-            const { instance, workspace } = await resolveEndpoint(ctx, bound, optString(args.workspace), ctx.workspace ?? ctx.workingDirectory);
+            const { instance, workspace } = await resolveEndpoint(
+                ctx,
+                bound,
+                optString(args.workspace),
+                ctx.workspace ?? ctx.workingDirectory,
+            );
             return asJson(
                 await artifacts.createShare({
                     authorityInstance: instance,
-                    ...(typeof args.expiresInSeconds === "number" ? { expiresInSeconds: args.expiresInSeconds } : {}),
-                    ...(typeof args.maxDownloads === "number" ? { maxDownloads: args.maxDownloads } : {}),
-                    source: buildSource(instance, "artifact.share", optString(args.handle), optString(args.path), optString(args.source), workspace),
+                    ...(typeof args.expiresInSeconds === "number"
+                        ? { expiresInSeconds: args.expiresInSeconds }
+                        : {}),
+                    ...(typeof args.maxDownloads === "number"
+                        ? { maxDownloads: args.maxDownloads }
+                        : {}),
+                    source: buildSource(
+                        instance,
+                        "artifact.share",
+                        optString(args.handle),
+                        optString(args.path),
+                        optString(args.source),
+                        workspace,
+                    ),
                 }),
             );
         },
@@ -168,7 +233,8 @@ export function createArtifactCapabilityBinding(artifacts: ExtensionArtifactCapa
                 share === undefined ||
                 share.state !== "active" ||
                 share.expiresAtMs <= Date.now() ||
-                (share.maxDownloads !== undefined && (share.downloadCount ?? 0) >= share.maxDownloads) ||
+                (share.maxDownloads !== undefined &&
+                    (share.downloadCount ?? 0) >= share.maxDownloads) ||
                 share.url.length === 0 ||
                 share.url === "[redacted]"
             ) {
@@ -194,13 +260,31 @@ export function createArtifactCapabilityBinding(artifacts: ExtensionArtifactCapa
             const reqDst = requireNonEmpty(args.targetInstance, "targetInstance");
             assertNotHost(boundSrc, "sourceInstance");
             assertNotHost(reqDst, "targetInstance");
-            const src = await resolveEndpoint(ctx, boundSrc, optString(args.sourceWorkspace), ctx.workspace ?? ctx.workingDirectory);
-            const dst = await resolveEndpoint(ctx, reqDst, optString(args.targetWorkspace), reqDst === src.instance ? src.workspace : undefined);
+            const src = await resolveEndpoint(
+                ctx,
+                boundSrc,
+                optString(args.sourceWorkspace),
+                ctx.workspace ?? ctx.workingDirectory,
+            );
+            const dst = await resolveEndpoint(
+                ctx,
+                reqDst,
+                optString(args.targetWorkspace),
+                reqDst === src.instance ? src.workspace : undefined,
+            );
             return asJson(
                 await artifacts.startTransfer({
                     authorityInstance: src.instance,
                     ...(args.overwrite === true ? { overwrite: true } : {}),
-                    source: buildSource(src.instance, "artifact.transfer", optString(args.sourceHandle), optString(args.sourcePath), optString(args.source), src.workspace, "sourceWorkspace"),
+                    source: buildSource(
+                        src.instance,
+                        "artifact.transfer",
+                        optString(args.sourceHandle),
+                        optString(args.sourcePath),
+                        optString(args.source),
+                        src.workspace,
+                        "sourceWorkspace",
+                    ),
                     target: {
                         instance: dst.instance,
                         path: normalizeTargetPath(requireNonEmpty(args.targetPath, "targetPath")),
@@ -210,7 +294,8 @@ export function createArtifactCapabilityBinding(artifacts: ExtensionArtifactCapa
             );
         },
 
-        transferStatus: async (args, ctx) => asJson(await getVisibleTransfer(args, ctx, "artifact.transferStatus")),
+        transferStatus: async (args, ctx) =>
+            asJson(await getVisibleTransfer(args, ctx, "artifact.transferStatus")),
 
         transfers: async (args, ctx) => {
             ctx.signal.throwIfAborted();
@@ -229,10 +314,14 @@ export function createArtifactCapabilityBinding(artifacts: ExtensionArtifactCapa
     });
 }
 
-const redactShare = (share: ExtensionArtifactShareRecord): ExtensionArtifactShareRecord => ({ ...share, url: "[redacted]" });
+const redactShare = (share: ExtensionArtifactShareRecord): ExtensionArtifactShareRecord => ({
+    ...share,
+    url: "[redacted]",
+});
 
 function assertOwnerForAll(ctx: CodeObjectInvocationContext, kind: "shares" | "transfers"): void {
-    if (ctx.audience !== "native" || !ctx.localOwner) throw new Error(`Listing all instances' ${kind} requires Owner authority.`);
+    if (ctx.audience !== "native" || !ctx.localOwner)
+        throw new Error(`Listing all instances' ${kind} requires Owner authority.`);
 }
 
 function matchesBaseScope(
@@ -241,15 +330,30 @@ function matchesBaseScope(
     ctx: CodeObjectInvocationContext,
 ): boolean {
     if (record.source.instance === "host" || record.source.instance !== instance) return false;
-    if (ctx.instanceId !== undefined && record.ownerInstanceId?.trim().toLowerCase() !== ctx.instanceId.trim().toLowerCase()) {
+    if (
+        ctx.instanceId !== undefined &&
+        record.ownerInstanceId?.trim().toLowerCase() !== ctx.instanceId.trim().toLowerCase()
+    ) {
         return false;
     }
-    return ctx.audience !== "model" || record.createdByContextId === undefined || ctx.ctxId === undefined || record.createdByContextId === ctx.ctxId;
+    return (
+        ctx.audience !== "model" ||
+        record.createdByContextId === undefined ||
+        ctx.ctxId === undefined ||
+        record.createdByContextId === ctx.ctxId
+    );
 }
 
-const isShareVisible = (record: ExtensionArtifactShareRecord, instance: string, ctx: CodeObjectInvocationContext): boolean =>
+const isShareVisible = (
+    record: ExtensionArtifactShareRecord,
+    instance: string,
+    ctx: CodeObjectInvocationContext,
+): boolean =>
     matchesBaseScope(record, instance, ctx) &&
-    (ctx.audience !== "model" || ctx.workspace === undefined || record.source.workspace === undefined || record.source.workspace === ctx.workspace);
+    (ctx.audience !== "model" ||
+        ctx.workspace === undefined ||
+        record.source.workspace === undefined ||
+        record.source.workspace === ctx.workspace);
 
 async function isTransferVisible(
     record: ExtensionArtifactTransferRecord,
@@ -263,7 +367,12 @@ async function isTransferVisible(
         resolveModelTargetOptional(ctx, record.target.instance, { autoAttach: false }),
     ]);
     if (source === undefined || target === undefined) return false;
-    if (source.workspace !== undefined && record.source.workspace !== undefined && record.source.workspace !== source.workspace) return false;
+    if (
+        source.workspace !== undefined &&
+        record.source.workspace !== undefined &&
+        record.source.workspace !== source.workspace
+    )
+        return false;
     return target.workspace === undefined || record.target.workspace === target.workspace;
 }
 
@@ -273,12 +382,17 @@ async function resolveEndpoint(
     explicitWorkspace: string | undefined,
     nativeFallbackWorkspace: string | undefined,
 ): Promise<{ readonly instance: string; readonly workspace: string | undefined }> {
-    if (ctx.audience !== "model") return { instance: target, workspace: explicitWorkspace ?? nativeFallbackWorkspace };
+    if (ctx.audience !== "model")
+        return { instance: target, workspace: explicitWorkspace ?? nativeFallbackWorkspace };
     const resolved = await resolveModelTargetOptional(ctx, target, { autoAttach: true });
-    if (resolved === undefined) throw new Error(`Instance ${target} is not accessible in the current model Context.`);
+    if (resolved === undefined)
+        throw new Error(`Instance ${target} is not accessible in the current model Context.`);
     return {
         instance: resolved.instance,
-        workspace: explicitWorkspace ?? resolved.workspace ?? (resolved.instance === ctx.instance ? ctx.workspace : undefined),
+        workspace:
+            explicitWorkspace ??
+            resolved.workspace ??
+            (resolved.instance === ctx.instance ? ctx.workspace : undefined),
     };
 }
 
@@ -293,14 +407,18 @@ function buildSource(
 ): ExtensionArtifactSource {
     if (shorthand !== undefined) {
         if (handle !== undefined || path !== undefined) {
-            throw new TypeError(`${label} cannot combine positional source with explicit handle or path.`);
+            throw new TypeError(
+                `${label} cannot combine positional source with explicit handle or path.`,
+            );
         }
         if (shorthand.startsWith("artifact:") && shorthand.length > 9) handle = shorthand.slice(9);
         else if (shorthand.startsWith("path:") && shorthand.length > 5) path = shorthand.slice(5);
         else path = shorthand;
     }
     if ((handle === undefined) === (path === undefined)) {
-        throw new TypeError(`${label} requires exactly one of handle or path (or positional source).`);
+        throw new TypeError(
+            `${label} requires exactly one of handle or path (or positional source).`,
+        );
     }
     return handle !== undefined
         ? { handle, instance }
@@ -308,17 +426,21 @@ function buildSource(
 }
 
 function normalizeTargetPath(value: string): string {
-    if (value.startsWith("/") || value.startsWith("./") || /^[A-Za-z]:[\\/]/u.test(value)) return value;
+    if (value.startsWith("/") || value.startsWith("./") || /^[A-Za-z]:[\\/]/u.test(value))
+        return value;
     return value.startsWith(".\\") ? `./${value.slice(2)}` : `./${value}`;
 }
 
 function requireBoundInstance(ctx: CodeObjectInvocationContext, label: string): string {
     if (ctx.instance !== undefined && ctx.instance.length > 0) return ctx.instance;
-    throw new TypeError(`${label} requires a target instance (use @<instance> or devshell.instance("<name>").artifact).`);
+    throw new TypeError(
+        `${label} requires a target instance (use @<instance> or devshell.instance("<name>").artifact).`,
+    );
 }
 
 function assertNotHost(instance: string, field: string): void {
-    if (instance === "host") throw new Error(`Artifact operations cannot target the Control "host" (${field}).`);
+    if (instance === "host")
+        throw new Error(`Artifact operations cannot target the Control "host" (${field}).`);
 }
 
 async function resolveModelTargetOptional(
@@ -332,12 +454,15 @@ async function resolveModelTargetOptional(
         return resolved === undefined || resolved.instance === "host" ? undefined : resolved;
     }
     if (ctx.instance !== undefined && (target === "current" || target === ctx.instance)) {
-        return ctx.workspace === undefined ? { instance: ctx.instance } : { instance: ctx.instance, workspace: ctx.workspace };
+        return ctx.workspace === undefined
+            ? { instance: ctx.instance }
+            : { instance: ctx.instance, workspace: ctx.workspace };
     }
     return undefined;
 }
 
-const optString = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
+const optString = (v: unknown): string | undefined =>
+    typeof v === "string" && v.length > 0 ? v : undefined;
 
 function requireNonEmpty(value: unknown, field: string): string {
     if (typeof value === "string" && value.length > 0) return value;

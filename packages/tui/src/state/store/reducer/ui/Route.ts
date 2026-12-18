@@ -14,9 +14,7 @@ export function reduceTuiStoreReducerRoute(
     switch (action.type) {
         case "ui.selectPage": {
             const sidebarLevel =
-                action.page === "audit" || action.page === "messages"
-                    ? "section"
-                    : "root";
+                action.page === "audit" || action.page === "messages" ? "section" : "root";
             if (state.ui.selectedPage === action.page) {
                 if (state.ui.sidebarLevel === sidebarLevel) return state;
                 return {
@@ -24,11 +22,7 @@ export function reduceTuiStoreReducerRoute(
                     ui: { ...state.ui, sidebarLevel },
                 };
             }
-            const next = transitionTuiRouteContext(
-                state,
-                action.page,
-                state.ui.selectedInstance,
-            );
+            const next = transitionTuiRouteContext(state, action.page, state.ui.selectedInstance);
             return {
                 ...next,
                 ui: {
@@ -39,11 +33,7 @@ export function reduceTuiStoreReducerRoute(
         }
         case "ui.selectInstance":
             if (state.ui.selectedInstance === action.instance) return state;
-            return transitionTuiRouteContext(
-                state,
-                state.ui.selectedPage,
-                action.instance,
-            );
+            return transitionTuiRouteContext(state, state.ui.selectedPage, action.instance);
         case "route.push":
             return pushTuiRoute(state, action.route);
         case "route.pop":

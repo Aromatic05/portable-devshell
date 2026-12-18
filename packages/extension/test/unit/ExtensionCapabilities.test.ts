@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type {
-    ExtensionCapabilities,
-    ExtensionModule,
-} from "../../src/index.ts";
+import type { ExtensionCapabilities, ExtensionModule } from "../../src/index.ts";
 import type {
     ExtensionContextEnvironmentRetiredEvent,
     ExtensionContextObserveCapability,
@@ -75,14 +72,10 @@ test("Extension module lifecycle distinguishes domain notifications from host re
     const events: string[] = [];
     const module = {
         activate() {},
-        async contextEnvironmentRetired(
-            event: ExtensionContextEnvironmentRetiredEvent,
-        ) {
+        async contextEnvironmentRetired(event: ExtensionContextEnvironmentRetiredEvent) {
             events.push(`context:${event.instance}:${event.ctxId}`);
         },
-        async instanceGenerationRetired(
-            event: ExtensionInstanceGenerationRetiredEvent,
-        ) {
+        async instanceGenerationRetired(event: ExtensionInstanceGenerationRetiredEvent) {
             events.push(`instance:${event.instance}`);
         },
     } satisfies ExtensionModule;

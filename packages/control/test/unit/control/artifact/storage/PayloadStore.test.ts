@@ -7,9 +7,7 @@ import { ArtifactHostPayloadStore } from "../../../../../src/artifact/host/Paylo
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 
 test("host payload startup defers expired maintenance without weakening lease enforcement", async (t) => {
-    const root = await createTestTempDirectory(
-        "artifact-host-payload-maintenance-",
-    );
+    const root = await createTestTempDirectory("artifact-host-payload-maintenance-");
     const payloadRoot = join(root, "payloads");
     const payloadId = "00000000-0000-4000-8000-000000000001";
     await mkdir(payloadRoot, { recursive: true });
@@ -38,8 +36,7 @@ test("host payload startup defers expired maintenance without weakening lease en
 
     await assert.rejects(
         store.read(payloadId, 0, 1),
-        (error: unknown) =>
-            (error as { code?: string }).code === "artifact.payloadExpired",
+        (error: unknown) => (error as { code?: string }).code === "artifact.payloadExpired",
     );
     t.after(() => rm(root, { force: true, recursive: true }));
 });

@@ -2,10 +2,7 @@ import { lstat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { Fs } from "@portable-devshell/shared";
 
-import type {
-    ExtensionJsonValue,
-    ExtensionPointDeclaration,
-} from "@portable-devshell/extension";
+import type { ExtensionJsonValue, ExtensionPointDeclaration } from "@portable-devshell/extension";
 import {
     entries,
     type SkillEntryBinding,
@@ -16,68 +13,44 @@ import type {
     ExtensionPointDefinition,
     ExtensionPointValidationContext,
 } from "../../../registration/PointRegistry.js";
-import {
-    createSkillEntrySandboxBinding,
-    validateSkillEntryBinding,
-} from "./Sandbox.js";
+import { createSkillEntrySandboxBinding, validateSkillEntryBinding } from "./Sandbox.js";
 
-export const skillEntriesExtensionPointDefinition: ExtensionPointDefinition =
-    Object.freeze({
-        createSandboxBinding: createSkillEntrySandboxBinding,
-        id: entries.id,
-        parseDeclaration: parseSkillEntryDeclaration,
-        validateBinding(
-            binding: unknown,
-            context: ExtensionPointValidationContext,
-        ) {
-            validateSkillEntryBinding(binding, context);
-        },
-        async validateBindingResources(
-            binding: unknown,
-            context: ExtensionPointValidationContext,
-        ) {
-            const directory = Fs.resolveContained(
-                context.codeDirectory,
-                (binding as SkillEntryBinding).directory,
-                "Skill directory",
-                "the Extension code directory",
+export const skillEntriesExtensionPointDefinition: ExtensionPointDefinition = Object.freeze({
+    createSandboxBinding: createSkillEntrySandboxBinding,
+    id: entries.id,
+    parseDeclaration: parseSkillEntryDeclaration,
+    validateBinding(binding: unknown, context: ExtensionPointValidationContext) {
+        validateSkillEntryBinding(binding, context);
+    },
+    async validateBindingResources(binding: unknown, context: ExtensionPointValidationContext) {
+        const directory = Fs.resolveContained(
+            context.codeDirectory,
+            (binding as SkillEntryBinding).directory,
+            "Skill directory",
+            "the Extension code directory",
+        );
+        const info = await lstat(directory).catch(() => undefined);
+        if (info === undefined || !info.isDirectory() || info.isSymbolicLink()) {
+            throw new TypeError(
+                `Extension ${context.extensionId} ${entries.id}/${context.id} directory is not a plain directory.`,
             );
-            const info = await lstat(directory).catch(() => undefined);
-            if (
-                info === undefined ||
-                !info.isDirectory() ||
-                info.isSymbolicLink()
-            ) {
-                throw new TypeError(
-                    `Extension ${context.extensionId} ${entries.id}/${context.id} directory is not a plain directory.`,
-                );
-            }
-            const skillDoc = await lstat(join(directory, "SKILL.md")).catch(
-                () => undefined,
+        }
+        const skillDoc = await lstat(join(directory, "SKILL.md")).catch(() => undefined);
+        if (skillDoc === undefined || !skillDoc.isFile() || skillDoc.isSymbolicLink()) {
+            throw new TypeError(
+                `Extension ${context.extensionId} ${entries.id}/${context.id} directory must contain a plain SKILL.md file.`,
             );
-            if (
-                skillDoc === undefined ||
-                !skillDoc.isFile() ||
-                skillDoc.isSymbolicLink()
-            ) {
-                throw new TypeError(
-                    `Extension ${context.extensionId} ${entries.id}/${context.id} directory must contain a plain SKILL.md file.`,
-                );
-            }
-        },
-    });
+        }
+    },
+});
 
-function parseSkillEntryDeclaration(
-    value: ExtensionPointDeclaration,
-): SkillEntryDeclaration {
+function parseSkillEntryDeclaration(value: ExtensionPointDeclaration): SkillEntryDeclaration {
     const record = value as ExtensionPointDeclaration &
         Record<string, ExtensionJsonValue | undefined>;
     const allowed = new Set(["directory", "id", "requiresRemoteAcl"]);
     const unknown = Object.keys(record).find((key) => !allowed.has(key));
     if (unknown !== undefined) {
-        throw new TypeError(
-            `${entries.id} declaration has unknown field ${unknown}.`,
-        );
+        throw new TypeError(`${entries.id} declaration has unknown field ${unknown}.`);
     }
     if (
         value.id.length === 0 ||
@@ -86,9 +59,7 @@ function parseSkillEntryDeclaration(
         value.id === ".." ||
         /[\\/]/u.test(value.id)
     ) {
-        throw new TypeError(
-            `${entries.id} declaration id must be a single valid directory name.`,
-        );
+        throw new TypeError(`${entries.id} declaration id must be a single valid directory name.`);
     }
     if (
         typeof record.directory !== "string" ||
@@ -101,13 +72,8 @@ function parseSkillEntryDeclaration(
             `${entries.id} declaration directory must be a relative path inside the Extension code directory.`,
         );
     }
-    if (
-        record.requiresRemoteAcl !== undefined &&
-        typeof record.requiresRemoteAcl !== "boolean"
-    ) {
-        throw new TypeError(
-            `${entries.id} declaration requiresRemoteAcl must be a boolean.`,
-        );
+    if (record.requiresRemoteAcl !== undefined && typeof record.requiresRemoteAcl !== "boolean") {
+        throw new TypeError(`${entries.id} declaration requiresRemoteAcl must be a boolean.`);
     }
     return Object.freeze({
         directory: record.directory,

@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use regex::RegexBuilder;
 
-use devshell_worker_core::instance::sandbox::path::ResolvedPath;
 use crate::file::FileToolState;
 use crate::file::model::{
     FileGrepFile, FileGrepInput, FileGrepOutput, GrepOutputMode, SearchSyntax,
@@ -15,6 +14,7 @@ use crate::file::resolve_existing;
 use crate::file::search::DiscoveryCursor;
 use crate::file::state::{FULL_SNAPSHOT_LIMIT, TextFile, TextMetadata};
 use crate::{ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName};
+use devshell_worker_core::instance::sandbox::path::ResolvedPath;
 
 const FILES_PER_PAGE: usize = 20;
 const SUMMARY_FILES_PER_PAGE: usize = 200;
@@ -264,11 +264,13 @@ impl ToolHandler for FileGrepTool {
             GrepOutputMode::Content => (FILES_PER_PAGE, MAX_SERIALIZED_OUTPUT_BYTES),
             GrepOutputMode::Files | GrepOutputMode::Count => (
                 SUMMARY_FILES_PER_PAGE,
-                call.grep_page_bytes.unwrap_or(DEFAULT_SUMMARY_PAGE_BYTES).min(MAX_SERIALIZED_OUTPUT_BYTES),
+                call.grep_page_bytes
+                    .unwrap_or(DEFAULT_SUMMARY_PAGE_BYTES)
+                    .min(MAX_SERIALIZED_OUTPUT_BYTES),
             ),
         };
-        let output_mode_field =
-            (continuation.output_mode != GrepOutputMode::Content).then_some(continuation.output_mode);
+        let output_mode_field = (continuation.output_mode != GrepOutputMode::Content)
+            .then_some(continuation.output_mode);
 
         // Reserve a UUID for the continuation cursor even on the final page.
         let empty_page = FileGrepOutput {

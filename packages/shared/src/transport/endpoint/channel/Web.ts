@@ -1,9 +1,5 @@
 import { Errors } from "../../../util/Errors.js";
-import {
-    ChannelBase,
-    asChannelError,
-    type Channel,
-} from "./Channel.js";
+import { ChannelBase, asChannelError, type Channel } from "./Channel.js";
 
 export interface WebSocketClientLike {
     binaryType: string;
@@ -16,32 +12,20 @@ export interface WebSocketClientLike {
         type: "close",
         listener: (event: { code?: number; reason?: string }) => void,
     ): void;
-    addEventListener(
-        type: "message",
-        listener: (event: { data: unknown }) => void,
-    ): void;
+    addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
     removeEventListener(type: "open", listener: () => void): void;
-    removeEventListener(
-        type: "error",
-        listener: (event: unknown) => void,
-    ): void;
+    removeEventListener(type: "error", listener: (event: unknown) => void): void;
     removeEventListener(
         type: "close",
         listener: (event: { code?: number; reason?: string }) => void,
     ): void;
-    removeEventListener(
-        type: "message",
-        listener: (event: { data: unknown }) => void,
-    ): void;
+    removeEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
 }
 
 export interface WebChannelConnectOptions {
     protocols?: readonly string[];
     url: string;
-    webSocketFactory?: (
-        url: string,
-        protocols: string[],
-    ) => WebSocketClientLike;
+    webSocketFactory?: (url: string, protocols: string[]) => WebSocketClientLike;
 }
 
 const CONNECTING = 0;
@@ -60,7 +44,8 @@ export class WebChannel implements Channel {
         options: WebChannelConnectOptions,
         signal?: AbortSignal,
     ): Promise<WebChannel> {
-        if (signal?.aborted === true) throw Errors.abort(signal, "WebSocket connection was aborted.");
+        if (signal?.aborted === true)
+            throw Errors.abort(signal, "WebSocket connection was aborted.");
         const protocols = [...(options.protocols ?? [])];
         const socket = (options.webSocketFactory ?? defaultWebSocketFactory)(
             options.url,
@@ -89,18 +74,15 @@ export class WebChannel implements Channel {
                 resolve(channel);
             };
             const failed = () =>
-                finishFailure(
-                    new Error(
-                        "WebSocket connection failed or was rejected.",
-                    ),
-                );
+                finishFailure(new Error("WebSocket connection failed or was rejected."));
             const closed = (event: { code?: number; reason?: string }) =>
                 finishFailure(
                     new Error(
                         `WebSocket closed during connect: ${event.code ?? 1006} ${event.reason ?? ""}`.trim(),
                     ),
                 );
-            const aborted = () => finishFailure(Errors.abort(signal!, "WebSocket connection was aborted."));
+            const aborted = () =>
+                finishFailure(Errors.abort(signal!, "WebSocket connection was aborted."));
 
             socket.addEventListener("open", opened);
             socket.addEventListener("error", failed);
@@ -126,10 +108,7 @@ export class WebChannel implements Channel {
         const copy = Uint8Array.from(data);
         const operation = this.#sendTail.then(() => {
             if (this.#closed || this.#socket.readyState !== OPEN) {
-                throw (
-                    this.#closeError ??
-                    new Error("WebSocket channel is closed.")
-                );
+                throw this.#closeError ?? new Error("WebSocket channel is closed.");
             }
             this.#socket.send(copy);
         });
@@ -162,14 +141,8 @@ export class WebChannel implements Channel {
             this.#closeError = error;
         }
         try {
-            if (
-                this.#socket.readyState === OPEN ||
-                this.#socket.readyState === CONNECTING
-            ) {
-                this.#socket.close(
-                    error === undefined ? 1000 : 1011,
-                    closeReason(error),
-                );
+            if (this.#socket.readyState === OPEN || this.#socket.readyState === CONNECTING) {
+                this.#socket.close(error === undefined ? 1000 : 1011, closeReason(error));
             }
         } catch (closeError) {
             this.#finish(Errors.toError(closeError));
@@ -203,9 +176,7 @@ export class WebChannel implements Channel {
         this.#finish(
             code === 1000
                 ? undefined
-                : new Error(
-                      `WebSocket closed: ${code} ${event.reason ?? ""}`.trim(),
-                  ),
+                : new Error(`WebSocket closed: ${code} ${event.reason ?? ""}`.trim()),
         );
     };
 
@@ -231,20 +202,12 @@ export class WebChannel implements Channel {
     }
 }
 
-function defaultWebSocketFactory(
-    url: string,
-    protocols: string[],
-): WebSocketClientLike {
+function defaultWebSocketFactory(url: string, protocols: string[]): WebSocketClientLike {
     const WebSocketConstructor = globalThis.WebSocket;
     if (WebSocketConstructor === undefined) {
-        throw new Error(
-            "This Node.js runtime does not provide a WebSocket client.",
-        );
+        throw new Error("This Node.js runtime does not provide a WebSocket client.");
     }
-    return new WebSocketConstructor(
-        url,
-        protocols,
-    ) as unknown as WebSocketClientLike;
+    return new WebSocketConstructor(url, protocols) as unknown as WebSocketClientLike;
 }
 
 async function toBytes(value: unknown): Promise<Uint8Array> {
@@ -272,21 +235,11 @@ const SERVER_DEAD_CONNECTION_MS = 60_000;
 
 export interface WebSocketServerLike {
     readonly readyState: number;
-    on(
-        event: "message",
-        listener: (data: unknown, isBinary: boolean) => void,
-    ): unknown;
+    on(event: "message", listener: (data: unknown, isBinary: boolean) => void): unknown;
     on(event: "pong", listener: () => void): unknown;
     once(event: "error", listener: (error: Error) => void): unknown;
-    once(
-        event: "close",
-        listener: (code: number, reason: Uint8Array) => void,
-    ): unknown;
-    send(
-        data: Uint8Array,
-        options: { binary: true },
-        callback: (error?: Error) => void,
-    ): void;
+    once(event: "close", listener: (code: number, reason: Uint8Array) => void): unknown;
+    send(data: Uint8Array, options: { binary: true }, callback: (error?: Error) => void): void;
     close(code?: number, reason?: string): void;
     ping(): void;
     terminate(): void;
@@ -315,16 +268,12 @@ export class WebServerChannel extends ChannelBase {
     #lastSeenAt: number;
     #sendTail: Promise<void> = Promise.resolve();
 
-    constructor(
-        socket: WebSocketServerLike,
-        options: WebServerChannelOptions = {},
-    ) {
+    constructor(socket: WebSocketServerLike, options: WebServerChannelOptions = {}) {
         super();
         this.#socket = socket;
         this.#reliableFrames = options.reliableFrames;
         this.#onTextMessage = options.onTextMessage;
-        this.#deadConnectionMs =
-            options.deadConnectionMs ?? SERVER_DEAD_CONNECTION_MS;
+        this.#deadConnectionMs = options.deadConnectionMs ?? SERVER_DEAD_CONNECTION_MS;
         this.#now = options.now ?? Date.now;
         this.#lastSeenAt = this.#now();
         socket.on("message", this.#message);
@@ -385,10 +334,7 @@ export class WebServerChannel extends ChannelBase {
     close(error?: Error): void {
         if (this.closed) return;
         try {
-            if (
-                this.#socket.readyState === OPEN ||
-                this.#socket.readyState === CONNECTING
-            ) {
+            if (this.#socket.readyState === OPEN || this.#socket.readyState === CONNECTING) {
                 this.#socket.close(
                     error === undefined ? 1000 : 1011,
                     (error?.message ?? "channel closed").slice(0, 120),
@@ -406,9 +352,10 @@ export class WebServerChannel extends ChannelBase {
         this.#lastSeenAt = this.#now();
         if (!isBinary) {
             if (this.#onTextMessage !== undefined) {
-                const text = typeof data === "string"
-                    ? data
-                    : Buffer.from(toServerBytes(data)).toString("utf8");
+                const text =
+                    typeof data === "string"
+                        ? data
+                        : Buffer.from(toServerBytes(data)).toString("utf8");
                 try {
                     if (this.#onTextMessage(text)) return;
                 } catch {
@@ -443,13 +390,14 @@ export class WebServerChannel extends ChannelBase {
     };
 
     #drainReliableFrames(): void {
-        if (!this.#reliableSubscribed || this.closed ||
-            this.#reliableFrames === undefined) return;
+        if (!this.#reliableSubscribed || this.closed || this.#reliableFrames === undefined) return;
         try {
             while (this.#pendingReliableFrames.length > 0) {
                 const bytes = this.#pendingReliableFrames[0]!;
-                if (bytes.byteLength <= 28 ||
-                    Buffer.from(bytes.subarray(0, 4)).toString("ascii") !== "DSR2")
+                if (
+                    bytes.byteLength <= 28 ||
+                    Buffer.from(bytes.subarray(0, 4)).toString("ascii") !== "DSR2"
+                )
                     throw new Error("Invalid acknowledged reverse frame.");
                 const session = Buffer.from(bytes.subarray(4, 20)).toString("hex");
                 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -463,12 +411,19 @@ export class WebServerChannel extends ChannelBase {
                 }
                 this.#pendingReliableFrames.shift();
                 const sendText = this.#socket as WebSocketServerLike & {
-                    send(data: string, options: { binary: false }, callback: (error?: Error) => void): void;
+                    send(
+                        data: string,
+                        options: { binary: false },
+                        callback: (error?: Error) => void,
+                    ): void;
                 };
-                sendText.send("DSR2:" + session + ":" + seq.toString(),
-                    { binary: false }, (error) => {
+                sendText.send(
+                    "DSR2:" + session + ":" + seq.toString(),
+                    { binary: false },
+                    (error) => {
                         if (error != null) this.#fail(error);
-                    });
+                    },
+                );
             }
         } catch (error) {
             this.#fail(error);
@@ -504,8 +459,7 @@ export class WebServerChannel extends ChannelBase {
 
 function toServerBytes(data: unknown): Uint8Array {
     if (Buffer.isBuffer(data)) return data;
-    if (Array.isArray(data))
-        return Buffer.concat(data.map((value) => Buffer.from(value)));
+    if (Array.isArray(data)) return Buffer.concat(data.map((value) => Buffer.from(value)));
     if (data instanceof ArrayBuffer) return new Uint8Array(data);
     if (ArrayBuffer.isView(data))
         return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);

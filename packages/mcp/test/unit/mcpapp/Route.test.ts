@@ -13,7 +13,9 @@ function faultingHost(failAt?: number) {
         if (calls === failAt) throw new Error(`Cannot install ${kind}:${path}`);
         const id = Symbol();
         routes.set(id, `${kind}:${path}`);
-        return () => { routes.delete(id); };
+        return () => {
+            routes.delete(id);
+        };
     };
     return {
         http: {
@@ -26,7 +28,9 @@ function faultingHost(failAt?: number) {
 }
 
 const contexts = {
-    async validateForInstance() { throw new Error("Unexpected Context validation"); },
+    async validateForInstance() {
+        throw new Error("Unexpected Context validation");
+    },
 };
 
 function runtime() {
@@ -42,9 +46,17 @@ test("MCP App constructor undoes CORS middleware if static mounting fails", () =
 test("each Live registration stage rolls back prior routes and keeps other instances intact", () => {
     for (const failAt of [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]) {
         const port = faultingHost(failAt);
-        const route = new McpAppRoute(port.http, runtime(), contexts, "https://example.test/prefix");
+        const route = new McpAppRoute(
+            port.http,
+            runtime(),
+            contexts,
+            "https://example.test/prefix",
+        );
         const initial = port.routes();
-        assert.deepEqual(initial, ["middleware:/prefix/mcpapp/assets", "static:/prefix/mcpapp/assets"]);
+        assert.deepEqual(initial, [
+            "middleware:/prefix/mcpapp/assets",
+            "static:/prefix/mcpapp/assets",
+        ]);
         assert.throws(() => route.register("demo"), /Cannot install/u);
         assert.equal(route.has("demo"), false);
         assert.deepEqual(port.routes(), initial);

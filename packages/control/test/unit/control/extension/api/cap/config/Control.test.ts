@@ -34,19 +34,15 @@ const ownedDeclaration: ExtensionConfigDeclaration = {
     },
 };
 
-const lockRunner = (reg = new ObjectRegistry()) => ({ runExclusive: <T>(op: () => Promise<T>) => reg.withResourceLock("config.toml", op) });
+const lockRunner = (reg = new ObjectRegistry()) => ({
+    runExclusive: <T>(op: () => Promise<T>) => reg.withResourceLock("config.toml", op),
+});
 const noopCoreUpdate = async (): Promise<void> => undefined;
 
 test("Extension Config owns one schema-backed domain, emits committed paths, and fences stale generation writes", async () => {
-    const stateDirectory = await createTestTempDirectory(
-        "extension-config-owned",
-    );
+    const stateDirectory = await createTestTempDirectory("extension-config-owned");
     const registry = createCoreConfigRegistry();
-    const firstDefinition = extensionConfigDomainDefinition(
-        "example",
-        "gen-a",
-        ownedDeclaration,
-    );
+    const firstDefinition = extensionConfigDomainDefinition("example", "gen-a", ownedDeclaration);
     assert.ok(firstDefinition);
     registry.register(firstDefinition);
     const objectRegistry = new ObjectRegistry();
@@ -78,9 +74,7 @@ test("Extension Config owns one schema-backed domain, emits committed paths, and
         });
         assert.equal(await firstOwned.get("example.enabled"), true);
         assert.equal(await firstOwned.get("example.nested.count"), 2);
-        assert.deepEqual(firstChanges, [
-            ["example.enabled", "example.nested.count"],
-        ]);
+        assert.deepEqual(firstChanges, [["example.enabled", "example.nested.count"]]);
 
         await assert.rejects(
             async () =>
@@ -114,8 +108,7 @@ test("Extension Config owns one schema-backed domain, emits committed paths, and
             await secondOwned.update({ "example.nested.count": 3 });
             assert.equal(await firstOwned.get("example.nested.count"), 3);
             await assert.rejects(
-                async () =>
-                    await firstOwned.update({ "example.nested.count": 4 }),
+                async () => await firstOwned.update({ "example.nested.count": 4 }),
                 /not writable by this generation/u,
             );
         } finally {
@@ -128,9 +121,7 @@ test("Extension Config owns one schema-backed domain, emits committed paths, and
 });
 
 test("Extension Config reads only explicitly requested Core exports and filters change delivery", async () => {
-    const stateDirectory = await createTestTempDirectory(
-        "extension-config-access",
-    );
+    const stateDirectory = await createTestTempDirectory("extension-config-access");
     const registry = createCoreConfigRegistry();
     const objectRegistry = new ObjectRegistry();
     const coreConfig = createDefaultControlConfig();
@@ -156,14 +147,8 @@ test("Extension Config reads only explicitly requested Core exports and filters 
 
     try {
         await config.validate();
-        assert.equal(
-            await core.get("mcp.listenPort"),
-            coreConfig.mcp.listenPort,
-        );
-        await assert.rejects(
-            async () => await core.get("mcp.listenHost"),
-            /not authorized/u,
-        );
+        assert.equal(await core.get("mcp.listenPort"), coreConfig.mcp.listenPort);
+        await assert.rejects(async () => await core.get("mcp.listenHost"), /not authorized/u);
         await assert.rejects(
             async () => await core.update({ "observer.enabled": true }),
             /not authorized/u,
@@ -218,9 +203,7 @@ test("Extension Config reads only explicitly requested Core exports and filters 
 });
 
 test("Extension Config writes only explicitly requested read-write Core exports", async () => {
-    const stateDirectory = await createTestTempDirectory(
-        "extension-config-core-write",
-    );
+    const stateDirectory = await createTestTempDirectory("extension-config-core-write");
     const registry = createCoreConfigRegistry();
     const objectRegistry = new ObjectRegistry();
     let coreConfig = createDefaultControlConfig();
@@ -264,10 +247,7 @@ test("Extension Config writes only explicitly requested read-write Core exports"
                 "mcp.publicBaseUrl": "https://public.example.test/mcp",
             },
         ]);
-        assert.equal(
-            await core.get("mcp.publicBaseUrl"),
-            "https://public.example.test/mcp",
-        );
+        assert.equal(await core.get("mcp.publicBaseUrl"), "https://public.example.test/mcp");
         assert.deepEqual(changes, [["mcp.publicBaseUrl"]]);
         await assert.rejects(
             async () => await core.update({ "mcp.listenPort": 19000 }),

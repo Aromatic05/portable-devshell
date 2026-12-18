@@ -116,10 +116,12 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
         Arc::clone(&receives),
         resources,
     ));
-    let endpoint_context =
-        crate::transport::endpoint::EndpointContext::new(&config.instance, Arc::clone(&router) as Arc<dyn devshell_worker_core::rpc::RpcDispatcher>)
-            .with_stream_factory(ArtifactStreamFactory::new(payloads, receives))
-            .with_message_stream_factory(TerminalStreamFactory::new(router.terminals()));
+    let endpoint_context = crate::transport::endpoint::EndpointContext::new(
+        &config.instance,
+        Arc::clone(&router) as Arc<dyn devshell_worker_core::rpc::RpcDispatcher>,
+    )
+    .with_stream_factory(ArtifactStreamFactory::new(payloads, receives))
+    .with_message_stream_factory(TerminalStreamFactory::new(router.terminals()));
     payload_maintenance.schedule_maintenance();
     if config.reverse.is_some() {
         let _ = crate::transport::reverse::state::write(&instance_paths, "connecting", None, None);

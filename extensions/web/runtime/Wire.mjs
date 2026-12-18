@@ -35,7 +35,9 @@ export class WireDecoder {
         const records = [];
         let offset = 0;
         while (bytes.length - offset >= HEADER) {
-            const length = new DataView(bytes.buffer, bytes.byteOffset + offset, HEADER).getUint32(1);
+            const length = new DataView(bytes.buffer, bytes.byteOffset + offset, HEADER).getUint32(
+                1,
+            );
             if (length > MAX_RECORD) throw new RangeError("Web helper record is too large.");
             const end = offset + HEADER + length;
             if (end > bytes.length) break;
@@ -45,7 +47,9 @@ export class WireDecoder {
         const rest = bytes.subarray(offset);
         if (rest.byteLength === 0) {
             this.#rest = EMPTY_BUFFER;
-        } else if (rest.buffer.byteLength > Math.max(COMPACT_BUFFER_MIN_BYTES, rest.byteLength * 4)) {
+        } else if (
+            rest.buffer.byteLength > Math.max(COMPACT_BUFFER_MIN_BYTES, rest.byteLength * 4)
+        ) {
             this.#rest = rest.slice();
         } else {
             this.#rest = rest;

@@ -1,10 +1,7 @@
 import { registerHooks } from "node:module";
 import { after } from "node:test";
 
-if (
-    process.execArgv.includes("--test") ||
-    process.env.NODE_TEST_CONTEXT !== undefined
-) {
+if (process.execArgv.includes("--test") || process.env.NODE_TEST_CONTEXT !== undefined) {
     installTestWatchdog();
 }
 
@@ -21,14 +18,8 @@ function installTestWatchdog() {
             `global test watchdog timeout after ${testWatchdogTimeoutMs}ms\n${testWatchdogOrigin}`,
         );
         console.error(error.stack ?? error.message);
-        console.error(
-            "activeHandles",
-            summarizeObjects(process._getActiveHandles()),
-        );
-        console.error(
-            "activeRequests",
-            summarizeObjects(process._getActiveRequests()),
-        );
+        console.error("activeHandles", summarizeObjects(process._getActiveHandles()));
+        console.error("activeRequests", summarizeObjects(process._getActiveRequests()));
         process.exit(1);
     }, testWatchdogTimeoutMs);
     testWatchdog.unref();
@@ -50,10 +41,7 @@ function installTestWatchdog() {
 }
 
 const workspacePackages = new Map([
-    [
-        "@portable-devshell/core/audit",
-        new URL("../src/audit/Public.ts", import.meta.url).href,
-    ],
+    ["@portable-devshell/core/audit", new URL("../src/audit/Public.ts", import.meta.url).href],
     [
         "@portable-devshell/core/approval",
         new URL("../src/approval/Public.ts", import.meta.url).href,
@@ -62,10 +50,7 @@ const workspacePackages = new Map([
         "@portable-devshell/core/toolcall",
         new URL("../src/toolcall/Public.ts", import.meta.url).href,
     ],
-    [
-        "@portable-devshell/core/task",
-        new URL("../src/task/Public.ts", import.meta.url).href,
-    ],
+    ["@portable-devshell/core/task", new URL("../src/task/Public.ts", import.meta.url).href],
     [
         "@portable-devshell/core/terminal",
         new URL("../src/terminal/Public.ts", import.meta.url).href,
@@ -74,18 +59,14 @@ const workspacePackages = new Map([
         "@portable-devshell/core/instance",
         new URL("../src/instance/Public.ts", import.meta.url).href,
     ],
-    [
-        "@portable-devshell/shared",
-        new URL("../../shared/src/index.ts", import.meta.url).href,
-    ],
+    ["@portable-devshell/shared", new URL("../../shared/src/index.ts", import.meta.url).href],
     [
         "@portable-devshell/shared/testing",
         new URL("../../shared/src/testing.ts", import.meta.url).href,
     ],
     [
         "@portable-devshell/shared/transport/frame",
-        new URL("../../shared/src/transport/frame/Protocol.ts", import.meta.url)
-            .href,
+        new URL("../../shared/src/transport/frame/Protocol.ts", import.meta.url).href,
     ],
     [
         "@portable-devshell/shared/transport/error",
@@ -124,9 +105,7 @@ function summarizeObjects(items) {
 
         const constructorName = item.constructor?.name ?? "Unknown";
         const keys = Object.keys(item).slice(0, 5);
-        return keys.length === 0
-            ? constructorName
-            : `${constructorName}(${keys.join(",")})`;
+        return keys.length === 0 ? constructorName : `${constructorName}(${keys.join(",")})`;
     });
 }
 

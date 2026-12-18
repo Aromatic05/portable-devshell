@@ -14,10 +14,7 @@ import { requireTcpPort } from "../../../../../../test/TestHttpSupport.ts";
 import { chromiumTestOptions } from "../../../../../../test/TestPlatformSupport.ts";
 
 import { HttpHost } from "@portable-devshell/mcp/testing";
-import {
-    McpOAuthProtectedResource,
-    type McpOAuthApprovalService,
-} from "@portable-devshell/mcp";
+import { McpOAuthProtectedResource, type McpOAuthApprovalService } from "@portable-devshell/mcp";
 import {
     CONTROL_PROTOCOL_VERSION,
     controlWebBasePath,
@@ -61,10 +58,7 @@ test(
             "the SPA must complete the real control protocol handshake",
         );
         const preferenceDeadline = Date.now() + 5_000;
-        while (
-            runtime.calls.preferences === 0 &&
-            Date.now() < preferenceDeadline
-        ) {
+        while (runtime.calls.preferences === 0 && Date.now() < preferenceDeadline) {
             await page.waitForTimeout(25);
         }
         assert.equal(
@@ -101,12 +95,8 @@ test(
         await page.goto(`${runtime.origin}${runtime.basePath}/#/messages`, {
             waitUntil: "domcontentloaded",
         });
-        const heading = await page
-            .locator(".messages-thread-heading")
-            .boundingBox();
-        const prompt = await page
-            .locator(".messages-placeholder h3")
-            .boundingBox();
+        const heading = await page.locator(".messages-thread-heading").boundingBox();
+        const prompt = await page.locator(".messages-placeholder h3").boundingBox();
         assert.notEqual(heading, null);
         assert.notEqual(prompt, null);
         assert.ok(
@@ -143,12 +133,9 @@ test(
         await tokenInput.waitFor({ state: "visible" });
         await tokenInput.fill("wrong-token");
         await page.getByRole("button", { name: "Sign in" }).click();
-        await page
-            .getByRole("alert")
-            .filter({ hasText: "Sign-in was not accepted." })
-            .waitFor({
-                state: "visible",
-            });
+        await page.getByRole("alert").filter({ hasText: "Sign-in was not accepted." }).waitFor({
+            state: "visible",
+        });
         assert.equal(
             runtime.calls.hello,
             0,
@@ -182,14 +169,11 @@ test(
         const logoutResponse = page.waitForResponse(
             (response) =>
                 response.request().method() === "DELETE" &&
-                new URL(response.url()).pathname ===
-                    `${runtime.basePath}/session`,
+                new URL(response.url()).pathname === `${runtime.basePath}/session`,
         );
         await page.getByRole("button", { name: "Log out" }).click();
         assert.equal((await logoutResponse).status(), 204);
-        await page
-            .getByRole("button", { name: "Sign in" })
-            .waitFor({ state: "visible" });
+        await page.getByRole("button", { name: "Sign in" }).waitFor({ state: "visible" });
         assert.equal(
             (await page.context().cookies()).some(
                 (cookie) => cookie.name === "devshell_web_session",
@@ -237,10 +221,7 @@ test(
             approvals!,
             `${runtime.origin}${runtime.basePath}/`,
         );
-        assert.deepEqual([...approvedKinds].sort(), [
-            "authorization",
-            "registration",
-        ]);
+        assert.deepEqual([...approvedKinds].sort(), ["authorization", "registration"]);
         await assertOverview(page, runtime.calls);
 
         assert.equal(
@@ -394,12 +375,8 @@ async function startBrowserRuntime(options: {
 }
 
 async function buildBrowserAssets(outputDirectory: string): Promise<void> {
-    const require = createRequire(
-        new URL("../../../../../web/package.json", import.meta.url),
-    );
-    const viteModule = (await import(
-        pathToFileURL(require.resolve("vite")).href
-    )) as {
+    const require = createRequire(new URL("../../../../../web/package.json", import.meta.url));
+    const viteModule = (await import(pathToFileURL(require.resolve("vite")).href)) as {
         build(options: {
             build: { emptyOutDir: boolean; outDir: string };
             logLevel: "silent";
@@ -430,11 +407,7 @@ function createRouteHosts(calls: {
                             handle: () => {
                                 calls.hello += 1;
                                 return {
-                                    capabilities: [
-                                        "request",
-                                        "stream",
-                                        "streamResume",
-                                    ],
+                                    capabilities: ["request", "stream", "streamResume"],
                                     protocolVersion: CONTROL_PROTOCOL_VERSION,
                                 };
                             },
@@ -443,9 +416,7 @@ function createRouteHosts(calls: {
                 },
                 {
                     name: "mcp",
-                    operations: [
-                        { name: "status", handle: () => ({ running: false }) },
-                    ],
+                    operations: [{ name: "status", handle: () => ({ running: false }) }],
                 },
                 {
                     name: "object",
@@ -510,19 +481,29 @@ function createRouteHosts(calls: {
                                         break;
                                     case "/extensions/comment/capabilities/message:preferences":
                                         calls.preferences += 1;
-                                        value = { hiddenContexts: {}, orderByWorkspace: {}, titles: {}, version: 1, workspaceOrder: [] };
+                                        value = {
+                                            hiddenContexts: {},
+                                            orderByWorkspace: {},
+                                            titles: {},
+                                            version: 1,
+                                            workspaceOrder: [],
+                                        };
                                         break;
                                     case "/extensions/comment/capabilities/message:updatePreferences":
-                                        value = { hiddenContexts: {}, orderByWorkspace: {}, titles: {}, version: 1, workspaceOrder: [] };
+                                        value = {
+                                            hiddenContexts: {},
+                                            orderByWorkspace: {},
+                                            titles: {},
+                                            version: 1,
+                                            workspaceOrder: [],
+                                        };
                                         break;
                                     case "/control/overview:get":
                                         calls.overview += 1;
                                         value = overviewPayload();
                                         break;
                                     default:
-                                        throw new Error(
-                                            `Unexpected object invoke: ${key}`,
-                                        );
+                                        throw new Error(`Unexpected object invoke: ${key}`);
                                 }
                                 return value;
                             },
@@ -557,9 +538,7 @@ function overviewPayload(): JsonValue {
 
 async function launchBrowser(): Promise<Browser> {
     if (CHROMIUM_EXECUTABLE === undefined) {
-        throw new Error(
-            "A Chromium executable is required for this browser test.",
-        );
+        throw new Error("A Chromium executable is required for this browser test.");
     }
     return await chromium.launch({
         executablePath: CHROMIUM_EXECUTABLE,
@@ -577,10 +556,7 @@ function resolveChromiumExecutable(): string | undefined {
         "/usr/bin/google-chrome",
         "/usr/bin/google-chrome-stable",
         "/opt/google/chrome/chrome",
-    ].filter(
-        (candidate): candidate is string =>
-            candidate !== undefined && candidate.length > 0,
-    );
+    ].filter((candidate): candidate is string => candidate !== undefined && candidate.length > 0);
     return candidates.find((candidate) => existsSync(candidate));
 }
 
@@ -602,9 +578,7 @@ async function guardedPage(browser: Browser): Promise<GuardedPage> {
             );
         }
     });
-    page.on("pageerror", (error) =>
-        page.__browserFailures.push(`pageerror: ${error.message}`),
-    );
+    page.on("pageerror", (error) => page.__browserFailures.push(`pageerror: ${error.message}`));
     page.on("requestfailed", (request) => {
         page.__browserFailures.push(
             `requestfailed: ${request.method()} ${request.url()} ${request.failure()?.errorText ?? ""}`,
@@ -619,17 +593,10 @@ async function guardedPage(browser: Browser): Promise<GuardedPage> {
 }
 
 function assertPageHealthy(page: GuardedPage): void {
-    assert.deepEqual(
-        page.__browserFailures,
-        [],
-        page.__browserResponses.join("\n"),
-    );
+    assert.deepEqual(page.__browserFailures, [], page.__browserResponses.join("\n"));
 }
 
-async function assertOverview(
-    page: Page,
-    calls: { overview: number },
-): Promise<void> {
+async function assertOverview(page: Page, calls: { overview: number }): Promise<void> {
     try {
         await page.getByRole("heading", { name: "Overview" }).waitFor({
             state: "visible",
@@ -655,11 +622,7 @@ async function assertOverview(
     while (calls.overview === 0 && Date.now() < deadline) {
         await page.waitForTimeout(25);
     }
-    assert.equal(
-        calls.overview > 0,
-        true,
-        "the SPA must load the real Overview read model",
-    );
+    assert.equal(calls.overview > 0, true, "the SPA must load the real Overview read model");
 }
 
 async function approveBrowserFlow(
@@ -676,11 +639,7 @@ async function approveBrowserFlow(
         const url = page.url();
         if (url.includes("/interaction/")) sawInteraction = true;
         for (const approval of await approvals.list()) {
-            if (
-                approval.status !== "pending" ||
-                approvedIds.has(approval.approvalId)
-            )
-                continue;
+            if (approval.status !== "pending" || approvedIds.has(approval.approvalId)) continue;
             await approvals.decide(approval.approvalId, "approve", "web");
             approvedIds.add(approval.approvalId);
             kinds.add(approval.kind);

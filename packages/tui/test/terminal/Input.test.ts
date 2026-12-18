@@ -4,10 +4,10 @@ import { stripBracketedPasteMarkers } from "../../src/terminal/Input.js";
 
 {
     test("strips complete bracketed paste markers and keeps the pasted text", () => {
-        assert.deepEqual(
-            stripBracketedPasteMarkers("\u001B[200~hello\nworld\u001B[201~"),
-            { partial: "", text: "hello\nworld" },
-        );
+        assert.deepEqual(stripBracketedPasteMarkers("\u001B[200~hello\nworld\u001B[201~"), {
+            partial: "",
+            text: "hello\nworld",
+        });
     });
 
     test("holds back a trailing partial marker so a split paste still copies cleanly", () => {

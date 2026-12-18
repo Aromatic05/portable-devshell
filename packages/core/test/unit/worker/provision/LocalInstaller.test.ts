@@ -1,16 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-    access,
-    mkdir,
-    readFile,
-    readlink,
-    rename,
-    rm,
-    utimes,
-    writeFile,
-} from "node:fs/promises";
+import { access, mkdir, readFile, readlink, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -22,10 +13,7 @@ import { createTestTempDirectory } from "../../../../../../test/TestTempDirector
 test(
     "WorkerInstallerLocal returns an executable pinned to the installed asset",
     {
-        skip:
-            process.platform === "win32"
-                ? "requires Unix executable semantics"
-                : false,
+        skip: process.platform === "win32" ? "requires Unix executable semantics" : false,
     },
     async (t) => {
         const devshellHomeDirectory = await createTestTempDirectory("home");
@@ -48,32 +36,19 @@ test(
             target,
         );
 
-        assert.equal(
-            await readFile(executable, "utf8"),
-            contents.toString("utf8"),
-        );
-        assert.equal(
-            execFileSync(executable, { encoding: "utf8" }).trim(),
-            "local",
-        );
+        assert.equal(await readFile(executable, "utf8"), contents.toString("utf8"));
+        assert.equal(execFileSync(executable, { encoding: "utf8" }).trim(), "local");
     },
 );
 
 test(
     "WorkerInstallerLocal pins each concurrent Unix install to its requested asset",
     {
-        skip:
-            process.platform === "win32"
-                ? "Unix aliases are not used on Windows"
-                : false,
+        skip: process.platform === "win32" ? "Unix aliases are not used on Windows" : false,
     },
     async (t) => {
-        const devshellHomeDirectory = await createTestTempDirectory(
-            "home-concurrent-assets",
-        );
-        const workerDirectory = await createTestTempDirectory(
-            "worker-concurrent-assets",
-        );
+        const devshellHomeDirectory = await createTestTempDirectory("home-concurrent-assets");
+        const workerDirectory = await createTestTempDirectory("worker-concurrent-assets");
         t.after(async () => {
             await rm(devshellHomeDirectory, { recursive: true, force: true });
             await rm(workerDirectory, { recursive: true, force: true });
@@ -103,31 +78,19 @@ test(
         ]);
 
         assert.notEqual(firstExecutable, secondExecutable);
-        assert.equal(
-            await readFile(firstExecutable, "utf8"),
-            first.toString("utf8"),
-        );
-        assert.equal(
-            await readFile(secondExecutable, "utf8"),
-            second.toString("utf8"),
-        );
+        assert.equal(await readFile(firstExecutable, "utf8"), first.toString("utf8"));
+        assert.equal(await readFile(secondExecutable, "utf8"), second.toString("utf8"));
     },
 );
 
 test(
     "WorkerInstallerLocal prunes stale worker generations only after successful activation",
     {
-        skip:
-            process.platform === "win32"
-                ? "requires Unix symlink semantics"
-                : false,
+        skip: process.platform === "win32" ? "requires Unix symlink semantics" : false,
     },
     async (t) => {
-        const devshellHomeDirectory =
-            await createTestTempDirectory("home-generation-gc");
-        const workerDirectory = await createTestTempDirectory(
-            "worker-generation-gc",
-        );
+        const devshellHomeDirectory = await createTestTempDirectory("home-generation-gc");
+        const workerDirectory = await createTestTempDirectory("worker-generation-gc");
         t.after(async () => {
             await rm(devshellHomeDirectory, { recursive: true, force: true });
             await rm(workerDirectory, { recursive: true, force: true });
@@ -171,9 +134,7 @@ test(
         );
         const nextPath = join(workerDirectory, "worker-next");
         const nextContents = Buffer.from("worker-next", "utf8");
-        const nextSha256 = createHash("sha256")
-            .update(nextContents)
-            .digest("hex");
+        const nextSha256 = createHash("sha256").update(nextContents).digest("hex");
         await writeFile(nextPath, nextContents, { mode: 0o755 });
         await installer.ensure(
             devshellHomeDirectory,
@@ -187,14 +148,10 @@ test(
 test(
     "WorkerInstallerLocal repairs corrupted content and preserves the old alias when activation fails",
     {
-        skip:
-            process.platform === "win32"
-                ? "requires Unix symlink semantics"
-                : false,
+        skip: process.platform === "win32" ? "requires Unix symlink semantics" : false,
     },
     async (t) => {
-        const devshellHomeDirectory =
-            await createTestTempDirectory("home-repair");
+        const devshellHomeDirectory = await createTestTempDirectory("home-repair");
         const workerDirectory = await createTestTempDirectory("worker-repair");
         t.after(async () => {
             await rm(devshellHomeDirectory, { recursive: true, force: true });
@@ -212,11 +169,7 @@ test(
             createAsset(firstPath, firstSha, target),
             target,
         );
-        const alias = join(
-            devshellHomeDirectory,
-            "bin",
-            `devshell-worker-${target.key}`,
-        );
+        const alias = join(devshellHomeDirectory, "bin", `devshell-worker-${target.key}`);
         const previousTarget = await readlink(alias);
 
         const installed = join(
@@ -238,22 +191,14 @@ test(
         const second = Buffer.from("worker-v2", "utf8");
         const secondSha = createHash("sha256").update(second).digest("hex");
         await writeFile(secondPath, second, { mode: 0o755 });
-        const stale = join(
-            devshellHomeDirectory,
-            "workers",
-            target.key,
-            "c".repeat(64),
-        );
+        const stale = join(devshellHomeDirectory, "workers", target.key, "c".repeat(64));
         await mkdir(stale, { recursive: true });
         const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1_000);
         await utimes(stale, old, old);
         const failing = new WorkerInstallerLocal({
             fileSystem: {
                 rename: async (source, destination) => {
-                    if (
-                        String(source).includes(".next-") &&
-                        destination === alias
-                    ) {
+                    if (String(source).includes(".next-") && destination === alias) {
                         throw new Error("injected alias activation failure");
                     }
                     await rename(source, destination);
@@ -275,8 +220,7 @@ test(
 );
 
 test("WorkerInstallerLocal rejects a bundle whose declared checksum does not match its bytes", async (t) => {
-    const devshellHomeDirectory =
-        await createTestTempDirectory("home-mismatch");
+    const devshellHomeDirectory = await createTestTempDirectory("home-mismatch");
     const workerDirectory = await createTestTempDirectory("worker-mismatch");
     t.after(async () => {
         await rm(devshellHomeDirectory, { recursive: true, force: true });
@@ -292,8 +236,7 @@ test("WorkerInstallerLocal rejects a bundle whose declared checksum does not mat
             createAsset(binaryPath, "0".repeat(64), target),
             target,
         ),
-        (error: unknown) =>
-            (error as { code?: string }).code === "core.workerProvisionFailed",
+        (error: unknown) => (error as { code?: string }).code === "core.workerProvisionFailed",
     );
 });
 
@@ -320,34 +263,18 @@ test("WorkerInstallerLocal installs and replaces a Windows executable without re
 
     assert.equal(
         executable,
-        join(
-            devshellHomeDirectory,
-            "workers",
-            target.key,
-            sha256,
-            "devshell-worker.exe",
-        ),
+        join(devshellHomeDirectory, "workers", target.key, sha256, "devshell-worker.exe"),
     );
     assert.equal(
         await readFile(
-            join(
-                devshellHomeDirectory,
-                "workers",
-                target.key,
-                sha256,
-                "devshell-worker.exe",
-            ),
+            join(devshellHomeDirectory, "workers", target.key, sha256, "devshell-worker.exe"),
             "utf8",
         ),
         contents.toString("utf8"),
     );
     assert.equal(
         await readFile(
-            join(
-                devshellHomeDirectory,
-                "bin",
-                `devshell-worker-${target.key}.exe`,
-            ),
+            join(devshellHomeDirectory, "bin", `devshell-worker-${target.key}.exe`),
             "utf8",
         ),
         contents.toString("utf8"),
@@ -363,21 +290,11 @@ test("WorkerInstallerLocal installs and replaces a Windows executable without re
     );
     assert.equal(
         nextExecutable,
-        join(
-            devshellHomeDirectory,
-            "workers",
-            target.key,
-            nextSha256,
-            "devshell-worker.exe",
-        ),
+        join(devshellHomeDirectory, "workers", target.key, nextSha256, "devshell-worker.exe"),
     );
     assert.equal(
         await readFile(
-            join(
-                devshellHomeDirectory,
-                "bin",
-                `devshell-worker-${target.key}.exe`,
-            ),
+            join(devshellHomeDirectory, "bin", `devshell-worker-${target.key}.exe`),
             "utf8",
         ),
         nextContents.toString("utf8"),
@@ -385,12 +302,8 @@ test("WorkerInstallerLocal installs and replaces a Windows executable without re
 });
 
 test("WorkerInstallerLocal repairs corrupted Windows target content before activation", async (t) => {
-    const devshellHomeDirectory = await createTestTempDirectory(
-        "home-windows-repair",
-    );
-    const workerDirectory = await createTestTempDirectory(
-        "worker-windows-repair",
-    );
+    const devshellHomeDirectory = await createTestTempDirectory("home-windows-repair");
+    const workerDirectory = await createTestTempDirectory("worker-windows-repair");
     t.after(async () => {
         await rm(devshellHomeDirectory, { recursive: true, force: true });
         await rm(workerDirectory, { recursive: true, force: true });
@@ -403,11 +316,7 @@ test("WorkerInstallerLocal repairs corrupted Windows target content before activ
     await writeFile(binaryPath, contents);
 
     const installer = new WorkerInstallerLocal();
-    await installer.ensure(
-        devshellHomeDirectory,
-        createAsset(binaryPath, sha256, target),
-        target,
-    );
+    await installer.ensure(devshellHomeDirectory, createAsset(binaryPath, sha256, target), target);
     const installed = join(
         devshellHomeDirectory,
         "workers",
@@ -417,20 +326,12 @@ test("WorkerInstallerLocal repairs corrupted Windows target content before activ
     );
     await writeFile(installed, "corrupt", "utf8");
 
-    await installer.ensure(
-        devshellHomeDirectory,
-        createAsset(binaryPath, sha256, target),
-        target,
-    );
+    await installer.ensure(devshellHomeDirectory, createAsset(binaryPath, sha256, target), target);
 
     assert.equal(await readFile(installed, "utf8"), contents.toString("utf8"));
     assert.equal(
         await readFile(
-            join(
-                devshellHomeDirectory,
-                "bin",
-                `devshell-worker-${target.key}.exe`,
-            ),
+            join(devshellHomeDirectory, "bin", `devshell-worker-${target.key}.exe`),
             "utf8",
         ),
         contents.toString("utf8"),
@@ -438,12 +339,8 @@ test("WorkerInstallerLocal repairs corrupted Windows target content before activ
 });
 
 test("WorkerInstallerLocal preserves the active Windows alias when replacement activation fails", async (t) => {
-    const devshellHomeDirectory = await createTestTempDirectory(
-        "home-windows-activation",
-    );
-    const workerDirectory = await createTestTempDirectory(
-        "worker-windows-activation",
-    );
+    const devshellHomeDirectory = await createTestTempDirectory("home-windows-activation");
+    const workerDirectory = await createTestTempDirectory("worker-windows-activation");
     t.after(async () => {
         await rm(devshellHomeDirectory, { recursive: true, force: true });
         await rm(workerDirectory, { recursive: true, force: true });
@@ -460,11 +357,7 @@ test("WorkerInstallerLocal preserves the active Windows alias when replacement a
         createAsset(binaryPath, firstSha, target),
         target,
     );
-    const alias = join(
-        devshellHomeDirectory,
-        "bin",
-        `devshell-worker-${target.key}.exe`,
-    );
+    const alias = join(devshellHomeDirectory, "bin", `devshell-worker-${target.key}.exe`);
     assert.equal(await readFile(alias, "utf8"), first.toString("utf8"));
 
     const second = Buffer.from("windows-worker-v2", "utf8");
@@ -473,13 +366,8 @@ test("WorkerInstallerLocal preserves the active Windows alias when replacement a
     const failing = new WorkerInstallerLocal({
         fileSystem: {
             rename: async (source, destination) => {
-                if (
-                    String(source).includes(".next-") &&
-                    destination === alias
-                ) {
-                    throw new Error(
-                        "injected Windows alias activation failure",
-                    );
+                if (String(source).includes(".next-") && destination === alias) {
+                    throw new Error("injected Windows alias activation failure");
                 }
                 await rename(source, destination);
             },
@@ -487,11 +375,7 @@ test("WorkerInstallerLocal preserves the active Windows alias when replacement a
     });
 
     await assert.rejects(
-        failing.ensure(
-            devshellHomeDirectory,
-            createAsset(binaryPath, secondSha, target),
-            target,
-        ),
+        failing.ensure(devshellHomeDirectory, createAsset(binaryPath, secondSha, target), target),
         /injected Windows alias activation failure/u,
     );
     assert.equal(await readFile(alias, "utf8"), first.toString("utf8"));
@@ -522,17 +406,11 @@ test("WorkerInstallerLocal rejects asset target mismatch", async (t) => {
         ),
         (error: unknown) => {
             assert.ok(typeof error === "object" && error !== null);
-            assert.equal(
-                (error as { code?: string }).code,
-                "core.workerProvisionFailed",
-            );
-            assert.deepEqual(
-                (error as { details?: Record<string, unknown> }).details,
-                {
-                    assetTargetKey: "darwin-arm64",
-                    targetKey: "linux-x64",
-                },
-            );
+            assert.equal((error as { code?: string }).code, "core.workerProvisionFailed");
+            assert.deepEqual((error as { details?: Record<string, unknown> }).details, {
+                assetTargetKey: "darwin-arm64",
+                targetKey: "linux-x64",
+            });
             return true;
         },
     );

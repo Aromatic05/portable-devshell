@@ -1,25 +1,53 @@
 import {
-    contextErrorCodes, createRemoteError, type ContextEnvironment, type ContextEnvironmentCleanup,
-    type ContextExternalBinding, type ContextRecord,
+    contextErrorCodes,
+    createRemoteError,
+    type ContextEnvironment,
+    type ContextEnvironmentCleanup,
+    type ContextExternalBinding,
+    type ContextRecord,
     Input,
 } from "@portable-devshell/shared";
 import {
-    parseContextEnvironments, type ContextRemoteInstanceHandle, type ContextStoredRecord,
+    parseContextEnvironments,
+    type ContextRemoteInstanceHandle,
+    type ContextStoredRecord,
 } from "../Model.js";
 
 const contextError = (code: string, message: string, details?: Record<string, string>) =>
-    createRemoteError({ code, ...(details === undefined ? {} : { details }), message, retryable: false });
+    createRemoteError({
+        code,
+        ...(details === undefined ? {} : { details }),
+        message,
+        retryable: false,
+    });
 
 export const invalidContext = (ctxId: string) =>
-    contextError(contextErrorCodes.invalid, "ctxId is invalid for the current environment.", { ctxId });
+    contextError(contextErrorCodes.invalid, "ctxId is invalid for the current environment.", {
+        ctxId,
+    });
 export const invalidRemoteHandle = (ctxId: string) =>
-    contextError(contextErrorCodes.invalid, "Remote instance handle is invalid for the current Context. Obtain a current handle with devshell instance list or status.", { ctxId });
+    contextError(
+        contextErrorCodes.invalid,
+        "Remote instance handle is invalid for the current Context. Obtain a current handle with devshell instance list or status.",
+        { ctxId },
+    );
 export const maskedInstance = (ctxId: string, instance: string) =>
-    contextError(contextErrorCodes.instanceMasked, "This remote instance is permanently masked for the lifetime of the current Context.", { ctxId, instance });
+    contextError(
+        contextErrorCodes.instanceMasked,
+        "This remote instance is permanently masked for the lifetime of the current Context.",
+        { ctxId, instance },
+    );
 export const invalidExternalBinding = () =>
-    contextError(contextErrorCodes.invalid, "No valid Context is bound to the current external identity.");
+    contextError(
+        contextErrorCodes.invalid,
+        "No valid Context is bound to the current external identity.",
+    );
 export const disabledContext = (ctxId: string) =>
-    contextError(contextErrorCodes.disabled, "ctxId is disabled and cannot be reactivated. Call environ_info with workspace to establish a new active Context.", { ctxId });
+    contextError(
+        contextErrorCodes.disabled,
+        "ctxId is disabled and cannot be reactivated. Call environ_info with workspace to establish a new active Context.",
+        { ctxId },
+    );
 
 export const isCtxId = (value: string): boolean => value.startsWith("ctx-") && value.length > 4;
 
@@ -43,8 +71,10 @@ export function cloneRecordForRead(record: ContextStoredRecord, now: number): Co
         : cloned;
 }
 
-export const contextEnvironment = (record: ContextRecord, instance: string): ContextEnvironment | undefined =>
-    record.environments.find((env) => env.instance === instance);
+export const contextEnvironment = (
+    record: ContextRecord,
+    instance: string,
+): ContextEnvironment | undefined => record.environments.find((env) => env.instance === instance);
 export const contextEntryInstance = (
     record: Pick<ContextStoredRecord, "entryInstance" | "environments">,
 ): string | undefined => record.entryInstance ?? record.environments[0]?.instance;
@@ -55,10 +85,19 @@ export function parseRecord(value: unknown): ContextStoredRecord | undefined {
     const parsedBindings = parseList(raw.externalBindings, parseExternalBinding);
     const remoteInstanceHandles = parseList(raw.remoteInstanceHandles, parseRemoteInstanceHandle);
     const maskedInstances = parseList(raw.maskedInstances, parseNonEmptyString);
-    if (parsedBindings === undefined || remoteInstanceHandles === undefined || maskedInstances === undefined)
+    if (
+        parsedBindings === undefined ||
+        remoteInstanceHandles === undefined ||
+        maskedInstances === undefined
+    )
         return undefined;
-    const pendingEnvironmentCleanup = parseList(raw.pendingEnvironmentCleanup, parseEnvironmentCleanup, true);
-    if (pendingEnvironmentCleanup === undefined) throw new Error("Invalid Context environment cleanup state.");
+    const pendingEnvironmentCleanup = parseList(
+        raw.pendingEnvironmentCleanup,
+        parseEnvironmentCleanup,
+        true,
+    );
+    if (pendingEnvironmentCleanup === undefined)
+        throw new Error("Invalid Context environment cleanup state.");
     if (
         !hasValidCommonFields(raw) ||
         (raw.autoRemote !== undefined && typeof raw.autoRemote !== "boolean") ||
@@ -76,10 +115,14 @@ export function parseRecord(value: unknown): ContextStoredRecord | undefined {
     const environments = parseContextEnvironments(raw.environments);
     if (environments === undefined) return undefined;
     const externalBindings = uniqueExternalBindings(parsedBindings);
-    const entryInstance = isNonEmptyString(raw.entryInstance) ? raw.entryInstance : environments[0]?.instance;
+    const entryInstance = isNonEmptyString(raw.entryInstance)
+        ? raw.entryInstance
+        : environments[0]?.instance;
     return {
         ...(raw.autoRemote === true ? { autoRemote: true } : {}),
-        ...(raw.cleanupPending === undefined ? {} : { cleanupPending: raw.cleanupPending as boolean }),
+        ...(raw.cleanupPending === undefined
+            ? {}
+            : { cleanupPending: raw.cleanupPending as boolean }),
         retiredEnvironmentInstances: raw.retiredEnvironmentInstances as string[] | undefined,
         createdAt: raw.createdAt as string,
         ctxId: raw.ctxId as string,
@@ -99,7 +142,10 @@ export function parseRecord(value: unknown): ContextStoredRecord | undefined {
 export function parseRemoteInstanceHandle(value: unknown): ContextRemoteInstanceHandle | undefined {
     if (!Input.isRecord(value)) return undefined;
     const { handle, instance } = value;
-    return typeof handle === "string" && handle.startsWith("ih-") && handle.length > 3 && isNonEmptyString(instance)
+    return typeof handle === "string" &&
+        handle.startsWith("ih-") &&
+        handle.length > 3 &&
+        isNonEmptyString(instance)
         ? { handle, instance }
         : undefined;
 }
@@ -107,28 +153,46 @@ export function parseRemoteInstanceHandle(value: unknown): ContextRemoteInstance
 export function parseEnvironmentCleanup(value: unknown): ContextEnvironmentCleanup | undefined {
     if (!Input.isRecord(value) || !isNonEmptyString(value.instance)) return undefined;
     const deferral = value.deferWhileActive === true ? { deferWhileActive: true as const } : {};
-    if (value.kind === "instance_reference") return { ...deferral, instance: value.instance, kind: "instance_reference" };
+    if (value.kind === "instance_reference")
+        return { ...deferral, instance: value.instance, kind: "instance_reference" };
     if (value.kind === "alerts" && isNonEmptyString(value.workspace))
-        return { ...deferral, instance: value.instance, kind: "alerts", workspace: value.workspace };
+        return {
+            ...deferral,
+            instance: value.instance,
+            kind: "alerts",
+            workspace: value.workspace,
+        };
     return undefined;
 }
 
-export const sameEnvironmentCleanup = (left: ContextEnvironmentCleanup, right: ContextEnvironmentCleanup): boolean =>
+export const sameEnvironmentCleanup = (
+    left: ContextEnvironmentCleanup,
+    right: ContextEnvironmentCleanup,
+): boolean =>
     left.kind === right.kind &&
     left.instance === right.instance &&
     (left.kind !== "alerts" || (right.kind === "alerts" && left.workspace === right.workspace));
 
-export function appendEnvironmentCleanup(record: ContextStoredRecord, cleanup: ContextEnvironmentCleanup): void {
-    if ((record.pendingEnvironmentCleanup ?? []).some((c) => sameEnvironmentCleanup(c, cleanup))) return;
-    record.pendingEnvironmentCleanup = [...(record.pendingEnvironmentCleanup ?? []), { ...cleanup }];
+export function appendEnvironmentCleanup(
+    record: ContextStoredRecord,
+    cleanup: ContextEnvironmentCleanup,
+): void {
+    if ((record.pendingEnvironmentCleanup ?? []).some((c) => sameEnvironmentCleanup(c, cleanup)))
+        return;
+    record.pendingEnvironmentCleanup = [
+        ...(record.pendingEnvironmentCleanup ?? []),
+        { ...cleanup },
+    ];
 }
 
 export const parseExternalBinding = (value: unknown): ContextExternalBinding | undefined =>
     isExternalBinding(value) ? { ...value } : undefined;
 export const isExternalBinding = (value: unknown): value is ContextExternalBinding =>
     Input.isRecord(value) && isNonEmptyString(value.kind) && isNonEmptyString(value.value);
-export const sameExternalBinding = (left: ContextExternalBinding, right: ContextExternalBinding): boolean =>
-    left.kind === right.kind && left.value === right.value;
+export const sameExternalBinding = (
+    left: ContextExternalBinding,
+    right: ContextExternalBinding,
+): boolean => left.kind === right.kind && left.value === right.value;
 
 export function bindExternalRecord(
     contexts: Iterable<ContextStoredRecord>,
@@ -138,20 +202,30 @@ export function bindExternalRecord(
 ): void {
     for (const existing of contexts) {
         if (existing.principal !== principal) continue;
-        const remaining = (existing.externalBindings ?? []).filter((c) => !sameExternalBinding(c, external));
+        const remaining = (existing.externalBindings ?? []).filter(
+            (c) => !sameExternalBinding(c, external),
+        );
         existing.externalBindings = remaining.length === 0 ? undefined : remaining;
     }
     record.externalBindings = [...(record.externalBindings ?? []), { ...external }];
 }
 
-export function uniqueExternalBindings(bindings: ContextExternalBinding[]): ContextExternalBinding[] {
+export function uniqueExternalBindings(
+    bindings: ContextExternalBinding[],
+): ContextExternalBinding[] {
     return [...new Map(bindings.map((b) => [`${b.kind}\0${b.value}`, b])).values()];
 }
 
-const isNonEmptyString = (value: unknown): value is string => typeof value === "string" && value.length > 0;
-const parseNonEmptyString = (value: unknown): string | undefined => (isNonEmptyString(value) ? value : undefined);
+const isNonEmptyString = (value: unknown): value is string =>
+    typeof value === "string" && value.length > 0;
+const parseNonEmptyString = (value: unknown): string | undefined =>
+    isNonEmptyString(value) ? value : undefined;
 
-function parseList<T>(value: unknown, parse: (item: unknown) => T | undefined, requireArray = false): T[] | undefined {
+function parseList<T>(
+    value: unknown,
+    parse: (item: unknown) => T | undefined,
+    requireArray = false,
+): T[] | undefined {
     if (value === undefined) return [];
     if (!Array.isArray(value)) return requireArray ? undefined : [];
     const items: T[] = [];
@@ -164,8 +238,11 @@ function parseList<T>(value: unknown, parse: (item: unknown) => T | undefined, r
 }
 
 const hasValidCommonFields = (raw: Record<string, unknown>): boolean =>
-    typeof raw.ctxId === "string" && isCtxId(raw.ctxId) &&
-    typeof raw.principal === "string" && typeof raw.createdAt === "string" &&
-    typeof raw.lastAccessedAt === "string" && typeof raw.expiresAt === "string" &&
+    typeof raw.ctxId === "string" &&
+    isCtxId(raw.ctxId) &&
+    typeof raw.principal === "string" &&
+    typeof raw.createdAt === "string" &&
+    typeof raw.lastAccessedAt === "string" &&
+    typeof raw.expiresAt === "string" &&
     (raw.cleanupPending === undefined || typeof raw.cleanupPending === "boolean") &&
     (raw.status === "active" || raw.status === "expired" || raw.status === "disabled");

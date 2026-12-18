@@ -28,7 +28,10 @@ pub(super) struct ReverseBridge {
 }
 
 impl ReverseBridge {
-    pub(super) fn new(transport_endpoint: PathBuf, router: Arc<dyn devshell_worker_core::rpc::RpcDispatcher>) -> Self {
+    pub(super) fn new(
+        transport_endpoint: PathBuf,
+        router: Arc<dyn devshell_worker_core::rpc::RpcDispatcher>,
+    ) -> Self {
         Self {
             output: Mutex::new(None),
             pending: Mutex::new(VecDeque::new()),

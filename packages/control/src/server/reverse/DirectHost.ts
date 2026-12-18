@@ -140,9 +140,9 @@ export class ReverseDirectHost {
         });
     }
 
-    createEndpointsMessage(
-        options?: { allowEmpty?: boolean },
-    ): ReverseDirectEndpointsControlMessage | undefined {
+    createEndpointsMessage(options?: {
+        allowEmpty?: boolean;
+    }): ReverseDirectEndpointsControlMessage | undefined {
         const spkiSha256 = this.#certificate?.spkiSha256;
         const port = this.listeningPort;
         if (spkiSha256 === undefined || port === undefined) return undefined;
@@ -185,9 +185,7 @@ export class ReverseDirectHost {
     #issueProbeToken(ttlSec: number): string {
         const expiresAtMs = Date.now() + ttlSec * 1000;
         const payload = String(expiresAtMs);
-        const mac = createHmac("sha256", this.#probeSecret)
-            .update(payload)
-            .digest("base64url");
+        const mac = createHmac("sha256", this.#probeSecret).update(payload).digest("base64url");
         return `${payload}.${mac}`;
     }
 
@@ -205,8 +203,7 @@ export class ReverseDirectHost {
         const receivedBuf = Buffer.from(received, "utf8");
         const expectedBuf = Buffer.from(expected, "utf8");
         return (
-            receivedBuf.length === expectedBuf.length &&
-            timingSafeEqual(receivedBuf, expectedBuf)
+            receivedBuf.length === expectedBuf.length && timingSafeEqual(receivedBuf, expectedBuf)
         );
     }
 }

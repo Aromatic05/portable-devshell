@@ -28,10 +28,7 @@ export class WebOperationCoordinator {
         action: (signal: AbortSignal) => Promise<void>,
     ): Promise<boolean> {
         const state = this.access.getState();
-        if (
-            !this.access.isCurrent(generation) ||
-            state.operations[operation] !== undefined
-        )
+        if (!this.access.isCurrent(generation) || state.operations[operation] !== undefined)
             return false;
 
         const controller = new AbortController();
@@ -51,10 +48,7 @@ export class WebOperationCoordinator {
                 operationLabel(operation),
                 operation === "config:validate" ? "read" : "uncertain",
             );
-            if (
-                !this.access.isCurrent(generation) ||
-                controller.signal.aborted
-            ) {
+            if (!this.access.isCurrent(generation) || controller.signal.aborted) {
                 return false;
             }
             this.complete(operation, { notice: success });
@@ -82,10 +76,7 @@ export class WebOperationCoordinator {
         }
     }
 
-    private complete(
-        operation: string,
-        result: { error?: string; notice?: string },
-    ): void {
+    private complete(operation: string, result: { error?: string; notice?: string }): void {
         const state = this.access.getState();
         if (result.error !== undefined) this.#failures.set(operation, result.error);
         const { [operation]: _completed, ...operations } = state.operations;
@@ -133,5 +124,10 @@ function operationLabel(operation: string): string {
         "reverse:rotate": "Rotating the device token",
         "reverse:revoke": "Revoking the device token",
     };
-    return labels[operation] ?? labels[operation.split(":").slice(0, 2).join(":")] ?? labels[operation.split(":")[0]!] ?? "The operation";
+    return (
+        labels[operation] ??
+        labels[operation.split(":").slice(0, 2).join(":")] ??
+        labels[operation.split(":")[0]!] ??
+        "The operation"
+    );
 }

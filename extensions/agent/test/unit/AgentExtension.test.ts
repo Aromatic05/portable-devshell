@@ -4,10 +4,7 @@ import { databaseFixture } from "../helpers/Database.ts";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import {
-    parseExtensionManifest,
-    type ExtensionContext,
-} from "@portable-devshell/extension";
+import { parseExtensionManifest, type ExtensionContext } from "@portable-devshell/extension";
 import type { ExtensionWorkerSession } from "@portable-devshell/extension/worker";
 import type { CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
 
@@ -30,21 +27,14 @@ const neverClosed = new Promise<void>(() => undefined);
 test("Agent Extension manifest declares host-managed capabilities and domain Extension Points", async () => {
     const manifest = parseExtensionManifest(
         JSON.parse(
-            await readFile(
-                new URL("../../devshell-extension.json", import.meta.url),
-                "utf8",
-            ),
+            await readFile(new URL("../../devshell-extension.json", import.meta.url), "utf8"),
         ),
     );
     assert.equal(manifest.id, "agent");
     assert.equal(manifest.entry, "dist/builtin/index.js");
     assert.equal(manifest.apiVersion, "5.0.0");
     assert.equal(manifest.activation, "lazy");
-    assert.deepEqual(manifest.capabilities, [
-        "worker.delegate",
-        "processes",
-        "database",
-    ]);
+    assert.deepEqual(manifest.capabilities, ["worker.delegate", "processes", "database"]);
     assert.deepEqual(manifest.extensions, {
         "capability.objects": [{ id: "agent" }],
         "web.applications": [{ id: "agent", title: "Agent" }],
@@ -82,14 +72,9 @@ test("Agent Extension start opens one canonical Worker session and owns it until
     assert.equal(starts[0]?.tools.tools[0]?.name, "file_read");
     assert.equal(starts[0]?.runtime.agentDirectory, "/state/extensions/agent");
 
-    assert.deepEqual(
-        await starts[0]!.tools.callTool(
-            "file_read",
-            { path: "README.md" },
-            "op-1",
-        ),
-        { ok: true },
-    );
+    assert.deepEqual(await starts[0]!.tools.callTool("file_read", { path: "README.md" }, "op-1"), {
+        ok: true,
+    });
     assert.equal(events.at(-1), "worker.call:file_read:op-1:/repo/canonical");
 
     await runtime.stop({ agentId: record.agentId });
@@ -105,10 +90,7 @@ test("Agent Extension passes its model invocation parent Context to the Worker s
     const runtime = new AgentExtensionRuntime(extensionContext({ events, openedCtxIds }), {
         providers: [providerFixture([], events)],
     });
-    const record = await runtime.start(
-        { target: "worker-a:/repo" },
-        { ctxId: "ctx-model" },
-    );
+    const record = await runtime.start({ target: "worker-a:/repo" }, { ctxId: "ctx-model" });
     assert.deepEqual(openedCtxIds, ["ctx-model"]);
     await runtime.stop({ agentId: record.agentId });
 });
@@ -152,10 +134,9 @@ test("Agent Extension retires an Agent when its host-owned Worker session closes
             return handleFixture(context.agentId, events);
         },
     };
-    const runtime = new AgentExtensionRuntime(
-        extensionContext({ events, workerClosures }),
-        { providers: [provider] },
-    );
+    const runtime = new AgentExtensionRuntime(extensionContext({ events, workerClosures }), {
+        providers: [provider],
+    });
     const first = await runtime.start({
         provider: "test",
         target: "worker-a:/one",
@@ -182,7 +163,8 @@ test("Agent Extension capability projects the native devshell agent CLI grammar"
         providers: [providerFixture([], events)],
     });
     const providers = providerCommandFixture(events);
-    const cli = projectCapabilityObjectToCli(agentCapability.descriptor, 
+    const cli = projectCapabilityObjectToCli(
+        agentCapability.descriptor,
         createAgentCapabilityBinding(runtime, providers),
         "native",
     );
@@ -204,10 +186,7 @@ test("Agent Extension capability projects the native devshell agent CLI grammar"
         assert.match(providerHelp.text, /providerList/u);
     }
 
-    const started = await cli(
-        ["--provider", "test", "worker-a:/repo"],
-        invocation,
-    );
+    const started = await cli(["--provider", "test", "worker-a:/repo"], invocation);
     assert.equal(started.kind, "json");
     if (
         started.kind !== "json" ||
@@ -269,29 +248,23 @@ test("Agent provider mutations require local-owner Extension command authority",
         () => cli(["provider", "default", "pi"], invocationContext(false)),
         /local owner/u,
     );
-    assert.deepEqual(
-        await cli(["provider", "default"], invocationContext(false)),
-        { kind: "json", value: { provider: "pi" } },
-    );
-    const installed = await cli(
-        ["provider", "install", "pi"],
-        invocationContext(true),
-    );
+    assert.deepEqual(await cli(["provider", "default"], invocationContext(false)), {
+        kind: "json",
+        value: { provider: "pi" },
+    });
+    const installed = await cli(["provider", "install", "pi"], invocationContext(true));
     assert.equal(installed.kind, "json");
     assert.equal(events.includes("provider.install:pi"), true);
-    assert.deepEqual(
-        await cli(["provider", "default"], invocationContext(true)),
-        { kind: "json", value: { provider: "pi" } },
-    );
-    assert.deepEqual(
-        await cli(["provider", "default", "pi"], invocationContext(true)),
-        { kind: "json", value: { provider: "pi" } },
-    );
+    assert.deepEqual(await cli(["provider", "default"], invocationContext(true)), {
+        kind: "json",
+        value: { provider: "pi" },
+    });
+    assert.deepEqual(await cli(["provider", "default", "pi"], invocationContext(true)), {
+        kind: "json",
+        value: { provider: "pi" },
+    });
     assert.equal(events.includes("provider.default:pi"), true);
-    const updated = await cli(
-        ["provider", "update", "pi"],
-        invocationContext(true),
-    );
+    const updated = await cli(["provider", "update", "pi"], invocationContext(true));
     assert.equal(updated.kind, "json");
     assert.equal(events.includes("provider.update:pi"), true);
     await assert.rejects(
@@ -319,22 +292,16 @@ test("Agent Extension activation binds capability object, Web, and TUI managemen
     }> = [];
     await activate(extensionContext({ events: [], registrations }));
     try {
-        assert.deepEqual(
-            registrations.map(({ id, pointId }) => `${pointId}/${id}`).sort(),
-            [
-                "capability.objects/agent",
-                "tui.pages/agent",
-                "web.applications/agent",
-                "web.pages/agent",
-            ],
-        );
-        const cap = registrations.find(
-            ({ pointId }) => pointId === "capability.objects",
-        )?.binding as { invoke?: unknown } | undefined;
+        assert.deepEqual(registrations.map(({ id, pointId }) => `${pointId}/${id}`).sort(), [
+            "capability.objects/agent",
+            "tui.pages/agent",
+            "web.applications/agent",
+            "web.pages/agent",
+        ]);
+        const cap = registrations.find(({ pointId }) => pointId === "capability.objects")
+            ?.binding as { invoke?: unknown } | undefined;
         assert.equal(typeof cap?.invoke, "function");
-        const web = registrations.find(
-            ({ pointId }) => pointId === "web.applications",
-        )?.binding as
+        const web = registrations.find(({ pointId }) => pointId === "web.applications")?.binding as
             | {
                   source?: { kind?: string; resolve?: unknown };
               }
@@ -343,9 +310,7 @@ test("Agent Extension activation binds capability object, Web, and TUI managemen
         assert.equal(typeof web?.source?.resolve, "function");
 
         const signal = new AbortController().signal;
-        const webPage = registrations.find(
-            ({ pointId }) => pointId === "web.pages",
-        )?.binding as
+        const webPage = registrations.find(({ pointId }) => pointId === "web.pages")?.binding as
             | ((
                   request: { kind: "read" },
                   context: { requestId: string; signal: AbortSignal },
@@ -354,23 +319,16 @@ test("Agent Extension activation binds capability object, Web, and TUI managemen
               }>)
             | undefined;
         assert.ok(webPage);
-        const webSnapshot = await webPage(
-            { kind: "read" },
-            { requestId: "web-read", signal },
-        );
+        const webSnapshot = await webPage({ kind: "read" }, { requestId: "web-read", signal });
         assert.equal(webSnapshot.tables[0]?.id, "providers");
         assert.deepEqual(
             webSnapshot.tables[0]?.rows.map((row) => row.id),
             ["opencode", "pi"],
         );
 
-        const tuiPage = registrations.find(
-            ({ pointId }) => pointId === "tui.pages",
-        )?.binding as
+        const tuiPage = registrations.find(({ pointId }) => pointId === "tui.pages")?.binding as
             | ((
-                  request:
-                      | { kind: "read" }
-                      | { actionId: string; itemId?: string; kind: "action" },
+                  request: { kind: "read" } | { actionId: string; itemId?: string; kind: "action" },
                   context: {
                       localOwner: boolean;
                       requestId: string;
@@ -449,8 +407,7 @@ function extensionContext(options: {
                     options.events.push(
                         `worker.open:${input.instance ?? ""}:${input.workspace}:caller`,
                     );
-                    const workspace =
-                        options.canonicalWorkspace ?? input.workspace;
+                    const workspace = options.canonicalWorkspace ?? input.workspace;
                     let closed = false;
                     let resolveClosed!: () => void;
                     const closedPromise = new Promise<void>((resolve) => {
@@ -516,30 +473,21 @@ function extensionContext(options: {
     };
 }
 
-function providerFixture(
-    starts: AgentProviderStartContext[],
-    events: string[],
-): AgentProvider {
+function providerFixture(starts: AgentProviderStartContext[], events: string[]): AgentProvider {
     let nextAgent = 0;
     return {
         id: "test",
         version: "1",
         async start(context) {
             starts.push(context);
-            events.push(
-                `provider.start:${context.agentId}:${context.runtime.agentDirectory}`,
-            );
+            events.push(`provider.start:${context.agentId}:${context.runtime.agentDirectory}`);
             nextAgent += 1;
             return handleFixture(context.agentId, events, nextAgent);
         },
     };
 }
 
-function handleFixture(
-    agentId: string,
-    events: string[],
-    _ordinal = 0,
-): AgentProviderHandle {
+function handleFixture(agentId: string, events: string[], _ordinal = 0): AgentProviderHandle {
     return {
         closed: neverClosed,
         async abort() {
@@ -567,9 +515,7 @@ function handleFixture(
     };
 }
 
-function invocationContext(
-    localOwner = true,
-): CliNativeCommandInvocationContext {
+function invocationContext(localOwner = true): CliNativeCommandInvocationContext {
     return {
         localOwner,
         requestId: "req-1",

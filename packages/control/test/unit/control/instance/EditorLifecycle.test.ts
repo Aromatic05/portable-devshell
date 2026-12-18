@@ -12,18 +12,17 @@ import { ConfigBatchEditor } from "../../../../src/config/editor/Batch.ts";
 import { ObjectRegistry } from "../../../../src/object/Public.ts";
 import { InstanceEditorCoordinator } from "../../../../src/instance/editor/index.ts";
 import { InstanceCreateCoordinator } from "../../../../src/instance/editor/create/index.ts";
-import {
-    createTestInstance,
-    testRuntimeHooks,
-} from "../../../support/InstanceRuntime.ts";
+import { createTestInstance, testRuntimeHooks } from "../../../support/InstanceRuntime.ts";
 
 test("a draining Instance deletion does not block unrelated config commits", async () => {
     let config = configWithInstance();
-    config.instances.push(normalizeConfigInstanceDraft({
-        name: "healthy-local",
-        provider: "local",
-        security: { mode: "disabled" },
-    }));
+    config.instances.push(
+        normalizeConfigInstanceDraft({
+            name: "healthy-local",
+            provider: "local",
+            security: { mode: "disabled" },
+        }),
+    );
     const oldInstance = createTestInstance(config.instances[0]!);
     const healthy = createTestInstance(config.instances[1]!);
     const lease = oldInstance.lifecycle.acquireLease();
@@ -31,7 +30,9 @@ test("a draining Instance deletion does not block unrelated config commits", asy
     const coordinator = createCoordinator({
         config,
         registry,
-        setConfig: (next) => { config = next; },
+        setConfig: (next) => {
+            config = next;
+        },
         hooks: testRuntimeHooks(),
     });
     const pendingDelete = coordinator.deleteInstance({ instanceName: "demo-local" });
@@ -42,9 +43,16 @@ test("a draining Instance deletion does not block unrelated config commits", asy
                 patch: { security: { mode: "workspace" } },
             }),
             new Promise<never>((_resolve, reject) =>
-                setTimeout(() => reject(new Error("unrelated config update blocked by drain")), 2000)),
+                setTimeout(
+                    () => reject(new Error("unrelated config update blocked by drain")),
+                    2000,
+                ),
+            ),
         ]);
-        assert.equal(config.instances.find((entry) => entry.name === "healthy-local")?.security.mode, "workspace");
+        assert.equal(
+            config.instances.find((entry) => entry.name === "healthy-local")?.security.mode,
+            "workspace",
+        );
     } finally {
         lease.release();
     }
@@ -53,17 +61,22 @@ test("a draining Instance deletion does not block unrelated config commits", asy
 
 test("accepted ToolCall drain during disable does not hold the global config lock", async () => {
     let config = configWithInstance();
-    config.instances.push(normalizeConfigInstanceDraft({
-        name: "healthy-local", provider: "local", security: { mode: "disabled" },
-    }));
+    config.instances.push(
+        normalizeConfigInstanceDraft({
+            name: "healthy-local",
+            provider: "local",
+            security: { mode: "disabled" },
+        }),
+    );
     const oldInstance = createTestInstance(config.instances[0]!);
     const lease = oldInstance.lifecycle.acquireLease();
-    const registry = new InstanceRegistry([
-        oldInstance, createTestInstance(config.instances[1]!),
-    ]);
+    const registry = new InstanceRegistry([oldInstance, createTestInstance(config.instances[1]!)]);
     const coordinator = createCoordinator({
-        config, registry,
-        setConfig: (next) => { config = next; },
+        config,
+        registry,
+        setConfig: (next) => {
+            config = next;
+        },
         hooks: testRuntimeHooks(),
     });
     const disabling = coordinator.disableInstance({ instanceName: "demo-local" });
@@ -73,38 +86,52 @@ test("accepted ToolCall drain during disable does not hold the global config loc
                 instanceName: "healthy-local",
                 patch: { security: { mode: "workspace" } },
             }),
-            new Promise<never>((_, reject) => setTimeout(
-                () => reject(new Error("a draining ToolCall blocked other config commits")),
-                2000,
-            )),
+            new Promise<never>((_, reject) =>
+                setTimeout(
+                    () => reject(new Error("a draining ToolCall blocked other config commits")),
+                    2000,
+                ),
+            ),
         ]);
-        assert.equal(config.instances.find((x) => x.name === "healthy-local")?.security.mode, "workspace");
+        assert.equal(
+            config.instances.find((x) => x.name === "healthy-local")?.security.mode,
+            "workspace",
+        );
     } finally {
         lease.release();
     }
-    const result = await disabling as Record<string, unknown>;
+    const result = (await disabling) as Record<string, unknown>;
     assert.equal(result.cleanupPending, false);
 });
 
 test("disable retirement joins concurrent reconciliation without blocking unrelated updates", async () => {
     let config = configWithInstance();
-    config.instances.push(normalizeConfigInstanceDraft({
-        name: "healthy-local",
-        provider: "local",
-        security: { mode: "disabled" },
-    }));
+    config.instances.push(
+        normalizeConfigInstanceDraft({
+            name: "healthy-local",
+            provider: "local",
+            security: { mode: "disabled" },
+        }),
+    );
     const registry = new InstanceRegistry(
         config.instances.map((instance) => createTestInstance(instance)),
     );
     const coordinator = createCoordinator({
-        config, registry,
-        setConfig: (next) => { config = next; },
+        config,
+        registry,
+        setConfig: (next) => {
+            config = next;
+        },
         hooks: testRuntimeHooks(),
     });
     let started!: () => void;
-    const entered = new Promise<void>((resolve) => { started = resolve; });
+    const entered = new Promise<void>((resolve) => {
+        started = resolve;
+    });
     let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
     let retirements = 0;
     coordinator.registerInstanceDisableRetirement(async (instance) => {
         if (instance.name !== "demo-local") return;
@@ -121,13 +148,18 @@ test("disable retirement joins concurrent reconciliation without blocking unrela
                 instanceName: "healthy-local",
                 patch: { security: { mode: "workspace" } },
             }),
-            new Promise<never>((_, reject) => setTimeout(
-                () => reject(new Error("healthy update blocked by disable cleanup")),
-                2000,
-            )),
+            new Promise<never>((_, reject) =>
+                setTimeout(
+                    () => reject(new Error("healthy update blocked by disable cleanup")),
+                    2000,
+                ),
+            ),
         ]);
         assert.equal(retirements, 1);
-        assert.equal(config.instances.find((x) => x.name === "healthy-local")?.security.mode, "workspace");
+        assert.equal(
+            config.instances.find((x) => x.name === "healthy-local")?.security.mode,
+            "workspace",
+        );
         release();
         const [result] = await Promise.all([disable, recovery]);
         assert.equal((result as Record<string, unknown>).cleanupPending, false);
@@ -140,27 +172,44 @@ test("disable retirement joins concurrent reconciliation without blocking unrela
 
 test("batch Instance cleanup runs outside the global configuration lock", async () => {
     let config = configWithInstance();
-    config.instances.push(normalizeConfigInstanceDraft({
-        name: "healthy-local", provider: "local", security: { mode: "disabled" },
-    }));
+    config.instances.push(
+        normalizeConfigInstanceDraft({
+            name: "healthy-local",
+            provider: "local",
+            security: { mode: "disabled" },
+        }),
+    );
     const registry = new InstanceRegistry(
         config.instances.map((instance) => createTestInstance(instance)),
     );
     const engine = new ConfigEngine({
-        configStore: { async write(next) { config = next; } },
+        configStore: {
+            async write(next) {
+                config = next;
+            },
+        },
         getConfig: () => config,
         runtimePreflight: { async assertAvailable() {} },
-        setConfig: (next) => { config = next; },
+        setConfig: (next) => {
+            config = next;
+        },
     });
     const objectRegistry = new ObjectRegistry();
     const editor = new InstanceEditorCoordinator({
-        ...testRuntimeHooks(), engine, instanceRegistry: registry, objectRegistry,
+        ...testRuntimeHooks(),
+        engine,
+        instanceRegistry: registry,
+        objectRegistry,
     });
     const batch = new ConfigBatchEditor(engine, editor);
     let enter!: () => void;
-    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+    });
     let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+    });
     editor.registerInstanceDisableRetirement(async (instance) => {
         if (instance.name === "demo-local") {
             enter();
@@ -177,14 +226,19 @@ test("batch Instance cleanup runs outside the global configuration lock", async 
                 instanceName: "healthy-local",
                 patch: { security: { mode: "workspace" } },
             }),
-            new Promise<never>((_, reject) => setTimeout(
-                () => reject(new Error("batch cleanup held the global config lock")),
-                2000,
-            )),
+            new Promise<never>((_, reject) =>
+                setTimeout(
+                    () => reject(new Error("batch cleanup held the global config lock")),
+                    2000,
+                ),
+            ),
         ]);
-        assert.equal(config.instances.find((x) => x.name === "healthy-local")?.security.mode, "workspace");
+        assert.equal(
+            config.instances.find((x) => x.name === "healthy-local")?.security.mode,
+            "workspace",
+        );
         finish();
-        const result = await updating as Record<string, unknown>;
+        const result = (await updating) as Record<string, unknown>;
         assert.equal(result.cleanupPending, false);
     } finally {
         finish();
@@ -195,22 +249,29 @@ test("batch Instance cleanup runs outside the global configuration lock", async 
 test("failed rebuild descriptor finalization remains recoverable cleanup debt", async () => {
     let config = configWithInstance();
     const original = createTestInstance(config.instances[0]!, {
-        async close() { throw new Error("old generation close failed"); },
+        async close() {
+            throw new Error("old generation close failed");
+        },
     });
     const registry = new InstanceRegistry([original]);
     const coordinator = createCoordinator({
-        config, registry,
-        setConfig: (next) => { config = next; },
+        config,
+        registry,
+        setConfig: (next) => {
+            config = next;
+        },
         hooks: testRuntimeHooks(),
     });
     const warnings: unknown[] = [];
     const before = console.warn;
-    console.warn = (...args: unknown[]) => { warnings.push(...args); };
+    console.warn = (...args: unknown[]) => {
+        warnings.push(...args);
+    };
     try {
-        const result = await coordinator.updateInstanceConfig({
+        const result = (await coordinator.updateInstanceConfig({
             instanceName: "demo-local",
             patch: { security: { mode: "workspace" } },
-        }) as Record<string, unknown>;
+        })) as Record<string, unknown>;
         assert.equal(result.cleanupPending, true);
         assert.match(String(result.cleanupWarnings), /old generation close failed/u);
         assert.notEqual(registry.get("demo-local"), original);
@@ -229,7 +290,9 @@ test("disable reports committed config and incomplete resource cleanup separatel
     const coordinator = createCoordinator({
         config,
         registry: new InstanceRegistry([createTestInstance(config.instances[0]!)]),
-        setConfig: (next) => { config = next; },
+        setConfig: (next) => {
+            config = next;
+        },
         hooks: testRuntimeHooks(),
     });
     coordinator.registerInstanceDisableRetirement(async () => {
@@ -238,9 +301,9 @@ test("disable reports committed config and incomplete resource cleanup separatel
     const before = console.warn;
     console.warn = () => undefined;
     try {
-        const result = await coordinator.disableInstance({
+        const result = (await coordinator.disableInstance({
             instanceName: "demo-local",
-        }) as Record<string, unknown>;
+        })) as Record<string, unknown>;
         assert.equal(config.instances[0]?.enabled, false);
         assert.equal(result.cleanupPending, true);
         assert.match(String(result.cleanupWarnings), /retirement hook failed/u);
@@ -253,9 +316,13 @@ test("concurrent debt recovery joins deletion and never retires newly created sa
     let config = configWithInstance();
     const resources = new Map([["demo-local", "old"]]);
     let unblock!: () => void;
-    const blocked = new Promise<void>((resolve) => { unblock = resolve; });
+    const blocked = new Promise<void>((resolve) => {
+        unblock = resolve;
+    });
     let notifyStarted!: () => void;
-    const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+    const started = new Promise<void>((resolve) => {
+        notifyStarted = resolve;
+    });
     let retirements = 0;
     const hooks = {
         ...testRuntimeHooks(),
@@ -268,16 +335,28 @@ test("concurrent debt recovery joins deletion and never retires newly created sa
     const registry = new InstanceRegistry([original]);
     const objectRegistry = new ObjectRegistry();
     const engine = new ConfigEngine({
-        configStore: { async write(next) { config = next; } },
+        configStore: {
+            async write(next) {
+                config = next;
+            },
+        },
         getConfig: () => config,
         runtimePreflight: { async assertAvailable() {} },
-        setConfig: (next) => { config = next; },
+        setConfig: (next) => {
+            config = next;
+        },
     });
     const editor = new InstanceEditorCoordinator({
-        ...hooks, engine, instanceRegistry: registry, objectRegistry,
+        ...hooks,
+        engine,
+        instanceRegistry: registry,
+        objectRegistry,
     });
     const creator = new InstanceCreateCoordinator({
-        ...hooks, engine, instanceRegistry: registry, objectRegistry,
+        ...hooks,
+        engine,
+        instanceRegistry: registry,
+        objectRegistry,
         assertCleanupSettled: (instance, reconcile) =>
             editor.assertInstanceCleanupSettled(instance, reconcile),
     });
@@ -295,12 +374,16 @@ test("concurrent debt recovery joins deletion and never retires newly created sa
         await started;
         const recovery = editor.reconcileCleanupDebt("demo-local");
         let recreated = false;
-        const creating = creator.createInstance({
-            name: "demo-local", provider: "local", security: { mode: "disabled" },
-        }).then((result) => {
-            recreated = true;
-            return result;
-        });
+        const creating = creator
+            .createInstance({
+                name: "demo-local",
+                provider: "local",
+                security: { mode: "disabled" },
+            })
+            .then((result) => {
+                recreated = true;
+                return result;
+            });
         // All clients can run while the old deletion owns this instance
         // name, but none may commit a replacement before it releases it.
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -335,11 +418,16 @@ test("failed delete persistence releases the instance cleanup reservation", asyn
         },
         getConfig: () => config,
         runtimePreflight: { async assertAvailable() {} },
-        setConfig: (next) => { config = next; },
+        setConfig: (next) => {
+            config = next;
+        },
     });
     const hooks = testRuntimeHooks();
     const editor = new InstanceEditorCoordinator({
-        ...hooks, engine, instanceRegistry: registry, objectRegistry,
+        ...hooks,
+        engine,
+        instanceRegistry: registry,
+        objectRegistry,
     });
     await assert.rejects(
         editor.deleteInstance({ instanceName: "demo-local" }),
@@ -349,7 +437,10 @@ test("failed delete persistence releases the instance cleanup reservation", asyn
     assert.equal(registry.get("demo-local"), descriptor);
     assert.equal(config.instances.length, 1);
     failPersist = false;
-    const deleted = await editor.deleteInstance({ instanceName: "demo-local" }) as Record<string, unknown>;
+    const deleted = (await editor.deleteInstance({ instanceName: "demo-local" })) as Record<
+        string,
+        unknown
+    >;
     assert.equal(deleted.cleanupPending, false);
     await editor.assertInstanceCleanupSettled("demo-local", false);
 });
@@ -377,8 +468,7 @@ test("failed generation retirement leaves committed rebuild debt until reconcili
     });
     coordinator.registerInstanceGenerationRetirement(async () => {
         retirementCalls += 1;
-        if (retirementCalls === 1)
-            throw new Error("generation retirement failed once");
+        if (retirementCalls === 1) throw new Error("generation retirement failed once");
     });
 
     const warnings: unknown[] = [];
@@ -450,8 +540,7 @@ test("delete cleanup debt retries provider retirement before finalizing the gene
     const instance = createTestInstance(config.instances[0]!, {
         async retireProviderResources() {
             providerRetirements += 1;
-            if (providerRetirements === 1)
-                throw new Error("provider cleanup failed once");
+            if (providerRetirements === 1) throw new Error("provider cleanup failed once");
         },
         async close() {
             finalizations += 1;
@@ -472,12 +561,12 @@ test("delete cleanup debt retries provider retirement before finalizing the gene
         },
     });
 
-    const deleted = await coordinator.deleteInstance({ instanceName: "demo-local" }) as Record<string, unknown>;
+    const deleted = (await coordinator.deleteInstance({ instanceName: "demo-local" })) as Record<
+        string,
+        unknown
+    >;
     assert.equal(deleted.cleanupPending, true);
-    assert.match(
-        String(deleted.cleanupWarnings),
-        /provider cleanup failed once/u,
-    );
+    assert.match(String(deleted.cleanupWarnings), /provider cleanup failed once/u);
     assert.deepEqual(config.instances, []);
     assert.equal(registry.get("demo-local"), undefined);
     assert.equal(providerRetirements, 1);
@@ -500,9 +589,12 @@ test("delete cleanup debt retries provider retirement before finalizing the gene
 
 test("new editor rejects a former Control generation's in-flight retirement", async () => {
     let config = configWithInstance();
-    config.instances.push(normalizeConfigInstanceDraft({
-        name: "unrelated-local", provider: "local",
-    }));
+    config.instances.push(
+        normalizeConfigInstanceDraft({
+            name: "unrelated-local",
+            provider: "local",
+        }),
+    );
     let oldGenerationBusy = true;
     const coordinator = createCoordinator({
         config,
@@ -511,9 +603,10 @@ test("new editor rejects a former Control generation's in-flight retirement", as
             createTestInstance(config.instances[1]!),
         ]),
         hooks: testRuntimeHooks(),
-        setConfig(next) { config = next; },
-        isPreviousLifecycleRecoveryPending: (name) =>
-            name === "demo-local" && oldGenerationBusy,
+        setConfig(next) {
+            config = next;
+        },
+        isPreviousLifecycleRecoveryPending: (name) => name === "demo-local" && oldGenerationBusy,
     });
     await assert.rejects(
         coordinator.updateInstanceConfig({
@@ -634,13 +727,17 @@ function createCoordinator(input: {
     });
 }
 
-
 test("disable debt can be retried before enabling a fresh generation", async () => {
     let config = configWithInstance();
     const original = createTestInstance(config.instances[0]!);
     const registry = new InstanceRegistry([original]);
     const coordinator = createCoordinator({
-        config, registry, setConfig: (next) => { config = next; }, hooks: testRuntimeHooks(),
+        config,
+        registry,
+        setConfig: (next) => {
+            config = next;
+        },
+        hooks: testRuntimeHooks(),
     });
     let failedHooks = 0;
     const failure = new Error("subscription retirement unavailable");
@@ -649,12 +746,18 @@ test("disable debt can be retried before enabling a fresh generation", async () 
         if (failedHooks === 1) throw failure;
     });
 
-    const disabled = await coordinator.disableInstance({ instanceName: "demo-local" }) as Record<string, unknown>;
+    const disabled = (await coordinator.disableInstance({ instanceName: "demo-local" })) as Record<
+        string,
+        unknown
+    >;
     assert.equal(disabled.cleanupPending, true);
     assert.equal(config.instances[0]!.enabled, false);
     assert.equal(registry.get("demo-local"), undefined);
     assert.throws(() => original.lifecycle.acquireLease(), /retired/u);
-    await assert.rejects(coordinator.assertInstanceCleanupSettled("demo-local", false), /incomplete lifecycle cleanup/u);
+    await assert.rejects(
+        coordinator.assertInstanceCleanupSettled("demo-local", false),
+        /incomplete lifecycle cleanup/u,
+    );
 
     await coordinator.reconcileCleanupDebt("demo-local");
     await coordinator.assertInstanceCleanupSettled("demo-local", false);
@@ -677,17 +780,31 @@ test("failed disable persistence preserves admission and revision and permits a 
     const registry = new InstanceRegistry([descriptor]);
     const objectRegistry = new ObjectRegistry();
     const engine = new ConfigEngine({
-        configStore: { async write() { if (failWrite) throw new Error("disk write rejected"); } },
+        configStore: {
+            async write() {
+                if (failWrite) throw new Error("disk write rejected");
+            },
+        },
         getConfig: () => config,
-        setConfig: (next) => { config = next; },
+        setConfig: (next) => {
+            config = next;
+        },
         runtimePreflight: { async assertAvailable() {} },
     });
     const coordinator = new InstanceEditorCoordinator({
-        ...testRuntimeHooks(), engine, instanceRegistry: registry, objectRegistry,
+        ...testRuntimeHooks(),
+        engine,
+        instanceRegistry: registry,
+        objectRegistry,
     });
     let retirements = 0;
-    coordinator.registerInstanceDisableRetirement(async () => { retirements += 1; });
-    await assert.rejects(coordinator.disableInstance({ instanceName: "demo-local" }), /disk write rejected/u);
+    coordinator.registerInstanceDisableRetirement(async () => {
+        retirements += 1;
+    });
+    await assert.rejects(
+        coordinator.disableInstance({ instanceName: "demo-local" }),
+        /disk write rejected/u,
+    );
     assert.equal(config.instances[0]!.enabled, true);
     assert.equal(registry.get("demo-local"), descriptor);
     assert.equal(objectRegistry.revision, 0);
@@ -697,7 +814,10 @@ test("failed disable persistence preserves admission and revision and permits a 
     await coordinator.assertInstanceCleanupSettled("demo-local", false);
 
     failWrite = false;
-    const disabled = await coordinator.disableInstance({ instanceName: "demo-local" }) as Record<string, unknown>;
+    const disabled = (await coordinator.disableInstance({ instanceName: "demo-local" })) as Record<
+        string,
+        unknown
+    >;
     assert.equal(disabled.cleanupPending, false);
     assert.equal(config.instances[0]!.enabled, false);
     assert.equal(registry.get("demo-local"), undefined);

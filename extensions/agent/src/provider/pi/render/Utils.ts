@@ -1,9 +1,4 @@
-import {
-    Container,
-    Text,
-    truncateToWidth,
-    type Component,
-} from "@earendil-works/pi-tui";
+import { Container, Text, truncateToWidth, type Component } from "@earendil-works/pi-tui";
 
 import type { JsonValue } from "@portable-devshell/shared";
 
@@ -34,45 +29,31 @@ export class OutputPreviewComponent implements Component {
 
     render(width: number): string[] {
         const output: string[] = [];
-        const visible = this.#expanded
-            ? this.#lines
-            : this.#lines.slice(-this.#tailLines);
+        const visible = this.#expanded ? this.#lines : this.#lines.slice(-this.#tailLines);
         const skipped = this.#lines.length - visible.length;
         if (visible.length > 0 || this.#footer.length > 0) output.push("");
         if (!this.#expanded && skipped > 0) {
             output.push(
                 truncateToWidth(
-                    style(
-                        this.#theme,
-                        "muted",
-                        `... (${skipped} earlier lines, Ctrl+O to expand)`,
-                    ),
+                    style(this.#theme, "muted", `... (${skipped} earlier lines, Ctrl+O to expand)`),
                     width,
                     "...",
                 ),
             );
         }
-        output.push(
-            ...visible.map((line) => truncateToWidth(line, width, "...")),
-        );
-        output.push(
-            ...this.#footer.map((line) => truncateToWidth(line, width, "...")),
-        );
+        output.push(...visible.map((line) => truncateToWidth(line, width, "...")));
+        output.push(...this.#footer.map((line) => truncateToWidth(line, width, "...")));
         return output;
     }
 }
 
 export function clearComponent(component: Component | undefined): Component {
-    const container =
-        component instanceof Container ? component : new Container();
+    const container = component instanceof Container ? component : new Container();
     container.clear();
     return container;
 }
 
-export function setText(
-    component: Component | undefined,
-    text: string,
-): Component {
+export function setText(component: Component | undefined, text: string): Component {
     if (component instanceof Text) {
         component.setText(text);
         return component;
@@ -80,13 +61,9 @@ export function setText(
     return new Text(text, 0, 0);
 }
 
-export function renderError(
-    result: PiToolRenderResultLike,
-    theme?: PiThemeLike,
-): string {
+export function renderError(result: PiToolRenderResultLike, theme?: PiThemeLike): string {
     const lines = textContentLines(result);
-    const fallback =
-        lines.length === 0 ? renderStructured(result.details) : lines;
+    const fallback = lines.length === 0 ? renderStructured(result.details) : lines;
     return fallback.map((line) => style(theme, "error", line)).join("\n");
 }
 
@@ -102,17 +79,12 @@ export function joinCall(
     return [
         title,
         ...values
-            .filter(
-                (value): value is string =>
-                    value !== undefined && value.length > 0,
-            )
+            .filter((value): value is string => value !== undefined && value.length > 0)
             .map((value) => style(theme, "toolOutput", value)),
     ].join(" ");
 }
 
-export function summarizeRecord(
-    record: Record<string, unknown>,
-): Array<string | undefined> {
+export function summarizeRecord(record: Record<string, unknown>): Array<string | undefined> {
     return Object.entries(record)
         .filter(([key]) => !["ctxId", "instance"].includes(key))
         .slice(0, 4)
@@ -130,24 +102,16 @@ export function renderStructured(value: JsonValue | undefined): string[] {
             const nested = renderStructured(entry);
             return nested.length === 0
                 ? []
-                : [
-                      `• ${nested[0]}`,
-                      ...nested.slice(1).map((line) => `  ${line}`),
-                  ];
+                : [`• ${nested[0]}`, ...nested.slice(1).map((line) => `  ${line}`)];
         });
     }
     const lines: string[] = [];
     for (const [key, entry] of Object.entries(value)) {
         if (entry === undefined || entry === null) continue;
-        if (typeof entry !== "object")
-            lines.push(`${key}: ${oneLine(String(entry), 240)}`);
+        if (typeof entry !== "object") lines.push(`${key}: ${oneLine(String(entry), 240)}`);
         else {
             lines.push(`${key}:`);
-            lines.push(
-                ...renderStructured(entry as JsonValue).map(
-                    (line) => `  ${line}`,
-                ),
-            );
+            lines.push(...renderStructured(entry as JsonValue).map((line) => `  ${line}`));
         }
     }
     return lines;
@@ -155,9 +119,7 @@ export function renderStructured(value: JsonValue | undefined): string[] {
 
 export function textContentLines(result: PiToolRenderResultLike): string[] {
     return result.content
-        .filter(
-            (entry) => entry.type === "text" && typeof entry.text === "string",
-        )
+        .filter((entry) => entry.type === "text" && typeof entry.text === "string")
         .flatMap((entry) => entry.text!.split("\n"));
 }
 
@@ -172,10 +134,7 @@ export function tailWithHint(lines: string[], limit: number): string[] {
 export function clipHead(lines: string[], limit: number): string[] {
     return lines.length <= limit
         ? [...lines]
-        : [
-              ...lines.slice(0, limit),
-              `... (${lines.length - limit} more lines, Ctrl+O to expand)`,
-          ];
+        : [...lines.slice(0, limit), `... (${lines.length - limit} more lines, Ctrl+O to expand)`];
 }
 
 export function splitOutput(value: string): string[] {
@@ -188,24 +147,15 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
         : undefined;
 }
 
-export function stringField(
-    record: Record<string, unknown>,
-    key: string,
-): string | undefined {
+export function stringField(record: Record<string, unknown>, key: string): string | undefined {
     return typeof record[key] === "string" ? record[key] : undefined;
 }
 
-export function numberField(
-    record: Record<string, unknown>,
-    key: string,
-): number | undefined {
+export function numberField(record: Record<string, unknown>, key: string): number | undefined {
     return typeof record[key] === "number" ? record[key] : undefined;
 }
 
-export function stringArrayField(
-    record: Record<string, unknown>,
-    key: string,
-): string[] {
+export function stringArrayField(record: Record<string, unknown>, key: string): string[] {
     return stringList(record[key]);
 }
 
@@ -217,10 +167,7 @@ export function stringList(value: unknown): string[] {
           : [];
 }
 
-export function option(
-    record: Record<string, unknown>,
-    key: string,
-): string | undefined {
+export function option(record: Record<string, unknown>, key: string): string | undefined {
     const value = previewScalar(record[key]);
     return value === undefined ? undefined : `${key}=${value}`;
 }
@@ -237,16 +184,13 @@ export function previewInput(value: unknown): string | undefined {
 
 export function previewScalar(value: unknown): string | undefined {
     if (typeof value === "string") return oneLine(value, 80);
-    if (typeof value === "number" || typeof value === "boolean")
-        return String(value);
+    if (typeof value === "number" || typeof value === "boolean") return String(value);
     return undefined;
 }
 
 export function oneLine(value: string, limit: number): string {
     const flattened = value.replace(/\s+/gu, " ").trim();
-    return flattened.length <= limit
-        ? flattened
-        : `${flattened.slice(0, limit - 1)}…`;
+    return flattened.length <= limit ? flattened : `${flattened.slice(0, limit - 1)}…`;
 }
 
 export function formatDuration(ms: number): string {
@@ -256,8 +200,7 @@ export function formatDuration(ms: number): string {
 
 export function formatBytes(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024)
-        return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`;
     return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MiB`;
 }
 

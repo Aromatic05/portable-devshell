@@ -16,9 +16,7 @@ export interface McpExtensionResource {
     readonly mimeType: string;
     readonly name: string;
     readonly uri: string;
-    read(
-        requestedUri: string,
-    ): Promise<McpExtensionResourceContent> | McpExtensionResourceContent;
+    read(requestedUri: string): Promise<McpExtensionResourceContent> | McpExtensionResourceContent;
 }
 
 export interface McpExtensionPresentation {
@@ -46,5 +44,4 @@ export interface McpExtensionResourceDescriptor {
 }
 
 export interface McpExtensionResourceReadResult
-    extends McpExtensionResourceDescriptor,
-        McpExtensionResourceContent {}
+    extends McpExtensionResourceDescriptor, McpExtensionResourceContent {}

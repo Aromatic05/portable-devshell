@@ -65,10 +65,7 @@ export class WebStore {
                     parsed <= 86400
                 ) {
                     result.artifactTtlSeconds = parsed;
-                } else if (
-                    row.key === "defaultBrowserFallback" &&
-                    typeof parsed === "boolean"
-                ) {
+                } else if (row.key === "defaultBrowserFallback" && typeof parsed === "boolean") {
                     result.defaultBrowserFallback = parsed;
                 } else if (
                     row.key === "searxngUrl" &&

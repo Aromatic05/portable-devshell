@@ -11,7 +11,11 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { ResolvedWorkerInstanceConfig } from "../provision/Config.js";
-import { createConnectionChangedEventData, createReadyChangedEventData, createStatusChangedEventData } from "./Event.js";
+import {
+    createConnectionChangedEventData,
+    createReadyChangedEventData,
+    createStatusChangedEventData,
+} from "./Event.js";
 import {
     deriveProcessStatus,
     isReadyState,
@@ -129,7 +133,11 @@ export class WorkerInstanceState {
 
     #notify(): void {
         for (const listener of this.#listeners) {
-            try { listener(); } catch { /* Observers cannot fail Worker state updates. */ }
+            try {
+                listener();
+            } catch {
+                /* Observers cannot fail Worker state updates. */
+            }
         }
     }
 
@@ -172,10 +180,12 @@ export class WorkerInstanceState {
     ): Promise<InstanceSnapshot> {
         if (!isCurrent()) return this.snapshot(reverse);
         const previous = this.snapshot(reverse);
-        const enteringReady = !previous.ready && isReadyState(
-            update.daemonState ?? previous.daemonState,
-            update.connectionState ?? previous.connectionState,
-        );
+        const enteringReady =
+            !previous.ready &&
+            isReadyState(
+                update.daemonState ?? previous.daemonState,
+                update.connectionState ?? previous.connectionState,
+            );
         if (enteringReady) {
             // Never publish ready before the associated Worker tool catalog
             // is available. Reverse clients can issue ToolCalls immediately
@@ -187,8 +197,7 @@ export class WorkerInstanceState {
         const next = this.snapshot(reverse);
         if (
             previous.daemonState !== next.daemonState ||
-            normalizeLifecycleStatus(previous.status) !==
-                normalizeLifecycleStatus(next.status)
+            normalizeLifecycleStatus(previous.status) !== normalizeLifecycleStatus(next.status)
         ) {
             await this.appendEvent(
                 "instance.statusChanged",
@@ -217,14 +226,13 @@ export class WorkerInstanceState {
             previous.pid !== next.pid ||
             previous.lastErrorCode !== next.lastErrorCode ||
             previous.lastErrorMessage !== next.lastErrorMessage
-        ) this.#notify();
+        )
+            this.#notify();
         return this.snapshot(reverse);
     }
 }
 
-export function createInstanceSnapshot(
-    input: InstanceSnapshotInput,
-): InstanceSnapshot {
+export function createInstanceSnapshot(input: InstanceSnapshotInput): InstanceSnapshot {
     const status = deriveProcessStatus(input.daemonState, input.connectionState);
     return {
         connectionState: input.connectionState,

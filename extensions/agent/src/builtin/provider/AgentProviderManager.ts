@@ -8,8 +8,7 @@ import {
 } from "./AgentProviderRegistryStore.js";
 import { AgentProviderRuntimePaths } from "./AgentProviderRuntimePaths.js";
 
-export type AgentProviderManagementState =
-    "disabled" | "invalid" | "ready" | "uninstalled";
+export type AgentProviderManagementState = "disabled" | "invalid" | "ready" | "uninstalled";
 
 export interface AgentProviderManagementRecord {
     enabled: boolean;
@@ -24,10 +23,7 @@ export interface AgentProviderManagementRecord {
 export interface AgentProviderDefinition {
     create(): AgentProvider;
     id: string;
-    install(
-        runtime: AgentProviderRuntimePaths,
-        options?: { force?: boolean },
-    ): Promise<void>;
+    install(runtime: AgentProviderRuntimePaths, options?: { force?: boolean }): Promise<void>;
     isInstalled(runtime: AgentProviderRuntimePaths): Promise<boolean>;
     name: string;
     remove(runtime: AgentProviderRuntimePaths): Promise<void>;
@@ -53,10 +49,7 @@ export class AgentProviderManager {
     constructor(options: AgentProviderManagerOptions) {
         for (const definition of options.definitions) {
             if (this.#definitions.has(definition.id)) {
-                throw new Error(
-                    "Agent provider definition already registered: " +
-                        definition.id,
-                );
+                throw new Error("Agent provider definition already registered: " + definition.id);
             }
             this.#definitions.set(definition.id, definition);
         }
@@ -95,19 +88,13 @@ export class AgentProviderManager {
         return await this.#exclusive(async () => {
             const definition = this.#requireDefinition(id);
             if (options.force === true && this.#isProviderInUse(id)) {
-                throw new Error(
-                    "Agent provider " +
-                        id +
-                        " is still in use by a running Agent.",
-                );
+                throw new Error("Agent provider " + id + " is still in use by a running Agent.");
             }
             const runtime = this.#runtime(definition);
             await definition.install(runtime, options);
             if (!(await definition.isInstalled(runtime))) {
                 throw new Error(
-                    "Agent provider " +
-                        id +
-                        " installation completed without a usable runtime.",
+                    "Agent provider " + id + " installation completed without a usable runtime.",
                 );
             }
 
@@ -146,17 +133,11 @@ export class AgentProviderManager {
     async list(): Promise<AgentProviderManagementRecord[]> {
         await this.#mutation;
         const snapshot = await this.#store.read();
-        const ids = new Set([
-            ...this.#definitions.keys(),
-            ...Object.keys(snapshot.providers),
-        ]);
+        const ids = new Set([...this.#definitions.keys(), ...Object.keys(snapshot.providers)]);
         return await Promise.all(
             [...ids]
                 .sort((left, right) => left.localeCompare(right))
-                .map(
-                    async (id) =>
-                        await this.#record(id, snapshot.providers[id]),
-                ),
+                .map(async (id) => await this.#record(id, snapshot.providers[id])),
         );
     }
 
@@ -170,9 +151,7 @@ export class AgentProviderManager {
             const before = await this.#store.read();
             const entry = requireEntry(before, id);
             if (!entry.enabled || this.#registry.get(id) === undefined) {
-                throw new Error(
-                    "Agent provider " + id + " is not enabled and ready.",
-                );
+                throw new Error("Agent provider " + id + " is not enabled and ready.");
             }
             const next = cloneAgentProviderRegistry(before);
             next.defaultProvider = id;
@@ -274,11 +253,7 @@ export class AgentProviderManager {
             requireEntry(before, id);
             const definition = this.#requireDefinition(id);
             if (this.#isProviderInUse(id)) {
-                throw new Error(
-                    "Agent provider " +
-                        id +
-                        " is still in use by a running Agent.",
-                );
+                throw new Error("Agent provider " + id + " is still in use by a running Agent.");
             }
             const next = cloneAgentProviderRegistry(before);
             delete next.providers[id];
@@ -294,9 +269,7 @@ export class AgentProviderManager {
                 await definition.remove(this.#runtime(definition));
             } catch (error) {
                 throw new Error(
-                    "Agent provider " +
-                        id +
-                        " was deregistered but client runtime cleanup failed.",
+                    "Agent provider " + id + " was deregistered but client runtime cleanup failed.",
                     { cause: error },
                 );
             }
@@ -321,9 +294,7 @@ export class AgentProviderManager {
             };
         }
         try {
-            const installed = await definition.isInstalled(
-                this.#runtime(definition),
-            );
+            const installed = await definition.isInstalled(this.#runtime(definition));
             if (!installed) {
                 return {
                     enabled: entry?.enabled ?? false,
@@ -398,10 +369,7 @@ function assertProviderMatchesDefinition(
     provider: AgentProvider,
     definition: AgentProviderDefinition,
 ): void {
-    if (
-        provider.id !== definition.id ||
-        provider.version !== definition.version
-    ) {
+    if (provider.id !== definition.id || provider.version !== definition.version) {
         throw new Error(
             "Agent provider definition " +
                 definition.id +

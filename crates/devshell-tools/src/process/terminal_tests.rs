@@ -61,10 +61,26 @@ fn task_list_filters_by_state_and_cwd_prefix() {
     let exited = make("t2", "exited", Some("/repo/wt-a"));
     let other_wt = make("t3", "running", Some("/repo/wt-ab"));
 
-    assert!(super::matches_list_filters(&running, super::TaskListState::All, Some("/")));
-    assert!(super::matches_list_filters(&running, super::TaskListState::Running, None));
-    assert!(!super::matches_list_filters(&exited, super::TaskListState::Running, None));
-    assert!(super::matches_list_filters(&exited, super::TaskListState::Exited, None));
+    assert!(super::matches_list_filters(
+        &running,
+        super::TaskListState::All,
+        Some("/")
+    ));
+    assert!(super::matches_list_filters(
+        &running,
+        super::TaskListState::Running,
+        None
+    ));
+    assert!(!super::matches_list_filters(
+        &exited,
+        super::TaskListState::Running,
+        None
+    ));
+    assert!(super::matches_list_filters(
+        &exited,
+        super::TaskListState::Exited,
+        None
+    ));
     assert!(super::matches_list_filters(
         &running,
         super::TaskListState::All,

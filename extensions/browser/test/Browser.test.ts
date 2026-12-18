@@ -6,39 +6,82 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { afterEach, describe, it } from "node:test";
 import {
     parseExtensionManifest,
-    type ExtensionCapabilities, type ExtensionContext, type ExtensionJsonValue, type ExtensionPoint, type ExtensionPointDeclaration,
+    type ExtensionCapabilities,
+    type ExtensionContext,
+    type ExtensionJsonValue,
+    type ExtensionPoint,
+    type ExtensionPointDeclaration,
 } from "@portable-devshell/extension";
-import { objects as capabilityObjects, validateCanonicalCapabilityObjectDescriptor, projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
-import type { CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
+import {
+    objects as capabilityObjects,
+    validateCanonicalCapabilityObjectDescriptor,
+    projectCapabilityObjectToCli,
+} from "@portable-devshell/extension/capability";
+import type {
+    CliModelCommandInvocationContext,
+    CliNativeCommandInvocationContext,
+} from "@portable-devshell/extension/cli";
 import type { CodeObjectBinding } from "@portable-devshell/extension/code";
-import type { ExtensionDatabaseConnection, ExtensionSqlRow, ExtensionSqlValue } from "@portable-devshell/extension/database";
+import type {
+    ExtensionDatabaseConnection,
+    ExtensionSqlRow,
+    ExtensionSqlValue,
+} from "@portable-devshell/extension/database";
 import type { ExtensionWorkerProcess } from "@portable-devshell/extension/worker";
 import { BrowserRuntime } from "../src/Browser.js";
 import { browserCapability, browserCapabilityDescriptor } from "../src/BrowserCapability.js";
 import { BrowserStore } from "../src/Store.js";
 import { WireDecoder, decodeMessage, encodeMessage } from "../src/Wire.js";
-import { activate, contextEnvironmentRetired, deactivate, instanceGenerationRetired } from "../src/index.js";
+import {
+    activate,
+    contextEnvironmentRetired,
+    deactivate,
+    instanceGenerationRetired,
+} from "../src/index.js";
 
-type Deferred<T = void> = { promise: Promise<T>; resolve(value: T): void; reject(reason: unknown): void };
+type Deferred<T = void> = {
+    promise: Promise<T>;
+    resolve(value: T): void;
+    reject(reason: unknown): void;
+};
 const deferred = <T = void>(): Deferred<T> => {
     let resolve!: (v: T) => void;
     let reject!: (r: unknown) => void;
-    return { promise: new Promise<T>((res, rej) => { resolve = res; reject = rej; }), reject, resolve };
+    return {
+        promise: new Promise<T>((res, rej) => {
+            resolve = res;
+            reject = rej;
+        }),
+        reject,
+        resolve,
+    };
 };
 
 function createSqliteConnection(): ExtensionDatabaseConnection {
     const db = new DatabaseSync(":memory:");
     const conn: ExtensionDatabaseConnection = {
-        exec: async (sql) => { db.exec(sql); },
-        get: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) => db.prepare(sql).get(...(p as SQLInputValue[])) as T | undefined,
-        all: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) => db.prepare(sql).all(...(p as SQLInputValue[])) as T[],
+        exec: async (sql) => {
+            db.exec(sql);
+        },
+        get: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) =>
+            db.prepare(sql).get(...(p as SQLInputValue[])) as T | undefined,
+        all: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) =>
+            db.prepare(sql).all(...(p as SQLInputValue[])) as T[],
         run: async (sql, p = []) => Number(db.prepare(sql).run(...(p as SQLInputValue[])).changes),
         transaction: async (op) => {
             db.exec("BEGIN");
-            try { const v = await op(conn); db.exec("COMMIT"); return v; }
-            catch (e) { db.exec("ROLLBACK"); throw e; }
+            try {
+                const v = await op(conn);
+                db.exec("COMMIT");
+                return v;
+            } catch (e) {
+                db.exec("ROLLBACK");
+                throw e;
+            }
         },
-        close: async () => { db.close(); },
+        close: async () => {
+            db.close();
+        },
     };
     return conn;
 }
@@ -50,13 +93,19 @@ class FakeHelperProcess implements ExtensionWorkerProcess {
     closed = false;
     closeCalls = 0;
 
-    constructor(private readonly handler: (message: { id: number; op: string; args: unknown }, reply: (value: unknown) => void) => void) {}
+    constructor(
+        private readonly handler: (
+            message: { id: number; op: string; args: unknown },
+            reply: (value: unknown) => void,
+        ) => void,
+    ) {}
 
     reply(value: unknown): void {
         if (this.closed) return;
         const bytes = encodeMessage(value);
         const waiter = this.#waiters.shift();
-        if (waiter) waiter(bytes); else this.#incoming.push(bytes);
+        if (waiter) waiter(bytes);
+        else this.#incoming.push(bytes);
     }
 
     async read(): Promise<Uint8Array | undefined> {
@@ -68,7 +117,9 @@ class FakeHelperProcess implements ExtensionWorkerProcess {
     async write(bytes: Uint8Array): Promise<void> {
         if (this.closed) throw new Error("closed");
         for (const record of this.#decoder.push(bytes)) {
-            this.handler(decodeMessage(record) as { id: number; op: string; args: unknown }, (v) => this.reply(v));
+            this.handler(decodeMessage(record) as { id: number; op: string; args: unknown }, (v) =>
+                this.reply(v),
+            );
         }
     }
 
@@ -86,13 +137,25 @@ function createMockContext(dir: string, capabilities: ExtensionCapabilities) {
     const regs = new Map<unknown, Map<string, unknown>>();
     const pointIds = new Set<string>();
     const context: ExtensionContext = {
-        capabilities, generation: "gen-1", id: "browser", version: "0.1.0",
+        capabilities,
+        generation: "gen-1",
+        id: "browser",
+        version: "0.1.0",
         logger: { debug() {}, error() {}, info() {}, warn() {} },
-        paths: { codeDirectory: dir, dataDirectory: dir, runtimeDirectory: dir, stateDirectory: dir },
-        register<D extends ExtensionPointDeclaration, B>(point: ExtensionPoint<D, B>, id: string, binding: B) {
+        paths: {
+            codeDirectory: dir,
+            dataDirectory: dir,
+            runtimeDirectory: dir,
+            stateDirectory: dir,
+        },
+        register<D extends ExtensionPointDeclaration, B>(
+            point: ExtensionPoint<D, B>,
+            id: string,
+            binding: B,
+        ) {
             pointIds.add(point.id);
             let bucket = regs.get(point);
-            if (!bucket) regs.set(point, bucket = new Map());
+            if (!bucket) regs.set(point, (bucket = new Map()));
             bucket.set(id, binding);
         },
     };
@@ -113,19 +176,22 @@ afterEach(async () => {
     while (tempDirs.length > 0) await rm(tempDirs.pop()!, { force: true, recursive: true });
 });
 
-async function setupBrowser(opts: {
-    activateExt?: boolean;
-    capabilities?: ExtensionCapabilities;
-    instances?: string[];
-    withDb?: boolean;
-} = {}) {
+async function setupBrowser(
+    opts: {
+        activateExt?: boolean;
+        capabilities?: ExtensionCapabilities;
+        instances?: string[];
+        withDb?: boolean;
+    } = {},
+) {
     const dir = await mkdtemp(join(tmpdir(), "devshell-browser-"));
     tempDirs.push(dir);
     const conn = createSqliteConnection();
     const store = new BrowserStore(conn);
     if (opts.instances?.length) {
         await store.initialize();
-        for (const instance of opts.instances) await store.setRuntime({ executable: "bin/node", generation: "g1", instance });
+        for (const instance of opts.instances)
+            await store.setRuntime({ executable: "bin/node", generation: "g1", instance });
     }
     const caps: ExtensionCapabilities = {
         ...(opts.withDb !== false ? { database: { open: async () => conn } } : {}),
@@ -136,15 +202,36 @@ async function setupBrowser(opts: {
     return { ...mock, conn, dir, store };
 }
 
-const nativeCtx = (overrides: Partial<CliNativeCommandInvocationContext> = {}): CliNativeCommandInvocationContext => ({
-    localOwner: true, requestId: "req-native", signal: new AbortController().signal, ...overrides,
+const nativeCtx = (
+    overrides: Partial<CliNativeCommandInvocationContext> = {},
+): CliNativeCommandInvocationContext => ({
+    localOwner: true,
+    requestId: "req-native",
+    signal: new AbortController().signal,
+    ...overrides,
 });
-const modelCtx = (overrides: Partial<CliModelCommandInvocationContext> = {}): CliModelCommandInvocationContext => ({
-    context: { async instanceReference() { return { current: true }; } },
-    instance: "dev", requestId: "req-model", signal: new AbortController().signal, workspace: "/repo", ...overrides,
+const modelCtx = (
+    overrides: Partial<CliModelCommandInvocationContext> = {},
+): CliModelCommandInvocationContext => ({
+    context: {
+        async instanceReference() {
+            return { current: true };
+        },
+    },
+    instance: "dev",
+    requestId: "req-model",
+    signal: new AbortController().signal,
+    workspace: "/repo",
+    ...overrides,
 });
 const codeCtx = (signal: AbortSignal, overrides: Record<string, unknown> = {}) => ({
-    audience: "model" as const, instance: "dev", localOwner: false, parentCallId: "call-1", requestId: "req-1", signal, ...overrides,
+    audience: "model" as const,
+    instance: "dev",
+    localOwner: false,
+    parentCallId: "call-1",
+    requestId: "req-1",
+    signal,
+    ...overrides,
 });
 
 describe("BrowserRuntime.retire serialization", () => {
@@ -152,15 +239,19 @@ describe("BrowserRuntime.retire serialization", () => {
         const openStarted = deferred<void>();
         const releaseOpen = deferred<void>();
         const { context, store } = await setupBrowser({
-            activateExt: false, instances: ["dev", "other"],
+            activateExt: false,
+            instances: ["dev", "other"],
             capabilities: {
                 workerProcesses: {
-                    start: async (req) => new FakeHelperProcess((msg, reply) => {
-                        if (msg.op === "open" && req.instance === "dev") {
-                            openStarted.resolve();
-                            void releaseOpen.promise.then(() => reply({ id: msg.id, result: { tabs: [] } }));
-                        } else reply({ id: msg.id, result: null });
-                    }),
+                    start: async (req) =>
+                        new FakeHelperProcess((msg, reply) => {
+                            if (msg.op === "open" && req.instance === "dev") {
+                                openStarted.resolve();
+                                void releaseOpen.promise.then(() =>
+                                    reply({ id: msg.id, result: { tabs: [] } }),
+                                );
+                            } else reply({ id: msg.id, result: null });
+                        }),
                 },
             },
         });
@@ -170,7 +261,9 @@ describe("BrowserRuntime.retire serialization", () => {
         await openStarted.promise;
 
         let retireDone = false;
-        const retiring = browser.retire("dev").then(() => { retireDone = true; });
+        const retiring = browser.retire("dev").then(() => {
+            retireDone = true;
+        });
         await new Promise((r) => setTimeout(r, 15));
         assert.equal(retireDone, false);
 
@@ -182,15 +275,24 @@ describe("BrowserRuntime.retire serialization", () => {
         assert.equal(startedSession.closed, true);
         assert.equal(await browser.existing({ instance: "dev", profile: "work" }), undefined);
         assert.equal(otherSession.closed, false);
-        assert.equal(await browser.existing({ instance: "other", profile: "default" }), otherSession);
+        assert.equal(
+            await browser.existing({ instance: "other", profile: "default" }),
+            otherSession,
+        );
         await browser.retire();
         await store.close();
     });
 
     it("serializes retire() called synchronously right after session() before #sessions is populated", async () => {
         const { context, store } = await setupBrowser({
-            activateExt: false, instances: ["dev"],
-            capabilities: { workerProcesses: { start: async () => new FakeHelperProcess((m, r) => r({ id: m.id, result: null })) } },
+            activateExt: false,
+            instances: ["dev"],
+            capabilities: {
+                workerProcesses: {
+                    start: async () =>
+                        new FakeHelperProcess((m, r) => r({ id: m.id, result: null })),
+                },
+            },
         });
         const browser = new BrowserRuntime(context, store);
         const starting = browser.session({ instance: "dev", profile: "default" });
@@ -207,17 +309,34 @@ describe("Browser extension capability and index.ts handlers", () => {
     const expectedPoints = ["capability.objects", "skill.entries", "web.applications"];
 
     it("declares capability.objects stub in devshell-extension.json and compiled descriptor in dist/devshell-extension.json", async () => {
-        const sourceText = await readFile(new URL("../devshell-extension.json", import.meta.url), "utf8");
-        assert.ok(sourceText.includes('\n  "id": "browser"'), "source manifest must be 2-space indented");
+        const sourceText = await readFile(
+            new URL("../devshell-extension.json", import.meta.url),
+            "utf8",
+        );
+        assert.ok(
+            sourceText.includes('\n  "id": "browser"'),
+            "source manifest must be 2-space indented",
+        );
         const source = parseExtensionManifest(JSON.parse(sourceText) as unknown);
         assert.deepEqual(Object.keys(source.extensions).sort(), expectedPoints);
-        assert.deepEqual(source.extensions["capability.objects"], [{ id: "browser" }, { id: "browser-viewer" }]);
+        assert.deepEqual(source.extensions["capability.objects"], [
+            { id: "browser" },
+            { id: "browser-viewer" },
+        ]);
 
-        const distText = await readFile(new URL("../dist/devshell-extension.json", import.meta.url), "utf8");
-        assert.ok(distText.includes('\n  "id": "browser"'), "dist manifest must be 2-space indented");
+        const distText = await readFile(
+            new URL("../dist/devshell-extension.json", import.meta.url),
+            "utf8",
+        );
+        assert.ok(
+            distText.includes('\n  "id": "browser"'),
+            "dist manifest must be 2-space indented",
+        );
         const dist = parseExtensionManifest(JSON.parse(distText) as unknown);
         assert.deepEqual(Object.keys(dist.extensions).sort(), expectedPoints);
-        const compiled = validateCanonicalCapabilityObjectDescriptor(dist.extensions["capability.objects"]?.[0]);
+        const compiled = validateCanonicalCapabilityObjectDescriptor(
+            dist.extensions["capability.objects"]?.[0],
+        );
         assert.deepEqual(compiled, browserCapabilityDescriptor);
         assert.equal(compiled.callable, true);
         assert.equal(compiled.handleMethods?.length, 14);
@@ -225,7 +344,10 @@ describe("Browser extension capability and index.ts handlers", () => {
 
     it("rejects activation with a clear error when database capability is missing", async () => {
         const { context } = await setupBrowser({ activateExt: false, withDb: false });
-        await assert.rejects(activate(context), /Browser extension requires the "database" capability\./);
+        await assert.rejects(
+            activate(context),
+            /Browser extension requires the "database" capability\./,
+        );
     });
 
     it("accepts --profile and --instance in either order and enforces model --instance omission and owner gates", async () => {
@@ -233,7 +355,11 @@ describe("Browser extension capability and index.ts handlers", () => {
         assert.deepEqual(registrationPoints(), expectedPoints);
 
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "browser");
-        const native = projectCapabilityObjectToCli(browserCapability.descriptor, binding, "native");
+        const native = projectCapabilityObjectToCli(
+            browserCapability.descriptor,
+            binding,
+            "native",
+        );
         const model = projectCapabilityObjectToCli(browserCapability.descriptor, binding, "model");
 
         for (const argv of [
@@ -241,15 +367,32 @@ describe("Browser extension capability and index.ts handlers", () => {
             ["--profile", "work", "--instance", "dev", "profile", "source"],
             ["--profile=work", "--instance=dev", "profile", "source"],
         ]) {
-            assert.deepEqual(await native(argv, nativeCtx()), { kind: "json", value: { kind: "managed" } });
+            assert.deepEqual(await native(argv, nativeCtx()), {
+                kind: "json",
+                value: { kind: "managed" },
+            });
         }
-        await assert.rejects(model(["--profile", "work", "--instance", "dev", "profile", "source"], modelCtx()), /omit --instance/u);
-        assert.deepEqual(await model(["--profile", "work", "profile", "source"], modelCtx()), { kind: "json", value: { kind: "managed" } });
+        await assert.rejects(
+            model(["--profile", "work", "--instance", "dev", "profile", "source"], modelCtx()),
+            /omit --instance/u,
+        );
+        assert.deepEqual(await model(["--profile", "work", "profile", "source"], modelCtx()), {
+            kind: "json",
+            value: { kind: "managed" },
+        });
 
-        for (const argv of [["runtime", "list"], ["credential", "clear"], ["profile", "delete"], ["profile", "source", "managed"]]) {
+        for (const argv of [
+            ["runtime", "list"],
+            ["credential", "clear"],
+            ["profile", "delete"],
+            ["profile", "source", "managed"],
+        ]) {
             await assert.rejects(model(argv, modelCtx()), /Owner authority/u);
         }
-        await assert.rejects(native(["--instance", "dev", "profile", "source"], nativeCtx({ localOwner: false })), /Owner authority/u);
+        await assert.rejects(
+            native(["--instance", "dev", "profile", "source"], nativeCtx({ localOwner: false })),
+            /Owner authority/u,
+        );
     });
 
     it("validates identity(target) in browser-frames and reports missing capabilities clearly", async () => {
@@ -259,9 +402,20 @@ describe("Browser extension capability and index.ts handlers", () => {
         const webCtx = { ...codeCtx(signal), peer: "web" as const };
         const noopStream = { async close() {}, async send() {}, async write() {} };
 
-        await assert.rejects(Promise.resolve(viewer.subscribe!(noopStream, { instance: "dev", profile: "../escape" }, webCtx)), /Invalid browser profile name\./);
-        await assert.rejects(Promise.resolve(viewer.invoke("request", { op: "runtimes" }, webCtx)), /Browser extension requires the "instanceObserve" capability\./);
-        await assert.rejects(Promise.resolve(viewer.invoke("request", { op: "bundles" }, webCtx)), /Browser extension requires the "assets" capability\./);
+        await assert.rejects(
+            Promise.resolve(
+                viewer.subscribe!(noopStream, { instance: "dev", profile: "../escape" }, webCtx),
+            ),
+            /Invalid browser profile name\./,
+        );
+        await assert.rejects(
+            Promise.resolve(viewer.invoke("request", { op: "runtimes" }, webCtx)),
+            /Browser extension requires the "instanceObserve" capability\./,
+        );
+        await assert.rejects(
+            Promise.resolve(viewer.invoke("request", { op: "bundles" }, webCtx)),
+            /Browser extension requires the "assets" capability\./,
+        );
     });
 
     it("registers capability.objects binding for devshell.browser with profile handles and workspace check", async () => {
@@ -273,48 +427,95 @@ describe("Browser extension capability and index.ts handlers", () => {
         const profiles = await binding.invoke("profiles", {}, baseCtx);
         assert.ok(Array.isArray(profiles) && profiles.includes("work"));
 
-        for (const target of ["", " ", { profle: "work" }, { profile: "" }, { profile: null }] as ExtensionJsonValue[]) {
+        for (const target of [
+            "",
+            " ",
+            { profle: "work" },
+            { profile: "" },
+            { profile: null },
+        ] as ExtensionJsonValue[]) {
             assert.throws(() => binding.openHandle!(target, baseCtx), TypeError);
         }
         const handleId = await binding.openHandle?.("work", baseCtx);
         assert.ok(typeof handleId === "string" && handleId.startsWith("browser_"));
-        assert.deepEqual(await binding.invokeHandle?.(handleId, "source", {}, baseCtx), { kind: "managed" });
+        assert.deepEqual(await binding.invokeHandle?.(handleId, "source", {}, baseCtx), {
+            kind: "managed",
+        });
 
-        await assert.rejects(Promise.resolve(binding.invokeHandle?.(handleId, "exportFile", { destination: "./out.png", file: "shot.png" }, baseCtx)), /browser\.exportFile requires a bound workspace\./u);
+        await assert.rejects(
+            Promise.resolve(
+                binding.invokeHandle?.(
+                    handleId,
+                    "exportFile",
+                    { destination: "./out.png", file: "shot.png" },
+                    baseCtx,
+                ),
+            ),
+            /browser\.exportFile requires a bound workspace\./u,
+        );
         for (const badName of ["../escape.png", "/tmp/a.png", "a\\b.png", "--evil"]) {
-            await assert.rejects(Promise.resolve(binding.invokeHandle?.(handleId, "screenshot", { filename: badName }, baseCtx)), /safe file name/u);
+            await assert.rejects(
+                Promise.resolve(
+                    binding.invokeHandle?.(handleId, "screenshot", { filename: badName }, baseCtx),
+                ),
+                /safe file name/u,
+            );
         }
 
         const aborted = new AbortController();
         aborted.abort(new Error("cancelled"));
-        await assert.rejects(Promise.resolve(binding.invoke("profiles", {}, { ...baseCtx, signal: aborted.signal })), /cancelled/u);
+        await assert.rejects(
+            Promise.resolve(binding.invoke("profiles", {}, { ...baseCtx, signal: aborted.signal })),
+            /cancelled/u,
+        );
 
         await binding.closeHandle?.(handleId);
-        await assert.rejects(Promise.resolve(binding.invokeHandle?.(handleId, "source", {}, baseCtx)), /is not open\./u);
+        await assert.rejects(
+            Promise.resolve(binding.invokeHandle?.(handleId, "source", {}, baseCtx)),
+            /is not open\./u,
+        );
     });
 
     it("registers browser.render-extract@1 typed service and dispatches render-extract to the helper", async () => {
         const ops: string[] = [];
-        const expected = { finalUrl: "https://example.com/rendered", html: "<html><body><h1>Rendered</h1></body></html>", status: 200, text: "Rendered", title: "Example Rendered" };
+        const expected = {
+            finalUrl: "https://example.com/rendered",
+            html: "<html><body><h1>Rendered</h1></body></html>",
+            status: 200,
+            text: "Rendered",
+            title: "Example Rendered",
+        };
         const { getBinding } = await setupBrowser({
             instances: ["local"],
             capabilities: {
                 workerProcesses: {
-                    start: async () => new FakeHelperProcess((msg, reply) => {
-                        ops.push(msg.op);
-                        if (msg.op === "open") return reply({ id: msg.id, result: { active: 0, tabs: [] } });
-                        if (msg.op === "render-extract") return reply({ id: msg.id, result: expected });
-                        reply({ id: msg.id, result: null });
-                    }),
+                    start: async () =>
+                        new FakeHelperProcess((msg, reply) => {
+                            ops.push(msg.op);
+                            if (msg.op === "open")
+                                return reply({ id: msg.id, result: { active: 0, tabs: [] } });
+                            if (msg.op === "render-extract")
+                                return reply({ id: msg.id, result: expected });
+                            reply({ id: msg.id, result: null });
+                        }),
                 },
             },
         });
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "browser");
         const svcCtx = codeCtx(new AbortController().signal, { instance: "local" });
 
-        assert.deepEqual(await binding.invoke("renderExtract", { url: "https://example.com/" }, svcCtx), expected);
+        assert.deepEqual(
+            await binding.invoke("renderExtract", { url: "https://example.com/" }, svcCtx),
+            expected,
+        );
         assert.deepEqual(ops, ["open", "render-extract"]);
-        await assert.rejects(() => Promise.resolve(binding.invoke("renderExtract", { url: "file:///etc/passwd" }, svcCtx)), /http\(s\) URL/u);
+        await assert.rejects(
+            () =>
+                Promise.resolve(
+                    binding.invoke("renderExtract", { url: "file:///etc/passwd" }, svcCtx),
+                ),
+            /http\(s\) URL/u,
+        );
     });
 
     it("supports GNU-style --instance ordering for runtime list, 2-positional runtime install, and defaultInstance omission", async () => {
@@ -322,7 +523,10 @@ describe("Browser extension capability and index.ts handlers", () => {
         tempDirs.push(dir);
         const bundleDir = join(dir, "bundle");
         await mkdir(bundleDir, { recursive: true });
-        await writeFile(join(bundleDir, "runtime.json"), JSON.stringify({ executable: "bin/node" }));
+        await writeFile(
+            join(bundleDir, "runtime.json"),
+            JSON.stringify({ executable: "bin/node" }),
+        );
 
         const { getBinding } = await setupBrowser({
             instances: ["local"],
@@ -333,26 +537,51 @@ describe("Browser extension capability and index.ts handlers", () => {
                     listBundles: async () => [{ directory: bundleDir, generation: "gen-2" }],
                     projectBundle: async () => ({ transferredBytes: 1024 }),
                     removeBundle: async () => {},
-                    resolveBundle: async (g) => g === "gen-2" ? { directory: bundleDir, generation: "gen-2" } : undefined,
+                    resolveBundle: async (g) =>
+                        g === "gen-2" ? { directory: bundleDir, generation: "gen-2" } : undefined,
                 },
-                workerProcesses: { start: async () => new FakeHelperProcess((m, r) => r({ id: m.id, result: { ok: true } })) },
+                workerProcesses: {
+                    start: async () =>
+                        new FakeHelperProcess((m, r) => r({ id: m.id, result: { ok: true } })),
+                },
             },
         });
-        const nativeCli = projectCapabilityObjectToCli(browserCapability.descriptor, getBinding<CodeObjectBinding>(capabilityObjects, "browser"), "native");
+        const nativeCli = projectCapabilityObjectToCli(
+            browserCapability.descriptor,
+            getBinding<CodeObjectBinding>(capabilityObjects, "browser"),
+            "native",
+        );
 
         const leading = await nativeCli(["--instance", "local", "runtime", "list"], nativeCtx());
-        assert.ok(leading.kind === "json" && Array.isArray(leading.value) && leading.value.length === 1);
-        assert.deepEqual(await nativeCli(["runtime", "list", "--instance", "other"], nativeCtx()), { kind: "json", value: [] });
-        assert.equal((await nativeCli(["profile", "list"], nativeCtx({ defaultInstance: "local" }))).kind, "json");
-        const installed = await nativeCli(["runtime", "install", "box-b", bundleDir], nativeCtx({ defaultInstance: "local" }));
+        assert.ok(
+            leading.kind === "json" && Array.isArray(leading.value) && leading.value.length === 1,
+        );
+        assert.deepEqual(await nativeCli(["runtime", "list", "--instance", "other"], nativeCtx()), {
+            kind: "json",
+            value: [],
+        });
+        assert.equal(
+            (await nativeCli(["profile", "list"], nativeCtx({ defaultInstance: "local" }))).kind,
+            "json",
+        );
+        const installed = await nativeCli(
+            ["runtime", "install", "box-b", bundleDir],
+            nativeCtx({ defaultInstance: "local" }),
+        );
         assert.equal(installed.kind, "json");
         assert.equal((installed.value as { generation: string }).generation, "gen-2");
     });
 
     it("scopes contextEnvironmentRetired to (instance, ctxId) while keeping Owner WebUI and other contexts alive", async () => {
         const procs = new Map<string, FakeHelperProcess>();
-        const slowStarted = new Map<string, Deferred<void>>([["ctx1", deferred()], ["ctx2", deferred()]]);
-        const releaseSlow = new Map<string, Deferred<void>>([["ctx1", deferred()], ["ctx2", deferred()]]);
+        const slowStarted = new Map<string, Deferred<void>>([
+            ["ctx1", deferred()],
+            ["ctx2", deferred()],
+        ]);
+        const releaseSlow = new Map<string, Deferred<void>>([
+            ["ctx1", deferred()],
+            ["ctx2", deferred()],
+        ]);
         const { getBinding } = await setupBrowser({
             instances: ["box-a", "box-b"],
             capabilities: {
@@ -360,13 +589,25 @@ describe("Browser extension capability and index.ts handlers", () => {
                     start: async (req) => {
                         const key = `${req.instance}:${(req.args?.[1] as { key?: string } | undefined)?.key ?? "default"}`;
                         const p = new FakeHelperProcess((m, r) => {
-                            if (m.op === "cli" && Array.isArray(m.args) && m.args[0] === "run-code") {
+                            if (
+                                m.op === "cli" &&
+                                Array.isArray(m.args) &&
+                                m.args[0] === "run-code"
+                            ) {
                                 const tag = String(m.args[1] ?? "default");
                                 slowStarted.get(tag)?.resolve();
                                 const gate = releaseSlow.get(tag);
-                                if (gate) { void gate.promise.then(() => r({ id: m.id, result: { ok: tag } })); return; }
+                                if (gate) {
+                                    void gate.promise.then(() =>
+                                        r({ id: m.id, result: { ok: tag } }),
+                                    );
+                                    return;
+                                }
                             } else if (m.op === "cancel") {
-                                return r({ error: "Browser request cancelled before execution.", id: (m.args as { id: number }).id });
+                                return r({
+                                    error: "Browser request cancelled before execution.",
+                                    id: (m.args as { id: number }).id,
+                                });
                             }
                             r({ id: m.id, result: { active: 0, tabs: [] } });
                         });
@@ -380,32 +621,100 @@ describe("Browser extension capability and index.ts handlers", () => {
         const binding = getBinding<CodeObjectBinding>(capabilityObjects, "browser");
         const model = projectCapabilityObjectToCli(browserCapability.descriptor, binding, "model");
         const signal = new AbortController().signal;
-        const webCtx = (ctxId?: string) => ({ ...codeCtx(signal, ctxId === undefined ? {} : { ctxId }), peer: "web" as const });
+        const webCtx = (ctxId?: string) => ({
+            ...codeCtx(signal, ctxId === undefined ? {} : { ctxId }),
+            peer: "web" as const,
+        });
         const noopStream = { async close() {}, async send() {}, async write() {} };
 
-        await viewer.invoke("request", { args: ["open"], instance: "box-a", op: "command", profile: "default" }, webCtx());
-        const ownerStream = viewer.subscribe!(noopStream, { instance: "box-a", profile: "default" }, webCtx());
-        const ctx1Stream = viewer.subscribe!(noopStream, { instance: "box-a", profile: "default" }, webCtx("ctx-1"));
-        await model(["--profile", "isolated", "open"], modelCtx({ ctxId: "ctx-1", instance: "box-a", signal }));
+        await viewer.invoke(
+            "request",
+            { args: ["open"], instance: "box-a", op: "command", profile: "default" },
+            webCtx(),
+        );
+        const ownerStream = viewer.subscribe!(
+            noopStream,
+            { instance: "box-a", profile: "default" },
+            webCtx(),
+        );
+        const ctx1Stream = viewer.subscribe!(
+            noopStream,
+            { instance: "box-a", profile: "default" },
+            webCtx("ctx-1"),
+        );
+        await model(
+            ["--profile", "isolated", "open"],
+            modelCtx({ ctxId: "ctx-1", instance: "box-a", signal }),
+        );
         await model(["open"], modelCtx({ ctxId: "ctx-1", instance: "box-b", signal }));
-        const ctx1Handle = await binding.openHandle!("default", codeCtx(signal, { ctxId: "ctx-1", instance: "box-a", parentCallId: "c1", requestId: "r1" }));
-        const ctx2Handle = await binding.openHandle!("default", codeCtx(signal, { ctxId: "ctx-2", instance: "box-a", parentCallId: "c2", requestId: "r2" }));
+        const ctx1Handle = await binding.openHandle!(
+            "default",
+            codeCtx(signal, {
+                ctxId: "ctx-1",
+                instance: "box-a",
+                parentCallId: "c1",
+                requestId: "r1",
+            }),
+        );
+        const ctx2Handle = await binding.openHandle!(
+            "default",
+            codeCtx(signal, {
+                ctxId: "ctx-2",
+                instance: "box-a",
+                parentCallId: "c2",
+                requestId: "r2",
+            }),
+        );
 
-        const ctx1InFlight = model(["run-code", "ctx1"], modelCtx({ ctxId: "ctx-1", instance: "box-a", signal }));
-        const ctx2InFlight = model(["run-code", "ctx2"], modelCtx({ ctxId: "ctx-2", instance: "box-a", signal }));
+        const ctx1InFlight = model(
+            ["run-code", "ctx1"],
+            modelCtx({ ctxId: "ctx-1", instance: "box-a", signal }),
+        );
+        const ctx2InFlight = model(
+            ["run-code", "ctx2"],
+            modelCtx({ ctxId: "ctx-2", instance: "box-a", signal }),
+        );
         await Promise.all([slowStarted.get("ctx1")!.promise, slowStarted.get("ctx2")!.promise]);
 
         await contextEnvironmentRetired({ ctxId: "ctx-1", instance: "box-a", reason: "expired" });
         await ctx1Stream;
         await assert.rejects(ctx1InFlight, /cancelled/u);
-        await assert.rejects(Promise.resolve(binding.invokeHandle!(ctx1Handle, "source", {}, codeCtx(signal, { ctxId: "ctx-1", instance: "box-a", parentCallId: "c3", requestId: "r3" }))), /is not open\./u);
+        await assert.rejects(
+            Promise.resolve(
+                binding.invokeHandle!(
+                    ctx1Handle,
+                    "source",
+                    {},
+                    codeCtx(signal, {
+                        ctxId: "ctx-1",
+                        instance: "box-a",
+                        parentCallId: "c3",
+                        requestId: "r3",
+                    }),
+                ),
+            ),
+            /is not open\./u,
+        );
         assert.equal(procs.get("box-a:isolated")?.closed, true);
         assert.equal(procs.get("box-a:default")?.closed, false);
         assert.equal(procs.get("box-b:default")?.closed, false);
 
         releaseSlow.get("ctx2")!.resolve();
         assert.deepEqual(await ctx2InFlight, { kind: "json", value: { ok: "ctx2" } });
-        assert.deepEqual(await binding.invokeHandle!(ctx2Handle, "source", {}, codeCtx(signal, { ctxId: "ctx-2", instance: "box-a", parentCallId: "c4", requestId: "r4" })), { kind: "managed" });
+        assert.deepEqual(
+            await binding.invokeHandle!(
+                ctx2Handle,
+                "source",
+                {},
+                codeCtx(signal, {
+                    ctxId: "ctx-2",
+                    instance: "box-a",
+                    parentCallId: "c4",
+                    requestId: "r4",
+                }),
+            ),
+            { kind: "managed" },
+        );
 
         await instanceGenerationRetired({ instance: "box-a" });
         await ownerStream;

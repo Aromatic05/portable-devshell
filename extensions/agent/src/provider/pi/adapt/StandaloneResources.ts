@@ -19,15 +19,9 @@ interface StandalonePiResourcesApiLike {
         event: "before_agent_start",
         handler: (
             event: BeforeAgentStartEvent,
-        ) =>
-            | BeforeAgentStartEventResult
-            | Promise<BeforeAgentStartEventResult | void>
-            | void,
+        ) => BeforeAgentStartEventResult | Promise<BeforeAgentStartEventResult | void> | void,
     ): void;
-    on(
-        event: "session_start",
-        handler: (event: SessionStartEvent) => Promise<void> | void,
-    ): void;
+    on(event: "session_start", handler: (event: SessionStartEvent) => Promise<void> | void): void;
     getCommands(): Array<{
         name: string;
         source: "extension" | "prompt" | "skill";
@@ -40,10 +34,7 @@ interface StandalonePiResourcesApiLike {
             handler: (args: string) => Promise<void> | void;
         },
     ): void;
-    sendUserMessage(
-        content: string,
-        options?: { expandPromptTemplates?: boolean },
-    ): void;
+    sendUserMessage(content: string, options?: { expandPromptTemplates?: boolean }): void;
 }
 
 export function buildDevshellPiSystemPrompt(
@@ -62,9 +53,7 @@ export function buildDevshellPiSystemPrompt(
               ]
             : []),
         ...(activeToolSet === undefined || activeToolSet.has("file_grep")
-            ? [
-                  "- file_grep: Search file contents in the devshell workspace",
-              ]
+            ? ["- file_grep: Search file contents in the devshell workspace"]
             : []),
         ...(activeToolSet === undefined || activeToolSet.has("file_edit")
             ? [
@@ -95,19 +84,13 @@ export function buildDevshellPiSystemPrompt(
         options.customPrompt?.trim(),
         options.appendSystemPrompt?.trim(),
         renderPiProjectContext([
-            ...selectUserContextFiles(
-                options.contextFiles ?? [],
-                agentDir,
-            ),
+            ...selectUserContextFiles(options.contextFiles ?? [], agentDir),
             ...resources.contextFiles,
         ]),
         renderDevshellPiSkills(resources.skills),
     ];
     return sections
-        .filter(
-            (section): section is string =>
-                typeof section === "string" && section.length > 0,
-        )
+        .filter((section): section is string => typeof section === "string" && section.length > 0)
         .join("\n\n");
 }
 
@@ -117,16 +100,10 @@ function resolveActivePiToolSet(
 ): ReadonlySet<string> | undefined {
     const hidden = new Set(options.hiddenTools ?? []);
     if (Array.isArray(options.selectedTools) && options.selectedTools.length > 0) {
-        return new Set(
-            options.selectedTools.filter((name) => !hidden.has(name)),
-        );
+        return new Set(options.selectedTools.filter((name) => !hidden.has(name)));
     }
     if (availableTools !== undefined && availableTools.length > 0) {
-        return new Set(
-            availableTools
-                .map((tool) => tool.name)
-                .filter((name) => !hidden.has(name)),
-        );
+        return new Set(availableTools.map((tool) => tool.name).filter((name) => !hidden.has(name)));
     }
     return undefined;
 }
@@ -144,8 +121,7 @@ export function attachStandaloneWorkspaceResources(
                 .getCommands()
                 .filter(
                     (command) =>
-                        command.source === "extension" ||
-                        command.sourceInfo.scope !== "project",
+                        command.source === "extension" || command.sourceInfo.scope !== "project",
                 )
                 .map((command) => command.name),
         );
@@ -154,10 +130,9 @@ export function attachStandaloneWorkspaceResources(
             pi.registerCommand(prompt.name, {
                 description: prompt.description,
                 handler: (args) => {
-                    pi.sendUserMessage(
-                        expandDevshellPiPromptTemplate(prompt, args),
-                        { expandPromptTemplates: false },
-                    );
+                    pi.sendUserMessage(expandDevshellPiPromptTemplate(prompt, args), {
+                        expandPromptTemplates: false,
+                    });
                 },
             });
         }
@@ -200,17 +175,12 @@ function selectUserContextFiles(
     agentDir: string,
 ): DevshellPiContextFile[] {
     const resolvedAgentDir = resolve(agentDir);
-    return contextFiles.filter(
-        (file) => resolve(dirname(file.path)) === resolvedAgentDir,
-    );
+    return contextFiles.filter((file) => resolve(dirname(file.path)) === resolvedAgentDir);
 }
 
-function renderPiProjectContext(
-    contextFiles: readonly DevshellPiContextFile[],
-): string {
+function renderPiProjectContext(contextFiles: readonly DevshellPiContextFile[]): string {
     if (contextFiles.length === 0) return "";
-    let block =
-        "<project_context>\n\nProject-specific instructions and guidelines:\n\n";
+    let block = "<project_context>\n\nProject-specific instructions and guidelines:\n\n";
     for (const file of contextFiles) {
         block += `<project_instructions path="${file.path}">\n${file.content}\n</project_instructions>\n\n`;
     }
@@ -220,13 +190,9 @@ function renderPiProjectContext(
 function renderDevshellPiSkills(
     skills: readonly DevshellPiWorkspaceResources["skills"][number][],
 ): string {
-    const visible = skills.filter(
-        (skill) => !skill.resource.disableModelInvocation,
-    );
+    const visible = skills.filter((skill) => !skill.resource.disableModelInvocation);
     if (visible.length === 0) return "";
-    const hasControlCatalogSkills = visible.some(
-        (skill) => skill.loadVia === "control-catalog",
-    );
+    const hasControlCatalogSkills = visible.some((skill) => skill.loadVia === "control-catalog");
     const lines = [
         "The following skills provide specialized instructions for specific tasks.",
         "Use file_read to load a skill file when the task matches its description.",
@@ -242,9 +208,7 @@ function renderDevshellPiSkills(
     for (const { resource } of visible) {
         lines.push("  <skill>");
         lines.push(`    <name>${escapeXml(resource.name)}</name>`);
-        lines.push(
-            `    <description>${escapeXml(resource.description)}</description>`,
-        );
+        lines.push(`    <description>${escapeXml(resource.description)}</description>`);
         lines.push(`    <location>${escapeXml(resource.filePath)}</location>`);
         lines.push("  </skill>");
     }

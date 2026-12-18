@@ -9,8 +9,7 @@ import type { JsonValue } from "../../types/Json.js";
 
 type ApprovalSource = "cli" | "tui" | "web" | "mcp" | "extension";
 
-export type ApprovalStatus =
-    "pending" | "approved" | "denied" | "expired" | "cancelled";
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled";
 export type ApprovalDecisionValue = "approve" | "deny";
 export type ApprovalDecisionBy = "cli" | "tui" | "web" | "policy";
 export type ApprovalRiskLevel = "low" | "medium" | "high";

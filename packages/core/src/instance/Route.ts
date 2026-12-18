@@ -40,24 +40,18 @@ export interface InstanceRouteOptions {
     subscriptions: ProcessSubscriptionManager;
 }
 
-export function createInstanceHost(
-    options: InstanceRouteOptions,
-): ControlHostDefinition {
+export function createInstanceHost(options: InstanceRouteOptions): ControlHostDefinition {
     const { descriptor, state, subscriptions } = options;
     const events = {
         cursor: () => descriptor.supervision.snapshot().lastSeq,
-        subscribe: (fromSeq?: number) =>
-            descriptor.supervision.state.subscribe(fromSeq),
+        subscribe: (fromSeq?: number) => descriptor.supervision.state.subscribe(fromSeq),
     };
     const name = descriptor.config.name;
     const ports = mergeControlPortsByName([
         createInstanceRuntimeRouteModule(descriptor, subscriptions),
         createEnvironmentRouteModule(descriptor),
         createProcessRouteModule(descriptor, state, subscriptions),
-        createApprovalRouteModule(
-            { approval: state.approval.api, events, name },
-            subscriptions,
-        ),
+        createApprovalRouteModule({ approval: state.approval.api, events, name }, subscriptions),
         createTerminalRouteModule({
             backend: state.terminal.api,
             instance: name,
@@ -65,10 +59,7 @@ export function createInstanceHost(
             sessions: state.terminal.sessions.api,
         }),
         createGoalTaskRouteModule({ events, goal: state.task.api.goal }),
-        createWaitTaskRouteModule(
-            { events, name, wait: state.task.api.wait },
-            subscriptions,
-        ),
+        createWaitTaskRouteModule({ events, name, wait: state.task.api.wait }, subscriptions),
         createToolRouteModule(
             {
                 name,
@@ -80,8 +71,7 @@ export function createInstanceHost(
                     readToolCallFailureSummary: (sinceMs, untilMs) =>
                         state.tools.readToolCallFailureSummary(sinceMs, untilMs),
                     dispatchToolCall: (request) => state.target().dispatch(request),
-                    releaseToolSession: (connectionId) =>
-                        state.tools.releaseSession(connectionId),
+                    releaseToolSession: (connectionId) => state.tools.releaseSession(connectionId),
                     subscribe: events.subscribe,
                 },
             },
@@ -89,19 +79,25 @@ export function createInstanceHost(
             state.toolCalls.api,
             subscriptions,
         ),
-        ...(options.controlIngressHost === undefined ? [] : [
-            createToolCallIngressTransportRoute(
-                state.toolCalls.api, options.controlIngressHost,
-                (binding, context, recording, route) => descriptor.workerSessions.validate(binding, context, recording, route),
-            ),
-        ]),
+        ...(options.controlIngressHost === undefined
+            ? []
+            : [
+                  createToolCallIngressTransportRoute(
+                      state.toolCalls.api,
+                      options.controlIngressHost,
+                      (binding, context, recording, route) =>
+                          descriptor.workerSessions.validate(binding, context, recording, route),
+                  ),
+              ]),
         ...(options.extensionPorts ?? []),
     ]);
     return {
         host: asInstanceName(name),
         ports: mergeControlPortsByName([
             ...fenceGeneration(ports, descriptor),
-            ...(options.controlIngressHost === undefined ? [] : [descriptor.workerSessions.route(options.controlIngressHost)]),
+            ...(options.controlIngressHost === undefined
+                ? []
+                : [descriptor.workerSessions.route(options.controlIngressHost)]),
         ]),
     };
 }
@@ -115,23 +111,12 @@ function createInstanceRuntimeRouteModule(
         {
             acquireReference: async (request) =>
                 (await instance.supervision.ownership.acquireReference(
-                    readString(
-                        request.payload,
-                        "reference",
-                        "instance.acquireReference",
-                    ),
+                    readString(request.payload, "reference", "instance.acquireReference"),
                 )) as unknown as JsonValue,
             appendEvent: async (request) => {
-                const payload = readRecord(
-                    request.payload,
-                    "instance.appendEvent",
-                );
+                const payload = readRecord(request.payload, "instance.appendEvent");
                 await instance.supervision.state.appendEvent(
-                    readString(
-                        request.payload,
-                        "type",
-                        "instance.appendEvent",
-                    ),
+                    readString(request.payload, "type", "instance.appendEvent"),
                     payload.data,
                 );
                 return {};
@@ -142,11 +127,7 @@ function createInstanceRuntimeRouteModule(
                 ) as unknown as JsonValue,
             releaseReference: async (request) => {
                 await instance.supervision.ownership.releaseReference(
-                    readString(
-                        request.payload,
-                        "reference",
-                        "instance.releaseReference",
-                    ),
+                    readString(request.payload, "reference", "instance.releaseReference"),
                 );
                 return {};
             },
@@ -182,15 +163,13 @@ function createEnvironmentRouteModule(instance: Instance): ControlPortDefinition
             })) as unknown as JsonValue,
         prepareWorkspace: async (request) =>
             (await environment.prepareWorkspace(
-                readString(
-                    request.payload,
-                    "workspace",
-                    "environment.prepareWorkspace",
-                ),
-                typeof request.payload === "object" && request.payload !== null &&
+                readString(request.payload, "workspace", "environment.prepareWorkspace"),
+                typeof request.payload === "object" &&
+                    request.payload !== null &&
                     !Array.isArray(request.payload) &&
                     typeof request.payload.temporaryDirectory === "string"
-                    ? request.payload.temporaryDirectory : undefined,
+                    ? request.payload.temporaryDirectory
+                    : undefined,
             )) as unknown as JsonValue,
         readAlerts: async (request) =>
             (await environment.readAlerts(
@@ -198,11 +177,7 @@ function createEnvironmentRouteModule(instance: Instance): ControlPortDefinition
             )) as unknown as JsonValue,
         releaseAlerts: async (request) => {
             await environment.releaseAlerts(
-                readString(
-                    request.payload,
-                    "workspace",
-                    "environment.releaseAlerts",
-                ),
+                readString(request.payload, "workspace", "environment.releaseAlerts"),
             );
             return {};
         },
@@ -212,11 +187,7 @@ function createEnvironmentRouteModule(instance: Instance): ControlPortDefinition
             )) as unknown as JsonValue,
         touchTemporaryDirectory: async (request) => {
             await environment.touchTemporaryDirectory(
-                readString(
-                    request.payload,
-                    "path",
-                    "environment.touchTemporaryDirectory",
-                ),
+                readString(request.payload, "path", "environment.touchTemporaryDirectory"),
             );
             return {};
         },
@@ -248,11 +219,7 @@ function fenceGeneration(
                       handle: async (stream, request, context) => {
                           const generation = descriptor.lifecycle.acquireLease();
                           try {
-                              return await operation.handle(
-                                  stream,
-                                  request,
-                                  context,
-                              );
+                              return await operation.handle(stream, request, context);
                           } finally {
                               generation.release();
                           }
@@ -279,8 +246,7 @@ export function createProcessRouteModule(
                 } as unknown as JsonValue;
             },
             refresh: async () => {
-                const snapshot =
-                    await instance.supervision.recovery.refreshStatus();
+                const snapshot = await instance.supervision.recovery.refreshStatus();
                 return {
                     lastSeq: snapshot.lastSeq,
                     snapshot,
@@ -304,13 +270,16 @@ export function createProcessRouteModule(
                 return logs.map((entry) => {
                     const bytes = Buffer.from(entry.message, "utf8");
                     if (bytes.length <= maxDecodedBytes) return entry;
-                    const marker = maxDecodedBytes > Buffer.byteLength(LOG_TRUNCATION_MARKER, "utf8")
-                        ? LOG_TRUNCATION_MARKER : "";
+                    const marker =
+                        maxDecodedBytes > Buffer.byteLength(LOG_TRUNCATION_MARKER, "utf8")
+                            ? LOG_TRUNCATION_MARKER
+                            : "";
                     const available = maxDecodedBytes - Buffer.byteLength(marker, "utf8");
                     const head = Math.floor(available / 2);
                     return {
                         ...entry,
-                        message: bytes.subarray(0, head).toString("utf8") +
+                        message:
+                            bytes.subarray(0, head).toString("utf8") +
                             marker +
                             bytes.subarray(bytes.length - (available - head)).toString("utf8"),
                         truncated: true,
@@ -318,8 +287,7 @@ export function createProcessRouteModule(
                 }) as unknown as JsonValue;
             },
             stop: async () => {
-                const result =
-                    await instance.supervision.lifecycle.stop();
+                const result = await instance.supervision.lifecycle.stop();
                 instance.supervision.ownership.clearOwned();
                 return result as unknown as JsonValue;
             },
@@ -342,14 +310,9 @@ export function createProcessRouteModule(
                 );
                 const offClose = stream.onClose(() => relay.closeInput());
                 const offCancel = stream.onCancel(() => relay.closeInput());
-                relay.bindOutput((chunk) =>
-                    stream.send({ name: "output", payload: { chunk } }),
-                );
+                relay.bindOutput((chunk) => stream.send({ name: "output", payload: { chunk } }));
                 try {
-                    const result =
-                        await instance.supervision.lifecycle.startInteractive(
-                            relay,
-                        );
+                    const result = await instance.supervision.lifecycle.startInteractive(relay);
                     instance.supervision.ownership.markOwned();
                     await stream.close(result as unknown as JsonValue);
                 } finally {
@@ -367,9 +330,7 @@ export function createProcessRouteModule(
                     instance.supervision.state,
                     readProcessSubscriptionFromSeq(request.payload),
                     (event) =>
-                        isProcessEventType(event.type)
-                            ? (event as ProcessEvent)
-                            : undefined,
+                        isProcessEventType(event.type) ? (event as ProcessEvent) : undefined,
                 ),
         },
     );
@@ -396,28 +357,18 @@ export function readProcessSubscriptionFromSeq(payload?: JsonValue): number {
     return readFromSeq(payload, "process.subscribe");
 }
 
-function readString(
-    payload: JsonValue | undefined,
-    field: string,
-    operation: string,
-): string {
+function readString(payload: JsonValue | undefined, field: string, operation: string): string {
     if (!Input.isRecord(payload) || typeof payload[field] !== "string")
         throw invalid(`${operation} requires string ${field}.`);
     return payload[field];
 }
 
-function readRecord(
-    payload: JsonValue | undefined,
-    operation: string,
-): Record<string, JsonValue> {
+function readRecord(payload: JsonValue | undefined, operation: string): Record<string, JsonValue> {
     if (!Input.isRecord(payload)) throw invalid(`${operation} requires an object.`);
     return payload;
 }
 
-function readFromSeq(
-    payload: JsonValue | undefined,
-    operation: string,
-): number {
+function readFromSeq(payload: JsonValue | undefined, operation: string): number {
     if (
         !Input.isRecord(payload) ||
         typeof payload.fromSeq !== "number" ||

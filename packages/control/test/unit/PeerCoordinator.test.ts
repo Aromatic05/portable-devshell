@@ -24,11 +24,18 @@ import {
 
 function createPeerTestAdapter(coordinator: PeerCoordinator) {
     const spec = createPeerControlObject(coordinator);
-    const handle = { definitionId: spec.definition.id, objectId: spec.objectId, path: "/network/peers" };
+    const handle = {
+        definitionId: spec.definition.id,
+        objectId: spec.objectId,
+        path: "/network/peers",
+    };
     return {
         operations: spec.definition.methods.map((m) => ({
             name: m.name,
-            handle: (request: { id: string; name: string; payload?: unknown }, context: { signal?: AbortSignal }) =>
+            handle: (
+                request: { id: string; name: string; payload?: unknown },
+                context: { signal?: AbortSignal },
+            ) =>
                 spec.handler(handle, m.name, request.payload as never, {
                     portContext: context as never,
                     signal: context.signal ?? new AbortController().signal,
@@ -145,11 +152,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         assert.deepEqual(revokedAtWorker, [issued.grant.grantId]);
 
         const events = coordinator.auditLog().map((e) => e.event);
-        assert.deepEqual(events, [
-            "peer.grant.denied",
-            "peer.grant.issued",
-            "peer.grant.revoked",
-        ]);
+        assert.deepEqual(events, ["peer.grant.denied", "peer.grant.issued", "peer.grant.revoked"]);
     });
 
     it("arbitrates simultaneous bi-directional worker-to-worker offers deterministically", async () => {
@@ -236,21 +239,36 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         const workerB = new Endpoint({ host: "worker-b" });
         let authorityKey = "";
         coordinator.registerNode({
-            host: "worker-a", kind: "worker", capabilities: ["peer_direct"],
-            configureTrust: async key => { authorityKey = key; return workerA.securePublicKey(); },
-            installCredential: async credential => workerA.installPeerCredential({ authorityKey, credential }),
+            host: "worker-a",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            configureTrust: async (key) => {
+                authorityKey = key;
+                return workerA.securePublicKey();
+            },
+            installCredential: async (credential) =>
+                workerA.installPeerCredential({ authorityKey, credential }),
         });
         coordinator.registerNode({
-            host: "worker-b", kind: "worker", capabilities: ["peer_direct"],
+            host: "worker-b",
+            kind: "worker",
+            capabilities: ["peer_direct"],
             configureTrust: async () => workerB.securePublicKey(),
         });
-        const input = { initiatorHost: "worker-a", targetHost: "worker-b", allowedPorts: ["artifact"] };
+        const input = {
+            initiatorHost: "worker-a",
+            targetHost: "worker-b",
+            allowedPorts: ["artifact"],
+        };
         const issued = await coordinator.authorizeCredential(input);
         await workerB.installPeerCredential(issued);
-        for (const [source, target] of [[workerA, workerB], [workerB, workerA]]) {
+        for (const [source, target] of [
+            [workerA, workerB],
+            [workerB, workerA],
+        ]) {
             source.setExternalForwarder({
-                canReach: host => host === target.host,
-                forward: async envelope => {
+                canReach: (host) => host === target.host,
+                forward: async (envelope) => {
                     assert.ok(isSecurePacket(envelope.packet));
                     assert.equal(envelope.dest.port, "secure");
                     await target.forwardEnvelope(envelope);
@@ -259,16 +277,28 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             });
         }
         const artifactRpc = new Rpc(workerB.bind("artifact"));
-        artifactRpc.handle("stat", payload => ({ ok: true, payload }));
+        artifactRpc.handle("stat", (payload) => ({ ok: true, payload }));
         const client = new Rpc(workerA.bind("artifact").connect("worker-b", "artifact"));
         try {
-            assert.deepEqual(await client.request("stat", { id: "art-1" }), { ok: true, payload: { id: "art-1" } });
-            await assert.rejects(coordinator.authorizeCredential({ ...input, allowedPorts: ["core"] }), /denies port/);
+            assert.deepEqual(await client.request("stat", { id: "art-1" }), {
+                ok: true,
+                payload: { id: "art-1" },
+            });
+            await assert.rejects(
+                coordinator.authorizeCredential({ ...input, allowedPorts: ["core"] }),
+                /denies port/,
+            );
             const denied = new Rpc(workerA.bind("core").connect("worker-b", "core"));
-            try { await assert.rejects(denied.request("admin", {}), /credential/); }
-            finally { denied.close(); }
+            try {
+                await assert.rejects(denied.request("admin", {}), /credential/);
+            } finally {
+                denied.close();
+            }
         } finally {
-            client.close(); artifactRpc.close(); workerA.close(); workerB.close();
+            client.close();
+            artifactRpc.close();
+            workerA.close();
+            workerB.close();
         }
     });
 
@@ -446,8 +476,6 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             grantId: res.grant.grantId,
             answerSdp: "answer-for:offer-w2w",
         });
-
-
     });
 
     it("enforces host ownership/generation, peer.connect caller authorization, isOnline status, cancelDial cleanup, and transparent Envelope bridging", async () => {
@@ -473,10 +501,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             /already owned by another active session/i,
         );
         // Stale connection token cannot unregister current owner.
-        assert.equal(
-            coordinator.unregisterNode("tui-1", "stale close", "conn-stale"),
-            false,
-        );
+        assert.equal(coordinator.unregisterNode("tui-1", "stale close", "conn-stale"), false);
         assert.equal(coordinator.discover("tui-1").online, true);
 
         // P1-4: Accurate Worker online/offline discovery via isOnline().
@@ -624,9 +649,14 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         });
 
         // Offline peers cannot obtain an end-to-end credential.
-        await assert.rejects(coordinator.authorizeCredential({
-            initiatorHost: "tui-1", targetHost: "alpha-worker", allowedPorts: ["terminal"],
-        }), /unavailable/i);
+        await assert.rejects(
+            coordinator.authorizeCredential({
+                initiatorHost: "tui-1",
+                targetHost: "alpha-worker",
+                allowedPorts: ["terminal"],
+            }),
+            /unavailable/i,
+        );
 
         // 2. forwardEnvelope enforces single-hop termination (never re-enters externalForwarder)
         //    and rejects when undeliverable instead of silently swallowing errors.
@@ -706,19 +736,27 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         };
         const workerEndpoint = new Endpoint({ host: "alpha-worker" });
         const workerTermStream = new Stream(workerEndpoint.bind("terminal"));
-        workerTermStream.onOpen(async stream => {
+        workerTermStream.onOpen(async (stream) => {
             await stream.send({ ok: true });
             await stream.close();
         });
         coordinator.registerNode({
-            host: "alpha-worker", kind: "worker", instance: "alpha",
-            ownerToken: "inc-alpha", capabilities: ["peer_direct"],
+            host: "alpha-worker",
+            kind: "worker",
+            instance: "alpha",
+            ownerToken: "inc-alpha",
+            capabilities: ["peer_direct"],
             configureTrust: async () => workerEndpoint.securePublicKey(),
-            resolveTerminalScope: ({ terminalId }) => ({ terminalId, generation: 1, allowTakeover: false, seqOffset: 0 }),
+            resolveTerminalScope: ({ terminalId }) => ({
+                terminalId,
+                generation: 1,
+                allowTakeover: false,
+                seqOffset: 0,
+            }),
         });
 
         const server = new ControlTransportServer({
-            authorizeForward: envelope => isSecurePacket(envelope.packet),
+            authorizeForward: (envelope) => isSecurePacket(envelope.packet),
             listeners: [listener],
             onConnectionDetached: (connectionId) => {
                 const host = clientHosts.get(connectionId);
@@ -739,8 +777,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 } catch (error) {
                     throw createRemoteError({
                         code: controlErrorCodes.clientIdentityInvalid,
-                        message:
-                            error instanceof Error ? error.message : String(error),
+                        message: error instanceof Error ? error.message : String(error),
                         retryable: false,
                     });
                 }
@@ -802,14 +839,22 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         const owner = connectClient("tui-owner");
         await createServerTransport(owner, { clientKind: "tui" }).hello();
         const issued = await coordinator.authorizeCredential({
-            initiatorHost: owner.host, targetHost: workerEndpoint.host, allowedPorts: ["terminal"],
-            publicKey: await owner.securePublicKey(), metadata: { terminalId: "t", generation: 1, takeover: false },
+            initiatorHost: owner.host,
+            targetHost: workerEndpoint.host,
+            allowedPorts: ["terminal"],
+            publicKey: await owner.securePublicKey(),
+            metadata: { terminalId: "t", generation: 1, takeover: false },
         });
         await owner.installPeerCredential(issued);
         await workerEndpoint.installPeerCredential(issued);
         const ownerTermStream = new Stream(await owner.connect("alpha-worker", "terminal"));
         const verifyOwner = async () => {
-            const stream = await ownerTermStream.open("attach", { terminalId: "t", generation: 1, seqOffset: 0, takeover: false });
+            const stream = await ownerTermStream.open("attach", {
+                terminalId: "t",
+                generation: 1,
+                seqOffset: 0,
+                takeover: false,
+            });
             const message = await stream.readMessage();
             assert.equal(message.type, "data");
             assert.deepEqual(message.message, { ok: true });
@@ -830,10 +875,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             /server\.hello must be the first request/i,
         );
         const dupTermRpc = new Rpc(await duplicate.connect("alpha-worker", "terminal"));
-        await assert.rejects(
-            () => dupTermRpc.request("ping", {}),
-            /denied/i,
-        );
+        await assert.rejects(() => dupTermRpc.request("ping", {}), /denied/i);
         dupTermRpc.close();
         dupServerRpc.close();
         duplicate.close();
@@ -930,18 +972,36 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         });
 
         const input = {
-            initiatorHost: "tui-1", targetHost: "alpha-worker", allowedPorts: ["terminal"],
+            initiatorHost: "tui-1",
+            targetHost: "alpha-worker",
+            allowedPorts: ["terminal"],
             publicKey: await tui.securePublicKey(),
             metadata: {
-                terminalId: "term-1", generation: 3, takeover: false, seqOffset: 999,
-                terminalScope: { terminalId: "term-evil", generation: 1, allowTakeover: true, seqOffset: 999 },
+                terminalId: "term-1",
+                generation: 3,
+                takeover: false,
+                seqOffset: 999,
+                terminalScope: {
+                    terminalId: "term-evil",
+                    generation: 1,
+                    allowTakeover: true,
+                    seqOffset: 999,
+                },
             },
         };
         const issued = await coordinator.authorizeCredential(input);
-        const expected = { terminalId: "term-1", generation: 3, allowTakeover: false, seqOffset: 12 };
+        const expected = {
+            terminalId: "term-1",
+            generation: 3,
+            allowTakeover: false,
+            seqOffset: 12,
+        };
         assert.deepEqual(issued.terminalScope, expected);
         await tui.installPeerCredential(issued);
-        assert.deepEqual(coordinator.activeCredentials("tui-1")[0].metadata?.terminalScope, expected);
+        assert.deepEqual(
+            coordinator.activeCredentials("tui-1")[0].metadata?.terminalScope,
+            expected,
+        );
         const exchanged = await coordinator.exchangeOffer({
             initiatorHost: input.initiatorHost,
             targetHost: input.targetHost,
@@ -951,24 +1011,55 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         assert.equal("allowedPorts" in exchanged.grant, false);
 
         currentOffset = 25;
-        assert.deepEqual((await coordinator.authorizeCredential(input)).terminalScope, { ...expected, seqOffset: 25 });
-        await assert.rejects(coordinator.authorizeCredential({ ...input, metadata: { terminalId: "term-1", generation: 2 } }), /generation changed/i);
-        await assert.rejects(coordinator.authorizeCredential({ ...input, metadata: { terminalId: "unknown", generation: 3 } }), /unknown terminal/i);
+        assert.deepEqual((await coordinator.authorizeCredential(input)).terminalScope, {
+            ...expected,
+            seqOffset: 25,
+        });
+        await assert.rejects(
+            coordinator.authorizeCredential({
+                ...input,
+                metadata: { terminalId: "term-1", generation: 2 },
+            }),
+            /generation changed/i,
+        );
+        await assert.rejects(
+            coordinator.authorizeCredential({
+                ...input,
+                metadata: { terminalId: "unknown", generation: 3 },
+            }),
+            /unknown terminal/i,
+        );
         tui.close();
         worker.close();
 
         // The public signing route binds the initiator to the authenticated session.
-        const authorize = createPeerTestAdapter(coordinator).operations.find(op => op.name === "authorize")!.handle;
-        await assert.rejects(async () => authorize({
-            id: "ts-2", name: "authorize", payload: {
-                targetHost: "alpha-worker", allowedPorts: ["terminal"],
-                publicKey: input.publicKey, metadata: input.metadata,
-                initiatorHost: "tui-1",
-            },
-        }, {
-            connectionId: "c-2", sourceHost: "unknown-client", peer: "cli",
-            signal: new AbortController().signal, afterReply: () => undefined,
-        } as never), /unavailable/i);
+        const authorize = createPeerTestAdapter(coordinator).operations.find(
+            (op) => op.name === "authorize",
+        )!.handle;
+        await assert.rejects(
+            async () =>
+                authorize(
+                    {
+                        id: "ts-2",
+                        name: "authorize",
+                        payload: {
+                            targetHost: "alpha-worker",
+                            allowedPorts: ["terminal"],
+                            publicKey: input.publicKey,
+                            metadata: input.metadata,
+                            initiatorHost: "tui-1",
+                        },
+                    },
+                    {
+                        connectionId: "c-2",
+                        sourceHost: "unknown-client",
+                        peer: "cli",
+                        signal: new AbortController().signal,
+                        afterReply: () => undefined,
+                    } as never,
+                ),
+            /unavailable/i,
+        );
     });
 
     it("renews the same data lease, rechecks scope and rejects revoked renewals", async () => {
@@ -982,21 +1073,35 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         const revoked: string[] = [];
         coordinator.registerNode({ host: client.host, kind: "tui", capabilities: ["peer_direct"] });
         coordinator.registerNode({
-            host: worker.host, kind: "worker", capabilities: ["peer_direct"],
-            configureTrust: async key => { authorityKey = key; return worker.securePublicKey(); },
-            installCredential: async credential => {
+            host: worker.host,
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            configureTrust: async (key) => {
+                authorityKey = key;
+                return worker.securePublicKey();
+            },
+            installCredential: async (credential) => {
                 installed.push(credential);
                 await worker.installPeerCredential({ authorityKey, credential });
             },
-            revokeCredential: async id => { revoked.push(id); worker.revokePeerCredential(id); },
+            revokeCredential: async (id) => {
+                revoked.push(id);
+                worker.revokePeerCredential(id);
+            },
             resolveTerminalScope: ({ terminalId }) => ({
-                terminalId, generation, seqOffset: 0, allowTakeover: false,
+                terminalId,
+                generation,
+                seqOffset: 0,
+                allowTakeover: false,
             }),
         });
         try {
             const issued = await coordinator.authorizeCredential({
-                initiatorHost: client.host, targetHost: worker.host, allowedPorts: ["terminal"],
-                publicKey: await client.securePublicKey(), metadata: { terminalId: "t", generation: 1, takeover: false },
+                initiatorHost: client.host,
+                targetHost: worker.host,
+                allowedPorts: ["terminal"],
+                publicKey: await client.securePublicKey(),
+                metadata: { terminalId: "t", generation: 1, takeover: false },
             });
             await client.installPeerCredential(issued);
             await assert.rejects(coordinator.renewCredential("other", issued.grantId), /not owned/);
@@ -1007,11 +1112,19 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             await client.installPeerCredential(renewal);
             assert.equal(installed.length, 2);
             generation = 2;
-            await assert.rejects(coordinator.renewCredential(client.host, issued.grantId), /authorization changed/);
+            await assert.rejects(
+                coordinator.renewCredential(client.host, issued.grantId),
+                /authorization changed/,
+            );
             assert.deepEqual(revoked, [issued.grantId]);
-            await assert.rejects(coordinator.renewCredential(client.host, issued.grantId), /revoked/);
+            await assert.rejects(
+                coordinator.renewCredential(client.host, issued.grantId),
+                /revoked/,
+            );
         } finally {
-            coordinator.close(); client.close(); worker.close();
+            coordinator.close();
+            client.close();
+            worker.close();
         }
     });
 
@@ -1062,11 +1175,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         )) as { grants: unknown[] };
         assert.equal(remoteGrants.grants.length, 0);
         assert.throws(
-            () =>
-                revokeOp(
-                    { id: "r-1", name: "revoke", payload: { host: "worker-a" } },
-                    remoteCtx,
-                ),
+            () => revokeOp({ id: "r-1", name: "revoke", payload: { host: "worker-a" } }, remoteCtx),
             /not authorized to revoke grants for host/i,
         );
 
@@ -1100,7 +1209,9 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             kind: "worker",
             instance: "alpha",
             capabilities: ["peer_direct"],
-            configureTrust: async () => { throw new Error("Unscoped credential must be rejected before key exchange."); },
+            configureTrust: async () => {
+                throw new Error("Unscoped credential must be rejected before key exchange.");
+            },
             resolveTerminalScope: ({ terminalId }) => ({
                 terminalId,
                 generation: 1,
@@ -1110,9 +1221,14 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             acceptOffer: async () => ({ answerSdp: "ans-1" }),
         });
 
-        await assert.rejects(coordinator.authorizeCredential({
-            initiatorHost: "tui-1", targetHost: "alpha-worker", allowedPorts: ["terminal"],
-        }), /requires terminalId/i);
+        await assert.rejects(
+            coordinator.authorizeCredential({
+                initiatorHost: "tui-1",
+                targetHost: "alpha-worker",
+                allowedPorts: ["terminal"],
+            }),
+            /requires terminalId/i,
+        );
 
         // 2. Disconnecting mid-server.hello must never leave a zombie owner in ControlTransportServer or PeerCoordinator.
         const clientHosts = new Map<string, string>();
@@ -1249,7 +1365,11 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                     if (
                         input.initiator.instance === undefined ||
                         input.target.instance === undefined ||
-                        !isEntryInstanceAllowedTarget(instances, input.initiator.instance, input.target.instance)
+                        !isEntryInstanceAllowedTarget(
+                            instances,
+                            input.initiator.instance,
+                            input.target.instance,
+                        )
                     ) {
                         return {
                             allowed: false,
@@ -1266,7 +1386,11 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                     if (
                         input.initiator.instance === undefined ||
                         input.target.instance === undefined ||
-                        !isEntryInstanceAllowedTarget(instances, input.initiator.instance, input.target.instance)
+                        !isEntryInstanceAllowedTarget(
+                            instances,
+                            input.initiator.instance,
+                            input.target.instance,
+                        )
                     ) {
                         return {
                             allowed: false,
@@ -1285,7 +1409,11 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                         input.target.kind === "worker" &&
                         input.caller.instance !== undefined &&
                         input.target.instance !== undefined &&
-                        isEntryInstanceAllowedTarget(instances, input.caller.instance, input.target.instance)
+                        isEntryInstanceAllowedTarget(
+                            instances,
+                            input.caller.instance,
+                            input.target.instance,
+                        )
                     );
                 }
                 return true;
@@ -1302,8 +1430,12 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 kind: "worker",
                 instance,
                 capabilities: ["peer_direct"],
-                configureTrust: async (key) => { authKey = key; return ep.securePublicKey(); },
-                installCredential: async (credential) => ep.installPeerCredential({ authorityKey: authKey, credential }),
+                configureTrust: async (key) => {
+                    authKey = key;
+                    return ep.securePublicKey();
+                },
+                installCredential: async (credential) =>
+                    ep.installPeerCredential({ authorityKey: authKey, credential }),
                 acceptOffer: async () => ({ answerSdp: "v=0\r\nanswer" }),
             });
         }
@@ -1339,54 +1471,73 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             { id: "d2", name: "discover", payload: { targetHost: "gamma-worker" } },
             makeCtx("alpha-worker"),
         )) as { online: boolean; peerDirect: boolean; kind?: string };
-        assert.deepEqual(alphaDiscoverGamma, { host: "gamma-worker", online: false, peerDirect: false });
+        assert.deepEqual(alphaDiscoverGamma, {
+            host: "gamma-worker",
+            online: false,
+            peerDirect: false,
+        });
 
         const alphaList = (await op("list")(
             { id: "l1", name: "list", payload: {} },
             makeCtx("alpha-worker"),
         )) as { nodes: Array<{ host: string }> };
-        assert.deepEqual(alphaList.nodes.map((n) => n.host).sort(), ["alpha-worker", "beta-worker"]);
+        assert.deepEqual(alphaList.nodes.map((n) => n.host).sort(), [
+            "alpha-worker",
+            "beta-worker",
+        ]);
 
         // Non-admin web client cannot enumerate sibling clients, but local-owner admin can.
         const webList = (await op("list")(
             { id: "l2", name: "list", payload: {} },
             makeCtx("web-1", "web"),
         )) as { nodes: Array<{ host: string }> };
-        assert.equal(webList.nodes.some((n) => n.host === "tui-1"), false);
-        assert.equal(webList.nodes.some((n) => n.host === "web-1"), true);
+        assert.equal(
+            webList.nodes.some((n) => n.host === "tui-1"),
+            false,
+        );
+        assert.equal(
+            webList.nodes.some((n) => n.host === "web-1"),
+            true,
+        );
 
         const adminList = (await op("list")(
             { id: "l3", name: "list", payload: {} },
             makeCtx("tui-1", "tui", { id: "local", kind: "local-owner" }),
         )) as { nodes: Array<{ host: string }> };
-        assert.equal(adminList.nodes.some((n) => n.host === "web-1"), true);
+        assert.equal(
+            adminList.nodes.some((n) => n.host === "web-1"),
+            true,
+        );
 
         // Unauthorized worker-to-worker offer & authorize are rejected.
         await assert.rejects(
-            () => coordinator.exchangeOffer({
-                initiatorHost: "alpha-worker",
-                targetHost: "gamma-worker",
-                offerSdp: "v=0\r\noffer",
-            }),
+            () =>
+                coordinator.exchangeOffer({
+                    initiatorHost: "alpha-worker",
+                    targetHost: "gamma-worker",
+                    offerSdp: "v=0\r\noffer",
+                }),
             /not accessible from alpha/i,
         );
         assert.equal(audit.at(-1)?.event, "peer.grant.denied");
 
         await assert.rejects(
-            () => coordinator.authorizeCredential({
-                initiatorHost: "alpha-worker",
-                targetHost: "gamma-worker",
-                allowedPorts: ["artifact"],
-            }),
+            () =>
+                coordinator.authorizeCredential({
+                    initiatorHost: "alpha-worker",
+                    targetHost: "gamma-worker",
+                    allowedPorts: ["artifact"],
+                }),
             /not accessible from alpha/i,
         );
         // Management port `peer` is always denied on logical credentials.
         await assert.rejects(
-            () => coordinator.authorizeCredential({
-                initiatorHost: "alpha-worker",
-                targetHost: "beta-worker",
-                allowedPorts: ["peer"],
-            }),
+            () =>
+                coordinator.authorizeCredential({
+                    initiatorHost: "alpha-worker",
+                    targetHost: "beta-worker",
+                    allowedPorts: ["peer"],
+                }),
             /denies port\(s\) \[peer\]/i,
         );
 
@@ -1467,11 +1618,19 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 kind: "worker",
                 instance,
                 capabilities: ["peer_direct"],
-                configureTrust: async (key) => { authKey = key; return ep.securePublicKey(); },
-                installCredential: async (credential) => ep.installPeerCredential({ authorityKey: authKey, credential }),
-                revokeCredential: async (grantId) => { revokedCredentials.push(`${host}:${grantId}`); },
+                configureTrust: async (key) => {
+                    authKey = key;
+                    return ep.securePublicKey();
+                },
+                installCredential: async (credential) =>
+                    ep.installPeerCredential({ authorityKey: authKey, credential }),
+                revokeCredential: async (grantId) => {
+                    revokedCredentials.push(`${host}:${grantId}`);
+                },
                 acceptOffer: async () => ({ answerSdp: "v=0\r\nanswer" }),
-                revokeGrant: (grantId) => { revokedGrants.push(`${host}:${grantId}`); },
+                revokeGrant: (grantId) => {
+                    revokedGrants.push(`${host}:${grantId}`);
+                },
             });
         }
 
@@ -1532,20 +1691,34 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             host: "worker-a",
             kind: "worker",
             capabilities: ["peer_direct"],
-            configureTrust: async (k) => { authA = k; return workerA.securePublicKey(); },
-            installCredential: async (c) => workerA.installPeerCredential({ authorityKey: authA, credential: c }),
-            revokeCredential: async (id) => { revokeCallsA.push(id); },
+            configureTrust: async (k) => {
+                authA = k;
+                return workerA.securePublicKey();
+            },
+            installCredential: async (c) =>
+                workerA.installPeerCredential({ authorityKey: authA, credential: c }),
+            revokeCredential: async (id) => {
+                revokeCallsA.push(id);
+            },
             dialOffer: async () => ({ dialId: "dial-1", offerSdp: "v=0-offer" }),
-            completeDial: async () => { throw new Error("ICE failed"); },
+            completeDial: async () => {
+                throw new Error("ICE failed");
+            },
         });
         coordinator.registerNode({
             host: "worker-b",
             kind: "worker",
             capabilities: ["peer_direct"],
             isOnline: () => workerBOnline,
-            configureTrust: async (k) => { authB = k; return workerB.securePublicKey(); },
-            installCredential: async (c) => workerB.installPeerCredential({ authorityKey: authB, credential: c }),
-            revokeCredential: async (id) => { revokeCallsB.push(id); },
+            configureTrust: async (k) => {
+                authB = k;
+                return workerB.securePublicKey();
+            },
+            installCredential: async (c) =>
+                workerB.installPeerCredential({ authorityKey: authB, credential: c }),
+            revokeCredential: async (id) => {
+                revokeCallsB.push(id);
+            },
             acceptOffer: async () => ({ answerSdp: "v=0-ans" }),
         });
 
@@ -1569,9 +1742,15 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             host: "worker-a",
             kind: "worker",
             capabilities: ["peer_direct"],
-            configureTrust: async (k) => { authA = k; return workerA.securePublicKey(); },
-            installCredential: async (c) => workerA.installPeerCredential({ authorityKey: authA, credential: c }),
-            revokeCredential: async (id) => { revokeCallsA.push(id); },
+            configureTrust: async (k) => {
+                authA = k;
+                return workerA.securePublicKey();
+            },
+            installCredential: async (c) =>
+                workerA.installPeerCredential({ authorityKey: authA, credential: c }),
+            revokeCredential: async (id) => {
+                revokeCallsA.push(id);
+            },
             dialOffer: async () => ({ dialId: "dial-2", offerSdp: "v=0-offer-2" }),
             completeDial: async () => undefined,
         });
@@ -1597,7 +1776,10 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             } as never,
         )) as { state: string; grantId: string; credentialGrantId?: string };
         assert.equal(connected.state, "active");
-        assert.ok(typeof connected.credentialGrantId === "string" && connected.credentialGrantId.length > 0);
+        assert.ok(
+            typeof connected.credentialGrantId === "string" &&
+                connected.credentialGrantId.length > 0,
+        );
 
         // 3. Offline worker defers revocation without calling revokeCredential and without spamming audit log;
         //    unregistering the offline node cancels pending retries permanently.
@@ -1613,7 +1795,10 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         );
         const deferredAudits = coordinator
             .auditLog()
-            .filter((e) => e.grantId === credBeforeOffline && e.reason?.includes("deferred while offline"));
+            .filter(
+                (e) =>
+                    e.grantId === credBeforeOffline && e.reason?.includes("deferred while offline"),
+            );
         assert.equal(deferredAudits.length, 1);
 
         // Unregister worker-b before retry fires: retries must stop cleanly.

@@ -130,10 +130,15 @@ test("control daemon launcher preserves explicit heap sizing in NODE_OPTIONS", a
                 },
             });
             assert.equal(environment?.NODE_OPTIONS, nodeOptions);
-            assert.equal(args.includes("--max-semi-space-size=8"), nodeOptions === "--enable-source-maps");
+            assert.equal(
+                args.includes("--max-semi-space-size=8"),
+                nodeOptions === "--enable-source-maps",
+            );
             assert.equal(args.at(-1), "/app/ControlDaemon.js");
         }
-    } finally { await rm(root, { force: true, recursive: true }); }
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
 });
 
 test("control daemon launcher forwards the explicit no-sandbox option after the module path", async () => {
@@ -150,7 +155,9 @@ test("control daemon launcher forwards the explicit no-sandbox option after the 
             },
         });
         assert.deepEqual(args.slice(-2), ["/app/ControlDaemon.js", "--no-sandbox"]);
-    } finally { await rm(root, { force: true, recursive: true }); }
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
 });
 
 test("control lifecycle start is idempotent and stop tolerates the shutdown socket race", async () => {
@@ -271,8 +278,7 @@ test("control lifecycle performs one final readiness probe at the wait deadline"
             processIsRunning: (pid) => pid === 4321 && childRunning,
             rpcClient: {
                 async request(operation) {
-                    if (operation !== "status")
-                        throw new Error("unexpected operation");
+                    if (operation !== "status") throw new Error("unexpected operation");
                     statusCalls += 1;
                     if (statusCalls < 3) throw new Error("not ready yet");
                     return { instanceCount: 1, pid: 4321 };
@@ -333,8 +339,7 @@ test("control lifecycle start waits for ready, not just a reachable transport", 
             processIsRunning: (pid) => pid === 4321,
             rpcClient: {
                 async request(operation) {
-                    if (operation !== "status")
-                        throw new Error("unexpected operation");
+                    if (operation !== "status") throw new Error("unexpected operation");
                     statusCalls += 1;
                     return { instanceCount: 0, pid: 4321, ready };
                 },
@@ -360,9 +365,7 @@ test("control lifecycle start waits for ready, not just a reachable transport", 
         assert.equal(
             await Promise.race([
                 starting.then(() => "resolved" as const),
-                new Promise<"pending">((resolve) =>
-                    setTimeout(() => resolve("pending"), 0),
-                ),
+                new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 0)),
             ]),
             "pending",
             "start returned before Control reported ready",
@@ -618,10 +621,7 @@ test("control daemon launcher passes the spawned pid to its scope isolator hook"
     }
 });
 
-async function waitForCondition(
-    predicate: () => boolean,
-    timeoutMs = 5_000,
-): Promise<void> {
+async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         if (predicate()) return;
@@ -630,7 +630,6 @@ async function waitForCondition(
     throw new Error("Timed out waiting for condition.");
 }
 
-
 test("systemd scope helper reports failure when migration is not confirmed", () => {
     for (const cgroup of [
         undefined,
@@ -638,19 +637,24 @@ test("systemd scope helper reports failure when migration is not confirmed", () 
         "0::/user.slice/portable-devshell-control-4242-feedbeef.scope-other\n",
     ]) {
         let now = 0;
-        assert.equal(isolateProcessInSystemdScope(4242, {
-            description: "Portable DevShell Control daemon",
-            env: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
-            hasUserBus: () => true,
-            platform: "linux",
-            systemdBooted: () => true,
-            unitPrefix: "portable-devshell-control",
-            unitSuffix: "feedbeef",
-            spawnSync: () => ({ status: 0 }),
-            readCgroup: () => cgroup,
-            now: () => now,
-            sleepMs: ms => { now += ms; },
-            settleTimeoutMs: 20,
-        }), false);
+        assert.equal(
+            isolateProcessInSystemdScope(4242, {
+                description: "Portable DevShell Control daemon",
+                env: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+                hasUserBus: () => true,
+                platform: "linux",
+                systemdBooted: () => true,
+                unitPrefix: "portable-devshell-control",
+                unitSuffix: "feedbeef",
+                spawnSync: () => ({ status: 0 }),
+                readCgroup: () => cgroup,
+                now: () => now,
+                sleepMs: (ms) => {
+                    now += ms;
+                },
+                settleTimeoutMs: 20,
+            }),
+            false,
+        );
     }
 });

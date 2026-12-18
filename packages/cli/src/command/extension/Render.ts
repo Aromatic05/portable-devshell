@@ -29,9 +29,7 @@ export function renderExtensionUsage(): string {
     ].join("\n");
 }
 
-export function renderExtensionCommandUsage(
-    command: CliCommandDescriptor,
-): string {
+export function renderExtensionCommandUsage(command: CliCommandDescriptor): string {
     return [
         command.title,
         "",
@@ -49,9 +47,7 @@ export function formatExtensionStatus(record: ExtensionRuntimeRecord): string {
     return record.state;
 }
 
-export function renderExtensionList(
-    records: readonly ExtensionRuntimeRecord[],
-): string {
+export function renderExtensionList(records: readonly ExtensionRuntimeRecord[]): string {
     if (records.length === 0) {
         return [
             "No extensions installed.",
@@ -66,9 +62,7 @@ export function renderExtensionList(
 
     lines.push("Installed Extensions:");
     if (optional.length === 0) {
-        lines.push(
-            '  (none) — run "devshell extension catalog" to see official extensions',
-        );
+        lines.push('  (none) — run "devshell extension catalog" to see official extensions');
     } else {
         lines.push(...formatExtensionTable(optional));
     }
@@ -135,10 +129,7 @@ export function renderExtensionCatalog(
             : row.runtime.kind === "release-tarball"
               ? "auto"
               : "on-demand";
-    const runtimeWidth = Math.max(
-        7,
-        ...rows.map((row) => runtimeLabel(row).length),
-    );
+    const runtimeWidth = Math.max(7, ...rows.map((row) => runtimeLabel(row).length));
 
     const lines: string[] = [
         "Official Extensions:",
@@ -182,9 +173,7 @@ export function renderExtensionInspect(record: ExtensionRuntimeRecord): string {
         if (catalog.runtime.kind === "release-tarball") {
             lines.push("  Runtime:     auto (release tarball)");
         } else if (catalog.runtime.kind === "on-demand") {
-            lines.push(
-                `  Runtime:     on-demand (${catalog.runtime.prepareCommand})`,
-            );
+            lines.push(`  Runtime:     on-demand (${catalog.runtime.prepareCommand})`);
         }
     }
     if (record.failure !== undefined) {
@@ -249,31 +238,22 @@ export function renderExtensionLifecycleAction(
     record: ExtensionRuntimeRecord,
 ): string {
     const label = action[0]!.toUpperCase() + action.slice(1);
-    const lines = [
-        `${label} extension "${record.id}" (${formatExtensionStatus(record)}).`,
-    ];
+    const lines = [`${label} extension "${record.id}" (${formatExtensionStatus(record)}).`];
     if (record.failure !== undefined) {
         lines.push(`  Failure: ${record.failure.message}`);
     }
     return `${lines.join("\n")}\n`;
 }
 
-export function renderExtensionRemoveResult(
-    result: ExtensionRemoveResult,
-): string {
+export function renderExtensionRemoveResult(result: ExtensionRemoveResult): string {
     return result.purged
         ? `Removed extension "${result.id}" and purged stored data and secrets.\n`
         : `Removed extension "${result.id}".\n`;
 }
 
-function formatExtensionTable(
-    records: readonly ExtensionRuntimeRecord[],
-): string[] {
+function formatExtensionTable(records: readonly ExtensionRuntimeRecord[]): string[] {
     const idWidth = Math.max(2, ...records.map((record) => record.id.length));
-    const versionWidth = Math.max(
-        1,
-        ...records.map((record) => (record.version ?? "-").length),
-    );
+    const versionWidth = Math.max(1, ...records.map((record) => (record.version ?? "-").length));
     const statusWidth = Math.max(
         6,
         ...records.map((record) => formatExtensionStatus(record).length),
@@ -282,9 +262,7 @@ function formatExtensionTable(
         const version = record.version ?? "-";
         const status = formatExtensionStatus(record);
         const note =
-            record.failure !== undefined
-                ? `  — ${truncate(record.failure.message, 60)}`
-                : "";
+            record.failure !== undefined ? `  — ${truncate(record.failure.message, 60)}` : "";
         return `  ${record.id.padEnd(idWidth)}  ${version.padEnd(versionWidth)}  ${status.padEnd(statusWidth)}${note}`;
     });
 }

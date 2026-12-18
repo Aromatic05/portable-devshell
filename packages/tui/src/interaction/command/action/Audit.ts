@@ -13,8 +13,7 @@ import { topTuiOverlay } from "../../../state/Overlay.js";
 import type { TuiFocusManager } from "../../focus/Manager.js";
 
 type TuiArtifactViewImageSourceRequest =
-    | { handle: string; instance?: string }
-    | { instance?: string; path: string; workspace?: string };
+    { handle: string; instance?: string } | { instance?: string; path: string; workspace?: string };
 
 export type TuiArtifactViewImageRequest =
     | { imageRef: string; name: string; source: ArtifactSourceDescriptor }
@@ -27,10 +26,7 @@ interface CommandAuditOptions {
         instance: string,
         input: TuiArtifactViewImageRequest,
     ): Promise<ArtifactViewImageResult>;
-    onToolCallDetail?(
-        instance: string,
-        callId: string,
-    ): Promise<ToolCallRecord | undefined>;
+    onToolCallDetail?(instance: string, callId: string): Promise<ToolCallRecord | undefined>;
     projection: TuiInteractionProjection;
     store: TuiAppStore;
 }
@@ -65,9 +61,7 @@ export class TuiCommandDispatcherAudit {
     }
 
     callIdFromBox(boxId: string): string | undefined {
-        return boxId.startsWith("audit-call:")
-            ? boxId.slice("audit-call:".length)
-            : undefined;
+        return boxId.startsWith("audit-call:") ? boxId.slice("audit-call:".length) : undefined;
     }
 
     async openInput(instance: string, callId: string): Promise<boolean> {
@@ -90,16 +84,8 @@ export class TuiCommandDispatcherAudit {
                 : record.toolName === "file_read"
                   ? readFileReadStoredImageRequests(record, instance)
                   : [];
-        if (
-            imageInputs.length > 0 &&
-            this.#onArtifactViewImage !== undefined
-        ) {
-            return await this.#openImageOutputs(
-                instance,
-                record.toolName,
-                imageInputs,
-                output,
-            );
+        if (imageInputs.length > 0 && this.#onArtifactViewImage !== undefined) {
+            return await this.#openImageOutputs(instance, record.toolName, imageInputs, output);
         }
         return await this.#dispatch({
             body: this.#projection.auditOutputText(output),
@@ -109,9 +95,7 @@ export class TuiCommandDispatcherAudit {
     }
 
     async stepImage(delta: number): Promise<boolean> {
-        const overlay = topTuiOverlay(
-            this.#store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (
             overlay?.kind !== "text-detail" ||
             overlay.imageSessionId === undefined ||
@@ -125,17 +109,13 @@ export class TuiCommandDispatcherAudit {
             return false;
         }
         const count = session.requests.length;
-        const nextIndex =
-            (((overlay.imageGallery.activeIndex + delta) % count) + count) %
-            count;
+        const nextIndex = (((overlay.imageGallery.activeIndex + delta) % count) + count) % count;
         await this.#loadSessionImage(overlay.imageSessionId, nextIndex);
         return true;
     }
 
     returnToPage(): boolean {
-        const overlay = topTuiOverlay(
-            this.#store.getState().interaction.overlays,
-        );
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (overlay?.kind !== "approval") return false;
         this.#store.popOverlay();
         this.#focusManager.restore();
@@ -146,11 +126,8 @@ export class TuiCommandDispatcherAudit {
         const state = this.#store.getState();
         const overlay = topTuiOverlay(state.interaction.overlays);
         if (overlay?.kind !== "approval") return false;
-        const approval = (
-            this.#projection.domains.approval(overlay.instance).approvals ?? []
-        ).find(
-            (candidate: { approvalId: string }) =>
-                candidate.approvalId === overlay.approvalId,
+        const approval = (this.#projection.domains.approval(overlay.instance).approvals ?? []).find(
+            (candidate: { approvalId: string }) => candidate.approvalId === overlay.approvalId,
         );
         if (approval === undefined) return this.returnToPage();
 
@@ -158,15 +135,14 @@ export class TuiCommandDispatcherAudit {
             case "back":
                 return this.returnToPage();
             case "input": {
-                const toolCall = approval.originalInput === undefined ? await this.#readToolCall(
-                    overlay.instance,
-                    approval.callId,
-                ) : undefined;
+                const toolCall =
+                    approval.originalInput === undefined
+                        ? await this.#readToolCall(overlay.instance, approval.callId)
+                        : undefined;
                 return await this.#dispatch({
-                    body: approval.originalInput ?? this.#projection.auditInputText(
-                        toolCall?.input,
-                        approval.inputSummary,
-                    ),
+                    body:
+                        approval.originalInput ??
+                        this.#projection.auditInputText(toolCall?.input, approval.inputSummary),
                     title: `${approval.toolName} · approval input`,
                     type: "textDetail.open",
                 });
@@ -199,17 +175,13 @@ export class TuiCommandDispatcherAudit {
         }
     }
 
-    async #readToolCall(
-        instance: string,
-        callId: string,
-    ): Promise<ToolCallRecord | undefined> {
+    async #readToolCall(instance: string, callId: string): Promise<ToolCallRecord | undefined> {
         const history = this.#projection.domains.toolCalls;
         const compact = [
             ...(history.context?.instance === instance ? history.context.calls : []),
             ...(history.instances[instance]?.calls ?? []),
         ].find((candidate: ToolCallRecord) => candidate.callId === callId);
-        if (compact?.input !== undefined && compact.output !== undefined)
-            return compact;
+        if (compact?.input !== undefined && compact.output !== undefined) return compact;
         return (await this.#onToolCallDetail?.(instance, callId)) ?? compact;
     }
 
@@ -218,8 +190,7 @@ export class TuiCommandDispatcherAudit {
             this.#store
                 .getState()
                 .interaction.overlays.flatMap((overlay) =>
-                    overlay.kind === "text-detail" &&
-                    overlay.imageSessionId !== undefined
+                    overlay.kind === "text-detail" && overlay.imageSessionId !== undefined
                         ? [overlay.imageSessionId]
                         : [],
                 ),
@@ -279,35 +250,25 @@ export class TuiCommandDispatcherAudit {
 
         const cached = session.cache.get(index);
         if (cached !== undefined) {
-            const overlay = topTuiOverlay(
-                this.#store.getState().interaction.overlays,
-            );
-            if (
-                overlay?.kind !== "text-detail" ||
-                overlay.imageSessionId !== sessionId
-            ) {
+            const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
+            if (overlay?.kind !== "text-detail" || overlay.imageSessionId !== sessionId) {
                 return;
             }
             this.#store.replaceTopOverlay({
                 ...overlay,
                 body: session.baseBody,
                 image: cached,
-                ...(multi
-                    ? { imageGallery: { activeIndex: index, count } }
-                    : {}),
+                ...(multi ? { imageGallery: { activeIndex: index, count } } : {}),
             });
             return;
         }
 
         if (multi) {
-            const current = topTuiOverlay(
-                this.#store.getState().interaction.overlays,
-            );
+            const current = topTuiOverlay(this.#store.getState().interaction.overlays);
             if (
                 current?.kind === "text-detail" &&
                 current.imageSessionId === sessionId &&
-                (current.image !== undefined ||
-                    current.imageGallery?.activeIndex !== index)
+                (current.image !== undefined || current.imageGallery?.activeIndex !== index)
             ) {
                 this.#store.replaceTopOverlay({
                     ...current,
@@ -319,14 +280,9 @@ export class TuiCommandDispatcherAudit {
         }
 
         try {
-            const image = await this.#onArtifactViewImage!(
-                session.instance,
-                request,
-            );
+            const image = await this.#onArtifactViewImage!(session.instance, request);
             session.cache.set(index, image);
-            const overlay = topTuiOverlay(
-                this.#store.getState().interaction.overlays,
-            );
+            const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
             if (
                 overlay?.kind !== "text-detail" ||
                 overlay.imageSessionId !== sessionId ||
@@ -338,14 +294,10 @@ export class TuiCommandDispatcherAudit {
                 ...overlay,
                 body: session.baseBody,
                 image,
-                ...(multi
-                    ? { imageGallery: { activeIndex: index, count } }
-                    : {}),
+                ...(multi ? { imageGallery: { activeIndex: index, count } } : {}),
             });
         } catch (error) {
-            const overlay = topTuiOverlay(
-                this.#store.getState().interaction.overlays,
-            );
+            const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
             if (
                 overlay?.kind === "text-detail" &&
                 overlay.imageSessionId === sessionId &&
@@ -415,8 +367,7 @@ function readFileReadStoredImageRequests(
     if (!Input.isRecord(record.output) || !Array.isArray(record.output.files)) {
         return [];
     }
-    const requests: Extract<TuiArtifactViewImageRequest, { imageRef: string }>[] =
-        [];
+    const requests: Extract<TuiArtifactViewImageRequest, { imageRef: string }>[] = [];
     for (const fileValue of record.output.files) {
         if (!Input.isRecord(fileValue) || !Array.isArray(fileValue.images)) continue;
         const path =
@@ -428,18 +379,12 @@ function readFileReadStoredImageRequests(
             const imageValue = fileValue.images[index];
             if (!Input.isRecord(imageValue)) continue;
             const imageRef =
-                typeof imageValue.imageRef === "string" &&
-                imageValue.imageRef.length > 0
+                typeof imageValue.imageRef === "string" && imageValue.imageRef.length > 0
                     ? imageValue.imageRef
                     : undefined;
             if (imageRef === undefined) continue;
             const baseName = path ?? imageRef;
-            const name = formatFileReadImageName(
-                baseName,
-                imageValue,
-                index,
-                totalInFile,
-            );
+            const name = formatFileReadImageName(baseName, imageValue, index, totalInFile);
             requests.push({
                 imageRef,
                 name,
@@ -447,9 +392,7 @@ function readFileReadStoredImageRequests(
                     instance: record.instance || defaultInstance,
                     path: baseName,
                     type: "file",
-                    ...(record.workspace === undefined
-                        ? {}
-                        : { workspace: record.workspace }),
+                    ...(record.workspace === undefined ? {} : { workspace: record.workspace }),
                 },
             });
         }
@@ -473,10 +416,7 @@ function formatFileReadImageName(
     if (typeof imageValue.name === "string" && imageValue.name.length > 0) {
         return `${baseName} · ${imageValue.name}`;
     }
-    if (
-        typeof imageValue.cellIndex === "number" &&
-        Number.isFinite(imageValue.cellIndex)
-    ) {
+    if (typeof imageValue.cellIndex === "number" && Number.isFinite(imageValue.cellIndex)) {
         return `${baseName} · cell ${imageValue.cellIndex + 1}`;
     }
     return `${baseName} · image ${index + 1}/${totalInFile}`;
@@ -490,10 +430,7 @@ function readStoredArtifactViewImageRequest(
         typeof value.imageRef === "string" && value.imageRef.length > 0
             ? value.imageRef
             : undefined;
-    const name =
-        typeof value.name === "string" && value.name.length > 0
-            ? value.name
-            : undefined;
+    const name = typeof value.name === "string" && value.name.length > 0 ? value.name : undefined;
     const source = readArtifactSourceDescriptor(value.source);
     return imageRef === undefined || name === undefined || source === undefined
         ? undefined
@@ -507,9 +444,7 @@ function readArtifactSourceDescriptor(
     if (source === undefined || source.instance === undefined) return undefined;
     const type =
         Input.isRecord(value) &&
-        (value.type === "artifact" ||
-            value.type === "file" ||
-            value.type === "directory")
+        (value.type === "artifact" || value.type === "file" || value.type === "directory")
             ? value.type
             : undefined;
     return {
@@ -529,16 +464,10 @@ function readArtifactViewImageSource(
 function readArtifactViewImageRequest(
     value: JsonValue | undefined,
 ): TuiArtifactViewImageSourceRequest | undefined {
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-        return undefined;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
     const handle =
-        typeof value.handle === "string" && value.handle.length > 0
-            ? value.handle
-            : undefined;
-    const path =
-        typeof value.path === "string" && value.path.length > 0
-            ? value.path
-            : undefined;
+        typeof value.handle === "string" && value.handle.length > 0 ? value.handle : undefined;
+    const path = typeof value.path === "string" && value.path.length > 0 ? value.path : undefined;
     const instance =
         typeof value.instance === "string" && value.instance.length > 0
             ? value.instance

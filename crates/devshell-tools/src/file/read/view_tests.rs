@@ -6,8 +6,7 @@ fn byte_pagination_preserves_the_current_window_before_the_next_window() {
     assert_eq!(selector.ranges, vec![(1, 203)]);
     assert_eq!(selector.next_selector.as_deref(), Some("204:raw"));
 
-    let next =
-        remaining_selector(&selector.ranges, 50, selector.next_selector.as_deref()).unwrap();
+    let next = remaining_selector(&selector.ranges, 50, selector.next_selector.as_deref()).unwrap();
     assert_eq!(next, "50-203:raw;next=204:raw");
 
     let continued = parse_selector(Some(&next), 10_000).unwrap();

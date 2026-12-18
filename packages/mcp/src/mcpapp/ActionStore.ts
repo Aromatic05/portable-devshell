@@ -3,7 +3,16 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { McpAppActionEffect, McpAppResolvedAction } from "./model/Contract.js";
 
-export type McpAppActionReceiptStatus = "prepared" | "applied" | "claiming" | "attempting" | "attempted" | "reporting" | "settled" | "suppressed" | "conflicted";
+export type McpAppActionReceiptStatus =
+    | "prepared"
+    | "applied"
+    | "claiming"
+    | "attempting"
+    | "attempted"
+    | "reporting"
+    | "settled"
+    | "suppressed"
+    | "conflicted";
 
 export interface McpAppActionReceipt {
     actionId: string;
@@ -11,7 +20,13 @@ export interface McpAppActionReceipt {
     instance: string;
     resolved: McpAppResolvedAction;
     /** Actual ToolCall after inbound Rewrite; resolved remains the original UI intent. */
-    execution?: { callId: string; instance: string; toolName: string; itemId?: string; actionId?: string };
+    execution?: {
+        callId: string;
+        instance: string;
+        toolName: string;
+        itemId?: string;
+        actionId?: string;
+    };
     status: McpAppActionReceiptStatus;
     effect?: McpAppActionEffect;
     claimId?: string;
@@ -63,7 +78,8 @@ export class McpAppActionStore {
                 throw error;
             }
             const document: unknown = JSON.parse(source);
-            if (!isDocument(document)) throw new Error(`Invalid McpApp action store: ${this.#filePath}`);
+            if (!isDocument(document))
+                throw new Error(`Invalid McpApp action store: ${this.#filePath}`);
             for (const receipt of document.receipts) this.#receipts.set(receipt.actionId, receipt);
             this.#initialized = true;
         });
@@ -90,58 +106,105 @@ export class McpAppActionStore {
         this.#liveClaims.set(actionId, { owner: claimId, expiresAt: this.#now() + 5 * 60_000 });
     }
 
-    async prepare(ctxId: string, instance: string, resolved: McpAppResolvedAction): Promise<McpAppActionReceipt> {
+    async prepare(
+        ctxId: string,
+        instance: string,
+        resolved: McpAppResolvedAction,
+    ): Promise<McpAppActionReceipt> {
         return (await this.#change(resolved.actionId, (current) => {
             if (current !== undefined) return current;
-            return this.#record({ actionId: resolved.actionId, ctxId, instance, resolved, status: "prepared" });
+            return this.#record({
+                actionId: resolved.actionId,
+                ctxId,
+                instance,
+                resolved,
+                status: "prepared",
+            });
         }))!;
     }
 
     /** Reserve a receipt once across all endpoints sharing this store. */
-    async prepareOnce(ctxId: string, instance: string, resolved: McpAppResolvedAction): Promise<{ receipt: McpAppActionReceipt; created: boolean }> {
+    async prepareOnce(
+        ctxId: string,
+        instance: string,
+        resolved: McpAppResolvedAction,
+    ): Promise<{ receipt: McpAppActionReceipt; created: boolean }> {
         return await this.#run(async () => {
             this.#assertInitialized();
             const previous = this.#receipts.get(resolved.actionId);
-            if (previous !== undefined) return { receipt: structuredClone(previous), created: false };
-            const receipt = this.#record({ actionId: resolved.actionId, ctxId, instance, resolved, status: "prepared" });
+            if (previous !== undefined)
+                return { receipt: structuredClone(previous), created: false };
+            const receipt = this.#record({
+                actionId: resolved.actionId,
+                ctxId,
+                instance,
+                resolved,
+                status: "prepared",
+            });
             this.#receipts.set(resolved.actionId, receipt);
-            try { await this.#persist(); }
-            catch (error) { this.#receipts.delete(resolved.actionId); throw error; }
+            try {
+                await this.#persist();
+            } catch (error) {
+                this.#receipts.delete(resolved.actionId);
+                throw error;
+            }
             return { receipt: structuredClone(receipt), created: true };
         });
     }
 
-    async apply(actionId: string, effect?: McpAppActionEffect, execution?: McpAppActionReceipt["execution"]): Promise<McpAppActionReceipt> {
+    async apply(
+        actionId: string,
+        effect?: McpAppActionEffect,
+        execution?: McpAppActionReceipt["execution"],
+    ): Promise<McpAppActionReceipt> {
         return (await this.#change(actionId, (current) => {
             if (current === undefined) throw new Error("McpApp action receipt is missing.");
             if (current.status !== "prepared") return current;
-            return this.#record({ ...current, status: "applied", ...(effect === undefined ? {} : { effect }),
-                ...(execution === undefined ? {} : { execution }) });
+            return this.#record({
+                ...current,
+                status: "applied",
+                ...(effect === undefined ? {} : { effect }),
+                ...(execution === undefined ? {} : { execution }),
+            });
         }))!;
     }
 
     async conflict(actionId: string, execution?: McpAppActionReceipt["execution"]): Promise<void> {
         await this.#change(actionId, (current) => {
-            if (current === undefined || current.status !== "prepared") throw new Error("McpApp action receipt is not prepared.");
-            return this.#record({ ...current, status: "conflicted", ...(execution === undefined ? {} : { execution }) });
+            if (current === undefined || current.status !== "prepared")
+                throw new Error("McpApp action receipt is not prepared.");
+            return this.#record({
+                ...current,
+                status: "conflicted",
+                ...(execution === undefined ? {} : { execution }),
+            });
         });
     }
 
     /** Serialize the Instance round trip as well as the receipt transitions. */
-    async withDelivery<T>(actionId: string, operation: (queued: boolean) => Promise<T>): Promise<T> {
+    async withDelivery<T>(
+        actionId: string,
+        operation: (queued: boolean) => Promise<T>,
+    ): Promise<T> {
         const previous = this.#deliveries.get(actionId);
         let release!: () => void;
-        const pending = new Promise<void>((resolve) => { release = resolve; });
+        const pending = new Promise<void>((resolve) => {
+            release = resolve;
+        });
         this.#deliveries.set(actionId, pending);
         await previous;
-        try { return await operation(previous !== undefined); }
-        finally {
+        try {
+            return await operation(previous !== undefined);
+        } finally {
             release();
             if (this.#deliveries.get(actionId) === pending) this.#deliveries.delete(actionId);
         }
     }
 
-    async beginDelivery(actionId: string, claimId: string): Promise<McpAppActionReceipt | undefined> {
+    async beginDelivery(
+        actionId: string,
+        claimId: string,
+    ): Promise<McpAppActionReceipt | undefined> {
         const receipt = await this.#transition(actionId, (current) => {
             if (current.status !== "applied" || current.effect === undefined) return undefined;
             return this.#record({ ...current, status: "claiming", claimId });
@@ -151,17 +214,28 @@ export class McpAppActionStore {
     }
 
     /** Transfer ownership only after the Instance has admitted this claimant. */
-    async confirmDelivery(actionId: string, previousClaimId: string, claimId: string): Promise<McpAppActionReceipt | undefined> {
+    async confirmDelivery(
+        actionId: string,
+        previousClaimId: string,
+        claimId: string,
+    ): Promise<McpAppActionReceipt | undefined> {
         const receipt = await this.#transition(actionId, (current) => {
-            if (current.claimId !== previousClaimId || current.attemptStarted ||
-                (current.status !== "claiming" && current.status !== "attempting")) return undefined;
+            if (
+                current.claimId !== previousClaimId ||
+                current.attemptStarted ||
+                (current.status !== "claiming" && current.status !== "attempting")
+            )
+                return undefined;
             return this.#record({ ...current, status: "attempting", claimId });
         });
         if (receipt !== undefined) this.#trackLiveDelivery(actionId, claimId);
         return receipt;
     }
 
-    async beginAttempt(actionId: string, claimId: string): Promise<McpAppActionReceipt | undefined> {
+    async beginAttempt(
+        actionId: string,
+        claimId: string,
+    ): Promise<McpAppActionReceipt | undefined> {
         return await this.#transition(actionId, (current) => {
             if (current.claimId !== claimId || current.status !== "attempting") return undefined;
             if (current.attemptStarted) return current;
@@ -169,9 +243,17 @@ export class McpAppActionStore {
         });
     }
 
-    async markAttempted(actionId: string, claimId: string): Promise<McpAppActionReceipt | undefined> {
+    async markAttempted(
+        actionId: string,
+        claimId: string,
+    ): Promise<McpAppActionReceipt | undefined> {
         const receipt = await this.#transition(actionId, (current) => {
-            if (current.claimId !== claimId || current.status !== "attempting" || !current.attemptStarted) return undefined;
+            if (
+                current.claimId !== claimId ||
+                current.status !== "attempting" ||
+                !current.attemptStarted
+            )
+                return undefined;
             return this.#record({ ...current, status: "attempted" });
         });
         if (receipt !== undefined) this.#liveClaims.delete(actionId);
@@ -179,36 +261,64 @@ export class McpAppActionStore {
     }
 
     /** Only an explicit Instance refusal can undo the attempt dispatch fence. */
-    async cancelAttempt(actionId: string, claimId: string): Promise<McpAppActionReceipt | undefined> {
+    async cancelAttempt(
+        actionId: string,
+        claimId: string,
+    ): Promise<McpAppActionReceipt | undefined> {
         return await this.#transition(actionId, (current) => {
-            if (current.claimId !== claimId || current.status !== "attempting" || !current.attemptStarted) return undefined;
+            if (
+                current.claimId !== claimId ||
+                current.status !== "attempting" ||
+                !current.attemptStarted
+            )
+                return undefined;
             const { attemptStarted: _attemptStarted, ...unattempted } = current;
             return this.#record(unattempted);
         });
     }
 
-    async beginReport(actionId: string, claimId: string, outcome: "accepted" | "rejected" | "uncertain"): Promise<McpAppActionReceipt | undefined> {
+    async beginReport(
+        actionId: string,
+        claimId: string,
+        outcome: "accepted" | "rejected" | "uncertain",
+    ): Promise<McpAppActionReceipt | undefined> {
         return await this.#transition(actionId, (current) => {
             if (current.claimId !== claimId) return undefined;
             if (current.status === "reporting" && current.outcome === outcome) return current;
-            if (current.status !== "attempted" &&
-                !(current.status === "settled" && current.outcome === "uncertain" && outcome !== "uncertain")) return undefined;
+            if (
+                current.status !== "attempted" &&
+                !(
+                    current.status === "settled" &&
+                    current.outcome === "uncertain" &&
+                    outcome !== "uncertain"
+                )
+            )
+                return undefined;
             return this.#record({ ...current, status: "reporting", outcome });
         });
     }
 
     async restoreDelivery(actionId: string, claimId: string): Promise<boolean> {
-        const restored = (await this.#transition(actionId, (current) => {
-            if (current.claimId !== claimId || current.attemptStarted ||
-                (current.status !== "claiming" && current.status !== "attempting")) return undefined;
-            const { outcome: _outcome, claimId: _claimId, ...applied } = current;
-            return this.#record({ ...applied, status: "applied" });
-        })) !== undefined;
+        const restored =
+            (await this.#transition(actionId, (current) => {
+                if (
+                    current.claimId !== claimId ||
+                    current.attemptStarted ||
+                    (current.status !== "claiming" && current.status !== "attempting")
+                )
+                    return undefined;
+                const { outcome: _outcome, claimId: _claimId, ...applied } = current;
+                return this.#record({ ...applied, status: "applied" });
+            })) !== undefined;
         if (restored) this.#liveClaims.delete(actionId);
         return restored;
     }
 
-    async settle(actionId: string, claimId: string, outcome: "accepted" | "rejected" | "uncertain"): Promise<McpAppActionReceipt | undefined> {
+    async settle(
+        actionId: string,
+        claimId: string,
+        outcome: "accepted" | "rejected" | "uncertain",
+    ): Promise<McpAppActionReceipt | undefined> {
         const receipt = await this.#transition(actionId, (current) => {
             if (current.claimId !== claimId || current.outcome !== outcome) return undefined;
             if (current.status === "settled") return current;
@@ -229,7 +339,11 @@ export class McpAppActionStore {
             const previous = new Map(this.#receipts);
             let changed = false;
             for (const [id, receipt] of this.#receipts) {
-                if (matches(receipt) && receipt.status === "applied" && receipt.effect !== undefined) {
+                if (
+                    matches(receipt) &&
+                    receipt.status === "applied" &&
+                    receipt.effect !== undefined
+                ) {
                     this.#receipts.set(id, this.#record({ ...receipt, status: "suppressed" }));
                     changed = true;
                 }
@@ -246,11 +360,20 @@ export class McpAppActionStore {
     }
 
     async pendingDirectives(ctxId: string, instance: string): Promise<McpAppActionEffect[]> {
-        return await this.#run(async () => [...this.#receipts.values()]
-            .filter((receipt) => receipt.ctxId === ctxId && receipt.instance === instance && receipt.effect !== undefined &&
-                (receipt.status === "applied" || (!receipt.attemptStarted &&
-                    (receipt.status === "claiming" || receipt.status === "attempting"))))
-            .map((receipt) => structuredClone(receipt.effect!)));
+        return await this.#run(async () =>
+            [...this.#receipts.values()]
+                .filter(
+                    (receipt) =>
+                        receipt.ctxId === ctxId &&
+                        receipt.instance === instance &&
+                        receipt.effect !== undefined &&
+                        (receipt.status === "applied" ||
+                            (!receipt.attemptStarted &&
+                                (receipt.status === "claiming" ||
+                                    receipt.status === "attempting"))),
+                )
+                .map((receipt) => structuredClone(receipt.effect!)),
+        );
     }
 
     async contextIds(): Promise<string[]> {
@@ -273,10 +396,11 @@ export class McpAppActionStore {
             this.#assertInitialized();
             const previous = new Map(this.#receipts);
             const revokedIds: string[] = [];
-            for (const [id, receipt] of this.#receipts) if (matches(receipt)) {
-                this.#receipts.delete(id);
-                revokedIds.push(id);
-            }
+            for (const [id, receipt] of this.#receipts)
+                if (matches(receipt)) {
+                    this.#receipts.delete(id);
+                    revokedIds.push(id);
+                }
             if (revokedIds.length === 0) return;
             try {
                 await this.#persist();
@@ -290,7 +414,10 @@ export class McpAppActionStore {
     }
 
     /** A failed precondition must neither return a receipt nor rewrite storage. */
-    async #transition(actionId: string, update: (current: McpAppActionReceipt) => McpAppActionReceipt | undefined): Promise<McpAppActionReceipt | undefined> {
+    async #transition(
+        actionId: string,
+        update: (current: McpAppActionReceipt) => McpAppActionReceipt | undefined,
+    ): Promise<McpAppActionReceipt | undefined> {
         return await this.#run(async () => {
             this.#assertInitialized();
             const current = this.#receipts.get(actionId);
@@ -299,18 +426,26 @@ export class McpAppActionStore {
             if (next === undefined) return undefined;
             if (next === current) return structuredClone(current);
             this.#receipts.set(actionId, next);
-            try { await this.#persist(); }
-            catch (error) { this.#receipts.set(actionId, current); throw error; }
+            try {
+                await this.#persist();
+            } catch (error) {
+                this.#receipts.set(actionId, current);
+                throw error;
+            }
             return structuredClone(next);
         });
     }
 
-    async #change(actionId: string, update: (current: McpAppActionReceipt | undefined) => McpAppActionReceipt | undefined): Promise<McpAppActionReceipt | undefined> {
+    async #change(
+        actionId: string,
+        update: (current: McpAppActionReceipt | undefined) => McpAppActionReceipt | undefined,
+    ): Promise<McpAppActionReceipt | undefined> {
         return await this.#run(async () => {
             this.#assertInitialized();
             const before = this.#receipts.get(actionId);
             const after = update(before === undefined ? undefined : structuredClone(before));
-            if (after === undefined) return before === undefined ? undefined : structuredClone(before);
+            if (after === undefined)
+                return before === undefined ? undefined : structuredClone(before);
             this.#receipts.set(actionId, after);
             try {
                 await this.#persist();
@@ -331,16 +466,26 @@ export class McpAppActionStore {
         if (this.#filePath === undefined) return;
         await mkdir(dirname(this.#filePath), { recursive: true });
         const temporary = `${this.#filePath}.${process.pid}.${randomUUID()}.tmp`;
-        await writeFile(temporary, `${JSON.stringify({ version: 1, receipts: [...this.#receipts.values()] } satisfies McpAppActionDocument, null, 2)}\n`, { mode: 0o600 });
+        await writeFile(
+            temporary,
+            `${JSON.stringify({ version: 1, receipts: [...this.#receipts.values()] } satisfies McpAppActionDocument, null, 2)}\n`,
+            { mode: 0o600 },
+        );
         await rename(temporary, this.#filePath);
     }
 
     async #run<T>(operation: () => Promise<T>): Promise<T> {
         const previous = this.#operation;
         let release!: () => void;
-        this.#operation = new Promise<void>((resolve) => { release = resolve; });
+        this.#operation = new Promise<void>((resolve) => {
+            release = resolve;
+        });
         await previous;
-        try { return await operation(); } finally { release(); }
+        try {
+            return await operation();
+        } finally {
+            release();
+        }
     }
 
     #assertInitialized(): void {
@@ -351,9 +496,24 @@ export class McpAppActionStore {
 function isDocument(value: unknown): value is McpAppActionDocument {
     if (typeof value !== "object" || value === null) return false;
     const record = value as Record<string, unknown>;
-    return record.version === 1 && Array.isArray(record.receipts) && record.receipts.every((entry) => {
-        if (typeof entry !== "object" || entry === null) return false;
-        const receipt = entry as Record<string, unknown>;
-        return (receipt.attemptStarted === undefined || receipt.attemptStarted === true) && (receipt.claimId === undefined || (typeof receipt.claimId === "string" && receipt.claimId.length > 0 && receipt.claimId.length <= 128)) && typeof receipt.actionId === "string" && typeof receipt.ctxId === "string" && typeof receipt.instance === "string" && typeof receipt.resolved === "object" && typeof receipt.status === "string";
-    });
+    return (
+        record.version === 1 &&
+        Array.isArray(record.receipts) &&
+        record.receipts.every((entry) => {
+            if (typeof entry !== "object" || entry === null) return false;
+            const receipt = entry as Record<string, unknown>;
+            return (
+                (receipt.attemptStarted === undefined || receipt.attemptStarted === true) &&
+                (receipt.claimId === undefined ||
+                    (typeof receipt.claimId === "string" &&
+                        receipt.claimId.length > 0 &&
+                        receipt.claimId.length <= 128)) &&
+                typeof receipt.actionId === "string" &&
+                typeof receipt.ctxId === "string" &&
+                typeof receipt.instance === "string" &&
+                typeof receipt.resolved === "object" &&
+                typeof receipt.status === "string"
+            );
+        })
+    );
 }

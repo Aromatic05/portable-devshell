@@ -15,10 +15,7 @@ import {
     resolveAgentHostModuleRoot,
 } from "../../AgentProviderModuleResolver.js";
 import { PI_SDK_ENTRYPOINT_ENV } from "../runtime/Provider.js";
-import {
-    ensureExtractedPiWebStandalone,
-    PI_WEB_ARCHIVE_FILENAME,
-} from "./PiWebArchive.js";
+import { ensureExtractedPiWebStandalone, PI_WEB_ARCHIVE_FILENAME } from "./PiWebArchive.js";
 
 export { PI_WEB_ARCHIVE_FILENAME };
 
@@ -70,10 +67,7 @@ export class PiWebServer {
 
     static resolveDefaultWebRoot(): string {
         const here = dirname(fileURLToPath(import.meta.url));
-        const candidates = [
-            resolve(here, "../../../../web"),
-            resolve(here, "../../../../../web"),
-        ];
+        const candidates = [resolve(here, "../../../../web"), resolve(here, "../../../../../web")];
         for (const candidate of candidates) {
             if (existsSync(join(candidate, "package.json"))) {
                 return candidate;
@@ -117,9 +111,7 @@ export class PiWebServer {
         if (existsSync(defaultStandaloneServer)) {
             useStandalone = true;
         } else if (existsSync(archivePath)) {
-            const cacheRoot =
-                options.cacheDirectory ??
-                join(webRoot, ".next", "standalone-cache");
+            const cacheRoot = options.cacheDirectory ?? join(webRoot, ".next", "standalone-cache");
             standaloneDir = await ensureExtractedPiWebStandalone({
                 archivePath,
                 cacheRoot,
@@ -129,8 +121,7 @@ export class PiWebServer {
         }
 
         const port = await allocateLoopbackPort();
-        const hostModuleRoot =
-            options.hostModuleRoot ?? resolveAgentHostModuleRoot();
+        const hostModuleRoot = options.hostModuleRoot ?? resolveAgentHostModuleRoot();
         const providerModuleRoot = resolveProviderModuleRoot(
             options.providerModuleRoot,
             webRoot,
@@ -144,8 +135,7 @@ export class PiWebServer {
         );
         const devshellHome = process.env.PORTABLE_DEVSHELL_HOME?.trim();
         const devshellCliBin =
-            process.env.DEVSHELL_CLI_BIN?.trim() ||
-            process.env.DEVSHELL_COMMAND?.trim();
+            process.env.DEVSHELL_CLI_BIN?.trim() || process.env.DEVSHELL_COMMAND?.trim();
 
         const environment: Record<string, string> = {
             HOSTNAME: "127.0.0.1",
@@ -164,9 +154,7 @@ export class PiWebServer {
             ...(options.adaptExtensionPath
                 ? { DEVSHELL_PI_ADAPT_EXTENSION: options.adaptExtensionPath }
                 : {}),
-            ...(piSdkEntrypoint
-                ? { [PI_SDK_ENTRYPOINT_ENV]: piSdkEntrypoint }
-                : {}),
+            ...(piSdkEntrypoint ? { [PI_SDK_ENTRYPOINT_ENV]: piSdkEntrypoint } : {}),
             ...(devshellHome ? { PORTABLE_DEVSHELL_HOME: devshellHome } : {}),
             ...(devshellCliBin ? { DEVSHELL_CLI_BIN: devshellCliBin } : {}),
         };
@@ -185,15 +173,7 @@ export class PiWebServer {
             cwd = standaloneDir;
         } else if (existsSync(nextBin)) {
             command = process.execPath;
-            args = [
-                ...resolverArgs,
-                nextBin,
-                "start",
-                "-H",
-                "127.0.0.1",
-                "-p",
-                String(port),
-            ];
+            args = [...resolverArgs, nextBin, "start", "-H", "127.0.0.1", "-p", String(port)];
             cwd = webRoot;
         } else {
             throw new Error(
@@ -246,9 +226,7 @@ export class PiWebServer {
                 timeoutMs: startupTimeoutMs,
             });
         } catch (error) {
-            await terminateProcess(proc, closed, stopGraceMs).catch(
-                () => undefined,
-            );
+            await terminateProcess(proc, closed, stopGraceMs).catch(() => undefined);
             unsubscribeStderr();
             throw error;
         }
@@ -273,13 +251,11 @@ export class PiWebServer {
 
     async stop(): Promise<void> {
         if (this.#exited) return;
-        this.#stopping ??= terminateProcess(
-            this.#proc,
-            this.#closed,
-            this.#stopGraceMs,
-        ).finally(() => {
-            this.#exited = true;
-        });
+        this.#stopping ??= terminateProcess(this.#proc, this.#closed, this.#stopGraceMs).finally(
+            () => {
+                this.#exited = true;
+            },
+        );
         await this.#stopping;
     }
 }
@@ -320,14 +296,7 @@ function resolvePiSdkEntrypoint(
             "dist",
             "index.js",
         ),
-        join(
-            webRoot,
-            "node_modules",
-            "@earendil-works",
-            "pi-coding-agent",
-            "dist",
-            "index.js",
-        ),
+        join(webRoot, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js"),
         join(
             standaloneDir,
             "node_modules",
@@ -424,10 +393,7 @@ async function terminateProcess(
     await settlesWithin(killRequest, 100);
 }
 
-async function settlesWithin(
-    promise: Promise<unknown>,
-    timeoutMs: number,
-): Promise<boolean> {
+async function settlesWithin(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
     try {
         return await Promise.race([

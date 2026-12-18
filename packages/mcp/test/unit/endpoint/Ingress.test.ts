@@ -29,7 +29,11 @@ const contextRecord: ContextRecord = {
 const workerTool: ToolDefinition = {
     description: "Run a command.",
     group: "bash",
-    inputSchema: { additionalProperties: false, properties: { command: { type: "string" } }, type: "object" },
+    inputSchema: {
+        additionalProperties: false,
+        properties: { command: { type: "string" } },
+        type: "object",
+    },
     name: "bash_run",
     outputSchema: { type: "object" },
     requiredCapabilities: ["execute"],
@@ -46,17 +50,25 @@ test("bootstrap tools enter the shared Control ingress with the current instance
     const toolSource = new TestToolSource();
     toolSource.register("*", [bootstrapTool]);
     const endpoint = new McpEndpoint({
-        context: { async resolve() { throw new Error("bootstrap must not resolve a Context"); } } as never,
+        context: {
+            async resolve() {
+                throw new Error("bootstrap must not resolve a Context");
+            },
+        } as never,
         instanceName: "alpha",
         toolSource,
         tools,
     });
 
     assert.deepEqual(
-        await endpoint.callTool("environ_info", { workspace: "/work/alpha" }, {
-            principal: "user-alpha",
-            requestId: "request-bootstrap",
-        }),
+        await endpoint.callTool(
+            "environ_info",
+            { workspace: "/work/alpha" },
+            {
+                principal: "user-alpha",
+                requestId: "request-bootstrap",
+            },
+        ),
         { bootstrapped: true },
     );
     assert.equal(calls.length, 1);
@@ -86,7 +98,8 @@ test("workspace calls pass through Control callbacks and preserve worker present
     const tools: ToolCallIngressPort = {
         async call(...args) {
             ingress.push(args);
-            const [instance, toolName, input, context, _signal, transformResult, invocationInput] = args;
+            const [instance, toolName, input, context, _signal, transformResult, invocationInput] =
+                args;
             assert.equal(instance, "alpha");
             assert.equal(toolName, "bash_run");
             assert.deepEqual(context, {
@@ -106,7 +119,10 @@ test("workspace calls pass through Control callbacks and preserve worker present
             const acceptedInput = await invocationInput!(input, "call-1", hookValue);
             const result = { exitCode: 0, stdout: acceptedInput } as JsonValue;
             await transformResult!(result, "call-1", presentation);
-            return { structuredContent: result, content: [{ type: "text", text: "command completed" }] };
+            return {
+                structuredContent: result,
+                content: [{ type: "text", text: "command completed" }],
+            };
         },
     };
     const endpoint = new McpEndpoint({
@@ -117,28 +133,38 @@ test("workspace calls pass through Control callbacks and preserve worker present
             },
         } as never,
         instanceName: "alpha",
-        toolProvenance: { async record(record) { provenance.push(record); } },
+        toolProvenance: {
+            async record(record) {
+                provenance.push(record);
+            },
+        },
         toolSource: registry,
         tools,
     });
 
-    const result = await endpoint.callTool("bash_run", {
-        command: "pwd",
-        ctxId: "ctx-alpha",
-        explanation: "Check the active workspace.",
-        purpose: "Confirm the working directory.",
-    }, { principal: "user-alpha", requestId: "request-1" });
+    const result = await endpoint.callTool(
+        "bash_run",
+        {
+            command: "pwd",
+            ctxId: "ctx-alpha",
+            explanation: "Check the active workspace.",
+            purpose: "Confirm the working directory.",
+        },
+        { principal: "user-alpha", requestId: "request-1" },
+    );
 
     assert.equal(ingress.length, 1);
     const ingressCall = ingress[0] as unknown[];
     assert.deepEqual(ingressCall[2], { command: "pwd" });
     assert.equal(contextLookups.length, 2);
-    assert.deepEqual(provenance, [{
-        callId: "call-1",
-        explanation: "Check the active workspace.",
-        instance: "alpha",
-        purpose: "Confirm the working directory.",
-    }]);
+    assert.deepEqual(provenance, [
+        {
+            callId: "call-1",
+            explanation: "Check the active workspace.",
+            instance: "alpha",
+            purpose: "Confirm the working directory.",
+        },
+    ]);
     assert.ok(result instanceof McpNativeToolResult);
     assert.deepEqual(result.content, [{ type: "text", text: "command completed" }]);
     assert.deepEqual(result.structuredContent, { exitCode: 0, stdout: { command: "pwd" } });
@@ -178,10 +204,10 @@ test("a Context owned by another principal is rejected before tool ingress", asy
 });
 
 test("routed input validates the opt-in and strips the target before tool execution", () => {
-    assert.deepEqual(
-        readMcpRoutedInput({ command: "pwd", instance: "beta" }, true, "alpha"),
-        { input: { command: "pwd" }, instance: "beta" },
-    );
+    assert.deepEqual(readMcpRoutedInput({ command: "pwd", instance: "beta" }, true, "alpha"), {
+        input: { command: "pwd" },
+        instance: "beta",
+    });
     assert.throws(
         () => readMcpRoutedInput({ command: "pwd", instance: "beta" }, false, "alpha"),
         /only available when instance management is exposed/u,
@@ -218,8 +244,12 @@ test("a single MCP endpoint routes a call to an attached remote without leaking 
     const endpoint = new McpEndpoint({
         context: {
             async resolve(request: Parameters<ContextTransport["resolve"]>[0]) {
-                if (request.instance !== undefined &&
-                    !attached.environments.some((environment) => environment.instance === request.instance)) {
+                if (
+                    request.instance !== undefined &&
+                    !attached.environments.some(
+                        (environment) => environment.instance === request.instance,
+                    )
+                ) {
                     throw new Error("instance is not attached to this Context");
                 }
                 return attached;
@@ -233,19 +263,27 @@ test("a single MCP endpoint routes a call to an attached remote without leaking 
     const schema = endpoint.listTools().find((tool) => tool.name === "bash_run")?.inputSchema;
     assert.match(JSON.stringify(schema), /"instance":\s*\{/u);
     const request = { principal: "user-alpha", requestId: "request-remote" };
-    const result = await endpoint.callTool("bash_run", {
-        command: "pwd",
-        ctxId: "ctx-alpha",
-        instance: "beta",
-    }, request);
+    const result = await endpoint.callTool(
+        "bash_run",
+        {
+            command: "pwd",
+            ctxId: "ctx-alpha",
+            instance: "beta",
+        },
+        request,
+    );
     assert.deepEqual(result, { exitCode: 0, stdout: "/work/beta" });
     assert.deepEqual(dispatched, ["beta"]);
     await assert.rejects(
-        endpoint.callTool("bash_run", {
-            command: "pwd",
-            ctxId: "ctx-alpha",
-            instance: "not-attached",
-        }, request),
+        endpoint.callTool(
+            "bash_run",
+            {
+                command: "pwd",
+                ctxId: "ctx-alpha",
+                instance: "not-attached",
+            },
+            request,
+        ),
         /not attached/u,
     );
     assert.deepEqual(dispatched, ["beta"]);

@@ -34,14 +34,7 @@ export function ensureAndroidNdkBuild(baseEnvironment, target) {
     }
 
     const hostTag = androidNdkHostTag();
-    const binDirectory = resolve(
-        ndkRoot,
-        "toolchains",
-        "llvm",
-        "prebuilt",
-        hostTag,
-        "bin",
-    );
+    const binDirectory = resolve(ndkRoot, "toolchains", "llvm", "prebuilt", hostTag, "bin");
     const clangExtension = process.platform === "win32" ? ".cmd" : "";
     const arExtension = process.platform === "win32" ? ".exe" : "";
     const clang = resolve(
@@ -50,9 +43,7 @@ export function ensureAndroidNdkBuild(baseEnvironment, target) {
     );
     const ar = resolve(binDirectory, `llvm-ar${arExtension}`);
     if (!existsSync(clang)) {
-        throw new Error(
-            `Android NDK compiler not found for ${target.key}: ${clang}`,
-        );
+        throw new Error(`Android NDK compiler not found for ${target.key}: ${clang}`);
     }
 
     environment[linkerKey] = environment[linkerKey] ?? clang;
@@ -83,9 +74,7 @@ export function resolveAndroidNdkRoot(environment) {
         const versions = readdirSync(ndkParent, { withFileTypes: true })
             .filter((entry) => entry.isDirectory())
             .map((entry) => entry.name)
-            .sort((left, right) =>
-                right.localeCompare(left, undefined, { numeric: true }),
-            );
+            .sort((left, right) => right.localeCompare(left, undefined, { numeric: true }));
         if (versions.length > 0) {
             return resolve(ndkParent, versions[0]);
         }
@@ -102,9 +91,7 @@ function androidNdkHostTag() {
         case "win32":
             return "windows-x86_64";
         default:
-            throw new Error(
-                `unsupported Android NDK host platform: ${process.platform}`,
-            );
+            throw new Error(`unsupported Android NDK host platform: ${process.platform}`);
     }
 }
 

@@ -27,12 +27,18 @@ export class TuiRuntimeExecutionOperations {
         action: "refresh" | "restart" | "start" | "stop",
         instance: string,
     ): Promise<void> {
-        const title = { refresh: "Refresh Status", start: "Start Worker", stop: "Stop Worker", restart: "Restart Worker" }[action];
+        const title = {
+            refresh: "Refresh Status",
+            start: "Start Worker",
+            stop: "Stop Worker",
+            restart: "Restart Worker",
+        }[action];
         await this.#runCommand(`${title}: ${instance}`, instance, async (commandId) => {
             if (action !== "refresh") {
                 await runInstanceProcess(this.options.domains, instance, action, {
                     onOutput: (chunk) => this.options.store.appendRelayOutput(commandId, chunk),
-                    onRequestId: (requestId) => this.options.store.setRelayMetadata(commandId, { requestId }),
+                    onRequestId: (requestId) =>
+                        this.options.store.setRelayMetadata(commandId, { requestId }),
                 });
                 if (action !== "stop") await this.#refreshInstanceMetadataBestEffort(instance);
             }
@@ -55,44 +61,29 @@ export class TuiRuntimeExecutionOperations {
         );
     }
 
-    async callTool(
-        instance: string,
-        toolName: string,
-        input: string,
-    ): Promise<boolean> {
-        return await this.#runCommand(
-            `Call Tool: ${toolName}`,
-            instance,
-            async () => {
-                const parsed = JSON.parse(input) as JsonValue;
-                const workspace = this.#requireHomeDirectory(instance);
-                const feedback = (await this.#request(
-                    this.options.clients.tool(instance).call(
-                        toolName,
-                        parsed,
-                        workspace,
-                    ),
-                    `tool.call:${toolName}`,
-                )) as {
-                    comment?: string[];
-                    error?: {
-                        code: string;
-                        message: string;
-                        retryable: boolean;
-                    };
+    async callTool(instance: string, toolName: string, input: string): Promise<boolean> {
+        return await this.#runCommand(`Call Tool: ${toolName}`, instance, async () => {
+            const parsed = JSON.parse(input) as JsonValue;
+            const workspace = this.#requireHomeDirectory(instance);
+            const feedback = (await this.#request(
+                this.options.clients.tool(instance).call(toolName, parsed, workspace),
+                `tool.call:${toolName}`,
+            )) as {
+                comment?: string[];
+                error?: {
+                    code: string;
+                    message: string;
+                    retryable: boolean;
                 };
-                if (feedback?.error !== undefined) {
-                    throw createRemoteError(feedback.error);
-                }
-                if ((feedback?.comment?.length ?? 0) > 0) {
-                    this.options.store.setScreenStatus(
-                        "goals",
-                        feedback.comment!.join(" "),
-                    );
-                }
-                await this.#refreshInstanceBestEffort(instance);
-            },
-        );
+            };
+            if (feedback?.error !== undefined) {
+                throw createRemoteError(feedback.error);
+            }
+            if ((feedback?.comment?.length ?? 0) > 0) {
+                this.options.store.setScreenStatus("goals", feedback.comment!.join(" "));
+            }
+            await this.#refreshInstanceBestEffort(instance);
+        });
     }
 
     #requireHomeDirectory(instance: string): string {
@@ -100,9 +91,7 @@ export class TuiRuntimeExecutionOperations {
             (entry) => entry.name === instance,
         )?.homeDirectory;
         if (home !== undefined && home.length > 0) return home;
-        throw new Error(
-            `Worker home directory is unavailable for ${instance}.`,
-        );
+        throw new Error(`Worker home directory is unavailable for ${instance}.`);
     }
 
     async #refreshInstanceMetadataBestEffort(instance: string): Promise<void> {
@@ -156,10 +145,7 @@ export class TuiRuntimeExecutionOperations {
         try {
             await operation(commandId);
             this.#completeCommand(command, "succeeded");
-            this.options.store.setScreenStatus(
-                sourcePanel,
-                `${title} completed.`,
-            );
+            this.options.store.setScreenStatus(sourcePanel, `${title} completed.`);
             return true;
         } catch (error) {
             const failure = toRemoteError(error);

@@ -38,21 +38,20 @@ export function createToolCallIngressTransport(
         ) => {
             await endpoint.connect(asInstanceName(instance), "tool", signal);
             signal?.throwIfAborted();
-            const stream = await createPortClient(
-                endpoint,
-                asInstanceName(instance),
-                "tool",
-            ).open("ingress", {
-                callbacks: {
-                    invocationInput: invocationInput !== undefined,
-                    transformResult: transformResult !== undefined,
+            const stream = await createPortClient(endpoint, asInstanceName(instance), "tool").open(
+                "ingress",
+                {
+                    callbacks: {
+                        invocationInput: invocationInput !== undefined,
+                        transformResult: transformResult !== undefined,
+                    },
+                    ...(session === undefined ? {} : { session }),
+                    context,
+                    input,
+                    recording,
+                    toolName,
                 },
-                ...(session === undefined ? {} : { session }),
-                context,
-                input,
-                recording,
-                toolName,
-            });
+            );
             return await receiveToolCallResult(stream, {
                 invocationInput,
                 onProgress,
@@ -67,7 +66,12 @@ export function createToolCallIngressTransport(
 export function createToolCallIngressTransportRoute(
     ingress: ToolCallIngressPort,
     controlHost: string,
-    validateSession?: (binding: unknown, context: ToolCallContext, recording: "host" | "caller", route: ControlPortContext) => { signal: AbortSignal; release(): void },
+    validateSession?: (
+        binding: unknown,
+        context: ToolCallContext,
+        recording: "host" | "caller",
+        route: ControlPortContext,
+    ) => { signal: AbortSignal; release(): void },
 ): ControlPortDefinition {
     return routeModule(
         "tool",
@@ -81,15 +85,16 @@ export function createToolCallIngressTransportRoute(
                 ) {
                     throw createRemoteError({
                         code: controlErrorCodes.clientIdentityInvalid,
-                        message:
-                            "ToolCall ingress requires the Control internal connection.",
+                        message: "ToolCall ingress requires the Control internal connection.",
                         retryable: false,
                     });
                 }
                 const opened = readIngress(request.payload);
                 const binding = Input.asRecord(request.payload)?.session;
-                const sessionLease = binding === undefined ? undefined
-                    : validateSession?.(binding, opened.context, opened.recording, route);
+                const sessionLease =
+                    binding === undefined
+                        ? undefined
+                        : validateSession?.(binding, opened.context, opened.recording, route);
                 if (binding !== undefined && sessionLease === undefined)
                     throw new Error("Worker session owner is unavailable.");
                 const callbacks = new ToolCallCallbackServer(stream);
@@ -104,30 +109,24 @@ export function createToolCallIngressTransportRoute(
                         stream.send({ name: "progress", payload: progress }),
                     );
                 };
-                const transformResult: Parameters<ToolCallApi["call"]>[5] =
-                    opened.callbacks.transformResult
-                        ? async (
-                              result,
+                const transformResult: Parameters<ToolCallApi["call"]>[5] = opened.callbacks
+                    .transformResult
+                    ? async (result, callId, presentation?: ToolCallPresentation) =>
+                          await callbacks.call("transformResult", {
                               callId,
-                              presentation?: ToolCallPresentation,
-                          ) =>
-                              await callbacks.call("transformResult", {
-                                  callId,
-                                  result,
-                                  ...(presentation === undefined
-                                      ? {}
-                                      : { presentation }),
-                              } as unknown as JsonValue)
-                        : undefined;
-                const invocationInput: Parameters<ToolCallApi["call"]>[6] =
-                    opened.callbacks.invocationInput
-                        ? async (input, callId, finalValue) =>
-                              await callbacks.call("invocationInput", {
-                                  callId,
-                                  finalValue,
-                                  input,
-                              } as unknown as JsonValue)
-                        : undefined;
+                              result,
+                              ...(presentation === undefined ? {} : { presentation }),
+                          } as unknown as JsonValue)
+                    : undefined;
+                const invocationInput: Parameters<ToolCallApi["call"]>[6] = opened.callbacks
+                    .invocationInput
+                    ? async (input, callId, finalValue) =>
+                          await callbacks.call("invocationInput", {
+                              callId,
+                              finalValue,
+                              input,
+                          } as unknown as JsonValue)
+                    : undefined;
                 try {
                     const result = await ingress.call(
                         route.host,
@@ -188,10 +187,7 @@ function readIngress(value: unknown): {
     ])
         if (context[key] !== undefined && typeof context[key] !== "string")
             throw new TypeError(`Invalid ToolCall ingress context ${key}.`);
-    if (
-        context.autoRemote !== undefined &&
-        typeof context.autoRemote !== "boolean"
-    )
+    if (context.autoRemote !== undefined && typeof context.autoRemote !== "boolean")
         throw new TypeError("Invalid ToolCall ingress context autoRemote.");
     if (
         context.contextMode !== undefined &&
@@ -206,10 +202,7 @@ function readIngress(value: unknown): {
         (!Array.isArray(context.externalBindings) ||
             context.externalBindings.some((binding: unknown) => {
                 const entry = Input.asRecord(binding);
-                return (
-                    typeof entry?.kind !== "string" ||
-                    typeof entry.value !== "string"
-                );
+                return typeof entry?.kind !== "string" || typeof entry.value !== "string";
             }))
     )
         throw new TypeError("Invalid ToolCall ingress external bindings.");

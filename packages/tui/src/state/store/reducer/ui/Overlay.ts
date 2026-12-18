@@ -16,11 +16,7 @@ export function reduceTuiStoreReducerOverlay(
         case "overlay.replaceTop":
             return replaceTopTuiOverlay(state, action.overlay);
         case "overlay.updateByKind":
-            return updateTuiOverlayByKind(
-                state,
-                action.kind,
-                action.update as never,
-            );
+            return updateTuiOverlayByKind(state, action.kind, action.update as never);
         case "overlay.pop":
             return popTuiOverlay(state);
     }

@@ -29,8 +29,8 @@ fn writes_and_reads_secret_file_atomically_with_0600_and_no_clobber() {
         assert_eq!(mode, 0o600);
     }
 
-    let err = write_secret_file("./deploy.key", Some(&ws), b"new", 0o600, false, &policy)
-        .unwrap_err();
+    let err =
+        write_secret_file("./deploy.key", Some(&ws), b"new", 0o600, false, &policy).unwrap_err();
     assert_eq!(err.code, "secret.fileExists");
 
     let read_back = read_secret_file("./deploy.key", Some(&ws), 1024, &policy).unwrap();

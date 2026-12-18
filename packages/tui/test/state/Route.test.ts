@@ -68,12 +68,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             view: "context",
         });
         assert.equal(store.getState().ui.mainFocusId, "audit-call:call-2");
-        assert.equal(
-            store.getState().ui.scrollOffsets[
-                selectMainScrollKey(store.getState())
-            ],
-            11,
-        );
+        assert.equal(store.getState().ui.scrollOffsets[selectMainScrollKey(store.getState())], 11);
 
         assert.equal(store.popRoute(), true);
         assert.deepEqual(currentTuiRoute(store.getState()), {
@@ -81,12 +76,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             view: "contexts",
         });
         assert.equal(store.getState().ui.mainFocusId, "audit-context:ctx-a");
-        assert.equal(
-            store.getState().ui.scrollOffsets[
-                selectMainScrollKey(store.getState())
-            ],
-            7,
-        );
+        assert.equal(store.getState().ui.scrollOffsets[selectMainScrollKey(store.getState())], 7);
 
         store.setSelectedInstance("beta");
         assert.deepEqual(currentTuiRoute(store.getState()), {
@@ -129,8 +119,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
 
         store.pushRoute({ page: "extensions", pageId: "access", view: "page" });
         assert.equal(
-            selectMainScreenModel(store.getState(), domains.reader).loadState
-                .kind,
+            selectMainScreenModel(store.getState(), domains.reader).loadState.kind,
             "loading",
         );
         domains.setExtension({
@@ -159,10 +148,10 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             model.boxes.map((box) => box.id),
             ["cloudflare-mcp"],
         );
-        assert.deepEqual(
-            selectBreadcrumbSegments(store.getState(), domains.reader),
-            ["extensions", "Access"],
-        );
+        assert.deepEqual(selectBreadcrumbSegments(store.getState(), domains.reader), [
+            "extensions",
+            "Access",
+        ]);
 
         store.setSelectedInstance("beta");
         assert.deepEqual(currentTuiRoute(store.getState()), {
@@ -191,10 +180,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             view: "thread",
         });
         let key = selectMainScrollKey(store.getState());
-        assert.equal(
-            store.getState().ui.scrollOffsets[key],
-            Number.MAX_SAFE_INTEGER,
-        );
+        assert.equal(store.getState().ui.scrollOffsets[key], Number.MAX_SAFE_INTEGER);
 
         store.setScrollOffset(key, 0);
         store.setSelectedPage("audit");
@@ -267,10 +253,10 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             title: "Confirm",
         });
 
-        assert.deepEqual(
-            selectBreadcrumbSegments(store.getState(), domains.reader),
-            ["audit", "unscoped"],
-        );
+        assert.deepEqual(selectBreadcrumbSegments(store.getState(), domains.reader), [
+            "audit",
+            "unscoped",
+        ]);
     });
 
     test("Audit footer exposes Comment only on concrete Context routes", () => {
@@ -278,10 +264,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
         store.setSelectedPage("audit");
         store.setFocusScope("mainBoxes");
 
-        assert.equal(
-            selectFooterShortcuts(store.getState()).includes("m comment"),
-            false,
-        );
+        assert.equal(selectFooterShortcuts(store.getState()).includes("m comment"), false);
 
         store.pushRoute({
             ctxId: "ctx-a",
@@ -289,16 +272,10 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
             scope: "context",
             view: "context",
         });
-        assert.equal(
-            selectFooterShortcuts(store.getState()).includes("m comment"),
-            true,
-        );
+        assert.equal(selectFooterShortcuts(store.getState()).includes("m comment"), true);
 
         store.setFocusScope("boxDetail");
-        assert.equal(
-            selectFooterShortcuts(store.getState()).includes("m comment"),
-            true,
-        );
+        assert.equal(selectFooterShortcuts(store.getState()).includes("m comment"), true);
     });
 
     test("section sidebar footer prioritizes the actions available at the current location", () => {
@@ -317,10 +294,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
         ]);
 
         store.setMessageScope("hidden");
-        assert.equal(
-            selectFooterShortcuts(store.getState()).includes("u restore"),
-            true,
-        );
+        assert.equal(selectFooterShortcuts(store.getState()).includes("u restore"), true);
     });
 
     test("Audit Comment footer reflects browse and edit modes", () => {

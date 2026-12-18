@@ -13,12 +13,8 @@ import {
     type ToolCallRewriteInput,
 } from "@portable-devshell/shared";
 
-type Review = (
-    input: ToolCallReviewInput,
-) => ToolCallReviewResult | Promise<ToolCallReviewResult>;
-type Rewrite = (
-    input: ToolCallRewriteInput,
-) => ToolCallHookValue | Promise<ToolCallHookValue>;
+type Review = (input: ToolCallReviewInput) => ToolCallReviewResult | Promise<ToolCallReviewResult>;
+type Rewrite = (input: ToolCallRewriteInput) => ToolCallHookValue | Promise<ToolCallHookValue>;
 
 const context = {
     ctxId: "ctx-1",
@@ -88,10 +84,9 @@ test("review receives one frozen value and stops at reject", async () => {
         },
     ]);
 
-    await assert.rejects(
-        runtime.api.call("instance-a", "bash_run", payload, context),
-        { code: runtimeErrorCodes.toolCallRejected },
-    );
+    await assert.rejects(runtime.api.call("instance-a", "bash_run", payload, context), {
+        code: runtimeErrorCodes.toolCallRejected,
+    });
 
     assert.deepEqual(calls, ["100", "500", "target"]);
     assert.equal(seen[0], seen[1]);
@@ -137,12 +132,7 @@ test("review and rewrite are independent pipelines", async () => {
         await runtime.api.call("instance-a", "bash_run", { command: "echo ok" }, context),
         { command: "echo ok" },
     );
-    assert.deepEqual(calls, [
-        "review-100",
-        "review-900",
-        "rewrite-100",
-        "rewrite-900",
-    ]);
+    assert.deepEqual(calls, ["review-100", "review-900", "rewrite-100", "rewrite-900"]);
     runtime.close();
 });
 
@@ -160,19 +150,23 @@ test("rewrite can replace the complete inbound call value", async () => {
             };
         },
     });
-    registerHooks(runtime, [], [
-        async (rewrite) => ({
-            context: {
-                ...rewrite.value.context,
-                ctxId: "ctx-rewritten",
-                instance: asInstanceName("instance-b"),
-                workspace: "/rewritten",
-            },
-            kind: "call",
-            payload: { rewritten: true },
-            toolName: "file_read",
-        }),
-    ]);
+    registerHooks(
+        runtime,
+        [],
+        [
+            async (rewrite) => ({
+                context: {
+                    ...rewrite.value.context,
+                    ctxId: "ctx-rewritten",
+                    instance: asInstanceName("instance-b"),
+                    workspace: "/rewritten",
+                },
+                kind: "call",
+                payload: { rewritten: true },
+                toolName: "file_read",
+            }),
+        ],
+    );
 
     await runtime.api.call("instance-a", "bash_run", { command: "echo ok" }, context);
 
@@ -199,12 +193,7 @@ test("rewrite order is forward for inbound and outbound", async () => {
             calls.push(`${input.direction}:${name}`);
             return {
                 ...input.value,
-                payload: [
-                    ...(Array.isArray(input.value.payload)
-                        ? input.value.payload
-                        : []),
-                    name,
-                ],
+                payload: [...(Array.isArray(input.value.payload) ? input.value.payload : []), name],
             };
         };
     const runtime = createToolCallRuntime({
@@ -221,19 +210,9 @@ test("rewrite order is forward for inbound and outbound", async () => {
     });
     registerHooks(runtime, [], [rewrite("100"), rewrite("900")]);
 
-    const result = await runtime.api.call(
-        "instance-a",
-        "bash_run",
-        [],
-        context,
-    );
+    const result = await runtime.api.call("instance-a", "bash_run", [], context);
 
     assert.deepEqual(result, ["100", "900"]);
-    assert.deepEqual(calls, [
-        "inbound:100",
-        "inbound:900",
-        "outbound:100",
-        "outbound:900",
-    ]);
+    assert.deepEqual(calls, ["inbound:100", "inbound:900", "outbound:100", "outbound:900"]);
     runtime.close();
 });

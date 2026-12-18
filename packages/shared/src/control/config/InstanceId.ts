@@ -7,8 +7,7 @@ export const INSTANCE_UUID_PATTERN =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 /** Fixed RFC 4122 namespace UUID for legacy DevShell instances without a persisted `id`. */
-export const DEVSHELL_LEGACY_INSTANCE_NAMESPACE =
-    "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+export const DEVSHELL_LEGACY_INSTANCE_NAMESPACE = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
 export function isValidInstanceUuid(value: string): boolean {
     return INSTANCE_UUID_PATTERN.test(value);
@@ -53,10 +52,13 @@ function parseUuidBytes(uuid: string): Uint8Array {
         throw new Error(`Invalid namespace UUID: ${uuid}`);
     }
     const hex = uuid.replace(/-/gu, "");
-    return Uint8Array.from({ length: 16 }, (_, i) => Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16));
+    return Uint8Array.from({ length: 16 }, (_, i) =>
+        Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16),
+    );
 }
 
-const rotl = (value: number, bits: number): number => ((value << bits) | (value >>> (32 - bits))) >>> 0;
+const rotl = (value: number, bits: number): number =>
+    ((value << bits) | (value >>> (32 - bits))) >>> 0;
 const SHA1_K = [0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6] as const;
 
 function sha1(data: Uint8Array): Uint8Array {
@@ -80,14 +82,24 @@ function sha1(data: Uint8Array): Uint8Array {
         let [a, b, c, d, e] = h as [number, number, number, number, number];
         for (let i = 0; i < 80; i += 1) {
             const round = Math.floor(i / 20);
-            const f = round === 0 ? (b & c) | (~b & d)
-                : round === 2 ? (b & c) | (b & d) | (c & d)
-                : b ^ c ^ d;
+            const f =
+                round === 0
+                    ? (b & c) | (~b & d)
+                    : round === 2
+                      ? (b & c) | (b & d) | (c & d)
+                      : b ^ c ^ d;
             const temp = (rotl(a, 5) + f + e + SHA1_K[round]! + words[i]!) >>> 0;
-            e = d; d = c; c = rotl(b, 30); b = a; a = temp;
+            e = d;
+            d = c;
+            c = rotl(b, 30);
+            b = a;
+            a = temp;
         }
-        h[0] = (h[0]! + a) >>> 0; h[1] = (h[1]! + b) >>> 0;
-        h[2] = (h[2]! + c) >>> 0; h[3] = (h[3]! + d) >>> 0; h[4] = (h[4]! + e) >>> 0;
+        h[0] = (h[0]! + a) >>> 0;
+        h[1] = (h[1]! + b) >>> 0;
+        h[2] = (h[2]! + c) >>> 0;
+        h[3] = (h[3]! + d) >>> 0;
+        h[4] = (h[4]! + e) >>> 0;
     }
 
     const digest = new Uint8Array(20);

@@ -37,8 +37,7 @@ export async function executeWatchStatus(
     const outputSignal = context.requireStreamingOutput("watch status");
     await new CliCommandWatchStatus().execute(
         context.clients.runtime(command.instance),
-        async (snapshot) =>
-            context.writeValue(snapshot, renderInstanceSnapshot(snapshot)),
+        async (snapshot) => context.writeValue(snapshot, renderInstanceSnapshot(snapshot)),
         context.followEventLimit,
         outputSignal,
     );

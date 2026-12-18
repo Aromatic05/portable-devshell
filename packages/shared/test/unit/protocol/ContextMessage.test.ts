@@ -15,8 +15,7 @@ test("Context message directives are explicit leading text markers", () => {
         body: "",
         directive: "resume",
     });
-    assert.deepEqual(
-        parseContextMessageDirective("Please mention #stop in the docs"),
-        { body: "Please mention #stop in the docs" },
-    );
+    assert.deepEqual(parseContextMessageDirective("Please mention #stop in the docs"), {
+        body: "Please mention #stop in the docs",
+    });
 });

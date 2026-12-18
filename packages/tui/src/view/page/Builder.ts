@@ -36,19 +36,9 @@ export function buildBoxesForPage(
 
     const query = state.ui.searchQueries[page] ?? "";
     if (query.trim().length === 0) return boxes;
-    const filtered =
-        page === "audit"
-            ? filterAuditBoxes(boxes, query)
-            : filterBoxes(boxes, query);
+    const filtered = page === "audit" ? filterAuditBoxes(boxes, query) : filterBoxes(boxes, query);
     return [
-        filterStatusBox(
-            state,
-            page,
-            instanceName,
-            query,
-            filtered.length,
-            boxes.length,
-        ),
+        filterStatusBox(state, page, instanceName, query, filtered.length, boxes.length),
         ...filtered,
     ];
 }
@@ -89,10 +79,7 @@ function buildUnfilteredBoxes(
     }
 }
 
-function buildExtensionPageBoxes(
-    state: TuiAppState,
-    reader: TuiDomainReader,
-): BoxModel[] {
+function buildExtensionPageBoxes(state: TuiAppState, reader: TuiDomainReader): BoxModel[] {
     const route = currentTuiRoute(state);
     if (route.page !== "extensions") return [];
     if (route.view === "list") {
@@ -111,17 +98,13 @@ function buildExtensionPageBoxes(
             }),
         );
 
-        const installedIds = new Set(
-            reader.extension.extensions.map((record) => record.id),
-        );
-        const sortedInstalled = [...reader.extension.extensions].sort(
-            (left, right) => {
-                const leftBuiltin = isBuiltinExtensionId(left.id) ? 1 : 0;
-                const rightBuiltin = isBuiltinExtensionId(right.id) ? 1 : 0;
-                if (leftBuiltin !== rightBuiltin) return leftBuiltin - rightBuiltin;
-                return left.id.localeCompare(right.id);
-            },
-        );
+        const installedIds = new Set(reader.extension.extensions.map((record) => record.id));
+        const sortedInstalled = [...reader.extension.extensions].sort((left, right) => {
+            const leftBuiltin = isBuiltinExtensionId(left.id) ? 1 : 0;
+            const rightBuiltin = isBuiltinExtensionId(right.id) ? 1 : 0;
+            if (leftBuiltin !== rightBuiltin) return leftBuiltin - rightBuiltin;
+            return left.id.localeCompare(right.id);
+        });
 
         for (const record of sortedInstalled) {
             const builtin = isBuiltinExtensionId(record.id);
@@ -170,18 +153,12 @@ function buildExtensionPageBoxes(
                       ]),
             ];
             if (record.enabled) {
-                detailLines.push(
-                    buttonLine(`ext.manage:reload:${record.id}`, "Reload"),
-                );
+                detailLines.push(buttonLine(`ext.manage:reload:${record.id}`, "Reload"));
                 if (record.id !== "comment") {
-                    detailLines.push(
-                        buttonLine(`ext.manage:disable:${record.id}`, "Disable"),
-                    );
+                    detailLines.push(buttonLine(`ext.manage:disable:${record.id}`, "Disable"));
                 }
             } else {
-                detailLines.push(
-                    buttonLine(`ext.manage:enable:${record.id}`, "Enable"),
-                );
+                detailLines.push(buttonLine(`ext.manage:enable:${record.id}`, "Enable"));
             }
             if (!builtin) {
                 detailLines.push({
@@ -212,9 +189,7 @@ function buildExtensionPageBoxes(
                     status: boxStatus,
                     summaryLines: [
                         `${builtin ? "built-in" : "optional"}  v${record.version ?? "-"}  ${statusLabel}${
-                            record.failure === undefined
-                                ? ""
-                                : `  ERR: ${record.failure.message}`
+                            record.failure === undefined ? "" : `  ERR: ${record.failure.message}`
                         }`,
                     ],
                     title: `${record.name ?? catalog?.name ?? record.id} (${record.id})`,
@@ -237,10 +212,7 @@ function buildExtensionPageBoxes(
                         `Surfaces           ${entry.surfaces.join(", ")}`,
                         `Runtime            ${runtimeDesc}`,
                         `Summary            ${entry.description}`,
-                        buttonLine(
-                            `ext.manage:install:${entry.id}`,
-                            "Install from Release",
-                        ),
+                        buttonLine(`ext.manage:install:${entry.id}`, "Install from Release"),
                     ],
                     id: `ext-catalog:${entry.id}`,
                     searchText: `${entry.id} ${entry.name} ${entry.description} available catalog`,
@@ -296,9 +268,7 @@ function filterStatusBox(
             `Visible            ${visible}`,
             `Total              ${total}`,
             ...(page === "audit"
-                ? [
-                      "Syntax             status: risk: source: tool: workspace: after: before:",
-                  ]
+                ? ["Syntax             status: risk: source: tool: workspace: after: before:"]
                 : []),
             buttonLine("clear-filter", "Clear Filter"),
         ],
@@ -327,22 +297,13 @@ function filterAuditBoxes(boxes: BoxModel[], query: string): BoxModel[] {
             const field = token.slice(0, separator).toLowerCase();
             const value = token.slice(separator + 1).toLowerCase();
             if (field === "after")
-                return timestamps.some(
-                    (timestamp) => timestamp >= token.slice(separator + 1),
-                );
+                return timestamps.some((timestamp) => timestamp >= token.slice(separator + 1));
             if (field === "before")
-                return timestamps.some(
-                    (timestamp) => timestamp <= token.slice(separator + 1),
-                );
+                return timestamps.some((timestamp) => timestamp <= token.slice(separator + 1));
             if (field === "workspace") {
                 return text.includes(`workspace ${value}`);
             }
-            if (
-                field === "status" ||
-                field === "risk" ||
-                field === "source" ||
-                field === "tool"
-            ) {
+            if (field === "status" || field === "risk" || field === "source" || field === "tool") {
                 return (
                     text.includes(`${field} ${value}`) ||
                     text.includes(`${field}=${value}`) ||

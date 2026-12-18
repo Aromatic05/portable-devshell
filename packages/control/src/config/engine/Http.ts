@@ -8,10 +8,7 @@ interface BindEndpoint {
 }
 
 export class HttpEndpointPreflight {
-    async assertAvailable(
-        previous: ControlConfig,
-        next: ControlConfig,
-    ): Promise<void> {
+    async assertAvailable(previous: ControlConfig, next: ControlConfig): Promise<void> {
         const active = new Set([
             ...(previous.mcp.enabled ? [endpointId(previous.mcp)] : []),
             ...(previous.web.enabled ? [endpointId(previous.web)] : []),
@@ -52,9 +49,7 @@ async function assertBindable(endpoint: BindEndpoint): Promise<void> {
     try {
         await new Promise<void>((resolve, reject) => {
             server.once("error", reject);
-            server.listen(endpoint.listenPort, endpoint.listenHost, () =>
-                resolve(),
-            );
+            server.listen(endpoint.listenPort, endpoint.listenHost, () => resolve());
         });
     } catch (error) {
         throw new Error(
@@ -63,9 +58,7 @@ async function assertBindable(endpoint: BindEndpoint): Promise<void> {
     } finally {
         if (server.listening) {
             await new Promise<void>((resolve, reject) =>
-                server.close((error) =>
-                    error === undefined ? resolve() : reject(error),
-                ),
+                server.close((error) => (error === undefined ? resolve() : reject(error))),
             );
         }
     }

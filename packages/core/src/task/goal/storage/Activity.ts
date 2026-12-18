@@ -42,9 +42,7 @@ export class GoalActivityStore {
             if (row === undefined) return undefined;
             return {
                 lastAgentActivityAt: row.lastAgentActivityAt,
-                ...(row.lastExecutionAt === null
-                    ? {}
-                    : { lastExecutionAt: row.lastExecutionAt }),
+                ...(row.lastExecutionAt === null ? {} : { lastExecutionAt: row.lastExecutionAt }),
                 noActionStreak: Number(row.noActionStreak),
                 ...(row.structureHash === null ? {} : { structureHash: row.structureHash }),
             };
@@ -122,9 +120,7 @@ export class GoalActivityStore {
     delete(goalId: string): void {
         const database = this.#open();
         try {
-            database
-                .prepare("DELETE FROM goal_activity WHERE goal_id = ?")
-                .run(goalId);
+            database.prepare("DELETE FROM goal_activity WHERE goal_id = ?").run(goalId);
         } finally {
             database.close();
         }
@@ -150,7 +146,9 @@ export class GoalActivityStore {
                         no_action_streak INTEGER NOT NULL CHECK(no_action_streak >= 0)
                     ) STRICT;
                 `);
-                const columns = database.prepare("PRAGMA table_info(goal_activity)").all() as Array<{ name: string }>;
+                const columns = database
+                    .prepare("PRAGMA table_info(goal_activity)")
+                    .all() as Array<{ name: string }>;
                 if (!columns.some((column) => column.name === "structure_hash"))
                     database.exec("ALTER TABLE goal_activity ADD COLUMN structure_hash TEXT");
             } finally {

@@ -1,39 +1,106 @@
 import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
 import {
-    ControlObject, Errors, controlErrorCodes, requirePort,
-    type AuthExplainResult, type ControlObjectSpec, type ControlPortContext, type JsonValue,
+    ControlObject,
+    Errors,
+    controlErrorCodes,
+    requirePort,
+    type AuthExplainResult,
+    type ControlObjectSpec,
+    type ControlPortContext,
+    type JsonValue,
 } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../../context/Api.js";
-import type { AuthDecision, AuthDecisionLayer, EffectiveSpace, ObjectCoreRuntime, Principal, ProjectedSpaceView } from "../../object/Api.js";
-import { ObjectError, downgradeOwnerPrincipal, ownerPrincipalFromControlSubject, statelessContextIdForInstance } from "../../object/Public.js";
+import type {
+    AuthDecision,
+    AuthDecisionLayer,
+    EffectiveSpace,
+    ObjectCoreRuntime,
+    Principal,
+    ProjectedSpaceView,
+} from "../../object/Api.js";
+import {
+    ObjectError,
+    downgradeOwnerPrincipal,
+    ownerPrincipalFromControlSubject,
+    statelessContextIdForInstance,
+} from "../../object/Public.js";
 import { readAuthExplainInput, readMcpApprovalDecision, readMcpApprovalId } from "./Input.js";
 
-export interface ResolvedDowngradeSpace { readonly ctxId: string; readonly entryInstanceId: string; readonly entryInstanceName: string; readonly space: Extract<EffectiveSpace, { kind: "context" }>; readonly stateless: boolean; }
-export interface ResolveDowngradeSpaceOptions { readonly contexts?: Pick<ContextApi, "registry">; readonly objectCore: ObjectCoreRuntime; readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined; }
-export interface DowngradedOwnerSpace { readonly core: ObjectCoreRuntime; readonly principal: Principal; readonly resolved: ResolvedDowngradeSpace; readonly view: ProjectedSpaceView; }
-export interface AuthControlObjectOptions { approvals(): McpOAuthApprovalService | undefined; contexts?: Pick<ContextApi, "registry">; objectCore?: ObjectCoreRuntime; resolveContextEntryInstance?(ctxId: string): string | undefined; status(): JsonValue; }
+export interface ResolvedDowngradeSpace {
+    readonly ctxId: string;
+    readonly entryInstanceId: string;
+    readonly entryInstanceName: string;
+    readonly space: Extract<EffectiveSpace, { kind: "context" }>;
+    readonly stateless: boolean;
+}
+export interface ResolveDowngradeSpaceOptions {
+    readonly contexts?: Pick<ContextApi, "registry">;
+    readonly objectCore: ObjectCoreRuntime;
+    readonly resolveContextEntryInstance?: (ctxId: string) => string | undefined;
+}
+export interface DowngradedOwnerSpace {
+    readonly core: ObjectCoreRuntime;
+    readonly principal: Principal;
+    readonly resolved: ResolvedDowngradeSpace;
+    readonly view: ProjectedSpaceView;
+}
+export interface AuthControlObjectOptions {
+    approvals(): McpOAuthApprovalService | undefined;
+    contexts?: Pick<ContextApi, "registry">;
+    objectCore?: ObjectCoreRuntime;
+    resolveContextEntryInstance?(ctxId: string): string | undefined;
+    status(): JsonValue;
+}
 
 export function createAuthControlObject(options: AuthControlObjectOptions): ControlObjectSpec {
-    const approvals = () => requirePort(options.approvals(), "MCP OAuth approvals are not available.");
+    const approvals = () =>
+        requirePort(options.approvals(), "MCP OAuth approvals are not available.");
     return ControlObject.define({
         objectId: "/control/auth",
         methods: {
-            decideApproval: ControlObject.ownerWrite(async (input, ctx) =>
-                (await approvals().decide(readMcpApprovalId(input), readMcpApprovalDecision(input), ctx.portContext?.peer ?? "cli")) as never),
+            decideApproval: ControlObject.ownerWrite(
+                async (input, ctx) =>
+                    (await approvals().decide(
+                        readMcpApprovalId(input),
+                        readMcpApprovalDecision(input),
+                        ctx.portContext?.peer ?? "cli",
+                    )) as never,
+            ),
             explain: ControlObject.ownerRead((input, ctx) => {
                 const owner = ownerPrincipalFromControlSubject(ctx.portContext?.subject);
-                if (!owner) throw Errors.remote(controlErrorCodes.ownerAccessDenied, "auth.explain requires Owner authority.");
-                const core = requirePort(options.objectCore, "Object authorization core is not available.");
+                if (!owner)
+                    throw Errors.remote(
+                        controlErrorCodes.ownerAccessDenied,
+                        "auth.explain requires Owner authority.",
+                    );
+                const core = requirePort(
+                    options.objectCore,
+                    "Object authorization core is not available.",
+                );
                 const parsed = readAuthExplainInput(input);
-                const principal = !parsed.as || parsed.as === "root" ? owner : downgradeOwnerPrincipal(owner, resolveDowngradeSpace(parsed.as, {
-                    contexts: options.contexts, objectCore: core, resolveContextEntryInstance: options.resolveContextEntryInstance,
-                }).space);
+                const principal =
+                    !parsed.as || parsed.as === "root"
+                        ? owner
+                        : downgradeOwnerPrincipal(
+                              owner,
+                              resolveDowngradeSpace(parsed.as, {
+                                  contexts: options.contexts,
+                                  objectCore: core,
+                                  resolveContextEntryInstance: options.resolveContextEntryInstance,
+                              }).space,
+                          );
                 const trace: string[] = [];
                 const d = core.dispatcher.explain(principal, parsed.path, parsed.method, trace);
                 const res: AuthExplainResult = {
-                    actor: principal.actor, allowed: d.allowed, ...(d.code ? { code: d.code } : {}), effectiveSpace: principal.effectiveSpace,
-                    layer: d.layer, method: d.method ?? parsed.method, path: d.path ?? parsed.path, reason: d.reason,
+                    actor: principal.actor,
+                    allowed: d.allowed,
+                    ...(d.code ? { code: d.code } : {}),
+                    effectiveSpace: principal.effectiveSpace,
+                    layer: d.layer,
+                    method: d.method ?? parsed.method,
+                    path: d.path ?? parsed.path,
+                    reason: d.reason,
                     ...(d.targetUuid ? { targetUuid: d.targetUuid } : {}),
                     trace,
                 };
@@ -45,19 +112,41 @@ export function createAuthControlObject(options: AuthControlObjectOptions): Cont
     });
 }
 
-export function resolveDowngradeSpace(asSpace: string, options: ResolveDowngradeSpaceOptions): ResolvedDowngradeSpace {
+export function resolveDowngradeSpace(
+    asSpace: string,
+    options: ResolveDowngradeSpaceOptions,
+): ResolvedDowngradeSpace {
     const spec = asSpace.trim();
-    if (!spec || spec === "root") throw Errors.invalidTarget(`Invalid downgrade space selector "${asSpace}".`);
+    if (!spec || spec === "root")
+        throw Errors.invalidTarget(`Invalid downgrade space selector "${asSpace}".`);
     const core = options.objectCore;
-    const mk = (ctxId: string, entryInstanceId: string, entryInstanceName: string, stateless: boolean): ResolvedDowngradeSpace => ({
-        ctxId, entryInstanceId, entryInstanceName, stateless,
-        space: Object.freeze({ ctxId, entryInstanceId, entryInstanceName, kind: "context", ...(stateless ? { stateless: true } : {}) }),
+    const mk = (
+        ctxId: string,
+        entryInstanceId: string,
+        entryInstanceName: string,
+        stateless: boolean,
+    ): ResolvedDowngradeSpace => ({
+        ctxId,
+        entryInstanceId,
+        entryInstanceName,
+        stateless,
+        space: Object.freeze({
+            ctxId,
+            entryInstanceId,
+            entryInstanceName,
+            kind: "context",
+            ...(stateless ? { stateless: true } : {}),
+        }),
     });
     if (spec.startsWith("instance:") || spec.startsWith("stateless:")) {
         const key = spec.slice(spec.indexOf(":") + 1).trim();
         if (!key) throw Errors.invalidTarget(`Invalid instance space selector "${spec}".`);
         const inst = core.registry.getInstanceByName(key) ?? core.registry.getInstanceById(key);
-        if (!inst) throw Errors.remote(controlErrorCodes.instanceNotFound, `Instance "${key}" was not found.`);
+        if (!inst)
+            throw Errors.remote(
+                controlErrorCodes.instanceNotFound,
+                `Instance "${key}" was not found.`,
+            );
         return mk(statelessContextIdForInstance(inst.id), inst.id, inst.name, true);
     }
     const ctxId = (spec.startsWith("ctx:") ? spec.slice(4) : spec).trim();
@@ -65,86 +154,205 @@ export function resolveDowngradeSpace(asSpace: string, options: ResolveDowngrade
     options.contexts?.registry.syncObjectRegistry?.();
     const ctx = core.registry.getContext(ctxId);
     if (ctx) {
-        if (ctx.status !== "active") throw Errors.invalidTarget(`Context "${ctxId}" is ${ctx.status} and cannot be entered.`);
+        if (ctx.status !== "active")
+            throw Errors.invalidTarget(
+                `Context "${ctxId}" is ${ctx.status} and cannot be entered.`,
+            );
         const entry = core.registry.getInstanceById(ctx.entryInstanceId);
-        if (!entry) throw Errors.remote(controlErrorCodes.instanceNotFound, `Entry instance for context "${ctxId}" was not found.`);
+        if (!entry)
+            throw Errors.remote(
+                controlErrorCodes.instanceNotFound,
+                `Entry instance for context "${ctxId}" was not found.`,
+            );
         return mk(ctx.ctxId, ctx.entryInstanceId, entry.name, ctx.stateless);
     }
-    const entryName = options.contexts?.registry.getEntryInstance?.(ctxId) ?? options.resolveContextEntryInstance?.(ctxId);
+    const entryName =
+        options.contexts?.registry.getEntryInstance?.(ctxId) ??
+        options.resolveContextEntryInstance?.(ctxId);
     const entry = entryName ? core.registry.getInstanceByName(entryName) : undefined;
     if (entry) return mk(ctxId, entry.id, entry.name, false);
     throw Errors.invalidTarget(`Context "${ctxId}" was not found.`);
 }
 
 export function resolveDowngradedOwnerSpace(
-    asSpace: string, context: ControlPortContext,
-    options: Omit<ResolveDowngradeSpaceOptions, "objectCore"> & { readonly objectCore?: ObjectCoreRuntime },
-    auditPath: string, method: string, denyCode: string,
+    asSpace: string,
+    context: ControlPortContext,
+    options: Omit<ResolveDowngradeSpaceOptions, "objectCore"> & {
+        readonly objectCore?: ObjectCoreRuntime;
+    },
+    auditPath: string,
+    method: string,
+    denyCode: string,
 ): DowngradedOwnerSpace {
     const owner = ownerPrincipalFromControlSubject(context.subject);
     if (!owner) {
         const reason = `${auditPath === "/control/code" ? "Code Mode" : "CLI"} --as downgrade requires Owner authority.`;
-        options.objectCore?.dispatcher.recordAudit(fallbackAuditPrincipal(context), auditPath, method, {
-            allowed: false, code: "object.permissionDenied", layer: "space", method, path: auditPath, reason,
-        });
+        options.objectCore?.dispatcher.recordAudit(
+            fallbackAuditPrincipal(context),
+            auditPath,
+            method,
+            {
+                allowed: false,
+                code: "object.permissionDenied",
+                layer: "space",
+                method,
+                path: auditPath,
+                reason,
+            },
+        );
         throw Errors.remote(controlErrorCodes.ownerAccessDenied, reason);
     }
     const core = requirePort(options.objectCore, "Object authorization core is not available.");
     let resolved: ResolvedDowngradeSpace;
-    try { resolved = resolveDowngradeSpace(asSpace, { ...options, objectCore: core }); }
-    catch (error) { recordErrorAudit(core, owner, auditPath, method, error); throw error; }
+    try {
+        resolved = resolveDowngradeSpace(asSpace, { ...options, objectCore: core });
+    } catch (error) {
+        recordErrorAudit(core, owner, auditPath, method, error);
+        throw error;
+    }
     const principal = downgradeOwnerPrincipal(owner, resolved.space);
     const view = core.projection.project(resolved.space);
     if (!view.contextActive) {
         const reason = `Context space "${asSpace}" is inactive or unavailable.`;
         const entryPath = `/instances/${resolved.entryInstanceName}/${auditPath.replace(/^\/control\//u, "")}`;
-        core.dispatcher.recordAudit(principal, entryPath, method, { allowed: false, code: "object.notFound", layer: "space", method, path: entryPath, reason });
+        core.dispatcher.recordAudit(principal, entryPath, method, {
+            allowed: false,
+            code: "object.notFound",
+            layer: "space",
+            method,
+            path: entryPath,
+            reason,
+        });
         throw Errors.remote(denyCode, reason);
     }
     return { core, principal, resolved, view };
 }
 
-export const fallbackAuditPrincipal = (ctx: { readonly requestId: string; readonly sourceHost: string; readonly subject?: { readonly id: string } }): Principal => ({
+export const fallbackAuditPrincipal = (ctx: {
+    readonly requestId: string;
+    readonly sourceHost: string;
+    readonly subject?: { readonly id: string };
+}): Principal => ({
     actor: { kind: "system", subjectId: ctx.subject?.id ?? ctx.sourceHost },
-    audience: "human", effectiveSpace: { kind: "root" }, requestId: ctx.requestId,
+    audience: "human",
+    effectiveSpace: { kind: "root" },
+    requestId: ctx.requestId,
 });
 
-const DENY_MSG_RE = /requires (?:local )?owner authority|restricted to the (?:native )?local owner|not authorized|cannot override ctxid|cannot target the control "host"|method .* is unavailable|unknown (?:method|.* subcommand)|is disabled|is unavailable|is not available|is not accessible|is masked|security\.remote|permission denied|access denied|is not mounted|cannot exceed/iu;
+const DENY_MSG_RE =
+    /requires (?:local )?owner authority|restricted to the (?:native )?local owner|not authorized|cannot override ctxid|cannot target the control "host"|method .* is unavailable|unknown (?:method|.* subcommand)|is disabled|is unavailable|is not available|is not accessible|is masked|security\.remote|permission denied|access denied|is not mounted|cannot exceed/iu;
 const DENY_CODES = new Set<string>([
-    controlErrorCodes.ownerAccessDenied, controlErrorCodes.cliAccessDenied, controlErrorCodes.codeAccessDenied,
-    controlErrorCodes.debugAccessDenied, controlErrorCodes.invalidTarget, controlErrorCodes.instanceNotFound,
+    controlErrorCodes.ownerAccessDenied,
+    controlErrorCodes.cliAccessDenied,
+    controlErrorCodes.codeAccessDenied,
+    controlErrorCodes.debugAccessDenied,
+    controlErrorCodes.invalidTarget,
+    controlErrorCodes.instanceNotFound,
 ]);
 
-export function classifyAuditDenyError(error: unknown, path: string, method: string, targetUuid?: string): AuthDecision | undefined {
+export function classifyAuditDenyError(
+    error: unknown,
+    path: string,
+    method: string,
+    targetUuid?: string,
+): AuthDecision | undefined {
     const extra = targetUuid === undefined ? {} : { targetUuid };
-    if (error instanceof ObjectError) return { allowed: false, code: error.code, layer: error.layer, method, path, reason: error.message, ...extra };
+    if (error instanceof ObjectError)
+        return {
+            allowed: false,
+            code: error.code,
+            layer: error.layer,
+            method,
+            path,
+            reason: error.message,
+            ...extra,
+        };
     const code = Errors.code(error);
     const msg = Errors.message(error);
-    if ((code !== undefined && (DENY_CODES.has(code) || /(?:access|permission)denied|forbidden|unauthorized/iu.test(code))) || DENY_MSG_RE.test(msg)) {
-        const layer: AuthDecisionLayer = /masked/iu.test(msg) ? "mask"
-            : /security\.remote|not accessible|cannot exceed/iu.test(msg) ? "remote-acl"
-            : /cannot target the control "host"|cannot override ctxid|inactive|downgrade requires/iu.test(msg) ? "space"
-            : /unknown (?:method|.* subcommand)|requires (?:local )?owner authority|restricted to the (?:native )?local owner|not authorized|permission denied|access denied|is not mounted|method .* is unavailable/iu.test(msg) || code === controlErrorCodes.ownerAccessDenied ? "visibility"
-            : /is disabled|is unavailable|is not available/iu.test(msg) ? "status" : "visibility";
-        return { allowed: false, code: "object.notFound", layer, method, path, reason: msg, ...extra };
+    if (
+        (code !== undefined &&
+            (DENY_CODES.has(code) ||
+                /(?:access|permission)denied|forbidden|unauthorized/iu.test(code))) ||
+        DENY_MSG_RE.test(msg)
+    ) {
+        const layer: AuthDecisionLayer = /masked/iu.test(msg)
+            ? "mask"
+            : /security\.remote|not accessible|cannot exceed/iu.test(msg)
+              ? "remote-acl"
+              : /cannot target the control "host"|cannot override ctxid|inactive|downgrade requires/iu.test(
+                      msg,
+                  )
+                ? "space"
+                : /unknown (?:method|.* subcommand)|requires (?:local )?owner authority|restricted to the (?:native )?local owner|not authorized|permission denied|access denied|is not mounted|method .* is unavailable/iu.test(
+                        msg,
+                    ) || code === controlErrorCodes.ownerAccessDenied
+                  ? "visibility"
+                  : /is disabled|is unavailable|is not available/iu.test(msg)
+                    ? "status"
+                    : "visibility";
+        return {
+            allowed: false,
+            code: "object.notFound",
+            layer,
+            method,
+            path,
+            reason: msg,
+            ...extra,
+        };
     }
     return undefined;
 }
 
-export function recordAllowAudit(objectCore: ObjectCoreRuntime | undefined, principal: Principal, path: string, method: string, targetUuid?: string): void {
+export function recordAllowAudit(
+    objectCore: ObjectCoreRuntime | undefined,
+    principal: Principal,
+    path: string,
+    method: string,
+    targetUuid?: string,
+): void {
     if (!objectCore) return;
-    objectCore.dispatcher.recordAudit(principal, path, method, { allowed: true, layer: "allowed", method, path, reason: "Authorized.", ...(targetUuid === undefined ? {} : { targetUuid }) });
+    objectCore.dispatcher.recordAudit(principal, path, method, {
+        allowed: true,
+        layer: "allowed",
+        method,
+        path,
+        reason: "Authorized.",
+        ...(targetUuid === undefined ? {} : { targetUuid }),
+    });
 }
 
-export function recordErrorAudit(objectCore: ObjectCoreRuntime | undefined, principal: Principal, path: string, method: string, error: unknown, targetUuid?: string): AuthDecision | undefined {
+export function recordErrorAudit(
+    objectCore: ObjectCoreRuntime | undefined,
+    principal: Principal,
+    path: string,
+    method: string,
+    error: unknown,
+    targetUuid?: string,
+): AuthDecision | undefined {
     const denied = classifyAuditDenyError(error, path, method, targetUuid);
     if (denied && objectCore) objectCore.dispatcher.recordAudit(principal, path, method, denied);
     return denied;
 }
 
-export const requireCli = (ctx: ControlPortContext, code: string, msg: string, audit?: { readonly method: string; readonly objectCore?: ObjectCoreRuntime | undefined; readonly path: string }): void => {
+export const requireCli = (
+    ctx: ControlPortContext,
+    code: string,
+    msg: string,
+    audit?: {
+        readonly method: string;
+        readonly objectCore?: ObjectCoreRuntime | undefined;
+        readonly path: string;
+    },
+): void => {
     if (ctx.peer === "cli") return;
     const error = Errors.remote(code, msg);
-    if (audit?.objectCore !== undefined) recordErrorAudit(audit.objectCore, ownerPrincipalFromControlSubject(ctx.subject) ?? fallbackAuditPrincipal(ctx), audit.path, audit.method, error);
+    if (audit?.objectCore !== undefined)
+        recordErrorAudit(
+            audit.objectCore,
+            ownerPrincipalFromControlSubject(ctx.subject) ?? fallbackAuditPrincipal(ctx),
+            audit.path,
+            audit.method,
+            error,
+        );
     throw error;
 };

@@ -9,8 +9,8 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
+    GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
 };
 
 pub fn process_is_running(pid: u32) -> bool {
@@ -92,9 +92,7 @@ pub fn spawn_daemon_process(
             ptr::null(),
             ptr::null(),
             0,
-            CREATE_NEW_PROCESS_GROUP
-                | CREATE_NO_WINDOW
-                | CREATE_UNICODE_ENVIRONMENT,
+            CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ptr().cast(),
             current_directory.as_ptr(),
             &mut startup_info,

@@ -13,7 +13,10 @@ import {
     createAgentSession,
 } from "@earendil-works/pi-coding-agent";
 
-import { createDevshellPiExtension, type DevshellPiToolSession } from "../../src/provider/pi/adapt/Bridge.ts";
+import {
+    createDevshellPiExtension,
+    type DevshellPiToolSession,
+} from "../../src/provider/pi/adapt/Bridge.ts";
 import { createStandalonePiToolExposureSurface } from "../../src/provider/pi/adapt/StandaloneClient.ts";
 import { PiToolExposureController } from "../../src/provider/pi/adapt/ToolExposure.ts";
 import { PiAgentProfileCatalog } from "../../src/provider/pi/profile/Loader.ts";
@@ -40,16 +43,28 @@ type FauxModule = {
     fauxProvider(options?: Record<string, unknown>): {
         provider: unknown;
         getModel(): unknown;
-        appendResponses(responses: Array<(context: FauxContext, options?: FauxOptions) => unknown | Promise<unknown> | unknown>): void;
-        setResponses(responses: Array<(context: FauxContext, options?: FauxOptions) => unknown | Promise<unknown> | unknown>): void;
+        appendResponses(
+            responses: Array<
+                (
+                    context: FauxContext,
+                    options?: FauxOptions,
+                ) => unknown | Promise<unknown> | unknown
+            >,
+        ): void;
+        setResponses(
+            responses: Array<
+                (
+                    context: FauxContext,
+                    options?: FauxOptions,
+                ) => unknown | Promise<unknown> | unknown
+            >,
+        ): void;
     };
     fauxToolCall(name: string, args: unknown): unknown;
 };
 
 async function loadFauxModule(): Promise<FauxModule> {
-    const codingAgentEntry = fileURLToPath(
-        import.meta.resolve("@earendil-works/pi-coding-agent"),
-    );
+    const codingAgentEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
     const codingAgentRoot = dirname(dirname(codingAgentEntry));
     const fauxPath = join(
         dirname(dirname(codingAgentRoot)),
@@ -97,7 +112,10 @@ function assertTaskToolExposure(context: FauxContext, allowed: boolean): void {
 }
 
 function lastToolResultText(context: FauxContext, toolName: string, isError: boolean): string {
-    const result = context.messages.map(record).reverse().find((message) => message?.role === "toolResult");
+    const result = context.messages
+        .map(record)
+        .reverse()
+        .find((message) => message?.role === "toolResult");
     assert.ok(result);
     assert.equal(result.toolName, toolName);
     assert.equal(result.isError, isError);
@@ -112,14 +130,15 @@ const terminalId = "terminal-integration";
 const terminalCursor = "terminal-cursor";
 const terminalInput = "printf TERMINAL_ECHO\n";
 const terminalCalls = [
-    { name: "task_input", input: { task: terminalId, cursor: terminalCursor, input: terminalInput } },
+    {
+        name: "task_input",
+        input: { task: terminalId, cursor: terminalCursor, input: terminalInput },
+    },
 ] as const;
 
 function terminalResponses(faux: FauxModule) {
-    const call = (name: string, input: Record<string, unknown>) => faux.fauxAssistantMessage(
-        faux.fauxToolCall(name, input),
-        { stopReason: "toolUse" },
-    );
+    const call = (name: string, input: Record<string, unknown>) =>
+        faux.fauxAssistantMessage(faux.fauxToolCall(name, input), { stopReason: "toolUse" });
     return [
         (context: FauxContext) => {
             assertTaskToolExposure(context, true);
@@ -142,9 +161,7 @@ function lastUserText(context: FauxContext): string {
         return content
             .flatMap((part) => {
                 const item = record(part);
-                return item?.type === "text" && typeof item.text === "string"
-                    ? [item.text]
-                    : [];
+                return item?.type === "text" && typeof item.text === "string" ? [item.text] : [];
             })
             .join("\n");
     }
@@ -161,10 +178,7 @@ function toolByName(runtime: PiSubagentRuntime, name: string) {
     const tool = createPiSubagentTools(runtime).find((candidate) => candidate.name === name);
     assert.notEqual(tool, undefined, `missing ${name}`);
     return {
-        execute(
-            toolCallId: string,
-            params: Parameters<NonNullable<typeof tool>["execute"]>[1],
-        ) {
+        execute(toolCallId: string, params: Parameters<NonNullable<typeof tool>["execute"]>[1]) {
             return tool!.execute(
                 toolCallId,
                 params,
@@ -183,14 +197,11 @@ async function pollToolUntilIdle(
     let cursor: number | undefined;
     for (let attempt = 0; attempt < 12; attempt += 1) {
         const details = toolResultDetails(
-            await toolByName(runtime, "agent_poll").execute(
-                `poll-until-idle-${attempt}`,
-                {
-                    agents: [agent],
-                    ...(cursor === undefined ? {} : { cursor }),
-                    timeoutMs: 1_000,
-                },
-            ),
+            await toolByName(runtime, "agent_poll").execute(`poll-until-idle-${attempt}`, {
+                agents: [agent],
+                ...(cursor === undefined ? {} : { cursor }),
+                timeoutMs: 1_000,
+            }),
         );
         const agents = details.agents as Array<Record<string, unknown>>;
         if (agents[0]?.activity === "idle") return details;
@@ -200,13 +211,60 @@ async function pollToolUntilIdle(
     throw new Error(`Agent did not become idle: ${agent}`);
 }
 
-function createToolSession(callLog: Array<{ name: string; input: unknown }>): DevshellPiToolSession {
+function createToolSession(
+    callLog: Array<{ name: string; input: unknown }>,
+): DevshellPiToolSession {
     const definitions = [
-        ["file_read", { type: "object", properties: { files: { type: "array" } }, required: ["files"] }],
-        ["bash_run", { type: "object", properties: { command: { type: "string" }, waitMs: { type: "number" }, pty: { type: "boolean" } }, required: ["command"] }],
-        ["task_input", { type: "object", properties: { task: { type: "string" }, input: { type: "string" }, cursor: { type: "string" }, waitMs: { type: "number" }, untilExit: { type: "boolean" } }, required: ["task"] }],
-        ["task_inspect", { type: "object", properties: { task: { type: "string" } }, required: ["task"] }],
-        ["task_manage", { type: "object", properties: { command: { type: "string" }, task: { type: "string" }, name: { type: "string" }, cwd: { type: "string" }, shell: { type: "string" }, cols: { type: "number" }, rows: { type: "number" } }, required: ["command"] }],
+        [
+            "file_read",
+            { type: "object", properties: { files: { type: "array" } }, required: ["files"] },
+        ],
+        [
+            "bash_run",
+            {
+                type: "object",
+                properties: {
+                    command: { type: "string" },
+                    waitMs: { type: "number" },
+                    pty: { type: "boolean" },
+                },
+                required: ["command"],
+            },
+        ],
+        [
+            "task_input",
+            {
+                type: "object",
+                properties: {
+                    task: { type: "string" },
+                    input: { type: "string" },
+                    cursor: { type: "string" },
+                    waitMs: { type: "number" },
+                    untilExit: { type: "boolean" },
+                },
+                required: ["task"],
+            },
+        ],
+        [
+            "task_inspect",
+            { type: "object", properties: { task: { type: "string" } }, required: ["task"] },
+        ],
+        [
+            "task_manage",
+            {
+                type: "object",
+                properties: {
+                    command: { type: "string" },
+                    task: { type: "string" },
+                    name: { type: "string" },
+                    cwd: { type: "string" },
+                    shell: { type: "string" },
+                    cols: { type: "number" },
+                    rows: { type: "number" },
+                },
+                required: ["command"],
+            },
+        ],
     ] as const;
     const modelTools = definitions.map(([name, inputSchema]) => ({
         description: `${name} test tool`,
@@ -232,7 +290,12 @@ function createToolSession(callLog: Array<{ name: string; input: unknown }>): De
             }
             if (name === "task_manage") {
                 const args = record(input);
-                const terminal = { kind: "terminal", persistent: true, pty: true, state: "running" };
+                const terminal = {
+                    kind: "terminal",
+                    persistent: true,
+                    pty: true,
+                    state: "running",
+                };
                 switch (args?.command) {
                     case "list":
                         return { tasks: [{ ...terminal, id: existingTerminal }] };
@@ -252,8 +315,10 @@ function createToolSession(callLog: Array<{ name: string; input: unknown }>): De
             }
             if (name === "bash_run") {
                 return {
-                    stdout: "started", stderr: "",
-                    termination: "running", waitReason: "timeout",
+                    stdout: "started",
+                    stderr: "",
+                    termination: "running",
+                    waitReason: "timeout",
                     cursor: "1",
                     task: { id: "task-integration", status: "running" },
                 };
@@ -297,8 +362,7 @@ test("real Pi runtime executes Profile/Subagent and state-driven Agent/Process e
 
     const runtimeForSubagents = new Proxy(modelRuntime, {
         get(target, property, receiver) {
-            if (property === "checkAuth")
-                return async () => ({ type: "api_key" as const });
+            if (property === "checkAuth") return async () => ({ type: "api_key" as const });
             const value = Reflect.get(target, property, receiver);
             return typeof value === "function" ? value.bind(target) : value;
         },
@@ -322,8 +386,7 @@ test("real Pi runtime executes Profile/Subagent and state-driven Agent/Process e
         },
         localCwd: cwd,
         modelRuntime: runtimeForSubagents as never,
-        onChildrenChanged: (hasAliveChildren) =>
-            exposureRef.current?.setExpanded(hasAliveChildren),
+        onChildrenChanged: (hasAliveChildren) => exposureRef.current?.setExpanded(hasAliveChildren),
         profiles,
         sdk: {
             DefaultResourceLoader,
@@ -409,15 +472,12 @@ test("real Pi runtime executes Profile/Subagent and state-driven Agent/Process e
             },
         ]);
 
-        const spawnedResult = await toolByName(subagents, "agent_spawn").execute(
-            "spawn-1",
-            {
-                fork: false,
-                name: "reviewer",
-                profile: "reviewer",
-                task: "read the marker file",
-            },
-        );
+        const spawnedResult = await toolByName(subagents, "agent_spawn").execute("spawn-1", {
+            fork: false,
+            name: "reviewer",
+            profile: "reviewer",
+            task: "read the marker file",
+        });
         const spawned = toolResultDetails(spawnedResult);
         assert.equal(spawned.agent, "/root/main/reviewer");
         assert.equal(spawned.profile, "reviewer");
@@ -425,32 +485,24 @@ test("real Pi runtime executes Profile/Subagent and state-driven Agent/Process e
         assert.equal(main.getActiveToolNames().includes("agent_poll"), true);
         assert.equal(main.getActiveToolNames().includes("agent_manage"), true);
 
-        const polled = await pollToolUntilIdle(
-            subagents,
-            "/root/main/reviewer",
-        );
+        const polled = await pollToolUntilIdle(subagents, "/root/main/reviewer");
         const agents = polled.agents as Array<Record<string, unknown>>;
         assert.equal(agents[0]?.activity, "idle");
         assert.equal(record(agents[0]?.lastTurn)?.result, "CHILD_FIRST_DONE");
-        assert.equal(toolCalls.some((call) => call.name === "file_read"), true);
+        assert.equal(
+            toolCalls.some((call) => call.name === "file_read"),
+            true,
+        );
 
-        faux.appendResponses([
-            () => fauxModule.fauxAssistantMessage("CHILD_FOLLOWUP_DONE"),
-        ]);
+        faux.appendResponses([() => fauxModule.fauxAssistantMessage("CHILD_FOLLOWUP_DONE")]);
         await toolByName(subagents, "agent_interact").execute("interact-1", {
             agent: "/root/main/reviewer",
             interrupt: false,
             message: "follow up once",
         });
-        const followup = await pollToolUntilIdle(
-            subagents,
-            "/root/main/reviewer",
-        );
+        const followup = await pollToolUntilIdle(subagents, "/root/main/reviewer");
         const followupAgents = followup.agents as Array<Record<string, unknown>>;
-        assert.equal(
-            record(followupAgents[0]?.lastTurn)?.result,
-            "CHILD_FOLLOWUP_DONE",
-        );
+        assert.equal(record(followupAgents[0]?.lastTurn)?.result, "CHILD_FOLLOWUP_DONE");
 
         await assert.rejects(
             toolByName(subagents, "agent_spawn").execute("spawn-duplicate", {
@@ -468,15 +520,9 @@ test("real Pi runtime executes Profile/Subagent and state-driven Agent/Process e
             interrupt: false,
             message: "exercise child process",
         });
-        const childProcess = await pollToolUntilIdle(
-            subagents,
-            "/root/main/reviewer",
-        );
+        const childProcess = await pollToolUntilIdle(subagents, "/root/main/reviewer");
         const childProcessAgents = childProcess.agents as Array<Record<string, unknown>>;
-        assert.equal(
-            record(childProcessAgents[0]?.lastTurn)?.result,
-            "TERMINAL_DONE",
-        );
+        assert.equal(record(childProcessAgents[0]?.lastTurn)?.result, "TERMINAL_DONE");
         assert.deepEqual(toolCalls.slice(beforeTerminalCalls), terminalCalls);
 
         let managedBlockStarted!: () => void;
@@ -488,49 +534,34 @@ test("real Pi runtime executes Profile/Subagent and state-driven Agent/Process e
                 managedBlockStarted();
                 await new Promise<never>((_resolve, reject) => {
                     const signal = options?.signal;
-                    const abort = () =>
-                        reject(signal?.reason ?? new Error("aborted"));
+                    const abort = () => reject(signal?.reason ?? new Error("aborted"));
                     if (signal?.aborted === true) abort();
                     else signal?.addEventListener("abort", abort, { once: true });
                 });
             },
             () => fauxModule.fauxAssistantMessage("CHILD_AFTER_MANAGE_INTERRUPT"),
         ]);
-        await toolByName(subagents, "agent_interact").execute(
-            "interact-manage-block",
-            {
-                agent: "reviewer",
-                interrupt: false,
-                message: "block for manage interrupt",
-            },
-        );
+        await toolByName(subagents, "agent_interact").execute("interact-manage-block", {
+            agent: "reviewer",
+            interrupt: false,
+            message: "block for manage interrupt",
+        });
         await managedBlock;
         const managedInterrupt = toolResultDetails(
-            await toolByName(subagents, "agent_manage").execute(
-                "manage-interrupt",
-                {
-                    action: "interrupt",
-                    agent: "reviewer",
-                },
-            ),
+            await toolByName(subagents, "agent_manage").execute("manage-interrupt", {
+                action: "interrupt",
+                agent: "reviewer",
+            }),
         );
         assert.equal(managedInterrupt.activity, "idle");
         assert.equal(record(managedInterrupt.lastTurn)?.outcome, "interrupted");
-        await toolByName(subagents, "agent_interact").execute(
-            "interact-after-manage-interrupt",
-            {
-                agent: "reviewer",
-                interrupt: false,
-                message: "resume after manage interrupt",
-            },
-        );
-        const managedResume = await pollToolUntilIdle(
-            subagents,
-            "/root/main/reviewer",
-        );
-        const managedResumeAgents = managedResume.agents as Array<
-            Record<string, unknown>
-        >;
+        await toolByName(subagents, "agent_interact").execute("interact-after-manage-interrupt", {
+            agent: "reviewer",
+            interrupt: false,
+            message: "resume after manage interrupt",
+        });
+        const managedResume = await pollToolUntilIdle(subagents, "/root/main/reviewer");
+        const managedResumeAgents = managedResume.agents as Array<Record<string, unknown>>;
         assert.equal(
             record(managedResumeAgents[0]?.lastTurn)?.result,
             "CHILD_AFTER_MANAGE_INTERRUPT",
@@ -567,9 +598,7 @@ test("real Pi runtime executes Profile/Subagent and state-driven Agent/Process e
         setTimeout(() => subagents.notifyMainInput(), 10);
         const mainWake = await wake;
         assert.equal(
-            mainWake.events.some(
-                (event) => event.agent === "/root/main" && event.type === "input",
-            ),
+            mainWake.events.some((event) => event.agent === "/root/main" && event.type === "input"),
             true,
         );
 
@@ -578,15 +607,9 @@ test("real Pi runtime executes Profile/Subagent and state-driven Agent/Process e
             interrupt: true,
             message: "replacement instruction",
         });
-        const interruptedFollowup = await pollToolUntilIdle(
-            subagents,
-            "/root/main/reviewer",
-        );
+        const interruptedFollowup = await pollToolUntilIdle(subagents, "/root/main/reviewer");
         const interruptedAgents = interruptedFollowup.agents as Array<Record<string, unknown>>;
-        assert.equal(
-            record(interruptedAgents[0]?.lastTurn)?.result,
-            "CHILD_AFTER_INTERRUPT",
-        );
+        assert.equal(record(interruptedAgents[0]?.lastTurn)?.result, "CHILD_AFTER_INTERRUPT");
 
         await toolByName(subagents, "agent_manage").execute("manage-1", {
             action: "terminate",
@@ -624,7 +647,10 @@ test("real Pi runtime executes Profile/Subagent and state-driven Agent/Process e
             },
         ]);
         await main.prompt("exercise process exposure");
-        assert.equal(toolCalls.some((call) => call.name === "bash_run"), true);
+        assert.equal(
+            toolCalls.some((call) => call.name === "bash_run"),
+            true,
+        );
         assert.equal(main.getActiveToolNames().includes("task_input"), true);
         assert.equal(main.getActiveToolNames().includes("task_inspect"), true);
         assert.equal(main.getActiveToolNames().includes("task_manage"), true);
@@ -685,18 +711,20 @@ for (const mode of ["embedded", "standalone"] as const) {
         const resourceLoader = new DefaultResourceLoader({
             agentDir,
             cwd,
-            extensionFactories: [{
-                factory: async (pi) => {
-                    await main.extension()(pi);
-                    if (mode === "standalone") {
-                        pi.on("session_start", () => {
-                            main.bindMain(mainState, createStandalonePiToolExposureSurface(pi));
-                        });
-                    }
+            extensionFactories: [
+                {
+                    factory: async (pi) => {
+                        await main.extension()(pi);
+                        if (mode === "standalone") {
+                            pi.on("session_start", () => {
+                                main.bindMain(mainState, createStandalonePiToolExposureSurface(pi));
+                            });
+                        }
+                    },
+                    hidden: true,
+                    name: "portable-devshell-terminal-integration",
                 },
-                hidden: true,
-                name: "portable-devshell-terminal-integration",
-            }],
+            ],
             settingsManager,
         });
         await resourceLoader.reload();
@@ -764,18 +792,20 @@ for (const mode of ["embedded", "standalone"] as const) {
         const resourceLoader = new DefaultResourceLoader({
             agentDir,
             cwd,
-            extensionFactories: [{
-                factory: async (pi) => {
-                    await main.extension()(pi);
-                    if (mode === "standalone") {
-                        pi.on("session_start", () => {
-                            main.bindMain(mainState, createStandalonePiToolExposureSurface(pi));
-                        });
-                    }
+            extensionFactories: [
+                {
+                    factory: async (pi) => {
+                        await main.extension()(pi);
+                        if (mode === "standalone") {
+                            pi.on("session_start", () => {
+                                main.bindMain(mainState, createStandalonePiToolExposureSurface(pi));
+                            });
+                        }
+                    },
+                    hidden: true,
+                    name: "portable-devshell-denied-terminal-integration",
                 },
-                hidden: true,
-                name: "portable-devshell-denied-terminal-integration",
-            }],
+            ],
             settingsManager,
         });
         await resourceLoader.reload();
@@ -803,15 +833,16 @@ for (const mode of ["embedded", "standalone"] as const) {
                 },
                 (context) => {
                     assertTaskToolExposure(context, false);
-                    assert.match(lastToolResultText(context, "task_manage", false), /existing-terminal/u);
+                    assert.match(
+                        lastToolResultText(context, "task_manage", false),
+                        /existing-terminal/u,
+                    );
                     return fauxModule.fauxAssistantMessage("DENIED_TERMINAL_DONE");
                 },
             ]);
 
             await session.prompt("do not use denied terminal tools");
-            assert.deepEqual(toolCalls, [
-                { name: "task_manage", input: { command: "list" } },
-            ]);
+            assert.deepEqual(toolCalls, [{ name: "task_manage", input: { command: "list" } }]);
             assert.equal(session.getLastAssistantText(), "DENIED_TERMINAL_DONE");
         } finally {
             await main.close();

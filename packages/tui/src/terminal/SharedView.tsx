@@ -1,10 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { Box, Text } from "ink";
 import type { TerminalSessionDescriptor } from "@portable-devshell/shared";
-import {
-    TuiComponentTerminal,
-    type TuiTerminalRenderSource,
-} from "./control/View.js";
+import { TuiComponentTerminal, type TuiTerminalRenderSource } from "./control/View.js";
 import type { TuiSharedTerminalList } from "./SharedList.js";
 
 function shortId(terminalId: string): string {
@@ -26,9 +23,7 @@ function formatSessionRow(session: TerminalSessionDescriptor): string {
     if (badges.length > 0) parts.push(`[${badges.join(" · ")}]`);
     if (session.pty !== false) parts.push(`${session.cols}x${session.rows}`);
     const detail =
-        session.command !== undefined && session.command.length > 0
-            ? session.command
-            : session.cwd;
+        session.command !== undefined && session.command.length > 0 ? session.command : session.cwd;
     if (detail !== undefined && detail.length > 0) parts.push(detail);
     if (
         session.workspace !== undefined &&
@@ -58,11 +53,7 @@ export function TuiComponentSharedTerminals(props: {
     if (state.active !== undefined) {
         const isPipe = state.active.pty === false;
         const mode = isPipe ? "observe" : (state.mode ?? "control");
-        const modeBadge = isPipe
-            ? "[PIPE]"
-            : mode === "observe"
-              ? "[OBSERVE]"
-              : "[CONTROL]";
+        const modeBadge = isPipe ? "[PIPE]" : mode === "observe" ? "[OBSERVE]" : "[CONTROL]";
         const headerTitle = `session · ${props.instance ?? "no instance"} · ${sessionLabel(state.active)} ${modeBadge}`;
         const baseControls = isPipe
             ? "read-only log · q/Esc back · Ctrl+] sidebar"
@@ -116,27 +107,18 @@ export function TuiComponentSharedTerminals(props: {
                 </Text>
             ) : null}
             {state.sessions.length === 0 && !state.loading ? (
-                <Text dimColor>
-                    No running PTY sessions (press n to create a persistent
-                    shell)
-                </Text>
+                <Text dimColor>No running PTY sessions (press n to create a persistent shell)</Text>
             ) : null}
-            {state.sessions
-                .slice(start, start + available)
-                .map((session, index) => (
-                    <Text
-                        key={session.terminalId}
-                        color={
-                            start + index === state.selectedIndex
-                                ? "cyan"
-                                : undefined
-                        }
-                        wrap="truncate-end"
-                    >
-                        {start + index === state.selectedIndex ? "> " : "  "}
-                        {formatSessionRow(session)}
-                    </Text>
-                ))}
+            {state.sessions.slice(start, start + available).map((session, index) => (
+                <Text
+                    key={session.terminalId}
+                    color={start + index === state.selectedIndex ? "cyan" : undefined}
+                    wrap="truncate-end"
+                >
+                    {start + index === state.selectedIndex ? "> " : "  "}
+                    {formatSessionRow(session)}
+                </Text>
+            ))}
         </Box>
     );
 }

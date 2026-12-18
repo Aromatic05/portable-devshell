@@ -11,16 +11,22 @@ export function installWorkspaceGoalTool(hooks: ToolCallHooks, goal: GoalApi): (
     return hooks.registerExecute("workspace_goal", async (_callId, input, value, signal) => {
         signal?.throwIfAborted();
         const ctxId = value.context.ctxId;
-        if (!ctxId) throw createRemoteError({
-            code: contextErrorCodes.invalid,
-            message: "workspace_goal requires a validated Context.",
-            retryable: false,
-        });
+        if (!ctxId)
+            throw createRemoteError({
+                code: contextErrorCodes.invalid,
+                message: "workspace_goal requires a validated Context.",
+                retryable: false,
+            });
         if (input === null || typeof input !== "object" || Array.isArray(input))
             throw new TypeError("workspace_goal requires an object input.");
         const { action, objective, note, expectedRevision, expectedGoalId } = input;
-        if (typeof action !== "string" || !["get", "start", "update", "block", "resume", "finish"].includes(action))
-            throw new TypeError("workspace_goal requires get, start, update, block, resume or finish.");
+        if (
+            typeof action !== "string" ||
+            !["get", "start", "update", "block", "resume", "finish"].includes(action)
+        )
+            throw new TypeError(
+                "workspace_goal requires get, start, update, block, resume or finish.",
+            );
         const mutation: GoalManageInput = {
             action: action as GoalManageInput["action"],
             ...(typeof objective === "string" ? { objective } : {}),
@@ -31,8 +37,8 @@ export function installWorkspaceGoalTool(hooks: ToolCallHooks, goal: GoalApi): (
         };
         // The field set is constrained by the published MCP schema. Never pass
         // caller-supplied userControl or a Client-owned ctxId to the Goal service.
-        const current = action === "get" ? await goal.read(ctxId)
-            : await goal.manage(ctxId, mutation);
+        const current =
+            action === "get" ? await goal.read(ctxId) : await goal.manage(ctxId, mutation);
         signal?.throwIfAborted();
         return { goal: current ?? null } as unknown as JsonValue;
     });

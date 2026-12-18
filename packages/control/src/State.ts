@@ -16,7 +16,10 @@ import type { DebugRuntime } from "./debug/Api.js";
 import type { ExtensionRuntime } from "./extension/Api.js";
 import { CliExtensionCommandService } from "./extension/api/point/cli/command/index.js";
 import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
-import { acquireAndInvokeCapability, isCanonicalCapabilityRegistration } from "./extension/api/point/capability/Guard.js";
+import {
+    acquireAndInvokeCapability,
+    isCanonicalCapabilityRegistration,
+} from "./extension/api/point/capability/Guard.js";
 import { McpExtensionService } from "./extension/api/point/mcp/index.js";
 import { resolveExecutionDrivers } from "./extension/api/point/execution/index.js";
 import { syncExtensionBuiltinSkills } from "./extension/api/point/skill/Sync.js";
@@ -79,13 +82,16 @@ export class ControlState {
         this.contexts = options.contexts;
         this.debug = createDebugRuntime();
         this.extensions = options.extensions;
-        if (options.instanceEnvStore !== undefined) this.instanceEnvStore = options.instanceEnvStore;
+        if (options.instanceEnvStore !== undefined)
+            this.instanceEnvStore = options.instanceEnvStore;
         this.internalEndpoint = options.internalEndpoint;
         if (options.objectCore !== undefined) {
             this.objectCore = options.objectCore;
         }
         this.#onClose = options.onClose;
-        this.secrets = new ContextSecretStore({ objectRegistry: this.contexts.api.registry.objectRegistry });
+        this.secrets = new ContextSecretStore({
+            objectRegistry: this.contexts.api.registry.objectRegistry,
+        });
         this.secretService = new SecretService({
             declaredSlots: () => this.extensions.listSecretSlots?.() ?? [],
             endpoint: options.internalEndpoint,
@@ -95,38 +101,40 @@ export class ControlState {
                 : { persistent: options.persistentSecrets }),
             store: this.secrets,
         });
-        this.#builtinExtensionSources = Object.freeze([
-            ...(options.builtinExtensionSources ?? []),
-        ]);
+        this.#builtinExtensionSources = Object.freeze([...(options.builtinExtensionSources ?? [])]);
         this.#homeDirectory = options.homeDirectory;
 
         const extensionToolCalls = new ToolCallExtensionBinding(
             this.extensions,
-            new ToolCallSecretRewrite(
-                options.config,
-                this.secrets,
-                options.persistentSecrets,
-            ),
+            new ToolCallSecretRewrite(options.config, this.secrets, options.persistentSecrets),
         );
-        const { isExtensionEnabled, resolveInstanceId } = createInstanceAccessors(options.instances, options.config);
+        const { isExtensionEnabled, resolveInstanceId } = createInstanceAccessors(
+            options.instances,
+            options.config,
+        );
         const extensionMcpTools = new McpExtensionService(this.extensions, {
-            ...(isExtensionEnabled === undefined
-                ? {}
-                : { isExtensionEnabled }),
+            ...(isExtensionEnabled === undefined ? {} : { isExtensionEnabled }),
             resolveInstanceId,
         });
         const modelCliCommands = new CliExtensionCommandService(this.extensions, {
-            ...(isExtensionEnabled === undefined
-                ? {}
-                : { isExtensionEnabled }),
+            ...(isExtensionEnabled === undefined ? {} : { isExtensionEnabled }),
             resolveInstanceId,
             surface: "model",
             secretService: this.secretService,
         });
-        const memoryLookup = async (ctxId: string, instance: string, workspace: string, signal?: AbortSignal) => {
-            const reg = this.extensions.listDeclarations(capabilityObjects.id).find(
-                (entry) => isCanonicalCapabilityRegistration(entry) && entry.declaration.id === "memory",
-            );
+        const memoryLookup = async (
+            ctxId: string,
+            instance: string,
+            workspace: string,
+            signal?: AbortSignal,
+        ) => {
+            const reg = this.extensions
+                .listDeclarations(capabilityObjects.id)
+                .find(
+                    (entry) =>
+                        isCanonicalCapabilityRegistration(entry) &&
+                        entry.declaration.id === "memory",
+                );
             if (reg === undefined || !isCanonicalCapabilityRegistration(reg)) return undefined;
             if (options.instances.get(instance) === undefined) return undefined;
             const value = await acquireAndInvokeCapability({
@@ -134,7 +142,8 @@ export class ControlState {
                     audience: "model",
                     ctxId,
                     instance,
-                    instanceReference: (target: string) => this.contexts.api.registry.referenceInstance(ctxId, target),
+                    instanceReference: (target: string) =>
+                        this.contexts.api.registry.referenceInstance(ctxId, target),
                     localOwner: false,
                     parentCallId: "environ_info",
                     requestId: "environ_info",
@@ -151,9 +160,12 @@ export class ControlState {
                 resolveInstanceId,
                 surfaceLabel: "Command",
             });
-            if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+            if (value === null || typeof value !== "object" || Array.isArray(value))
+                return undefined;
             const { name, directory, mailbox } = value as Record<string, unknown>;
-            return typeof name === "string" && typeof directory === "string" && typeof mailbox === "string"
+            return typeof name === "string" &&
+                typeof directory === "string" &&
+                typeof mailbox === "string"
                 ? { name, directory, mailbox }
                 : undefined;
         };
@@ -175,17 +187,14 @@ export class ControlState {
             contexts: options.contexts.api,
             endpoint: options.internalEndpoint,
             instances: options.instances,
-            ...(options.objectCore === undefined
-                ? {}
-                : { objectCore: options.objectCore }),
+            ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
         });
 
         this.#toolCallHookUnregister = [
             extensionToolCalls.install(options.toolRegistry),
             extensionMcpTools.install(options.toolRegistry),
             installContextTools(this.contexts.api, options.toolRegistry, {
-                environment: (name) =>
-                    createEnvironmentTransport(options.internalEndpoint, name),
+                environment: (name) => createEnvironmentTransport(options.internalEndpoint, name),
                 leaseInstance: (name) => {
                     const descriptor = options.instances.get(name);
                     if (descriptor === undefined) throw new Error(name);
@@ -193,8 +202,7 @@ export class ControlState {
                 },
                 memory: memoryLookup,
                 modelCommands,
-                process: (name) =>
-                    createProcessTransport(options.internalEndpoint, name),
+                process: (name) => createProcessTransport(options.internalEndpoint, name),
                 ...(options.instanceEnvStore === undefined
                     ? {}
                     : {
@@ -206,10 +214,7 @@ export class ControlState {
                                       targetInstance,
                                   ),
                               resolve: async (instance, workspace) =>
-                                  await options.instanceEnvStore!.resolve(
-                                      instance,
-                                      workspace,
-                                  ),
+                                  await options.instanceEnvStore!.resolve(instance, workspace),
                           },
                       }),
             }),
@@ -233,12 +238,11 @@ export class ControlState {
                   ]),
         ];
         const attachExecution = (instance: ReturnType<InstanceRegistry["get"]>): (() => void) => {
-            instance?.setExecutionConfigResolver(async (selection) =>
-                await resolveExecutionDrivers(this.extensions, selection));
+            instance?.setExecutionConfigResolver(
+                async (selection) => await resolveExecutionDrivers(this.extensions, selection),
+            );
             if (this.artifact.service.persistImage !== undefined) {
-                const persistImage = this.artifact.service.persistImage.bind(
-                    this.artifact.service,
-                );
+                const persistImage = this.artifact.service.persistImage.bind(this.artifact.service);
                 instance?.setPresentationImagePersister(async (bytes, mediaType) => {
                     const stored = await persistImage(bytes, mediaType);
                     return { blake3: stored.blake3, imageRef: stored.imageRef };
@@ -327,10 +331,7 @@ export class ControlState {
         this.contexts.close();
         this.objectCore?.dispose();
         if (failures.length > 0) {
-            throw new AggregateError(
-                failures,
-                "Control domains failed to close cleanly.",
-            );
+            throw new AggregateError(failures, "Control domains failed to close cleanly.");
         }
         this.#closed = true;
     }

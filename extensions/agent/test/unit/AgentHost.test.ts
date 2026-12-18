@@ -355,10 +355,7 @@ test("AgentHost rejects reload when the provider does not expose that capability
         tools: toolSession(target),
     });
 
-    await assert.rejects(
-        () => host.reload(record.agentId),
-        /does not support reload/u,
-    );
+    await assert.rejects(() => host.reload(record.agentId), /does not support reload/u);
     await host.stop(record.agentId);
 });
 
@@ -411,10 +408,7 @@ test("AgentProviderRegistry rejects duplicate provider ids", () => {
             return { closed: neverClosed, async prompt() {}, async stop() {} };
         },
     };
-    assert.throws(
-        () => new AgentProviderRegistry([provider, provider]),
-        /already registered/u,
-    );
+    assert.throws(() => new AgentProviderRegistry([provider, provider]), /already registered/u);
 });
 
 test("AgentHost keeps failed cleanup retryable until every resource stops", async () => {
@@ -429,8 +423,7 @@ test("AgentHost keeps failed cleanup retryable until every resource stops", asyn
                 async prompt() {},
                 async stop() {
                     stopAttempts += 1;
-                    if (stopAttempts === 1)
-                        throw new Error("provider stop failed");
+                    if (stopAttempts === 1) throw new Error("provider stop failed");
                 },
             };
         },
@@ -450,10 +443,7 @@ test("AgentHost keeps failed cleanup retryable until every resource stops", asyn
         }),
     });
 
-    await assert.rejects(
-        () => host.stop(record.agentId),
-        /provider stop failed/u,
-    );
+    await assert.rejects(() => host.stop(record.agentId), /provider stop failed/u);
     assert.equal(toolCloses, 1);
     assert.equal(host.get(record.agentId)?.state, "stopping");
 
@@ -475,8 +465,7 @@ test("AgentHost keeps an automatic tool-session shutdown retryable when provider
                 async prompt() {},
                 async stop() {
                     stopAttempts += 1;
-                    if (stopAttempts === 1)
-                        throw new Error("automatic provider stop failed");
+                    if (stopAttempts === 1) throw new Error("automatic provider stop failed");
                 },
             };
         },
@@ -547,10 +536,7 @@ test("AgentHost removes a runtime and closes tools when its provider terminates 
     assert.equal(host.get(record.agentId), undefined);
     assert.equal(toolCloses, 1);
     assert.deepEqual(host.list(), []);
-    await assert.rejects(
-        () => host.prompt(record.agentId, "after exit"),
-        /Unknown Agent/u,
-    );
+    await assert.rejects(() => host.prompt(record.agentId, "after exit"), /Unknown Agent/u);
 });
 
 test("AgentHost stopAll ignores runtimes that terminate while another Agent is stopping", async () => {

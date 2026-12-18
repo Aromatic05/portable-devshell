@@ -60,15 +60,9 @@ export class TuiTerminalGraphicsParser {
                 this.#buffer = this.#buffer.slice(start.index);
             }
 
-            const terminator = findTerminator(
-                this.#buffer,
-                start.payloadOffset - start.index,
-            );
+            const terminator = findTerminator(this.#buffer, start.payloadOffset - start.index);
             if (terminator === undefined) {
-                if (
-                    Buffer.byteLength(this.#buffer, "utf8") >
-                    MAX_GRAPHIC_SEQUENCE_BYTES
-                ) {
+                if (Buffer.byteLength(this.#buffer, "utf8") > MAX_GRAPHIC_SEQUENCE_BYTES) {
                     appendText(tokens, this.#buffer);
                     this.#buffer = "";
                 }
@@ -123,10 +117,7 @@ function findGraphicStart(value: string): TuiTerminalGraphicStart | undefined {
                   protocol: "kitty" as const,
               },
         sixel,
-    ].filter(
-        (candidate): candidate is NonNullable<typeof candidate> =>
-            candidate !== undefined,
-    );
+    ].filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== undefined);
 
     return candidates.sort((left, right) => left.index - right.index)[0];
 }
@@ -142,20 +133,14 @@ function findSixelStart(
           payloadOffset: number;
           protocol?: undefined;
       } {
-    for (
-        let cursor = index + DCS_PREFIX.length;
-        cursor < value.length;
-        cursor += 1
-    ) {
+    for (let cursor = index + DCS_PREFIX.length; cursor < value.length; cursor += 1) {
         const code = value.charCodeAt(cursor);
         if (code >= 0x40 && code <= 0x7e) {
             return {
                 incomplete: false,
                 index,
                 payloadOffset: cursor + 1,
-                ...(value[cursor] === "q"
-                    ? { protocol: "sixel" as const }
-                    : {}),
+                ...(value[cursor] === "q" ? { protocol: "sixel" as const } : {}),
             };
         }
     }
@@ -166,10 +151,7 @@ function findSixelStart(
     };
 }
 
-function findTerminator(
-    value: string,
-    offset: number,
-): { end: number } | undefined {
+function findTerminator(value: string, offset: number): { end: number } | undefined {
     const sevenBit = value.indexOf(STRING_TERMINATOR, offset);
     const eightBit = value.indexOf("\u009C", offset);
     if (sevenBit === -1 && eightBit === -1) {

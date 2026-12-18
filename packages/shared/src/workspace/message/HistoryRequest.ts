@@ -7,7 +7,10 @@ export async function readHistoryPage<T>(
     const abort = () => controller.abort(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
-    const timer = setTimeout(() => controller.abort(new Error("History read timed out. Retry the operation.")), 30_000);
+    const timer = setTimeout(
+        () => controller.abort(new Error("History read timed out. Retry the operation.")),
+        30_000,
+    );
     let rejectAbort: (() => void) | undefined;
     try {
         controller.signal.throwIfAborted();

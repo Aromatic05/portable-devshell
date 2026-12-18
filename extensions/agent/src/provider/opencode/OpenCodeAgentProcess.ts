@@ -21,10 +21,7 @@ import {
 } from "../../builtin/provider/AgentToolProjection.js";
 import type { AgentToolSession } from "../../builtin/provider/AgentToolSession.js";
 import type { AgentWorkerTarget } from "../../builtin/worker/AgentWorkerTarget.js";
-import type {
-    OpenCodeChildMessage,
-    OpenCodeParentMessage,
-} from "./OpenCodeProcessProtocol.js";
+import type { OpenCodeChildMessage, OpenCodeParentMessage } from "./OpenCodeProcessProtocol.js";
 
 const OWNER_HEARTBEAT_INTERVAL_MS = 2_000;
 const OWNER_HEARTBEAT_TIMEOUT_MS = 10_000;
@@ -41,22 +38,17 @@ export interface OpenCodeAgentProcessStartOptions {
 }
 
 export interface OpenCodeAgentRuntimeFactory {
-    start(
-        options: OpenCodeAgentProcessStartOptions,
-    ): Promise<AgentProviderHandle>;
+    start(options: OpenCodeAgentProcessStartOptions): Promise<AgentProviderHandle>;
 }
 
 export class OpenCodeAgentProcessFactory implements OpenCodeAgentRuntimeFactory {
     readonly #childModulePath: string;
 
     constructor(options: { childModulePath?: string } = {}) {
-        this.#childModulePath =
-            options.childModulePath ?? resolveChildModulePath();
+        this.#childModulePath = options.childModulePath ?? resolveChildModulePath();
     }
 
-    async start(
-        options: OpenCodeAgentProcessStartOptions,
-    ): Promise<AgentProviderHandle> {
+    async start(options: OpenCodeAgentProcessStartOptions): Promise<AgentProviderHandle> {
         assertToolTarget(options.target, options.tools);
         await Promise.all([
             mkdir(options.localCwd, { recursive: true }),
@@ -108,8 +100,7 @@ class OpenCodeAgentHandle implements AgentProviderHandle {
     }
 
     async prompt(message: string): Promise<void> {
-        if (this.#stopped)
-            throw new Error("OpenCode Agent is already stopped.");
+        if (this.#stopped) throw new Error("OpenCode Agent is already stopped.");
         await this.#runtime.command("prompt", message);
     }
 
@@ -131,10 +122,7 @@ class OpenCodeAgentHandle implements AgentProviderHandle {
 
 class OpenCodeManagedProcess {
     readonly #child: ExtensionManagedProcess;
-    readonly #commands = new Map<
-        string,
-        { reject(error: Error): void; resolve(): void }
-    >();
+    readonly #commands = new Map<string, { reject(error: Error): void; resolve(): void }>();
     readonly #controller = new AbortController();
     readonly #ownerHeartbeat: NodeJS.Timeout;
     readonly #options: OpenCodeAgentProcessStartOptions;
@@ -146,10 +134,7 @@ class OpenCodeManagedProcess {
     #stopped = false;
     readonly closed: Promise<void>;
 
-    constructor(
-        child: ExtensionManagedProcess,
-        options: OpenCodeAgentProcessStartOptions,
-    ) {
+    constructor(child: ExtensionManagedProcess, options: OpenCodeAgentProcessStartOptions) {
         this.#child = child;
         this.#options = options;
         if (modelToolsUseTaskHandles(options.tools.modelTools)) {
@@ -164,9 +149,7 @@ class OpenCodeManagedProcess {
             this.#stderr = `${this.#stderr}${chunk}`.slice(-16_384);
         });
         child.onMessage((message) => {
-            void this.#onMessage(message).catch((error) =>
-                this.#fail(toError(error)),
-            );
+            void this.#onMessage(message).catch((error) => this.#fail(toError(error)));
         });
         void child.closed
             .then((exit) => {
@@ -209,10 +192,7 @@ class OpenCodeManagedProcess {
         await ready;
     }
 
-    async command(
-        command: "abort" | "prompt" | "stop" | "wait",
-        message?: string,
-    ): Promise<void> {
+    async command(command: "abort" | "prompt" | "stop" | "wait", message?: string): Promise<void> {
         if (this.#stopped && command !== "stop")
             throw new Error("OpenCode provider child is already stopped.");
         await this.#request({
@@ -227,19 +207,13 @@ class OpenCodeManagedProcess {
         if (this.#stopped) return;
         this.#stopped = true;
         clearInterval(this.#ownerHeartbeat);
-        this.#controller.abort(
-            new Error("OpenCode provider child was terminated."),
-        );
-        this.#rejectPending(
-            new Error("OpenCode provider child was terminated."),
-        );
+        this.#controller.abort(new Error("OpenCode provider child was terminated."));
+        this.#rejectPending(new Error("OpenCode provider child was terminated."));
         this.#close();
         void this.#child.terminate("SIGTERM").catch(() => undefined);
     }
 
-    async #request(
-        message: Extract<OpenCodeParentMessage, { type: "command" }>,
-    ): Promise<void> {
+    async #request(message: Extract<OpenCodeParentMessage, { type: "command" }>): Promise<void> {
         const response = new Promise<void>((resolve, reject) => {
             this.#commands.set(message.id, { resolve, reject });
         });
@@ -258,10 +232,7 @@ class OpenCodeManagedProcess {
             if (message.ok) this.#readyResolve?.();
             else
                 this.#readyReject?.(
-                    new Error(
-                        message.error ??
-                            "OpenCode provider child initialization failed.",
-                    ),
+                    new Error(message.error ?? "OpenCode provider child initialization failed."),
                 );
             this.#readyResolve = undefined;
             this.#readyReject = undefined;
@@ -272,12 +243,7 @@ class OpenCodeManagedProcess {
             if (pending === undefined) return;
             this.#commands.delete(message.id);
             if (message.ok) pending.resolve();
-            else
-                pending.reject(
-                    new Error(
-                        message.error ?? "OpenCode provider command failed.",
-                    ),
-                );
+            else pending.reject(new Error(message.error ?? "OpenCode provider command failed."));
             return;
         }
         if (message?.type === "tool.call") {
@@ -290,10 +256,7 @@ class OpenCodeManagedProcess {
     ): Promise<void> {
         try {
             const taskHandles = this.#taskHandles;
-            const updateCursor = !hasExplicitAgentTaskCursor(
-                message.toolName,
-                message.input,
-            );
+            const updateCursor = !hasExplicitAgentTaskCursor(message.toolName, message.input);
             const input = prepareAgentModelToolInput(
                 message.toolName,
                 message.input,
@@ -318,37 +281,25 @@ class OpenCodeManagedProcess {
                 message.operationId,
                 this.#controller.signal,
             );
-            const extracted = extractToolResultPresentation(
-                rawResult as JsonValue,
-            );
+            const extracted = extractToolResultPresentation(rawResult as JsonValue);
             const projected = projectAgentModelToolResult(
                 message.toolName,
                 extracted.structured as ExtensionJsonValue,
                 taskHandles === undefined
                     ? undefined
                     : {
-                          defaultInstance:
-                              this.#options.tools.target.instance,
-                          ...(callInstance === undefined
-                              ? {}
-                              : { instance: callInstance }),
+                          defaultInstance: this.#options.tools.target.instance,
+                          ...(callInstance === undefined ? {} : { instance: callInstance }),
                           taskHandles,
                           updateCursor,
                       },
             );
             const structuredJson =
-                extracted.texts.length === 0
-                    ? undefined
-                    : JSON.stringify(extracted.structured);
+                extracted.texts.length === 0 ? undefined : JSON.stringify(extracted.structured);
             const extraTexts = extracted.texts.filter(
-                (entry) =>
-                    entry.length > 0 &&
-                    entry !== projected &&
-                    entry !== structuredJson,
+                (entry) => entry.length > 0 && entry !== projected && entry !== structuredJson,
             );
-            const text = [projected, ...extraTexts]
-                .filter(Boolean)
-                .join("\n");
+            const text = [projected, ...extraTexts].filter(Boolean).join("\n");
             await this.#send({
                 callId: message.callId,
                 ...(extracted.images.length === 0
@@ -396,17 +347,12 @@ class OpenCodeManagedProcess {
     }
 }
 
-function assertToolTarget(
-    target: AgentWorkerTarget,
-    session: AgentToolSession,
-): void {
+function assertToolTarget(target: AgentWorkerTarget, session: AgentToolSession): void {
     if (
         session.target.instance !== target.instance ||
         session.target.workspace !== target.workspace
     ) {
-        throw new Error(
-            "OpenCode Agent tool session target does not match the Agent target.",
-        );
+        throw new Error("OpenCode Agent tool session target does not match the Agent target.");
     }
 }
 
@@ -414,9 +360,7 @@ function resolveChildModulePath(): string {
     const source = fileURLToPath(import.meta.url);
     return fileURLToPath(
         new URL(
-            source.endsWith(".ts")
-                ? "./OpenCodeAgentChild.ts"
-                : "./OpenCodeAgentChild.js",
+            source.endsWith(".ts") ? "./OpenCodeAgentChild.ts" : "./OpenCodeAgentChild.js",
             import.meta.url,
         ),
     );
@@ -444,13 +388,7 @@ function childExecArgv(childModulePath: string): string[] {
             continue;
         }
         if (
-            [
-                "--import",
-                "--loader",
-                "--experimental-loader",
-                "--require",
-                "-r",
-            ].includes(argument)
+            ["--import", "--loader", "--experimental-loader", "--require", "-r"].includes(argument)
         ) {
             const specifier = process.execArgv[++index];
             if (specifier === undefined || !sourceMode) continue;
@@ -474,11 +412,7 @@ function childExecArgv(childModulePath: string): string[] {
 }
 
 function resolveExecModule(specifier: string): string {
-    if (
-        specifier.startsWith("file:") ||
-        specifier.startsWith("/") ||
-        specifier.startsWith(".")
-    )
+    if (specifier.startsWith("file:") || specifier.startsWith("/") || specifier.startsWith("."))
         return specifier;
     try {
         return import.meta.resolve(specifier);

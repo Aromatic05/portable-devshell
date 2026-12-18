@@ -104,10 +104,7 @@ export class ComputerSession {
     }
 
     removeWebRtcViewer(viewerId: string, sessionId?: number): void {
-        if (
-            sessionId !== undefined &&
-            this.#webrtcViewers.get(viewerId) !== sessionId
-        ) {
+        if (sessionId !== undefined && this.#webrtcViewers.get(viewerId) !== sessionId) {
             return;
         }
         this.#webrtcViewers.delete(viewerId);
@@ -141,7 +138,8 @@ export class ComputerSession {
         if (this.#unconfirmedWrites.size !== 0) {
             throw new ExtensionError({
                 code: "computer.write_unconfirmed",
-                message: "A previous desktop write has not been confirmed by the Worker. Wait for its reply or close the computer session before changing control or writing again.",
+                message:
+                    "A previous desktop write has not been confirmed by the Worker. Wait for its reply or close the computer session before changing control or writing again.",
                 retryable: true,
             });
         }
@@ -176,10 +174,7 @@ export class ComputerSession {
                 retryable: true,
             });
         }
-        if (
-            options.expectedRevision !== undefined &&
-            options.expectedRevision !== this.#revision
-        ) {
+        if (options.expectedRevision !== undefined && options.expectedRevision !== this.#revision) {
             throw new ExtensionError({
                 code: "computer.stale_observation",
                 details: {
@@ -225,7 +220,12 @@ export class ComputerSession {
                     cleanup();
                     this.#unconfirmedWrites.add(id);
                     this.bumpRevision();
-                    reject(new Error(`${reason.message} Desktop write outcome is unconfirmed; do not retry until the Worker replies.`, { cause: reason }));
+                    reject(
+                        new Error(
+                            `${reason.message} Desktop write outcome is unconfirmed; do not retry until the Worker replies.`,
+                            { cause: reason },
+                        ),
+                    );
                 } else {
                     settle(() => reject(reason));
                 }
@@ -271,8 +271,15 @@ export class ComputerSession {
             const onAbort = () => resolve();
             signal.addEventListener("abort", onAbort, { once: true });
             this.#cast.then(
-                () => { signal.removeEventListener("abort", onAbort); resolve(); },
-                (error) => { signal.removeEventListener("abort", onAbort); if (signal.aborted || this.#closed) resolve(); else reject(error); },
+                () => {
+                    signal.removeEventListener("abort", onAbort);
+                    resolve();
+                },
+                (error) => {
+                    signal.removeEventListener("abort", onAbort);
+                    if (signal.aborted || this.#closed) resolve();
+                    else reject(error);
+                },
             );
         });
     }
@@ -286,7 +293,8 @@ export class ComputerSession {
                 .then(async () => {
                     const value = await this.request("cast", { enabled: true });
                     if (this.#viewers === 0) {
-                        if (!this.#closed) await this.request("cast", { enabled: false }).catch(() => undefined);
+                        if (!this.#closed)
+                            await this.request("cast", { enabled: false }).catch(() => undefined);
                         return value;
                     }
                     this.#castActive = true;
@@ -383,15 +391,10 @@ export class ComputerSession {
                     continue;
                 }
                 const reply = decodeMessage(record) as Reply;
-                if (
-                    reply.event === "webrtc_viewer_closed" &&
-                    typeof reply.viewerId === "string"
-                ) {
+                if (reply.event === "webrtc_viewer_closed" && typeof reply.viewerId === "string") {
                     this.removeWebRtcViewer(
                         reply.viewerId,
-                        typeof reply.sessionId === "number"
-                            ? reply.sessionId
-                            : undefined,
+                        typeof reply.sessionId === "number" ? reply.sessionId : undefined,
                     );
                     continue;
                 }
@@ -408,9 +411,7 @@ export class ComputerSession {
                     if (reply.error !== undefined) {
                         const err =
                             typeof reply.code === "string" &&
-                            /^[a-z][A-Za-z0-9]*(?:\.[a-zA-Z0-9][a-zA-Z0-9_-]*)+$/u.test(
-                                reply.code,
-                            )
+                            /^[a-z][A-Za-z0-9]*(?:\.[a-zA-Z0-9][a-zA-Z0-9_-]*)+$/u.test(reply.code)
                                 ? new ExtensionError({
                                       code: reply.code,
                                       message: reply.error,

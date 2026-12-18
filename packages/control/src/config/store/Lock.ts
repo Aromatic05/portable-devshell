@@ -25,7 +25,8 @@ export async function withConfigLock<T>(
                 database.exec("BEGIN IMMEDIATE");
                 break;
             } catch (error) {
-                if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) throw error;
+                if (!(error instanceof Error && "errcode" in error && error.errcode === 5))
+                    throw error;
                 // Never block the event loop: another Store in this process
                 // may own the lease while awaiting filesystem operations.
                 await setTimeout(10);

@@ -109,9 +109,7 @@ function hideModelInputProperties(
     const properties = { ...value.properties };
     for (const property of hidden) delete properties[property];
     const required = Array.isArray(value.required)
-        ? value.required.filter(
-              (entry) => typeof entry !== "string" || !hidden.has(entry),
-          )
+        ? value.required.filter((entry) => typeof entry !== "string" || !hidden.has(entry))
         : undefined;
     return {
         ...value,
@@ -139,11 +137,8 @@ function findSingleUseObjectDefs(root: JsonValue): ReadonlySet<string> {
     return eligible;
 }
 
-function readLocalDefinitionName(
-    reference: JsonValue | undefined,
-): string | undefined {
-    return typeof reference === "string" &&
-        reference.startsWith(LOCAL_DEF_PREFIX)
+function readLocalDefinitionName(reference: JsonValue | undefined): string | undefined {
+    return typeof reference === "string" && reference.startsWith(LOCAL_DEF_PREFIX)
         ? reference.slice(LOCAL_DEF_PREFIX.length)
         : undefined;
 }
@@ -189,10 +184,7 @@ function collectReachableDefinitions(
     return reachable;
 }
 
-function definitionReferencesSelf(
-    target: string,
-    definitions: Record<string, JsonValue>,
-): boolean {
+function definitionReferencesSelf(target: string, definitions: Record<string, JsonValue>): boolean {
     const rootDef = definitions[target];
     if (rootDef === undefined) return false;
     const initial = new Set<string>();
@@ -212,21 +204,14 @@ function inlineLocalReferences(
 ): JsonValue {
     if (Array.isArray(value)) {
         return value.map((entry) =>
-            inlineLocalReferences(
-                entry,
-                root,
-                false,
-                singleUseObjectDefs,
-                activeRefs,
-            ),
+            inlineLocalReferences(entry, root, false, singleUseObjectDefs, activeRefs),
         );
     }
     if (!Input.isRecord(value)) return value;
     if (typeof value.$ref === "string" && Input.isRecord(root)) {
         const refName = readLocalDefinitionName(value.$ref);
         const definition = resolveLocalDefinition(root, value.$ref);
-        const scalar =
-            definition === undefined ? undefined : scalarEnumSchema(definition);
+        const scalar = definition === undefined ? undefined : scalarEnumSchema(definition);
         if (scalar !== undefined) {
             const { $ref: _reference, ...rest } = value;
             return inlineLocalReferences(
@@ -274,13 +259,7 @@ function inlineLocalReferences(
                           ),
                       ]),
                   )
-                : inlineLocalReferences(
-                      entry,
-                      root,
-                      false,
-                      singleUseObjectDefs,
-                      activeRefs,
-                  ),
+                : inlineLocalReferences(entry, root, false, singleUseObjectDefs, activeRefs),
         ]),
     );
     if (optional && normalized.default !== null) {
@@ -292,12 +271,8 @@ function inlineLocalReferences(
     return normalized;
 }
 
-function scalarEnumSchema(
-    value: Record<string, JsonValue>,
-): Record<string, JsonValue> | undefined {
-    const scalar = ["string", "integer", "number", "boolean"].includes(
-        String(value.type),
-    );
+function scalarEnumSchema(value: Record<string, JsonValue>): Record<string, JsonValue> | undefined {
+    const scalar = ["string", "integer", "number", "boolean"].includes(String(value.type));
     if (scalar && (Array.isArray(value.enum) || value.const !== undefined)) {
         return value;
     }
@@ -317,10 +292,7 @@ function scalarEnumSchema(
             !Input.isRecord(branch) ||
             branch.type !== first.type ||
             Object.keys(branch).some(
-                (key) =>
-                    !["type", "enum", "const", "title", "description"].includes(
-                        key,
-                    ),
+                (key) => !["type", "enum", "const", "title", "description"].includes(key),
             )
         ) {
             return undefined;
@@ -336,8 +308,7 @@ function scalarEnumSchema(
                 (item) =>
                     (first.type === "integer"
                         ? !Number.isInteger(item)
-                        : typeof item !==
-                          (first.type === "number" ? "number" : first.type)) ||
+                        : typeof item !== (first.type === "number" ? "number" : first.type)) ||
                     choices.includes(item),
             )
         ) {
@@ -383,9 +354,7 @@ function compactSchemaNodes(
 
     const requiredSet = new Set(
         Array.isArray(value.required)
-            ? value.required.filter(
-                  (entry): entry is string => typeof entry === "string",
-              )
+            ? value.required.filter((entry): entry is string => typeof entry === "string")
             : [],
     );
 
@@ -400,11 +369,7 @@ function compactSchemaNodes(
         }
         if (key === "description") {
             if (context.hint !== undefined) continue;
-            if (
-                !stripUnlistedDescriptions &&
-                typeof entry === "string" &&
-                entry.length > 0
-            ) {
+            if (!stripUnlistedDescriptions && typeof entry === "string" && entry.length > 0) {
                 compacted.description = entry;
             }
             continue;
@@ -421,10 +386,7 @@ function compactSchemaNodes(
                 Object.entries(entry).map(([propertyName, propertySchema]) => [
                     propertyName,
                     compactSchemaNodes(propertySchema, options, {
-                        ...(Object.prototype.hasOwnProperty.call(
-                            inputHints,
-                            propertyName,
-                        )
+                        ...(Object.prototype.hasOwnProperty.call(inputHints, propertyName)
                             ? { hint: inputHints[propertyName] }
                             : {}),
                         inAdditionalPropertiesValue: false,
@@ -464,11 +426,7 @@ function compactSchemaNodes(
 }
 
 function isNullOnlySchema(value: JsonValue): boolean {
-    return (
-        Input.isRecord(value) &&
-        Object.keys(value).length === 1 &&
-        value.type === "null"
-    );
+    return Input.isRecord(value) && Object.keys(value).length === 1 && value.type === "null";
 }
 
 function flattenNullableAnyOf(
@@ -489,8 +447,7 @@ function flattenNullableAnyOf(
         (branch): branch is Record<string, JsonValue> =>
             Input.isRecord(branch) &&
             !isNullOnlySchema(branch) &&
-            (options.matchNonNull === undefined ||
-                options.matchNonNull(branch)),
+            (options.matchNonNull === undefined || options.matchNonNull(branch)),
     );
     if (
         nonNull === undefined ||
@@ -516,17 +473,13 @@ function flattenRootObjectUnion(value: JsonValue): JsonValue {
         return base;
     }
 
-    const variants = union.map((variant) =>
-        resolveObjectVariant(value, variant),
-    );
+    const variants = union.map((variant) => resolveObjectVariant(value, variant));
     if (variants.some((variant) => variant === undefined)) return value;
 
     const objects = variants as Record<string, JsonValue>[];
     const properties: Record<string, JsonValue> = {};
     for (const variant of objects) {
-        const variantProperties = Input.isRecord(variant.properties)
-            ? variant.properties
-            : {};
+        const variantProperties = Input.isRecord(variant.properties) ? variant.properties : {};
         for (const [name, field] of Object.entries(variantProperties)) {
             const existing = properties[name];
             if (
@@ -553,13 +506,8 @@ function flattenRootObjectUnion(value: JsonValue): JsonValue {
     };
 }
 
-function isEnumOrConstSchema(
-    value: JsonValue,
-): value is Record<string, JsonValue> {
-    return (
-        Input.isRecord(value) &&
-        (value.const !== undefined || Array.isArray(value.enum))
-    );
+function isEnumOrConstSchema(value: JsonValue): value is Record<string, JsonValue> {
+    return Input.isRecord(value) && (value.const !== undefined || Array.isArray(value.enum));
 }
 
 function pushUniqueJsonValue(values: JsonValue[], candidate: JsonValue): void {
@@ -648,9 +596,7 @@ function resolveObjectVariant(
 ): Record<string, JsonValue> | undefined {
     if (!Input.isRecord(value)) return undefined;
     const resolved =
-        typeof value.$ref === "string"
-            ? resolveLocalDefinition(root, value.$ref)
-            : value;
+        typeof value.$ref === "string" ? resolveLocalDefinition(root, value.$ref) : value;
     if (
         resolved === undefined ||
         (resolved.type !== "object" && !Input.isRecord(resolved.properties))
@@ -675,17 +621,13 @@ function resolveLocalDefinition(
 function intersectRequired(variants: Record<string, JsonValue>[]): string[] {
     if (variants.length === 0) return [];
     return readRequired(variants[0]!).filter((name) =>
-        variants
-            .slice(1)
-            .every((variant) => readRequired(variant).includes(name)),
+        variants.slice(1).every((variant) => readRequired(variant).includes(name)),
     );
 }
 
 function readRequired(schema: Record<string, JsonValue>): string[] {
     return Array.isArray(schema.required)
-        ? schema.required.filter(
-              (entry): entry is string => typeof entry === "string",
-          )
+        ? schema.required.filter((entry): entry is string => typeof entry === "string")
         : [];
 }
 
@@ -693,8 +635,5 @@ function isNumericType(value: JsonValue | undefined): boolean {
     if (value === "integer" || value === "number") {
         return true;
     }
-    return (
-        Array.isArray(value) &&
-        value.some((entry) => entry === "integer" || entry === "number")
-    );
+    return Array.isArray(value) && value.some((entry) => entry === "integer" || entry === "number");
 }

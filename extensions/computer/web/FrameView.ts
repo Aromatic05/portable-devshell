@@ -35,8 +35,7 @@ export class FrameView {
                 const current = this.latest;
                 this.latest = undefined;
                 const gen = this.generation;
-                const mime =
-                    current.encoding === FrameEncoding.webp ? "image/webp" : "image/jpeg";
+                const mime = current.encoding === FrameEncoding.webp ? "image/webp" : "image/jpeg";
                 const copy = new Uint8Array(current.payload.byteLength);
                 copy.set(current.payload);
                 const blob = new Blob([copy], { type: mime });

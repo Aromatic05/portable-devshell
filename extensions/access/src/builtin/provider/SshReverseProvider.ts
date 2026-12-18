@@ -45,9 +45,7 @@ export function buildSshArgs(endpoint: SshAccessEndpoint, origin: URL): string[]
         "ServerAliveCountMax=3",
         "-p",
         String(endpoint.port),
-        ...(endpoint.identityFile === undefined
-            ? []
-            : ["-i", endpoint.identityFile]),
+        ...(endpoint.identityFile === undefined ? [] : ["-i", endpoint.identityFile]),
         ...(endpoint.options ?? []),
         "-R",
         `${remoteHost}:${endpoint.remotePort}:${localHost}:${origin.port}`,

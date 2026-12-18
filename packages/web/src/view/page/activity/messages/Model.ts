@@ -12,7 +12,6 @@ import {
     Format,
 } from "@portable-devshell/shared";
 
-
 export interface WebMessageEntry {
     error?: string;
     failedAt?: string;
@@ -34,9 +33,7 @@ export interface WebMessageSession {
 }
 
 const activeSessionWindowMs = 30 * 60 * 1_000;
-const emptyMessageEntries = Object.freeze(
-    [],
-) as readonly MessageEntry[];
+const emptyMessageEntries = Object.freeze([]) as readonly MessageEntry[];
 
 /**
  * Explicit domain state used to project Message sessions. Keeping the
@@ -77,9 +74,7 @@ export function selectWebMessageSession(
     );
 }
 
-function projectWebMessageSessions(
-    input: WebMessageProjection,
-): WebMessageSession[] {
+function projectWebMessageSessions(input: WebMessageProjection): WebMessageSession[] {
     const sessions = new Map<string, Omit<WebMessageSession, "title">>();
     const summaries = new Map<string, { at: string; text: string }>();
     const touch = (
@@ -121,10 +116,7 @@ function projectWebMessageSessions(
             if (text === undefined) continue;
             const key = `${name}\u0000${entry.ctxId}`;
             const current = summaries.get(key);
-            if (
-                current === undefined ||
-                entry.createdAt.localeCompare(current.at) < 0
-            ) {
+            if (current === undefined || entry.createdAt.localeCompare(current.at) < 0) {
                 summaries.set(key, { at: entry.createdAt, text });
             }
         }
@@ -143,12 +135,10 @@ function projectWebMessageSessions(
             humanMessageTitle(session),
     );
     const titleCounts = new Map<string, number>();
-    for (const title of baseTitles)
-        titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+    for (const title of baseTitles) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
     return values
         .map((session, index): WebMessageSession => {
-            const baseTitle =
-                baseTitles[index] ?? humanMessageTitle(session);
+            const baseTitle = baseTitles[index] ?? humanMessageTitle(session);
             return {
                 ...session,
                 title:
@@ -170,9 +160,10 @@ export function selectWebMessageEntries(
     ctxId: string,
 ): WebMessageEntry[] {
     const context = input.messages.context;
-    const source = context?.instance === instance && context.ctxId === ctxId
-        ? context.entries
-        : input.messages.instances[instance]?.entries ?? emptyMessageEntries;
+    const source =
+        context?.instance === instance && context.ctxId === ctxId
+            ? context.entries
+            : (input.messages.instances[instance]?.entries ?? emptyMessageEntries);
     return source
         .filter((entry) => entry.ctxId === ctxId)
         .map((entry): WebMessageEntry => ({
@@ -184,11 +175,7 @@ export function selectWebMessageEntries(
             failedAt: entry.failedAt,
             text: entry.text,
         }))
-        .sort(
-            (left, right) =>
-                left.at.localeCompare(right.at) ||
-                left.id.localeCompare(right.id),
-        );
+        .sort((left, right) => left.at.localeCompare(right.at) || left.id.localeCompare(right.id));
 }
 
 export function filterWebMessageSessions(
@@ -198,36 +185,23 @@ export function filterWebMessageSessions(
     const needle = query.trim().toLowerCase();
     if (needle.length === 0) return [...sessions];
     return sessions.filter((session) =>
-        [
-            session.title,
-            session.ctxId,
-            session.instance,
-            session.workspace,
-            session.status,
-        ].some((value) => value?.toLowerCase().includes(needle) === true),
+        [session.title, session.ctxId, session.instance, session.workspace, session.status].some(
+            (value) => value?.toLowerCase().includes(needle) === true,
+        ),
     );
 }
 
-function isWebMessageSessionActive(
-    session: WebMessageSession,
-    now: number,
-): boolean {
+function isWebMessageSessionActive(session: WebMessageSession, now: number): boolean {
     return Date.parse(session.latestAt) >= now - activeSessionWindowMs;
 }
 
 function messageSummary(text: string): string | undefined {
-    const compact = parseContextMessageDirective(text)
-        .body.replace(/\s+/gu, " ")
-        .trim();
+    const compact = parseContextMessageDirective(text).body.replace(/\s+/gu, " ").trim();
     if (compact.length === 0) return undefined;
-    return compact.length <= 64
-        ? compact
-        : `${compact.slice(0, 61).trimEnd()}…`;
+    return compact.length <= 64 ? compact : `${compact.slice(0, 61).trimEnd()}…`;
 }
 
-export function groupMessageSessionsByWorkspace(
-    sessions: readonly WebMessageSession[],
-): Array<{
+export function groupMessageSessionsByWorkspace(sessions: readonly WebMessageSession[]): Array<{
     key: string;
     label: string;
     sessions: WebMessageSession[];
@@ -251,9 +225,7 @@ export function groupMessageSessionsByWorkspace(
                     ? session.instance
                     : Format.workspaceName(session.workspace),
             sessions: [],
-            ...(session.workspace === undefined
-                ? {}
-                : { workspace: session.workspace }),
+            ...(session.workspace === undefined ? {} : { workspace: session.workspace }),
         };
         group.sessions.push(session);
         groups.set(key, group);
@@ -268,9 +240,7 @@ export function isMessageHidden(
     return preferences.hiddenContexts?.[session.ctxId] === true;
 }
 
-export function messageKey(
-    session: Pick<WebMessageSession, "ctxId" | "instance">,
-): string {
+export function messageKey(session: Pick<WebMessageSession, "ctxId" | "instance">): string {
     return `${session.instance}\u0000${session.ctxId}`;
 }
 
@@ -284,9 +254,7 @@ export function applyMessagePreferences(
     sessions: readonly WebMessageSession[],
     preferences: MessagePreferencesSnapshot,
 ): WebMessageSession[] {
-    const workspaceRank = new Map(
-        preferences.workspaceOrder.map((key, index) => [key, index]),
-    );
+    const workspaceRank = new Map(preferences.workspaceOrder.map((key, index) => [key, index]));
     const messageRanks = new Map(
         Object.entries(preferences.orderByWorkspace).map(([workspace, order]) => [
             workspace,
@@ -296,8 +264,7 @@ export function applyMessagePreferences(
     return sessions
         .map((session) => ({
             ...session,
-            title:
-                preferences.titles[messageKey(session)] ?? session.title,
+            title: preferences.titles[messageKey(session)] ?? session.title,
         }))
         .sort((left, right) => {
             const leftWorkspace = workspacePreferenceKey(left);
@@ -305,10 +272,7 @@ export function applyMessagePreferences(
             if (leftWorkspace !== rightWorkspace) {
                 const leftWorkspaceRank = workspaceRank.get(leftWorkspace);
                 const rightWorkspaceRank = workspaceRank.get(rightWorkspace);
-                if (
-                    leftWorkspaceRank !== undefined ||
-                    rightWorkspaceRank !== undefined
-                ) {
+                if (leftWorkspaceRank !== undefined || rightWorkspaceRank !== undefined) {
                     if (leftWorkspaceRank === undefined) return 1;
                     if (rightWorkspaceRank === undefined) return -1;
                     return leftWorkspaceRank - rightWorkspaceRank;
@@ -343,17 +307,12 @@ export function ensureMessagePreferenceOrder(
     const loadedWorkspaces = [...workspaceSessions.keys()];
     const workspaceOrder = [
         ...preferences.workspaceOrder,
-        ...loadedWorkspaces.filter(
-            (workspace) => !preferences.workspaceOrder.includes(workspace),
-        ),
+        ...loadedWorkspaces.filter((workspace) => !preferences.workspaceOrder.includes(workspace)),
     ];
     const orderByWorkspace = { ...preferences.orderByWorkspace };
     let changed =
         workspaceOrder.length !== preferences.workspaceOrder.length ||
-        workspaceOrder.some(
-            (workspace, index) =>
-                workspace !== preferences.workspaceOrder[index],
-        );
+        workspaceOrder.some((workspace, index) => workspace !== preferences.workspaceOrder[index]);
     for (const [workspace, values] of workspaceSessions) {
         const loadedKeys = values.map(messageKey);
         const previous = orderByWorkspace[workspace] ?? [];
@@ -363,9 +322,7 @@ export function ensureMessagePreferenceOrder(
         if (
             orderByWorkspace[workspace] === undefined ||
             next.length !== orderByWorkspace[workspace]!.length ||
-            next.some(
-                (key, index) => key !== orderByWorkspace[workspace]![index],
-            )
+            next.some((key, index) => key !== orderByWorkspace[workspace]![index])
         ) {
             orderByWorkspace[workspace] = next;
             changed = true;
@@ -391,18 +348,11 @@ export function messageOrderPatch(
     );
     const workspaceOrderChanged =
         current.workspaceOrder.length !== next.workspaceOrder.length ||
-        next.workspaceOrder.some(
-            (workspace, index) => workspace !== current.workspaceOrder[index],
-        );
-    if (Object.keys(orderByWorkspace).length === 0 && !workspaceOrderChanged)
-        return undefined;
+        next.workspaceOrder.some((workspace, index) => workspace !== current.workspaceOrder[index]);
+    if (Object.keys(orderByWorkspace).length === 0 && !workspaceOrderChanged) return undefined;
     return {
-        ...(Object.keys(orderByWorkspace).length === 0
-            ? {}
-            : { orderByWorkspace }),
-        ...(workspaceOrderChanged
-            ? { workspaceOrder: next.workspaceOrder }
-            : {}),
+        ...(Object.keys(orderByWorkspace).length === 0 ? {} : { orderByWorkspace }),
+        ...(workspaceOrderChanged ? { workspaceOrder: next.workspaceOrder } : {}),
     };
 }
 

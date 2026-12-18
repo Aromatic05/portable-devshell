@@ -7,23 +7,17 @@ import ts from "typescript";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const domain = (path) => resolve(root, path);
-const under = (target, prefix) =>
-    target === prefix || target.startsWith(`${prefix}${sep}`);
+const under = (target, prefix) => target === prefix || target.startsWith(`${prefix}${sep}`);
 
 const resolveTarget = (sourceFile, specifier) =>
     specifier.startsWith(".")
-        ? resolve(
-              dirname(sourceFile),
-              specifier.replace(/\.(?:[cm]?js|tsx?)$/u, ""),
-          )
+        ? resolve(dirname(sourceFile), specifier.replace(/\.(?:[cm]?js|tsx?)$/u, ""))
         : specifier;
 
 const pathTarget = (path) => {
     const prefix = domain(path);
     return (candidate) =>
-        typeof candidate === "string" &&
-        candidate.startsWith(root) &&
-        under(candidate, prefix);
+        typeof candidate === "string" && candidate.startsWith(root) && under(candidate, prefix);
 };
 
 const packageTarget = (name) => (candidate) =>
@@ -31,8 +25,10 @@ const packageTarget = (name) => (candidate) =>
     !candidate.startsWith(root) &&
     (candidate === name || candidate.startsWith(`${name}/`));
 
-const anyTarget = (...tests) => (candidate) =>
-    tests.some((test) => test(candidate));
+const anyTarget =
+    (...tests) =>
+    (candidate) =>
+        tests.some((test) => test(candidate));
 
 const controlDomains = [
     "artifact",
@@ -91,20 +87,15 @@ for (const owner of coreDomains) {
         roots: [domain(`packages/core/src/${owner}`)],
         forbidden: (candidate, entry) =>
             coreDomains.some((target) => {
-                if (
-                    target === owner ||
-                    !under(candidate, domain(`packages/core/src/${target}`))
-                ) return false;
+                if (target === owner || !under(candidate, domain(`packages/core/src/${target}`)))
+                    return false;
                 const entryFiles = entry.typeOnly
                     ? ["Api"]
                     : owner === "instance"
                       ? ["index", "Public"]
                       : ["Public"];
                 return !entryFiles.some(
-                    (entryFile) =>
-                        candidate === domain(
-                            `packages/core/src/${target}/${entryFile}`,
-                        ),
+                    (entryFile) => candidate === domain(`packages/core/src/${target}/${entryFile}`),
                 );
             }),
     });
@@ -127,14 +118,10 @@ for (const owner of controlPublicDomains) {
         roots: [domain(`packages/control/src/${owner}`)],
         forbidden: (candidate, entry) =>
             controlPublicDomains.some((target) => {
-                if (
-                    target === owner ||
-                    !under(candidate, domain(`packages/control/src/${target}`))
-                ) return false;
+                if (target === owner || !under(candidate, domain(`packages/control/src/${target}`)))
+                    return false;
                 const entryFile = entry.typeOnly ? "Api" : "Public";
-                return candidate !== domain(
-                    `packages/control/src/${target}/${entryFile}`,
-                );
+                return candidate !== domain(`packages/control/src/${target}/${entryFile}`);
             }),
     });
 }
@@ -157,15 +144,16 @@ rules.push({
             "overview",
             "toolcall",
         ].some((target) => {
-            if (!under(candidate, domain(`packages/control/src/${target}`)))
-                return false;
+            if (!under(candidate, domain(`packages/control/src/${target}`))) return false;
             if (
                 target === "overview" &&
                 !entry.typeOnly &&
                 candidate === domain("packages/control/src/overview/index")
-            ) return false;
-            return candidate !== domain(
-                `packages/control/src/${target}/${entry.typeOnly ? "Api" : "Public"}`,
+            )
+                return false;
+            return (
+                candidate !==
+                domain(`packages/control/src/${target}/${entry.typeOnly ? "Api" : "Public"}`)
             );
         }),
 });
@@ -177,9 +165,8 @@ rules.push(
         roots: [domain("packages/control/src/extension")],
         forbidden: (candidate, entry) =>
             under(candidate, domain("packages/control/src/config")) &&
-            candidate !== domain(
-                `packages/control/src/config/${entry.typeOnly ? "Api" : "Public"}`,
-            ),
+            candidate !==
+                domain(`packages/control/src/config/${entry.typeOnly ? "Api" : "Public"}`),
     },
     {
         name: "tui-state-does-not-depend-on-view",
@@ -228,8 +215,7 @@ rules.push(
             domain("extensions/agent/src/provider/shared"),
         ],
         forbidden: (candidate, entry) =>
-            !entry.typeOnly &&
-            under(candidate, domain("extensions/agent/src/builtin")),
+            !entry.typeOnly && under(candidate, domain("extensions/agent/src/builtin")),
     },
     {
         name: "agent-opencode-provider-uses-vendored-projection-only",
@@ -237,10 +223,7 @@ rules.push(
         forbidden: (candidate, entry) =>
             !entry.typeOnly &&
             under(candidate, domain("extensions/agent/src/builtin")) &&
-            candidate !==
-                domain(
-                    "extensions/agent/src/builtin/provider/AgentToolProjection",
-                ),
+            candidate !== domain("extensions/agent/src/builtin/provider/AgentToolProjection"),
     },
 );
 
@@ -273,8 +256,7 @@ function imports(sourceFile, text) {
     const record = (node, typeOnly = false) => {
         if (!ts.isStringLiteralLike(node)) return;
         result.push({
-            line:
-                source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+            line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
             specifier: node.text,
             typeOnly,
         });
@@ -288,17 +270,11 @@ function imports(sourceFile, text) {
                     clause?.namedBindings !== undefined &&
                     ts.isNamedImports(clause.namedBindings) &&
                     clause.namedBindings.elements.length > 0 &&
-                    clause.namedBindings.elements.every(
-                        (element) => element.isTypeOnly,
-                    ));
+                    clause.namedBindings.elements.every((element) => element.isTypeOnly));
             record(node.moduleSpecifier, typeOnly);
         } else if (ts.isExportDeclaration(node)) {
-            if (node.moduleSpecifier !== undefined)
-                record(node.moduleSpecifier, node.isTypeOnly);
-        } else if (
-            ts.isImportTypeNode(node) &&
-            ts.isLiteralTypeNode(node.argument)
-        ) {
+            if (node.moduleSpecifier !== undefined) record(node.moduleSpecifier, node.isTypeOnly);
+        } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
             record(node.argument.literal, true);
         } else if (
             ts.isCallExpression(node) &&
@@ -348,12 +324,7 @@ for (const rule of rules) {
         for (const file of await sourceFiles(sourceRoot)) {
             const text = await readFile(file, "utf8");
             for (const entry of imports(file, text)) {
-                if (
-                    !rule.forbidden(
-                        resolveTarget(file, entry.specifier),
-                        entry,
-                    )
-                ) continue;
+                if (!rule.forbidden(resolveTarget(file, entry.specifier), entry)) continue;
                 failures.push({
                     file: relative(root, file),
                     line: entry.line,

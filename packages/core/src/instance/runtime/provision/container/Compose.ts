@@ -1,14 +1,8 @@
 import type { InstanceContainerConfig } from "@portable-devshell/shared";
 
-import {
-    type ContainerProvision,
-    type ContainerProvisionOperations,
-} from "./Provision.js";
+import { type ContainerProvision, type ContainerProvisionOperations } from "./Provision.js";
 
-type ComposeContainerConfig = Extract<
-    InstanceContainerConfig,
-    { mode: "compose" }
->;
+type ComposeContainerConfig = Extract<InstanceContainerConfig, { mode: "compose" }>;
 
 interface ContainerProvisionComposeOptions {
     config: ComposeContainerConfig;
@@ -49,16 +43,10 @@ export class ContainerProvisionCompose implements ContainerProvision {
         if (await this.isAvailable()) return true;
         const existing = await this.#operations.runProviderCommand(
             "composePsAll",
-            this.#buildComposeArgs([
-                "ps",
-                "-a",
-                "-q",
-                this.#config.compose.service,
-            ]),
+            this.#buildComposeArgs(["ps", "-a", "-q", this.#config.compose.service]),
             { allowNonZeroExit: true },
         );
-        if (existing.exitCode !== 0 || existing.stdout.trim().length === 0)
-            return false;
+        if (existing.exitCode !== 0 || existing.stdout.trim().length === 0) return false;
         await this.#operations.runProviderCommand(
             "composeStartForRetire",
             this.#buildComposeArgs(["start", this.#config.compose.service]),
@@ -82,8 +70,6 @@ export class ContainerProvisionCompose implements ContainerProvision {
     async afterWorkerStop(): Promise<void> {}
 
     async retire(): Promise<void> {}
-
-
 
     #buildComposeArgs(args: readonly string[]): string[] {
         return [

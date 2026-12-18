@@ -33,9 +33,7 @@ async function selectRows(
     const rows: MessageRow[] = [];
     for (;;) {
         const remaining =
-            limit === undefined
-                ? PAGE_ROWS
-                : Math.min(PAGE_ROWS, limit - rows.length);
+            limit === undefined ? PAGE_ROWS : Math.min(PAGE_ROWS, limit - rows.length);
         if (remaining <= 0) break;
         const page = (await database.all(`${sql} LIMIT ? OFFSET ?`, [
             ...parameters,
@@ -73,8 +71,11 @@ export async function listMessageRows(
                 ORDER BY created_at ASC, seq ASC
                 LIMIT 1
             `,
-            [input.before, ...(kind === undefined ? [] : [kind]),
-                ...(input.ctxId === undefined ? [] : [input.ctxId])],
+            [
+                input.before,
+                ...(kind === undefined ? [] : [kind]),
+                ...(input.ctxId === undefined ? [] : [input.ctxId]),
+            ],
         )) as
             | {
                   createdAt: string;
@@ -88,10 +89,7 @@ export async function listMessageRows(
         predicates.push("(created_at < ? OR (created_at = ? AND seq < ?))");
         parameters.push(boundary.createdAt, boundary.createdAt, boundary.seq);
     }
-    const limit =
-        input.limit === undefined
-            ? undefined
-            : Math.max(1, Math.trunc(input.limit));
+    const limit = input.limit === undefined ? undefined : Math.max(1, Math.trunc(input.limit));
     const rows = await selectRows(
         database,
         `
@@ -163,10 +161,7 @@ export function toMessageEntry(row: MessageRow): MessageEntry {
     };
 }
 
-export function toCommentRecord(
-    row: MessageRow,
-    instance: string,
-): ContextMessageRecord {
+export function toCommentRecord(row: MessageRow, instance: string): ContextMessageRecord {
     if (row.kind !== "comment" || row.status === null) {
         throw new Error("Message row is not a Context Comment.");
     }
@@ -184,17 +179,13 @@ export function toCommentRecord(
     };
 }
 
-export function applyByteBudget<T>(
-    records: T[],
-    maxBytes: number | undefined,
-): T[] {
+export function applyByteBudget<T>(records: T[], maxBytes: number | undefined): T[] {
     if (maxBytes === undefined) return records;
     const accepted: T[] = [];
     let bytes = 2;
     for (const record of [...records].reverse()) {
         const recordBytes =
-            Buffer.byteLength(JSON.stringify(record), "utf8") +
-            (accepted.length === 0 ? 0 : 1);
+            Buffer.byteLength(JSON.stringify(record), "utf8") + (accepted.length === 0 ? 0 : 1);
         if (bytes + recordBytes > maxBytes) {
             if (accepted.length === 0)
                 throw new RangeError(`Message entry exceeds maxBytes ${maxBytes}.`);

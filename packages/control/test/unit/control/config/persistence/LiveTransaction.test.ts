@@ -3,7 +3,11 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import { ControlPathHome, createDefaultControlConfig, normalizeConfigInstanceDraft } from "@portable-devshell/shared";
+import {
+    ControlPathHome,
+    createDefaultControlConfig,
+    normalizeConfigInstanceDraft,
+} from "@portable-devshell/shared";
 import { ControlConfigStore } from "../../../../../src/config/store/index.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 import { runPersistenceProcess } from "./CrashProcess.ts";
@@ -18,25 +22,35 @@ async function generation(t: test.TestContext) {
     const original = createDefaultControlConfig();
     original.web.listenPort = 17892;
     original.instances = ["alpha-local", "stale-local"].map((name) =>
-        normalizeConfigInstanceDraft({ name, provider: "local" }));
+        normalizeConfigInstanceDraft({ name, provider: "local" }),
+    );
     await new ControlConfigStore().write(original, home);
     const foreign = join(paths.instancesDir, "部署_notes.toml");
     await writeFile(foreign, "operator-owned document\n");
     const next = structuredClone(original);
     next.web.listenPort = 17893;
-    next.instances = [normalizeConfigInstanceDraft({ name: "alpha-local", provider: "local", enabled: false })];
-    return { home, original, next, foreign, configFile: paths.configFile,
-        instancesDir: paths.instancesDir, stale: paths.instanceConfigFile("stale-local"),
-        marker: join(paths.controlHomeDir, ".config-transaction") };
+    next.instances = [
+        normalizeConfigInstanceDraft({ name: "alpha-local", provider: "local", enabled: false }),
+    ];
+    return {
+        home,
+        original,
+        next,
+        foreign,
+        configFile: paths.configFile,
+        instancesDir: paths.instancesDir,
+        stale: paths.instanceConfigFile("stale-local"),
+        marker: join(paths.controlHomeDir, ".config-transaction"),
+    };
 }
 
 for (const operation of ["inspectMigration", "migrate", "readOrCreate", "write"] as const) {
     test(`cross-process ${operation} waits for an active writer instead of rolling its journal back`, async (t) => {
-    const fixture = await generation(t);
-    const inspectionConfig = structuredClone(fixture.next);
-    inspectionConfig.web.listenPort = 17894;
-    inspectionConfig.instances[0]!.enabled = true;
-    const inspector = `
+        const fixture = await generation(t);
+        const inspectionConfig = structuredClone(fixture.next);
+        inspectionConfig.web.listenPort = 17894;
+        inspectionConfig.instances[0]!.enabled = true;
+        const inspector = `
         import { DatabaseSync } from 'node:sqlite';
         console.warn = () => undefined;
         const exec = DatabaseSync.prototype.exec;
@@ -57,7 +71,9 @@ for (const operation of ["inspectMigration", "migrate", "readOrCreate", "write"]
         process.send('inspected');
         process.disconnect();
     `;
-    assert.equal(runPersistenceProcess(`
+        assert.equal(
+            runPersistenceProcess(
+                `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { spawn } from 'node:child_process';
@@ -90,14 +106,24 @@ for (const operation of ["inspectMigration", "migrate", "readOrCreate", "write"]
         assert.equal(disk.web.listenPort, expected.web.listenPort);
         assert.deepEqual(JSON.parse(JSON.stringify(disk.instances)), expected.instances);
         process.stdout.write('one-generation');
-    `, { ...fixture, inspectionConfig, expected: operation === "write" ? inspectionConfig : fixture.next }), "one-generation");
-    assert.equal(await readFile(fixture.foreign, "utf8"), "operator-owned document\n");
+    `,
+                {
+                    ...fixture,
+                    inspectionConfig,
+                    expected: operation === "write" ? inspectionConfig : fixture.next,
+                },
+            ),
+            "one-generation",
+        );
+        assert.equal(await readFile(fixture.foreign, "utf8"), "operator-owned document\n");
     });
 }
 
 test("one-shot valid Instance read EIO is retained across a fresh Store and an unrelated save", async (t) => {
     const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { join } from 'node:path';
@@ -145,13 +171,19 @@ test("one-shot valid Instance read EIO is retained across a fresh Store and an u
         await new ControlConfigStore().write(reloaded, home);
         await assert.rejects(read(target), { code: 'ENOENT' });
         process.stdout.write('retained-then-removed');
-    `, fixture), "retained-then-removed");
+    `,
+            fixture,
+        ),
+        "retained-then-removed",
+    );
     assert.equal(await readFile(fixture.foreign, "utf8"), "operator-owned document\n");
 });
 
 test("Instance unlink is followed by its own directory fsync before marker removal or backup GC", async (t) => {
     const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
@@ -176,17 +208,41 @@ test("Instance unlink is followed by its own directory fsync before marker remov
         assert.ok(published > deleted);
         assert.ok(operations.slice(deleted + 1, published).some(([op, path]) => op === 'sync' && path === instancesDir));
         process.stdout.write('durable-delete');
-    `, fixture), "durable-delete");
+    `,
+            fixture,
+        ),
+        "durable-delete",
+    );
 });
 
 for (const scenario of [
-    { name: "before the next mutation", afterEffect: true, automatic: false, port: 17893, calls: 1 },
-    { name: "automatically without another edit", afterEffect: true, automatic: true, port: 17893, calls: 1 },
-    { name: "by recovering a remaining live marker", afterEffect: false, automatic: false, port: 17892, calls: 0 },
+    {
+        name: "before the next mutation",
+        afterEffect: true,
+        automatic: false,
+        port: 17893,
+        calls: 1,
+    },
+    {
+        name: "automatically without another edit",
+        afterEffect: true,
+        automatic: true,
+        port: 17893,
+        calls: 1,
+    },
+    {
+        name: "by recovering a remaining live marker",
+        afterEffect: false,
+        automatic: false,
+        port: 17892,
+        calls: 0,
+    },
 ]) {
     test(`uncertain unlink reconciles disk, memory and runtime ${scenario.name}`, async (t) => {
-    const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(`
+        const fixture = await generation(t);
+        assert.equal(
+            runPersistenceProcess(
+                `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
@@ -236,12 +292,16 @@ for (const scenario of [
         fs.readFile = read;
         fs.rm = remove;
         syncBuiltinESMExports();
-        ${scenario.automatic ? `
+        ${
+            scenario.automatic
+                ? `
             // Hold this disposable process open; the Engine retry itself is unref'ed.
             const timeout = setTimeout(() => { throw new Error('automatic reconciliation did not run'); }, 5000);
             await application;
             clearTimeout(timeout);
-        ` : ""}
+        `
+                : ""
+        }
         await engine.runExclusive(async () => {
             assert.equal(engine.current.web.listenPort, scenario.port);
             assert.equal(calls, scenario.calls);
@@ -249,14 +309,20 @@ for (const scenario of [
             assert.deepEqual(JSON.parse(JSON.stringify(await new ControlConfigStore().readOrCreate(home))), JSON.parse(JSON.stringify(engine.current)));
         });
         process.stdout.write('reconciled');
-    `, { ...fixture, scenario }), "reconciled");
+    `,
+                { ...fixture, scenario },
+            ),
+            "reconciled",
+        );
     });
 }
 
 for (const outcome of ["commit", "rollback"] as const) {
     test(`persistently unreadable unrelated Instance stays untouched through ${outcome}`, async (t) => {
         const fixture = await generation(t);
-        assert.equal(runPersistenceProcess(`
+        assert.equal(
+            runPersistenceProcess(
+                `
             import assert from 'node:assert/strict';
             import fs from 'node:fs/promises';
             import { join, dirname } from 'node:path';
@@ -278,7 +344,9 @@ for (const outcome of ["commit", "rollback"] as const) {
             assert.deepEqual(config.instances.map(x => x.name), ['stale-local']);
             config.control.logLevel = 'debug';
             config.instances = [];
-            ${outcome === "rollback" ? `
+            ${
+                outcome === "rollback"
+                    ? `
                 let hits = 0;
                 fs.rename = async (from, to) => {
                     if (to === configFile && hits++ === 0) throw Object.assign(new Error('global rename EIO'), { code: 'EIO' });
@@ -287,7 +355,9 @@ for (const outcome of ["commit", "rollback"] as const) {
                 syncBuiltinESMExports();
                 await assert.rejects(store.write(config, home));
                 assert.equal(hits, 2);
-            ` : "await store.write(config, home);"}
+            `
+                    : "await store.write(config, home);"
+            }
             assert.equal(await read(target, 'utf8'), bytes);
             fs.readFile = read;
             fs.rename = rename;
@@ -296,14 +366,20 @@ for (const outcome of ["commit", "rollback"] as const) {
             assert.equal(reloaded.control.logLevel, ${JSON.stringify(outcome === "commit" ? "debug" : "info")});
             assert.deepEqual(reloaded.instances.map(x => x.name), ${JSON.stringify(outcome === "commit" ? ["alpha-local"] : ["alpha-local", "stale-local"])});
             process.stdout.write('unreadable-preserved');
-        `, fixture), "unreadable-preserved");
+        `,
+                fixture,
+            ),
+            "unreadable-preserved",
+        );
         assert.equal(await readFile(fixture.foreign, "utf8"), "operator-owned document\n");
     });
 }
 
 test("Instance deletion fsync EIO rolls back before the marker and backups are discarded", async (t) => {
     const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
@@ -336,17 +412,29 @@ test("Instance deletion fsync EIO rolls back before the marker and backups are d
         assert.deepEqual(JSON.parse(JSON.stringify(await new ControlConfigStore().readOrCreate(home))), original);
         await assert.rejects(fs.readFile(marker), { code: 'ENOENT' });
         process.stdout.write('delete-rolled-back');
-    `, fixture), "delete-rolled-back");
+    `,
+            fixture,
+        ),
+        "delete-rolled-back",
+    );
 });
 
 test("recovery retains its journal when fsync after unlinking a new Instance fails, then retries durably", async (t) => {
     const fixture = await generation(t);
     const paths = new ControlPathHome(fixture.home);
-    fixture.next.instances.push(normalizeConfigInstanceDraft({ name: "added-local", provider: "local" }));
+    fixture.next.instances.push(
+        normalizeConfigInstanceDraft({ name: "added-local", provider: "local" }),
+    );
     const added = paths.instanceConfigFile("added-local");
-    const files = [fixture.configFile, paths.instanceConfigFile("alpha-local"), fixture.stale, fixture.foreign];
+    const files = [
+        fixture.configFile,
+        paths.instanceConfigFile("alpha-local"),
+        fixture.stale,
+        fixture.foreign,
+    ];
     const bytes = await Promise.all(files.map((file) => readFile(file, "utf8")));
-    runPersistenceProcess(`
+    runPersistenceProcess(
+        `
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
         const { home, next, stale } = JSON.parse(process.argv[1]);
@@ -359,8 +447,13 @@ test("recovery retains its journal when fsync after unlinking a new Instance fai
         const { ControlConfigStore } = await import(${JSON.stringify(storeUrl)});
         await new ControlConfigStore().write(next, home);
         throw new Error('writer never reached deletion');
-    `, fixture, true);
-    assert.equal(runPersistenceProcess(`
+    `,
+        fixture,
+        true,
+    );
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
@@ -402,14 +495,20 @@ test("recovery retains its journal when fsync after unlinking a new Instance fai
         assert.ok(operations.slice(deletion + 1, publication).some(([op, path]) => op === 'sync' && path === instancesDir));
         await assert.rejects(fs.readFile(added), { code: 'ENOENT' });
         process.stdout.write('recovery-retried');
-    `, { ...fixture, added }), "recovery-retried");
+    `,
+            { ...fixture, added },
+        ),
+        "recovery-retried",
+    );
     assert.deepEqual(await Promise.all(files.map((file) => readFile(file, "utf8"))), bytes);
 });
 
 for (const durabilityFailure of [false, true]) {
     test(`an explicit successful replacement clears skipped-file protection with durability failure=${durabilityFailure}`, async (t) => {
         const fixture = await generation(t);
-        assert.equal(runPersistenceProcess(`
+        assert.equal(
+            runPersistenceProcess(
+                `
             import assert from 'node:assert/strict';
             import fs from 'node:fs/promises';
             import { join, dirname } from 'node:path';
@@ -432,7 +531,9 @@ for (const durabilityFailure of [false, true]) {
             assert.deepEqual(config.instances.map(x => x.name), ['stale-local']);
             fs.readFile = read;
             syncBuiltinESMExports();
-            ${durabilityFailure ? `
+            ${
+                durabilityFailure
+                    ? `
                 let removed = false;
                 let hits = 0;
                 fs.rm = async (...args) => {
@@ -451,7 +552,9 @@ for (const durabilityFailure of [false, true]) {
                 syncBuiltinESMExports();
                 await assert.rejects(store.write(next, home), ControlConfigCommittedDurabilityError);
                 assert.equal(hits, 1);
-            ` : "await store.write(next, home);"}
+            `
+                    : "await store.write(next, home);"
+            }
             fs.open = open;
             fs.rm = remove;
             syncBuiltinESMExports();
@@ -460,13 +563,19 @@ for (const durabilityFailure of [false, true]) {
             await store.write(next, home);
             await assert.rejects(read(target), { code: 'ENOENT' });
             process.stdout.write('replacement-is-known');
-        `, fixture), "replacement-is-known");
+        `,
+                fixture,
+            ),
+            "replacement-is-known",
+        );
     });
 }
 
 test("lease metadata commit failure also reconciles the already visible TOML generation", async (t) => {
     const fixture = await generation(t);
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import { DatabaseSync } from 'node:sqlite';
         const { home, original, next } = JSON.parse(process.argv[1]);
@@ -494,18 +603,27 @@ test("lease metadata commit failure also reconciles the already visible TOML gen
         });
         assert.equal(hits, 2);
         process.stdout.write('metadata-reconciled');
-    `, fixture), "metadata-reconciled");
+    `,
+            fixture,
+        ),
+        "metadata-reconciled",
+    );
 });
 
 test("commit reconciliation retains the existing MCP approval and Web OAuth2 runtime coupling", async (t) => {
     const fixture = await generation(t);
     fixture.original.mcp.enabled = true;
     fixture.original.web.enabled = true;
-    fixture.original.web.auth = { mode: "oauth2", oauth2: { requiredScopes: ["web"], resourceName: "web" } };
+    fixture.original.web.auth = {
+        mode: "oauth2",
+        oauth2: { requiredScopes: ["web"], resourceName: "web" },
+    };
     await new ControlConfigStore().write(fixture.original, fixture.home);
     fixture.next = structuredClone(fixture.original);
     fixture.next.mcp.oauth2 = { approval: "token", token: "o".repeat(48) };
-    assert.equal(runPersistenceProcess(`
+    assert.equal(
+        runPersistenceProcess(
+            `
         import assert from 'node:assert/strict';
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
@@ -540,5 +658,9 @@ test("commit reconciliation retains the existing MCP approval and Web OAuth2 run
         assert.deepEqual(changes, [{ instanceAuth: false, mcp: true, web: true }]);
         assert.equal(current.mcp.oauth2.token, next.mcp.oauth2.token);
         process.stdout.write('coupling-preserved');
-    `, fixture), "coupling-preserved");
+    `,
+            fixture,
+        ),
+        "coupling-preserved",
+    );
 });

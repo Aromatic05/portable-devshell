@@ -21,18 +21,27 @@ export function createMailingService(
         worker,
         contexts,
         comment,
-        onError: (error) => context.logger.error("Mailing reconciliation failed", {
-            message: error instanceof Error ? error.message : String(error),
-        }),
+        onError: (error) =>
+            context.logger.error("Mailing reconciliation failed", {
+                message: error instanceof Error ? error.message : String(error),
+            }),
     });
 }
 
 export function registerMailing(context: ExtensionContext, mailing: MailingRuntime): void {
-    context.register(rewrite, "memory-auto", createMemoryAutoHook(mailing, (error) =>
-        context.logger.warn("Automatic Memory binding failed", { message: String(error) }),
-    ));
-    context.register(rewrite, "mailing-trigger", createMailingHook(mailing, (error) =>
-        context.logger.warn("Mailing trigger failed", { message: String(error) }),
-    ));
+    context.register(
+        rewrite,
+        "memory-auto",
+        createMemoryAutoHook(mailing, (error) =>
+            context.logger.warn("Automatic Memory binding failed", { message: String(error) }),
+        ),
+    );
+    context.register(
+        rewrite,
+        "mailing-trigger",
+        createMailingHook(mailing, (error) =>
+            context.logger.warn("Mailing trigger failed", { message: String(error) }),
+        ),
+    );
     context.register(capabilityObjects, "memory", createMemoryCapabilityBinding(mailing));
 }

@@ -19,7 +19,9 @@ test("R4-D1: a notification committed to SQLite must not duplicate after its Mai
         f.setBeforeTool(async (name, input) => {
             if (name === "file_edit" && editsPath(input, STATE)) {
                 f.setBeforeTool(undefined);
-                throw new Error("Crash after SQLite notification commit, before Mailing acknowledgement");
+                throw new Error(
+                    "Crash after SQLite notification commit, before Mailing acknowledgement",
+                );
             }
         });
     });
@@ -30,24 +32,39 @@ test("R4-D1: a notification committed to SQLite must not duplicate after its Mai
     await f.restartComment();
     await f.newMailing().poll();
     assert.equal((await f.read(INBOX)).split("<!-- MAIL ID sender#1 -->").length - 1, 1);
-    assert.equal((await f.comment.list("owner")).length, 1,
-        "One durable mail must produce one durable notification across service and SQLite reopen");
+    assert.equal(
+        (await f.comment.list("owner")).length,
+        1,
+        "One durable mail must produce one durable notification across service and SQLite reopen",
+    );
 });
 
 test("R4-D2: one Context on two Instances must receive both scope-local mail notifications", async (t) => {
     const a = await diskMemory(t);
     const b = await diskMemory(t);
-    const contexts = { async list(query?: { instance?: string }) {
-        const left = await a.contexts.list(query);
-        const right = await b.contexts.list(query);
-        return [...left, ...right];
-    } } as ExtensionContextObserveCapability;
+    const contexts = {
+        async list(query?: { instance?: string }) {
+            const left = await a.contexts.list(query);
+            const right = await b.contexts.list(query);
+            return [...left, ...right];
+        },
+    } as ExtensionContextObserveCapability;
     const service = new MailingService({
-        contexts, pollMs: 3_600_000,
-        worker: { openSession: (input) => (input.instance === a.instance ? a.worker : b.worker).openSession(input) },
-        comment: { async queue(instance, ctxId, text, identity) {
-            await (instance === a.instance ? a.comment : b.comment).queue({ ctxId, text }, identity);
-        } }, onError: (error) => assert.fail(String(error)),
+        contexts,
+        pollMs: 3_600_000,
+        worker: {
+            openSession: (input) =>
+                (input.instance === a.instance ? a.worker : b.worker).openSession(input),
+        },
+        comment: {
+            async queue(instance, ctxId, text, identity) {
+                await (instance === a.instance ? a.comment : b.comment).queue(
+                    { ctxId, text },
+                    identity,
+                );
+            },
+        },
+        onError: (error) => assert.fail(String(error)),
     });
     t.after(() => service.close());
     await service.init(a.owner, "receiver");
@@ -58,9 +75,15 @@ test("R4-D2: one Context on two Instances must receive both scope-local mail not
     await service.scan(b.target);
     assert.match(await b.read(INBOX), /Subject: Instance B/u);
     assert.deepEqual(JSON.parse(await b.read(STATE)).pendingNotices, {});
-    assert.deepEqual((await a.comment.list("owner")).map(({ text }) => text), ["New Mail\nFrom: sender\nSubject: Instance A"]);
-    assert.deepEqual((await b.comment.list("owner")).map(({ text }) => text), ["New Mail\nFrom: sender\nSubject: Instance B"],
-        "Scope B must not acknowledge a notification merely because scope A used the same mail ID and Context");
+    assert.deepEqual(
+        (await a.comment.list("owner")).map(({ text }) => text),
+        ["New Mail\nFrom: sender\nSubject: Instance A"],
+    );
+    assert.deepEqual(
+        (await b.comment.list("owner")).map(({ text }) => text),
+        ["New Mail\nFrom: sender\nSubject: Instance B"],
+        "Scope B must not acknowledge a notification merely because scope A used the same mail ID and Context",
+    );
 });
 
 test("R4-D3: quoted mail markers in an earlier body must not suppress a subsequent original message", async (t) => {
@@ -70,14 +93,20 @@ test("R4-D3: quoted mail markers in an earlier body must not suppress a subseque
     const first = mail("Marker quote", "Visible prose\n<!-- MAIL ID sender#8 -->");
     const second = mail("Real subsequent mail", "SECOND ORIGINAL MESSAGE MUST BE PRESENT");
     const source = first + second;
-    assert.deepEqual(parseOutbox(source, "sender").map(({ id }) => id), ["sender#1", "sender#8"]);
+    assert.deepEqual(
+        parseOutbox(source, "sender").map(({ id }) => id),
+        ["sender#1", "sender#8"],
+    );
     await f.put(OUTBOX, source);
     await service.scan(f.target);
     assert.equal(Object.keys(JSON.parse(await f.read(STATE)).accepted).length, 2);
     assert.equal((await f.comment.list("owner")).length, 2);
     assert.equal(await f.read(OUTBOX), source);
-    assert.match(await f.read(INBOX), /SECOND ORIGINAL MESSAGE MUST BE PRESENT/u,
-        "Acknowledged mail cannot be replaced by a marker quoted in another message");
+    assert.match(
+        await f.read(INBOX),
+        /SECOND ORIGINAL MESSAGE MUST BE PRESENT/u,
+        "Acknowledged mail cannot be replaced by a marker quoted in another message",
+    );
 });
 
 test("R4-D4: stale accepted outbox mutation must not starve another sender's durable notification", async (t) => {
@@ -95,8 +124,12 @@ test("R4-D4: stale accepted outbox mutation must not starve another sender's dur
     await service.poll();
     assert.equal(f.errors.length, 1);
     assert.match(String(f.errors[0]), /changed after publication/u);
-    assert.deepEqual((await f.comment.list("owner")).map(({ text }) => text), [
-        "New Mail\nFrom: sender\nSubject: Previously accepted",
-        "New Mail\nFrom: z-sender\nSubject: Independent valid message",
-    ], "One invalid sender must not starve all pending notices and unrelated senders");
+    assert.deepEqual(
+        (await f.comment.list("owner")).map(({ text }) => text),
+        [
+            "New Mail\nFrom: sender\nSubject: Previously accepted",
+            "New Mail\nFrom: z-sender\nSubject: Independent valid message",
+        ],
+        "One invalid sender must not starve all pending notices and unrelated senders",
+    );
 });

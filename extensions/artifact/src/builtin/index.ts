@@ -12,13 +12,7 @@ export {
 export function activate(context: ExtensionContext): void {
     const artifacts = context.capabilities.artifacts;
     if (artifacts === undefined) {
-        throw new Error(
-            "Artifact Extension requires the artifacts capability.",
-        );
+        throw new Error("Artifact Extension requires the artifacts capability.");
     }
-    context.register(
-        capabilityObjects,
-        "artifact",
-        createArtifactCapabilityBinding(artifacts),
-    );
+    context.register(capabilityObjects, "artifact", createArtifactCapabilityBinding(artifacts));
 }

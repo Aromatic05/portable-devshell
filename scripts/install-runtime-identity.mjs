@@ -35,8 +35,7 @@ export function assertRunningControlMatchesApplication({
 }
 
 export function isPortableDevshellControlCommand(commandLine) {
-    if (typeof commandLine !== "string" || commandLine.trim().length === 0)
-        return false;
+    if (typeof commandLine !== "string" || commandLine.trim().length === 0) return false;
     const command = normalizePath(commandLine);
     return CONTROL_DAEMON_RELATIVE_PATHS.some((relativePath) =>
         command.includes(`/${relativePath}`),
@@ -44,8 +43,5 @@ export function isPortableDevshellControlCommand(commandLine) {
 }
 
 function normalizePath(value) {
-    return String(value)
-        .replaceAll("\\", "/")
-        .replaceAll(sep, "/")
-        .replace(/\/+$/u, "");
+    return String(value).replaceAll("\\", "/").replaceAll(sep, "/").replace(/\/+$/u, "");
 }

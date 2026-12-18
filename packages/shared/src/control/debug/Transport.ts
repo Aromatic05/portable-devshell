@@ -12,5 +12,9 @@ export interface DebugTransport {
 
 export const createDebugTransport = (endpoint: Endpoint): DebugTransport =>
     createObjectTransport(endpoint, "/debug/patches", {
-        list: "none", load: "passthrough", release: "patchId", targets: "none", unload: "patchId",
+        list: "none",
+        load: "passthrough",
+        release: "patchId",
+        targets: "none",
+        unload: "patchId",
     });

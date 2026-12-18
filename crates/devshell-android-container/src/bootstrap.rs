@@ -12,7 +12,10 @@ pub fn prepare_arch_rootfs(
     arch_hint: Option<&str>,
 ) -> Result<(), String> {
     if !rootfs.is_dir() {
-        return Err(format!("rootfs directory does not exist: {}", rootfs.display()));
+        return Err(format!(
+            "rootfs directory does not exist: {}",
+            rootfs.display()
+        ));
     }
     let root = RootfsDir::open(rootfs)?;
 
@@ -93,7 +96,8 @@ fn ensure_hosts_file(root: &RootfsDir) -> Result<(), String> {
     let existing = if root.is_symlink("etc/hosts")? {
         String::new()
     } else {
-        root.read_regular_to_string("etc/hosts")?.unwrap_or_default()
+        root.read_regular_to_string("etc/hosts")?
+            .unwrap_or_default()
     };
     if existing.contains("127.0.0.1") && existing.contains("localhost") {
         return Ok(());
@@ -112,7 +116,10 @@ fn patch_android_network_groups(root: &RootfsDir, username: Option<&str>) -> Res
     };
 
     let mut members = vec!["root".to_string(), "alpm".to_string()];
-    if let Some(user) = username.map(str::trim).filter(|u| !u.is_empty() && *u != "root") {
+    if let Some(user) = username
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && *u != "root")
+    {
         members.push(user.to_string());
     }
 

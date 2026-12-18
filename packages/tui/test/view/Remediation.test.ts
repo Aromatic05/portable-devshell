@@ -12,10 +12,7 @@ import { TuiOverlayView } from "../../src/view/overlay/View.tsx";
 import { TuiComponentSharedTerminals } from "../../src/terminal/SharedView.tsx";
 import { TuiSharedTerminalList } from "../../src/terminal/SharedList.ts";
 import { renderExpandableBoxLines } from "../../src/layout/Box.ts";
-import {
-    currentTuiRoute,
-    reconcileTuiRouteResources,
-} from "../../src/state/route/State.ts";
+import { currentTuiRoute, reconcileTuiRouteResources } from "../../src/state/route/State.ts";
 import { round6Tui } from "../support/Round6Harness.ts";
 
 async function ink(element: ReactElement, columns = 80) {
@@ -38,10 +35,7 @@ async function ink(element: ReactElement, columns = 80) {
 }
 async function press(h: ReturnType<typeof round6Tui>, input: string, key = {}) {
     await h.dispatcher.dispatchMany(
-        new TuiKeyDispatcher().dispatch(
-            h.store.getState().interaction.focusScope,
-            { input, key },
-        ),
+        new TuiKeyDispatcher().dispatch(h.store.getState().interaction.focusScope, { input, key }),
     );
 }
 const context = {
@@ -66,10 +60,7 @@ test("T01 Enter navigates a registered Context with no calls in the recent previ
         scope: "context",
         ctxId: "old",
     });
-    const reconciled = reconcileTuiRouteResources(
-        h.store.getState(),
-        h.domains.reader,
-    );
+    const reconciled = reconcileTuiRouteResources(h.store.getState(), h.domains.reader);
     assert.equal(currentTuiRoute(reconciled).view, "context");
 });
 
@@ -121,26 +112,19 @@ test("T02 Enter opens Input and Output for an older scoped call outside the prev
     h.store.setFocusScope("mainBoxes");
     await press(h, "l");
     h.store.setMainFocusId("audit-call:older-call");
-    const box = h
-        .model()
-        .boxes.find((item) => item.id === "audit-call:older-call");
+    const box = h.model().boxes.find((item) => item.id === "audit-call:older-call");
     assert.ok(box);
     h.store.toggleExpanded(box.expandedKey);
     h.store.setFocusScope("mainBoxes");
     for (const action of ["input", "output"]) {
         const expanded = h.model().boxes.find((item) => item.id === box.id)!;
-        const line = expanded.expandedLines.find((item) =>
-            item.id?.endsWith(`:${action}`),
-        );
+        const line = expanded.expandedLines.find((item) => item.id?.endsWith(`:${action}`));
         assert.ok(line?.id);
         h.store.setSelectedDetailLine(box.expandedKey, line.id);
         await press(h, "", { return: true });
         const overlay = h.store.getState().interaction.overlays.at(-1);
         assert.equal(overlay?.kind, "text-detail");
-        assert.match(
-            (overlay as { body: string }).body,
-            new RegExp(`historical ${action}`),
-        );
+        assert.match((overlay as { body: string }).body, new RegExp(`historical ${action}`));
         await press(h, "", { escape: true });
     }
     assert.deepEqual(reads, ["older-call", "older-call"]);
@@ -229,11 +213,7 @@ test("T06 editable SSH command shows the grapheme under the cursor at its long t
     );
     const row = lines.find((line) => line.lineId === "command")!;
     assert.match(row.text, /界😀/);
-    assert.ok(
-        row.segments?.some(
-            (segment) => segment.underline && segment.text === " ",
-        ),
-    );
+    assert.ok(row.segments?.some((segment) => segment.underline && segment.text === " "));
     assert.match(row.text, /‹/);
 });
 
@@ -276,9 +256,7 @@ test("T08 Space expands a long Goal and End reveals the final objective in Ink",
         mainBoxInnerColumns: () => 72,
     });
     const objective = `Start ${"readable objective ".repeat(50)}FINAL-OBJECTIVE`;
-    h.domains.setGoals("alpha", [
-        { goalId: "goal", objective, status: "active", revision: 1 },
-    ]);
+    h.domains.setGoals("alpha", [{ goalId: "goal", objective, status: "active", revision: 1 }]);
     h.store.setSelectedPage("goals");
     h.store.setMainFocusId("goal:goal");
     h.store.setFocusScope("mainBoxes");
@@ -371,9 +349,15 @@ test("X06 failed queued Comment renders its delivery error without dropping the 
 
 test("overlay cursors follow graphemes during search, JSON and migration edits", async () => {
     const h = round6Tui({ onGetReverseMigrationStatus: async () => ({ migration: null }) });
-    const screen = () => ink(createElement(TuiOverlayView, {
-        reader: h.domains.reader, state: h.store.getState(), viewportRows: 20, width: 76,
-    }));
+    const screen = () =>
+        ink(
+            createElement(TuiOverlayView, {
+                reader: h.domains.reader,
+                state: h.store.getState(),
+                viewportRows: 20,
+                width: 76,
+            }),
+        );
     await h.dispatcher.dispatch({ type: "search.open" });
     await h.dispatcher.dispatch({ type: "search.append", text: "a👩‍💻b" });
     await press(h, "", { leftArrow: true });

@@ -25,7 +25,11 @@ import {
     rewriteWaitToolCall,
     workspaceGoalDefinition,
 } from "../../task/Public.js";
-import { mcpAppActionDefinition, mcpAppReentryDefinition, mcpAppOpenDefinition } from "../mcpapp/Definition.js";
+import {
+    mcpAppActionDefinition,
+    mcpAppReentryDefinition,
+    mcpAppOpenDefinition,
+} from "../mcpapp/Definition.js";
 import { installMcpAppOpen } from "../mcpapp/Open.js";
 import { installMcpAppAction } from "../mcpapp/index.js";
 import { installMcpAppReentry } from "../mcpapp/Reentry.js";
@@ -39,10 +43,7 @@ import type {
 import { createToolCallExecutionRuntime } from "../../toolcall/index.js";
 import type { WorkerTerminalPort } from "../../terminal/Api.js";
 import type { InstancePaths } from "./Paths.js";
-import {
-    InstanceToolCatalog,
-    type InstanceToolDefinitionRegistration,
-} from "./Tools.js";
+import { InstanceToolCatalog, type InstanceToolDefinitionRegistration } from "./Tools.js";
 
 interface InstanceStateDependencies {
     acquireLease(): { release(): void };
@@ -123,15 +124,13 @@ export class InstanceState {
                     releasedAt: new Date().toISOString(),
                     rows: session.rows,
                     terminalId: session.terminalId,
-                    ...(session.workspace === undefined
-                        ? {}
-                        : { workspace: session.workspace }),
+                    ...(session.workspace === undefined ? {} : { workspace: session.workspace }),
                 });
             },
         });
         if (typeof dependencies.terminal?.onNotification === "function") {
-            this.#terminalNotificationUnregister =
-                dependencies.terminal.onNotification((notification) => {
+            this.#terminalNotificationUnregister = dependencies.terminal.onNotification(
+                (notification) => {
                     if (
                         this.#retiring ||
                         notification.method !== "terminal.control" ||
@@ -141,21 +140,10 @@ export class InstanceState {
                     }
                     const registered = this.terminal.sessions.api
                         .list(instanceName)
-                        .some(
-                            (session) =>
-                                session.terminalId ===
-                                notification.params.terminalId,
-                        );
+                        .some((session) => session.terminalId === notification.params.terminalId);
                     if (registered) return;
-                    const {
-                        cols,
-                        cwd,
-                        generation,
-                        name,
-                        rows,
-                        terminalId,
-                        workspace,
-                    } = notification.params;
+                    const { cols, cwd, generation, name, rows, terminalId, workspace } =
+                        notification.params;
                     void appendEvent("terminal.controlReleased", {
                         ...(cols === undefined ? {} : { cols }),
                         ...(cwd === undefined ? {} : { cwd }),
@@ -166,12 +154,16 @@ export class InstanceState {
                         terminalId,
                         ...(workspace === undefined ? {} : { workspace }),
                     }).catch(() => undefined);
-                });
+                },
+            );
         }
         this.#workerToolRegistration = this.#toolDefinitions.register([]);
-        this.#domainToolRegistration = this.#toolDefinitions.register(
-            [workspaceGoalDefinition(), mcpAppActionDefinition(), mcpAppReentryDefinition(), mcpAppOpenDefinition()],
-        );
+        this.#domainToolRegistration = this.#toolDefinitions.register([
+            workspaceGoalDefinition(),
+            mcpAppActionDefinition(),
+            mcpAppReentryDefinition(),
+            mcpAppOpenDefinition(),
+        ]);
         this.toolCalls = createToolCallRuntime({
             resolveTarget: (target) => {
                 // Local calls already hold admission at the Host Route or
@@ -191,10 +183,7 @@ export class InstanceState {
             },
         });
         this.#toolCallUnregister = [
-            registerApprovalToolCallReview(
-                this.toolCalls.hooks,
-                this.approval.api,
-            ),
+            registerApprovalToolCallReview(this.toolCalls.hooks, this.approval.api),
             installWorkspaceGoalTool(this.toolCalls.hooks, this.task.api.goal),
             installMcpAppAction(this.toolCalls.hooks, {
                 approval: this.approval.api,
@@ -217,9 +206,14 @@ export class InstanceState {
         // Instance-owned executors and Wait effects are resolved after routing.
         // Caller hooks/adapters still travel through the existing Target Transport.
         const execute = this.toolCalls.lookupExecute(request.value.toolName);
-        const value = await rewriteWaitToolCall({
-            callId: request.callId, direction: "inbound", value: request.value,
-        }, this.task.api.wait);
+        const value = await rewriteWaitToolCall(
+            {
+                callId: request.callId,
+                direction: "inbound",
+                value: request.value,
+            },
+            this.task.api.wait,
+        );
         const handoff = isWaitHandoffCandidate(value);
         const { waitHandoff: _waitHandoff, ...context } = value.context;
         if (handoff) await this.task.beginWaitCall(request.callId);
@@ -233,9 +227,14 @@ export class InstanceState {
             },
             hooks: {
                 review: (input) => request.hooks.review(input),
-                rewrite: async (input) => rewriteWaitToolCall({
-                    ...input, value: await request.hooks.rewrite(input),
-                }, this.task.api.wait),
+                rewrite: async (input) =>
+                    rewriteWaitToolCall(
+                        {
+                            ...input,
+                            value: await request.hooks.rewrite(input),
+                        },
+                        this.task.api.wait,
+                    ),
             },
         });
     }
@@ -260,10 +259,7 @@ export class InstanceState {
     }
 
     async refreshTools(): Promise<void> {
-        if (this.#retiring)
-            throw new Error(
-                `Instance ${this.#instanceName} domains are retiring.`,
-            );
+        if (this.#retiring) throw new Error(`Instance ${this.#instanceName} domains are retiring.`);
         const identity = this.#endpoint.connectionIdentity;
         const definitions = await this.tools.refreshTools();
         if (this.#retiring || this.#endpoint.connectionIdentity !== identity) return;

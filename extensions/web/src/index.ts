@@ -35,8 +35,6 @@ export async function deactivate(): Promise<void> {
     }
 }
 
-export async function instanceGenerationRetired(event: {
-    instance: string;
-}): Promise<void> {
+export async function instanceGenerationRetired(event: { instance: string }): Promise<void> {
     await runtime?.retire(event.instance);
 }

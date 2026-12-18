@@ -48,15 +48,10 @@ test("Context observe capability exposes a narrow read-only projection with filt
         listContexts: async (query) => {
             forwarded.push(query);
             return contexts.filter((record) => {
-                if (
-                    query.status !== undefined &&
-                    record.status !== query.status
-                )
-                    return false;
+                if (query.status !== undefined && record.status !== query.status) return false;
                 return record.environments.some(
                     (environment) =>
-                        (query.instance === undefined ||
-                            environment.instance === query.instance) &&
+                        (query.instance === undefined || environment.instance === query.instance) &&
                         (query.workspace === undefined ||
                             environment.workspace === query.workspace),
                 );
@@ -65,10 +60,10 @@ test("Context observe capability exposes a narrow read-only projection with filt
     });
 
     // Observation is read-only: there is no create/update/delete surface to mutate Context.
-    assert.deepEqual(
-        Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(),
-        ["constructor", "list"],
-    );
+    assert.deepEqual(Object.getOwnPropertyNames(Object.getPrototypeOf(capability)).sort(), [
+        "constructor",
+        "list",
+    ]);
 
     assert.deepEqual(await capability.list({ workspace: "/repo/b" }), [
         {
@@ -84,15 +79,11 @@ test("Context observe capability exposes a narrow read-only projection with filt
         },
     ]);
     assert.deepEqual(
-        (await capability.list({ instance: "remote" })).map(
-            (record) => record.ctxId,
-        ),
+        (await capability.list({ instance: "remote" })).map((record) => record.ctxId),
         ["ctx-1"],
     );
     assert.deepEqual(
-        (await capability.list({ status: "expired" })).map(
-            (record) => record.ctxId,
-        ),
+        (await capability.list({ status: "expired" })).map((record) => record.ctxId),
         ["ctx-2"],
     );
 
@@ -116,8 +107,5 @@ test("Context observe capability rejects undeclared access", async () => {
         listContexts: async () => contexts,
     });
 
-    await assert.rejects(
-        capability.list(),
-        /did not declare the context\.observe capability/u,
-    );
+    await assert.rejects(capability.list(), /did not declare the context\.observe capability/u);
 });

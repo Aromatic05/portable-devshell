@@ -1,13 +1,5 @@
 import type { WorkerTcpConnectInput, WorkerExecProcessInput } from "../../../../Api.js";
-import {
-    Endpoint,
-    Stream,
-    type MessageStream,
-} from "@portable-devshell/shared";
-
-
-
-
+import { Endpoint, Stream, type MessageStream } from "@portable-devshell/shared";
 
 export class WorkerTunnel {
     readonly #endpoint: Endpoint;
@@ -18,17 +10,11 @@ export class WorkerTunnel {
         this.#workerHost = workerHost;
     }
 
-    connectTcp(
-        input: WorkerTcpConnectInput,
-        signal?: AbortSignal,
-    ): Promise<MessageStream> {
+    connectTcp(input: WorkerTcpConnectInput, signal?: AbortSignal): Promise<MessageStream> {
         return this.#open("network", "tcp", input, signal);
     }
 
-    execProcess(
-        input: WorkerExecProcessInput,
-        signal?: AbortSignal,
-    ): Promise<MessageStream> {
+    execProcess(input: WorkerExecProcessInput, signal?: AbortSignal): Promise<MessageStream> {
         return this.#open("process", "exec", input, signal);
     }
 
@@ -38,9 +24,7 @@ export class WorkerTunnel {
         input: object,
         signal?: AbortSignal,
     ): Promise<MessageStream> {
-        const protocol = new Stream(
-            await this.#endpoint.connect(this.#workerHost, port, signal),
-        );
+        const protocol = new Stream(await this.#endpoint.connect(this.#workerHost, port, signal));
         let stream: MessageStream;
         try {
             stream = await protocol.open(name, input, signal);

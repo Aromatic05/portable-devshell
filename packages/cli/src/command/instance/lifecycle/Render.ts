@@ -1,8 +1,6 @@
 import type { InstanceListEntry } from "@portable-devshell/shared";
 
-export function renderInstanceList(
-    instances: readonly InstanceListEntry[],
-): string {
+export function renderInstanceList(instances: readonly InstanceListEntry[]): string {
     if (instances.length === 0) {
         return "no instances\n";
     }
@@ -12,9 +10,7 @@ export function renderInstanceList(
 
 import type { InstanceSnapshot } from "@portable-devshell/shared";
 
-export function renderInstanceSnapshot(
-    snapshot: InstanceSnapshot,
-): string {
+export function renderInstanceSnapshot(snapshot: InstanceSnapshot): string {
     const lines = [
         `instance: ${snapshot.name}`,
         `status: ${snapshot.status}`,
@@ -24,10 +20,7 @@ export function renderInstanceSnapshot(
         `lastSeq: ${snapshot.lastSeq}`,
     ];
 
-    if (
-        snapshot.lastErrorCode !== undefined ||
-        snapshot.lastErrorMessage !== undefined
-    ) {
+    if (snapshot.lastErrorCode !== undefined || snapshot.lastErrorMessage !== undefined) {
         lines.push(`lastErrorCode: ${snapshot.lastErrorCode ?? "-"}`);
         lines.push(`lastErrorMessage: ${snapshot.lastErrorMessage ?? "-"}`);
     }
@@ -40,9 +33,7 @@ export function renderInstanceSnapshot(
         if (snapshot.reverse.linkMode !== undefined) {
             const details = [
                 snapshot.reverse.endpointScope,
-                snapshot.reverse.rttMs === undefined
-                    ? undefined
-                    : `${snapshot.reverse.rttMs}ms`,
+                snapshot.reverse.rttMs === undefined ? undefined : `${snapshot.reverse.rttMs}ms`,
             ].filter((part): part is string => part !== undefined);
             lines.push(
                 details.length > 0
@@ -53,12 +44,8 @@ export function renderInstanceSnapshot(
         lines.push(`reverseGeneration: ${snapshot.reverse.generation ?? "-"}`);
         lines.push(`reverseLastSeen: ${snapshot.reverse.lastSeenAt ?? "-"}`);
         if (snapshot.reverse.lastErrorCode !== undefined) {
-            lines.push(
-                `reverseLastErrorCode: ${snapshot.reverse.lastErrorCode}`,
-            );
-            lines.push(
-                `reverseLastErrorMessage: ${snapshot.reverse.lastErrorMessage ?? "-"}`,
-            );
+            lines.push(`reverseLastErrorCode: ${snapshot.reverse.lastErrorCode}`);
+            lines.push(`reverseLastErrorMessage: ${snapshot.reverse.lastErrorMessage ?? "-"}`);
         }
     }
 

@@ -8,7 +8,11 @@ import { McpProtocolRoute, type McpHostRouteEntry } from "../../../../src/protoc
 import type { McpHttpRoute } from "../../../../src/server/Api.ts";
 import { createTestMcpEndpoint } from "../../../ContextRuntime.ts";
 
-function makeEntry(name: string, path: string, auth: McpAuthConfig = { enabled: false, provider: "none" }): McpHostRouteEntry {
+function makeEntry(
+    name: string,
+    path: string,
+    auth: McpAuthConfig = { enabled: false, provider: "none" },
+): McpHostRouteEntry {
     return {
         auth,
         binding: new McpEndpointBinding(createTestMcpEndpoint({ instanceName: name })),
@@ -23,7 +27,9 @@ function recordingHttp() {
         if (path === failPath) throw new Error(`HTTP registration failed: ${path}`);
         const id = Symbol(path);
         entries.set(id, path);
-        return () => { entries.delete(id); };
+        return () => {
+            entries.delete(id);
+        };
     };
     const http = {
         registerMiddleware: (path: string) => install(path),
@@ -32,7 +38,9 @@ function recordingHttp() {
     return {
         http,
         paths: () => [...entries.values()].sort(),
-        reject: (path?: string) => { failPath = path; },
+        reject: (path?: string) => {
+            failPath = path;
+        },
     };
 }
 
@@ -55,7 +63,10 @@ test("Protocol replacement publishes and removes an entire instance route group"
     assert.deepEqual(protocol.list(), replaced);
     assert.deepEqual(port.paths(), ["/demo/mcp", "/demo/mcp/agy-session"]);
 
-    assert.throws(() => protocol.register("other", [makeEntry("other", "/demo/mcp")]), /Duplicate MCP route/u);
+    assert.throws(
+        () => protocol.register("other", [makeEntry("other", "/demo/mcp")]),
+        /Duplicate MCP route/u,
+    );
     assert.deepEqual(protocol.instanceNames(), ["demo"]);
     protocol.unregister("demo");
     assert.deepEqual(protocol.list(), []);
@@ -70,7 +81,10 @@ test("Protocol startup rolls back every mounted route when a later mount fails",
     port.reject("/second");
     assert.throws(() => protocol.start(), /HTTP registration failed/u);
     assert.deepEqual(port.paths(), []);
-    assert.deepEqual(protocol.list().map((entry) => entry.path), ["/first", "/second"]);
+    assert.deepEqual(
+        protocol.list().map((entry) => entry.path),
+        ["/first", "/second"],
+    );
     port.reject();
     protocol.start();
     assert.deepEqual(port.paths(), ["/first", "/second"]);
@@ -90,8 +104,12 @@ test("failed OAuth middleware or metadata registration releases the new Resource
                 else resources.delete(url.href);
             };
         },
-        protectedResourceMetadata() { return { authorization_servers: [] }; },
-        requestAuthHandler() { return (_req: unknown, _res: unknown, next: () => void) => next(); },
+        protectedResourceMetadata() {
+            return { authorization_servers: [] };
+        },
+        requestAuthHandler() {
+            return (_req: unknown, _res: unknown, next: () => void) => next();
+        },
     } as unknown as McpOAuthProtectedResource;
     const auth: McpAuthConfig = {
         enabled: true,
@@ -99,19 +117,24 @@ test("failed OAuth middleware or metadata registration releases the new Resource
         oauth2: { requiredScopes: ["mcp"], resourceName: "demo" },
     };
     const protocol = new McpProtocolRoute(port.http, {
-        oauth, publicBaseUrl: "https://controller.example/old",
+        oauth,
+        publicBaseUrl: "https://controller.example/old",
     });
     const original = makeEntry("demo", "/ok", auth);
     protocol.register("demo", [original]);
     protocol.start();
     assert.deepEqual([...resources.keys()], ["https://controller.example/old/ok"]);
 
-    for (const failingPath of [
-        "/.well-known/oauth-protected-resource/old/fail",
-        "/old/fail",
-    ]) {
+    for (const failingPath of ["/.well-known/oauth-protected-resource/old/fail", "/old/fail"]) {
         port.reject(failingPath);
-        assert.throws(() => protocol.register("demo", [makeEntry("demo", "/next", auth), makeEntry("demo", "/fail", auth)]), /HTTP registration failed/u);
+        assert.throws(
+            () =>
+                protocol.register("demo", [
+                    makeEntry("demo", "/next", auth),
+                    makeEntry("demo", "/fail", auth),
+                ]),
+            /HTTP registration failed/u,
+        );
         assert.equal(protocol.list()[0]?.binding, original.binding);
         assert.deepEqual([...resources.keys()], ["https://controller.example/old/ok"]);
         assert.deepEqual(port.paths(), ["/.well-known/oauth-protected-resource/old/ok", "/old/ok"]);
@@ -154,12 +177,15 @@ test("Protocol registers and cleans up all trusted OAuth resource origins", () =
     });
     protocol.register("demo", [makeEntry("demo", "/demo/mcp/agy-session", auth)]);
     protocol.start();
-    assert.deepEqual([...resources.keys()], [
-        "https://dev.example.com/demo/mcp/agy-session",
-        "https://alt.example.com/demo/mcp/agy-session",
-        "http://127.0.0.1:17890/demo/mcp/agy-session",
-        "http://localhost:17890/demo/mcp/agy-session",
-    ]);
+    assert.deepEqual(
+        [...resources.keys()],
+        [
+            "https://dev.example.com/demo/mcp/agy-session",
+            "https://alt.example.com/demo/mcp/agy-session",
+            "http://127.0.0.1:17890/demo/mcp/agy-session",
+            "http://localhost:17890/demo/mcp/agy-session",
+        ],
+    );
 
     protocol.stop();
     assert.deepEqual([...resources.keys()], []);

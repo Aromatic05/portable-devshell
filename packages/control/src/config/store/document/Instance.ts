@@ -25,11 +25,7 @@ export class ControlInstanceTomlDocument {
         rejectLegacyField(record, "workerBinaryPath", "is not supported");
         rejectLegacyField(record, "host", "is not supported; use ssh.command");
         rejectLegacyField(record, "remoteCwd", "is not supported");
-        rejectLegacyField(
-            record,
-            "sshBinary",
-            "is not supported; use ssh.command",
-        );
+        rejectLegacyField(record, "sshBinary", "is not supported; use ssh.command");
         const { version: _version, ...versionless } = record;
         // Retire persisted v4 selectors (mcp.contextMode and legacy array extensions.model) on read
         // while preserving per-instance `[extensions.<id>]` toggle tables.
@@ -41,8 +37,10 @@ export class ControlInstanceTomlDocument {
             !Array.isArray(extensions) &&
             Array.isArray((extensions as Record<string, unknown>).model)
         ) {
-            const { model: _retiredModel, ...remainingExtensions } =
-                extensions as Record<string, unknown>;
+            const { model: _retiredModel, ...remainingExtensions } = extensions as Record<
+                string,
+                unknown
+            >;
             if (Object.keys(remainingExtensions).length === 0) {
                 delete cleaned.extensions;
             } else {
@@ -72,7 +70,8 @@ export class ControlInstanceTomlDocument {
             tags: instance.tags,
             enabled: instance.enabled,
             provider: instance.provider,
-            reverseInviteReservation: instance.provider === "reverse" ? instance.reverseInviteReservation : undefined,
+            reverseInviteReservation:
+                instance.provider === "reverse" ? instance.reverseInviteReservation : undefined,
             container: instance.container,
             ssh: instance.ssh,
             dockerBinary: instance.dockerBinary,
@@ -88,10 +87,7 @@ export class ControlInstanceTomlDocument {
                         ? Input.compact(instance.mcp.auth.oauth2)
                         : undefined,
                 path: instance.mcp.path,
-                token:
-                    instance.mcp.auth.mode === "token"
-                        ? instance.mcp.auth.token
-                        : undefined,
+                token: instance.mcp.auth.mode === "token" ? instance.mcp.auth.token : undefined,
             },
             logs: instance.logs,
             approvalPolicy: instance.approvalPolicy,
@@ -114,17 +110,8 @@ function readDocumentVersion(value: unknown): number {
     return value;
 }
 
-function rejectLegacyField(
-    record: Record<string, unknown>,
-    key: string,
-    message: string,
-): void {
+function rejectLegacyField(record: Record<string, unknown>, key: string, message: string): void {
     if (record[key] !== undefined) {
-        throw configInputError(
-            "parse",
-            [key],
-            "config.document.legacyField",
-            message,
-        );
+        throw configInputError("parse", [key], "config.document.legacyField", message);
     }
 }

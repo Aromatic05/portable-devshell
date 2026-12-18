@@ -3,9 +3,7 @@ import type { JsonValue } from "@portable-devshell/shared";
 
 import type { TuiAppState } from "../store/Model.js";
 
-export function cloneRecord(
-    value: Record<string, JsonValue>,
-): Record<string, JsonValue> {
+export function cloneRecord(value: Record<string, JsonValue>): Record<string, JsonValue> {
     return JSON.parse(JSON.stringify(value)) as Record<string, JsonValue>;
 }
 
@@ -17,17 +15,10 @@ export function editorDraft(
     return Input.asRecord(state.ui.formDrafts[key]) ?? fallback;
 }
 
-export function readPath(
-    record: Record<string, JsonValue>,
-    path: string,
-): JsonValue | undefined {
+export function readPath(record: Record<string, JsonValue>, path: string): JsonValue | undefined {
     let current: JsonValue | Record<string, JsonValue> | undefined = record;
     for (const segment of path.split(".")) {
-        if (
-            typeof current !== "object" ||
-            current === null ||
-            Array.isArray(current)
-        ) {
+        if (typeof current !== "object" || current === null || Array.isArray(current)) {
             return undefined;
         }
         current = current[segment] as JsonValue | undefined;
@@ -63,8 +54,7 @@ export function deletePath(
     let current: Record<string, JsonValue> | undefined = copy;
 
     for (const segment of segments.slice(0, -1)) {
-        current =
-            current === undefined ? undefined : Input.asRecord(current[segment]);
+        current = current === undefined ? undefined : Input.asRecord(current[segment]);
         if (current === undefined) {
             return copy;
         }

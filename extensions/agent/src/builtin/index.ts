@@ -54,9 +54,7 @@ let activeProviderManager: AgentProviderManager | undefined;
 
 export async function activate(context: ExtensionContext): Promise<void> {
     if (activeRuntime !== undefined)
-        throw new Error(
-            "Agent Extension is already active in this generation.",
-        );
+        throw new Error("Agent Extension is already active in this generation.");
     const processes = context.capabilities.processes;
     if (processes === undefined) {
         throw new Error("Agent Extension requires the processes capability.");
@@ -81,8 +79,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
     });
     const runtime = new AgentExtensionRuntime(context, {
         registry: providerRegistry,
-        resolveProvider: async (requested) =>
-            await providerManager.resolveProvider(requested),
+        resolveProvider: async (requested) => await providerManager.resolveProvider(requested),
     });
     try {
         await providerManager.initialize();
@@ -104,16 +101,8 @@ export async function activate(context: ExtensionContext): Promise<void> {
                 }),
             }),
         );
-        context.register(
-            webPages,
-            "agent",
-            createAgentWebPage(providerManager),
-        );
-        context.register(
-            tuiPages,
-            "agent",
-            createAgentTuiPage(providerManager),
-        );
+        context.register(webPages, "agent", createAgentWebPage(providerManager));
+        context.register(tuiPages, "agent", createAgentTuiPage(providerManager));
         activeRuntime = runtime;
         activeProviderManager = providerManager;
     } catch (error) {
@@ -162,8 +151,7 @@ function createProviderDefinitions(
             id: OPENCODE_PROVIDER_ID,
             install: async (runtime, options) =>
                 await packages.install(runtime, openCodePackage, options),
-            isInstalled: async (runtime) =>
-                await packages.isInstalled(runtime, openCodePackage),
+            isInstalled: async (runtime) => await packages.isInstalled(runtime, openCodePackage),
             name: "OpenCode",
             remove: async (runtime) => await packages.remove(runtime),
             version: OPENCODE_PROVIDER_VERSION,
@@ -187,9 +175,7 @@ function createAgentWebPage(providers: AgentProviderManager): WebPageBinding {
     return async (request, invocation) => {
         invocation.signal.throwIfAborted();
         if (request.kind === "action") {
-            throw new Error(
-                "Agent provider mutations are restricted to the local Control owner.",
-            );
+            throw new Error("Agent provider mutations are restricted to the local Control owner.");
         }
         const [records, defaultProvider] = await Promise.all([
             providers.list(),
@@ -207,9 +193,7 @@ function createAgentWebPage(providers: AgentProviderManager): WebPageBinding {
                         { id: "error", label: "Error" },
                     ],
                     id: "providers",
-                    rows: records.map((record) =>
-                        agentWebProviderRow(record, defaultProvider),
-                    ),
+                    rows: records.map((record) => agentWebProviderRow(record, defaultProvider)),
                     title: "Providers",
                 },
             ],
@@ -225,15 +209,11 @@ function agentWebProviderRow(
         cells: {
             default: {
                 text: defaultProvider === record.id ? "yes" : "—",
-                ...(defaultProvider === record.id
-                    ? { tone: "success" as const }
-                    : {}),
+                ...(defaultProvider === record.id ? { tone: "success" as const } : {}),
             },
             error: {
                 text: record.error ?? "—",
-                ...(record.error === undefined
-                    ? {}
-                    : { tone: "danger" as const }),
+                ...(record.error === undefined ? {} : { tone: "danger" as const }),
             },
             installed: {
                 text: record.installedVersion ?? "—",
@@ -261,26 +241,18 @@ function createAgentTuiPage(providers: AgentProviderManager): TuiPageBinding {
         invocation.signal.throwIfAborted();
         if (request.kind === "action") {
             if (!invocation.localOwner) {
-                throw new Error(
-                    "Agent provider mutations require the local Control owner.",
-                );
+                throw new Error("Agent provider mutations require the local Control owner.");
             }
             if (request.itemId === undefined)
                 throw new TypeError("Agent TUI action requires a provider id.");
-            await applyAgentProviderAction(
-                providers,
-                request.actionId,
-                request.itemId,
-            );
+            await applyAgentProviderAction(providers, request.actionId, request.itemId);
         }
         const [records, defaultProvider] = await Promise.all([
             providers.list(),
             providers.getDefault(),
         ]);
         return {
-            items: records.map((record) =>
-                agentTuiProviderItem(record, defaultProvider),
-            ),
+            items: records.map((record) => agentTuiProviderItem(record, defaultProvider)),
         };
     };
 }
@@ -310,15 +282,11 @@ function agentTuiProviderItem(
         detail: [
             { text: `state ${record.state}` },
             { text: `enabled ${record.enabled ? "yes" : "no"}` },
-            ...(record.version === undefined
-                ? []
-                : [{ text: `version ${record.version}` }]),
+            ...(record.version === undefined ? [] : [{ text: `version ${record.version}` }]),
             ...(record.installedVersion === undefined
                 ? []
                 : [{ text: `installed ${record.installedVersion}` }]),
-            ...(isDefault
-                ? [{ text: "default yes", tone: "success" as const }]
-                : []),
+            ...(isDefault ? [{ text: "default yes", tone: "success" as const }] : []),
             ...(record.error === undefined
                 ? []
                 : [{ text: `error ${record.error}`, tone: "danger" as const }]),

@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-    Client,
-    StreamableHTTPClientTransport,
-} from "@modelcontextprotocol/client";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
     createTuiDomainSession,
     TuiControlSession,
@@ -33,10 +30,13 @@ export async function runTestspaceCommentSmoke({
         reconnect: () => session.reconnect(),
         store: session.store,
     });
-    const mcp = new Client({
-        name: "portable-devshell-testspace-comment-smoke",
-        version: "0.0.0",
-    }, { versionNegotiation: { mode: "auto" } });
+    const mcp = new Client(
+        {
+            name: "portable-devshell-testspace-comment-smoke",
+            version: "0.0.0",
+        },
+        { versionNegotiation: { mode: "auto" } },
+    );
     try {
         await session.start();
         await waitFor(
@@ -66,20 +66,18 @@ export async function runTestspaceCommentSmoke({
         await waitFor(
             () =>
                 domains.messages.state.instances[instance]?.messages.some(
-                        (message) =>
-                            message.ctxId === ctxId &&
-                            message.text === marker &&
-                            message.status === "sent",
-                    ) === true,
+                    (message) =>
+                        message.ctxId === ctxId &&
+                        message.text === marker &&
+                        message.status === "sent",
+                ) === true,
             "TUI operation did not publish the queued Comment",
         );
         const queued = domains.messages.state.instances[instance]?.messages.find(
-                (message) => message.ctxId === ctxId && message.text === marker,
-            );
+            (message) => message.ctxId === ctxId && message.text === marker,
+        );
         if (queued === undefined) {
-            throw new Error(
-                "queued Comment disappeared from the TUI Message ViewModel",
-            );
+            throw new Error("queued Comment disappeared from the TUI Message ViewModel");
         }
 
         const result = await mcp.callTool({
@@ -96,8 +94,7 @@ export async function runTestspaceCommentSmoke({
             .map((block) => block.text)
             .join("\n");
         const hasComment =
-            (Array.isArray(comments) && comments.includes(marker)) ||
-            resultText.includes(marker);
+            (Array.isArray(comments) && comments.includes(marker)) || resultText.includes(marker);
         if (!hasComment) {
             throw new Error(
                 `MCP tool result did not contain the queued Comment: ${JSON.stringify(result.structuredContent ?? result.content)}`,
@@ -107,11 +104,11 @@ export async function runTestspaceCommentSmoke({
         await waitFor(
             () =>
                 domains.messages.state.instances[instance]?.messages.some(
-                        (message) =>
-                            message.id === queued.id &&
-                            message.status === "delivered" &&
-                            typeof message.callId === "string",
-                    ) === true,
+                    (message) =>
+                        message.id === queued.id &&
+                        message.status === "delivered" &&
+                        typeof message.callId === "string",
+                ) === true,
             () => {
                 return [
                     "TUI Message ViewModel did not observe the delivered Comment",
@@ -122,8 +119,8 @@ export async function runTestspaceCommentSmoke({
             },
         );
         const delivered = domains.messages.state.instances[instance]?.messages.find(
-                (message) => message.id === queued.id,
-            );
+            (message) => message.id === queued.id,
+        );
         return {
             callId: delivered?.callId,
             ctxId,

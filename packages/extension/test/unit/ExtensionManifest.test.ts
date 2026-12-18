@@ -178,13 +178,11 @@ test("Extension manifest keeps owned Config separate from scoped config.core aut
 
 test("worker.delegate and worker.execute are independent controlled Worker capabilities", () => {
     assert.deepEqual(
-        parseExtensionManifest({ ...base, capabilities: ["worker.delegate"] })
-            .capabilities,
+        parseExtensionManifest({ ...base, capabilities: ["worker.delegate"] }).capabilities,
         ["worker.delegate"],
     );
     assert.deepEqual(
-        parseExtensionManifest({ ...base, capabilities: ["worker.execute"] })
-            .capabilities,
+        parseExtensionManifest({ ...base, capabilities: ["worker.execute"] }).capabilities,
         ["worker.execute"],
     );
 });
@@ -199,27 +197,17 @@ test("Extension manifest rejects the retired v4 capability names", () => {
         "workers",
     ]) {
         assert.throws(
-            () =>
-                parseExtensionManifest({ ...base, capabilities: [capability] }),
+            () => parseExtensionManifest({ ...base, capabilities: [capability] }),
             /Unknown Extension capability/u,
         );
     }
 });
 
 test("Extension manifest always requires activation regardless of schema version", () => {
-    assert.equal(
-        parseExtensionManifest({ ...base, activation: "eager" }).activation,
-        "eager",
-    );
-    assert.throws(
-        () => parseExtensionManifest({ ...base, activation: "startup" }),
-        /activation/u,
-    );
+    assert.equal(parseExtensionManifest({ ...base, activation: "eager" }).activation, "eager");
+    assert.throws(() => parseExtensionManifest({ ...base, activation: "startup" }), /activation/u);
     const { activation: _activation, ...withoutActivation } = base;
-    assert.throws(
-        () => parseExtensionManifest(withoutActivation),
-        /activation/u,
-    );
+    assert.throws(() => parseExtensionManifest(withoutActivation), /activation/u);
     assert.throws(
         () =>
             parseExtensionManifest({
@@ -231,20 +219,35 @@ test("Extension manifest always requires activation regardless of schema version
 });
 
 test("lazy manifest idle eviction is explicit and requires the compatible schema", () => {
-    assert.equal(parseExtensionManifest({ ...base, activation: "lazy", idleTimeoutMs: 5000 }).idleTimeoutMs, 5000);
+    assert.equal(
+        parseExtensionManifest({ ...base, activation: "lazy", idleTimeoutMs: 5000 }).idleTimeoutMs,
+        5000,
+    );
     assert.equal(parseExtensionManifest(base).idleTimeoutMs, undefined);
     for (const idleTimeoutMs of [0, -1, 1.5, Infinity, 0x8000_0000, "5000"]) {
-        assert.throws(() => parseExtensionManifest({ ...base, activation: "lazy", idleTimeoutMs }), /idleTimeoutMs/u);
+        assert.throws(
+            () => parseExtensionManifest({ ...base, activation: "lazy", idleTimeoutMs }),
+            /idleTimeoutMs/u,
+        );
     }
-    assert.throws(() => parseExtensionManifest({ ...base, activation: "eager", idleTimeoutMs: 5000 }), /idleTimeoutMs/u);
-    assert.throws(() => parseExtensionManifest({ ...base, schemaVersion: "1.1.0", activation: "lazy", idleTimeoutMs: 5000 }), /schemaVersion/u);
+    assert.throws(
+        () => parseExtensionManifest({ ...base, activation: "eager", idleTimeoutMs: 5000 }),
+        /idleTimeoutMs/u,
+    );
+    assert.throws(
+        () =>
+            parseExtensionManifest({
+                ...base,
+                schemaVersion: "1.1.0",
+                activation: "lazy",
+                idleTimeoutMs: 5000,
+            }),
+        /schemaVersion/u,
+    );
 });
 
 test("Extension manifest does not preserve the unreleased v2 or contribution-as-capability ABI", () => {
-    assert.throws(
-        () => parseExtensionManifest({ ...base, apiVersion: 2 }),
-        /apiVersion/u,
-    );
+    assert.throws(() => parseExtensionManifest({ ...base, apiVersion: 2 }), /apiVersion/u);
     for (const capability of [
         "command",
         "rpc",
@@ -255,22 +258,15 @@ test("Extension manifest does not preserve the unreleased v2 or contribution-as-
         "comment",
     ]) {
         assert.throws(
-            () =>
-                parseExtensionManifest({ ...base, capabilities: [capability] }),
+            () => parseExtensionManifest({ ...base, capabilities: [capability] }),
             /Unknown Extension capability/u,
         );
     }
 });
 
 test("Extension manifest rejects invalid ids, escaping entry paths and duplicate capabilities", () => {
-    assert.throws(
-        () => parseExtensionManifest({ ...base, id: "Bad_ID" }),
-        /id/u,
-    );
-    assert.throws(
-        () => parseExtensionManifest({ ...base, entry: "../escape.mjs" }),
-        /entry/u,
-    );
+    assert.throws(() => parseExtensionManifest({ ...base, id: "Bad_ID" }), /id/u);
+    assert.throws(() => parseExtensionManifest({ ...base, entry: "../escape.mjs" }), /entry/u);
     assert.throws(
         () =>
             parseExtensionManifest({
@@ -302,10 +298,7 @@ test("Extension manifest validates Extension Point identities while preserving p
             parseExtensionManifest({
                 ...base,
                 extensions: {
-                    "capability.objects": [
-                        { id: "example" },
-                        { id: "example" },
-                    ],
+                    "capability.objects": [{ id: "example" }, { id: "example" }],
                 },
             }),
         /duplicate ids/u,
@@ -335,14 +328,8 @@ test("Extension manifest accepts compatible same-major string versions and rejec
         }).apiVersion,
         "5.0.0",
     );
-    assert.throws(
-        () => parseExtensionManifest({ ...base, apiVersion: 5 }),
-        /apiVersion/u,
-    );
-    assert.throws(
-        () => parseExtensionManifest({ ...base, schemaVersion: 1 }),
-        /schemaVersion/u,
-    );
+    assert.throws(() => parseExtensionManifest({ ...base, apiVersion: 5 }), /apiVersion/u);
+    assert.throws(() => parseExtensionManifest({ ...base, schemaVersion: 1 }), /schemaVersion/u);
     assert.throws(
         () =>
             parseExtensionManifest({
@@ -362,10 +349,7 @@ test("Extension manifest accepts compatible same-major string versions and rejec
 });
 
 test("Extension manifest rejects unknown fields and unsupported schema versions", () => {
-    assert.throws(
-        () => parseExtensionManifest({ ...base, extra: true }),
-        /Unknown/u,
-    );
+    assert.throws(() => parseExtensionManifest({ ...base, extra: true }), /Unknown/u);
     assert.throws(
         () =>
             parseExtensionManifest({

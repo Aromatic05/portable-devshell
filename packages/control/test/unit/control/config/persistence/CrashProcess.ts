@@ -17,20 +17,29 @@ export function runPersistenceProcess(source: string, input: unknown, crash = fa
     // Nested processes must not emit Node's binary test-runner protocol.
     delete environment.NODE_TEST_CONTEXT;
     try {
-        const result = spawnSync(process.execPath, [
-            "--import", "tsx",
-            "--import", new URL("packages/mcp/test/RegisterWorkspacePackages.mjs", root).href,
-            "--input-type=module", "-e", source, JSON.stringify(input),
-        ], {
-            cwd: fileURLToPath(root),
-            encoding: "utf8",
-            stdio: ["ignore", stdout, stderr],
-            env: {
-                ...environment,
-                TSX_TSCONFIG_PATH: fileURLToPath(new URL("tsconfig.test.json", root)),
+        const result = spawnSync(
+            process.execPath,
+            [
+                "--import",
+                "tsx",
+                "--import",
+                new URL("packages/mcp/test/RegisterWorkspacePackages.mjs", root).href,
+                "--input-type=module",
+                "-e",
+                source,
+                JSON.stringify(input),
+            ],
+            {
+                cwd: fileURLToPath(root),
+                encoding: "utf8",
+                stdio: ["ignore", stdout, stderr],
+                env: {
+                    ...environment,
+                    TSX_TSCONFIG_PATH: fileURLToPath(new URL("tsconfig.test.json", root)),
+                },
+                timeout: 20_000,
             },
-            timeout: 20_000,
-        });
+        );
         const diagnostic = readFileSync(join(capture, "stderr"), "utf8");
         assert.equal(result.error, undefined);
         assert.equal(result.signal, crash ? "SIGKILL" : null, diagnostic);

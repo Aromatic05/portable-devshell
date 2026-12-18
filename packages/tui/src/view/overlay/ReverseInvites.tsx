@@ -16,25 +16,15 @@ export interface TuiOverlayReverseInvitesProps {
     width: number;
 }
 
-export function TuiOverlayReverseInvites(
-    props: TuiOverlayReverseInvitesProps,
-) {
+export function TuiOverlayReverseInvites(props: TuiOverlayReverseInvitesProps) {
     const { overlay, viewportRows, width } = props;
     const innerWidth = Math.max(1, width - 4);
 
     if (overlay.form !== undefined) {
-        return (
-            <CreateInviteForm
-                form={overlay.form}
-                innerWidth={innerWidth}
-                width={width}
-            />
-        );
+        return <CreateInviteForm form={overlay.form} innerWidth={innerWidth} width={width} />;
     }
 
-    const headerExtra = overlay.loading
-        ? " (loading...)"
-        : ` (${overlay.invites.length})`;
+    const headerExtra = overlay.loading ? " (loading...)" : ` (${overlay.invites.length})`;
     const reservedRows =
         4 +
         (overlay.error === undefined ? 0 : 1) +
@@ -42,15 +32,8 @@ export function TuiOverlayReverseInvites(
         (overlay.invites.length > 0 ? 4 : 0);
     const listRows = Math.max(1, viewportRows - reservedRows);
     const selected = overlay.invites[overlay.selectedIndex];
-    const windowStart = computeWindowStart(
-        overlay.selectedIndex,
-        overlay.invites.length,
-        listRows,
-    );
-    const visibleInvites = overlay.invites.slice(
-        windowStart,
-        windowStart + listRows,
-    );
+    const windowStart = computeWindowStart(overlay.selectedIndex, overlay.invites.length, listRows);
+    const visibleInvites = overlay.invites.slice(windowStart, windowStart + listRows);
 
     return (
         <Box
@@ -64,15 +47,11 @@ export function TuiOverlayReverseInvites(
             {overlay.error !== undefined ? (
                 <Text color="red">{`Error: ${overlay.error}`}</Text>
             ) : null}
-            {overlay.status !== undefined ? (
-                <Text color="yellow">{overlay.status}</Text>
-            ) : null}
+            {overlay.status !== undefined ? <Text color="yellow">{overlay.status}</Text> : null}
             {overlay.loading && overlay.invites.length === 0 ? (
                 <Text color="cyan">Loading reverse invites...</Text>
             ) : overlay.invites.length === 0 ? (
-                <Text dimColor>
-                    No reverse invites found. Press c to create one.
-                </Text>
+                <Text dimColor>No reverse invites found. Press c to create one.</Text>
             ) : (
                 <Box flexDirection="column">
                     {visibleInvites.map((invite, offset) => {
@@ -86,14 +65,8 @@ export function TuiOverlayReverseInvites(
                                 : rowText;
                         return (
                             <Text
-                                backgroundColor={
-                                    isSelected ? "cyan" : undefined
-                                }
-                                color={
-                                    isSelected
-                                        ? "black"
-                                        : inviteStatusColor(status)
-                                }
+                                backgroundColor={isSelected ? "cyan" : undefined}
+                                color={isSelected ? "black" : inviteStatusColor(status)}
                                 key={invite.inviteId}
                             >
                                 {display}
@@ -104,18 +77,14 @@ export function TuiOverlayReverseInvites(
             )}
             {selected !== undefined ? (
                 <Box flexDirection="column" marginTop={1}>
-                    {formatSelectedInviteDetails(selected, innerWidth).map(
-                        (line, idx) => (
-                            <Text dimColor={idx > 0} key={idx}>
-                                {line}
-                            </Text>
-                        ),
-                    )}
+                    {formatSelectedInviteDetails(selected, innerWidth).map((line, idx) => (
+                        <Text dimColor={idx > 0} key={idx}>
+                            {line}
+                        </Text>
+                    ))}
                 </Box>
             ) : null}
-            <Text dimColor>
-                ↑↓/jk select · c create · x revoke · r refresh · Esc close
-            </Text>
+            <Text dimColor>↑↓/jk select · c create · x revoke · r refresh · Esc close</Text>
         </Box>
     );
 }
@@ -143,9 +112,7 @@ function CreateInviteForm(props: {
             width={width}
         >
             <Text bold>Create Reverse Invite</Text>
-            <Text dimColor>
-                Generate a time-limited invite to enroll remote Reverse workers.
-            </Text>
+            <Text dimColor>Generate a time-limited invite to enroll remote Reverse workers.</Text>
             <FormFieldLine
                 focused={form.focusedField === "label"}
                 label="Label (optional)"
@@ -167,15 +134,9 @@ function CreateInviteForm(props: {
                 }
                 value={form.ttlSeconds}
             />
-            {form.submitting === true ? (
-                <Text color="cyan">Creating invite...</Text>
-            ) : null}
-            {form.error !== undefined ? (
-                <Text color="red">{`Error: ${form.error}`}</Text>
-            ) : null}
-            <Text dimColor>
-                Tab/↑↓ field · ←→ preset/step · Enter create · Esc back
-            </Text>
+            {form.submitting === true ? <Text color="cyan">Creating invite...</Text> : null}
+            {form.error !== undefined ? <Text color="red">{`Error: ${form.error}`}</Text> : null}
+            <Text dimColor>Tab/↑↓ field · ←→ preset/step · Enter create · Esc back</Text>
         </Box>
     );
 }
@@ -189,11 +150,7 @@ function FormFieldLine(props: {
 }) {
     const prefix = props.focused ? "> " : "  ";
     const displayValue =
-        props.value.length > 0
-            ? props.value
-            : props.focused
-              ? ""
-              : (props.placeholder ?? "-");
+        props.value.length > 0 ? props.value : props.focused ? "" : (props.placeholder ?? "-");
     const cursor = props.focused ? "█" : "";
     return (
         <Text
@@ -203,27 +160,17 @@ function FormFieldLine(props: {
     );
 }
 
-function formatInviteRow(
-    invite: ReverseInviteRecord,
-    status: TuiReverseInviteStatus,
-): string {
+function formatInviteRow(invite: ReverseInviteRecord, status: TuiReverseInviteStatus): string {
     const label = invite.label ?? "-";
     const devices =
-        invite.enrolledInstances.length === 0
-            ? "-"
-            : invite.enrolledInstances.join(", ");
+        invite.enrolledInstances.length === 0 ? "-" : invite.enrolledInstances.join(", ");
     return `${invite.inviteId} | ${label} | ${status} | ${invite.usedCount}/${invite.maxUses} | exp ${invite.expiresAt} | devices: ${devices}`;
 }
 
-function formatSelectedInviteDetails(
-    invite: ReverseInviteRecord,
-    width: number,
-): string[] {
+function formatSelectedInviteDetails(invite: ReverseInviteRecord, width: number): string[] {
     const status = reverseInviteStatus(invite);
     const enrolled =
-        invite.enrolledInstances.length === 0
-            ? "none"
-            : invite.enrolledInstances.join(", ");
+        invite.enrolledInstances.length === 0 ? "none" : invite.enrolledInstances.join(", ");
     const lines = [
         `Selected: ${invite.inviteId} (${invite.label ?? "-"}) · ${status} · uses ${invite.usedCount}/${invite.maxUses}`,
         `Expires: ${invite.expiresAt} · Enrolled: ${enrolled}`,
@@ -231,9 +178,7 @@ function formatSelectedInviteDetails(
     return lines.flatMap((line) => wrapTerminalText(line, width)).slice(0, 3);
 }
 
-function inviteStatusColor(
-    status: TuiReverseInviteStatus,
-): "green" | "red" | "yellow" | "gray" {
+function inviteStatusColor(status: TuiReverseInviteStatus): "green" | "red" | "yellow" | "gray" {
     switch (status) {
         case "active":
             return "green";
@@ -246,11 +191,7 @@ function inviteStatusColor(
     }
 }
 
-function computeWindowStart(
-    selectedIndex: number,
-    total: number,
-    rows: number,
-): number {
+function computeWindowStart(selectedIndex: number, total: number, rows: number): number {
     if (total <= rows) return 0;
     return Math.max(0, Math.min(selectedIndex - rows + 1, total - rows));
 }

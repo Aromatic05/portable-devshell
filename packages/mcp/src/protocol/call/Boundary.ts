@@ -1,14 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import {
-    createRemoteError,
-    runtimeErrorCodes,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import { createRemoteError, runtimeErrorCodes, type JsonValue } from "@portable-devshell/shared";
 
-export function mcpEndpointToolNotExposed(
-    toolName: string,
-    instanceName: string,
-) {
+export function mcpEndpointToolNotExposed(toolName: string, instanceName: string) {
     return createRemoteError({
         code: runtimeErrorCodes.toolSchemaUnavailable,
         details: { instance: instanceName, toolName },
@@ -17,9 +10,7 @@ export function mcpEndpointToolNotExposed(
     });
 }
 
-export function throwIfMcpEndpointAborted(
-    signal: AbortSignal | undefined,
-): void {
+export function throwIfMcpEndpointAborted(signal: AbortSignal | undefined): void {
     if (signal?.aborted === true) {
         throw mcpEndpointCancellationError(signal.reason);
     }
@@ -34,8 +25,7 @@ export async function waitForMcpEndpointAbortable<T>(
         return await operation;
     }
     return await new Promise<T>((resolve, reject) => {
-        const onAbort = () =>
-            reject(mcpEndpointCancellationError(signal.reason));
+        const onAbort = () => reject(mcpEndpointCancellationError(signal.reason));
         signal.addEventListener("abort", onAbort, { once: true });
         void operation
             .then(resolve, reject)
@@ -69,9 +59,7 @@ export function presentMcpEndpointResult(
     };
     return new McpNativeToolResult({
         content: envelope.content,
-        ...(envelope.isError === undefined
-            ? {}
-            : { isError: envelope.isError }),
+        ...(envelope.isError === undefined ? {} : { isError: envelope.isError }),
         structuredContent: envelope.structuredContent,
     });
 }

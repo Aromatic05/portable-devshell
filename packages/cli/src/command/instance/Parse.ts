@@ -3,9 +3,7 @@ import { CliRenderError } from "../../app/Failure.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { renderInstanceUsage, renderWatchUsage } from "../Usage.js";
 
-export function parseInstanceCommand(
-    argv: readonly string[],
-): CliParsedCommand {
+export function parseInstanceCommand(argv: readonly string[]): CliParsedCommand {
     switch (argv[0]) {
         case "help":
         case "--help":
@@ -14,8 +12,7 @@ export function parseInstanceCommand(
         case "create":
             return CliArgs.expectNoExtra(argv, { kind: "instance.create" });
         case "cleanup":
-            if (argv[1] === "list" && argv.length === 2)
-                return { kind: "instance.cleanup.list" };
+            if (argv[1] === "list" && argv.length === 2) return { kind: "instance.cleanup.list" };
             if (argv[1] === "retry" && argv.length === 3)
                 return {
                     kind: "instance.cleanup.retry",
@@ -81,15 +78,13 @@ export function parseWatchCommand(argv: readonly string[]): CliParsedCommand {
         case "-h":
             return CliArgs.expectNoExtra(argv, { kind: "watch.help" });
         case "logs":
-            if (argv.length !== 2)
-                throw CliRenderError.usage("watch logs requires <instance>");
+            if (argv.length !== 2) throw CliRenderError.usage("watch logs requires <instance>");
             return {
                 instance: CliArgs.required(argv[1], "instance name is required"),
                 kind: "watch.logs",
             };
         case "status":
-            if (argv.length !== 2)
-                throw CliRenderError.usage("watch status requires <instance>");
+            if (argv.length !== 2) throw CliRenderError.usage("watch status requires <instance>");
             return {
                 instance: CliArgs.required(argv[1], "instance name is required"),
                 kind: "watch.status",
@@ -110,8 +105,7 @@ function expectInstance(
         | "instance.status"
         | "instance.stop",
 ): CliParsedCommand {
-    if (argv.length !== 2)
-        throw CliRenderError.usage(`${kind.split(".")[1]} requires <instance>`);
+    if (argv.length !== 2) throw CliRenderError.usage(`${kind.split(".")[1]} requires <instance>`);
     return {
         instance: CliArgs.required(argv[1], "instance name is required"),
         kind,
@@ -119,11 +113,9 @@ function expectInstance(
 }
 function expectReverse(
     argv: readonly string[],
-    kind:
-        "instance.deviceCode" | "instance.rotateToken" | "instance.revokeToken",
+    kind: "instance.deviceCode" | "instance.rotateToken" | "instance.revokeToken",
 ): CliParsedCommand {
-    if (argv.length !== 2)
-        throw CliRenderError.usage(`${argv[0]} requires <instance>`);
+    if (argv.length !== 2) throw CliRenderError.usage(`${argv[0]} requires <instance>`);
     return {
         instance: CliArgs.required(argv[1], "instance name is required"),
         kind,
@@ -256,17 +248,26 @@ function parseEnvSetCommand(args: readonly string[]): CliParsedCommand {
     for (let index = 0; index < args.length; index += 1) {
         const token = args[index]!;
         if (token === "--instance" || token === "-i") {
-            instance = CliArgs.required(args[index + 1], "instance env set: --instance requires a value");
+            instance = CliArgs.required(
+                args[index + 1],
+                "instance env set: --instance requires a value",
+            );
             index += 1;
             continue;
         }
         if (token === "--workspace" || token === "-w") {
-            workspace = CliArgs.required(args[index + 1], "instance env set: --workspace requires a value");
+            workspace = CliArgs.required(
+                args[index + 1],
+                "instance env set: --workspace requires a value",
+            );
             index += 1;
             continue;
         }
         if (token === "--description" || token === "-d") {
-            description = CliArgs.required(args[index + 1], "instance env set: --description requires a value");
+            description = CliArgs.required(
+                args[index + 1],
+                "instance env set: --description requires a value",
+            );
             index += 1;
             continue;
         }
@@ -347,9 +348,7 @@ function parseInstanceInviteCommand(argv: readonly string[]): CliParsedCommand {
             );
         case "list":
             if (rest.length !== 0) {
-                throw CliRenderError.usage(
-                    "instance invite list accepts no arguments",
-                );
+                throw CliRenderError.usage("instance invite list accepts no arguments");
             }
             return { kind: "instance.invite.list" };
         case "create":
@@ -363,9 +362,7 @@ function parseInstanceInviteCommand(argv: readonly string[]): CliParsedCommand {
     }
 }
 
-function parseInstanceInviteCreateCommand(
-    args: readonly string[],
-): CliParsedCommand {
+function parseInstanceInviteCreateCommand(args: readonly string[]): CliParsedCommand {
     let label: string | undefined;
     let maxUses: number | undefined;
     let ttlSeconds: number | undefined;
@@ -373,12 +370,7 @@ function parseInstanceInviteCreateCommand(
     for (let index = 0; index < args.length; index += 1) {
         const token = args[index]!;
         if (token === "--label" || token.startsWith("--label=")) {
-            const value = readOptionValue(
-                args,
-                index,
-                "--label",
-                "instance invite create",
-            );
+            const value = readOptionValue(args, index, "--label", "instance invite create");
             index = value.nextIndex;
             const trimmed = value.raw.trim();
             if (trimmed.length === 0) {
@@ -390,19 +382,9 @@ function parseInstanceInviteCreateCommand(
             continue;
         }
         if (token === "--max-uses" || token.startsWith("--max-uses=")) {
-            const value = readOptionValue(
-                args,
-                index,
-                "--max-uses",
-                "instance invite create",
-            );
+            const value = readOptionValue(args, index, "--max-uses", "instance invite create");
             index = value.nextIndex;
-            maxUses = parseBoundedInt(
-                value.raw,
-                "instance invite create: --max-uses",
-                1,
-                100,
-            );
+            maxUses = parseBoundedInt(value.raw, "instance invite create: --max-uses", 1, 100);
             continue;
         }
         if (
@@ -411,30 +393,16 @@ function parseInstanceInviteCreateCommand(
             token === "--expires-in" ||
             token.startsWith("--expires-in=")
         ) {
-            const flag = token.startsWith("--expires-in")
-                ? "--expires-in"
-                : "--ttl";
-            const value = readOptionValue(
-                args,
-                index,
-                flag,
-                "instance invite create",
-            );
+            const flag = token.startsWith("--expires-in") ? "--expires-in" : "--ttl";
+            const value = readOptionValue(args, index, flag, "instance invite create");
             index = value.nextIndex;
-            ttlSeconds = parsePositiveInteger(
-                value.raw,
-                `instance invite create: ${flag}`,
-            );
+            ttlSeconds = parsePositiveInteger(value.raw, `instance invite create: ${flag}`);
             continue;
         }
         if (token.startsWith("-")) {
-            throw CliRenderError.usage(
-                `instance invite create: unknown option ${token}`,
-            );
+            throw CliRenderError.usage(`instance invite create: unknown option ${token}`);
         }
-        throw CliRenderError.usage(
-            `instance invite create: unexpected argument ${token}`,
-        );
+        throw CliRenderError.usage(`instance invite create: unexpected argument ${token}`);
     }
 
     return {
@@ -445,40 +413,28 @@ function parseInstanceInviteCreateCommand(
     };
 }
 
-function parseInstanceInviteRevokeCommand(
-    args: readonly string[],
-): CliParsedCommand {
+function parseInstanceInviteRevokeCommand(args: readonly string[]): CliParsedCommand {
     let inviteId: string | undefined;
     for (const token of args) {
         if (token.startsWith("-")) {
-            throw CliRenderError.usage(
-                `instance invite revoke: unknown option ${token}`,
-            );
+            throw CliRenderError.usage(`instance invite revoke: unknown option ${token}`);
         }
         if (inviteId !== undefined) {
-            throw CliRenderError.usage(
-                `instance invite revoke: unexpected argument ${token}`,
-            );
+            throw CliRenderError.usage(`instance invite revoke: unexpected argument ${token}`);
         }
         const trimmed = token.trim();
         if (trimmed.length === 0) {
-            throw CliRenderError.usage(
-                "instance invite revoke requires a non-empty <inviteId>",
-            );
+            throw CliRenderError.usage("instance invite revoke requires a non-empty <inviteId>");
         }
         inviteId = trimmed;
     }
     if (inviteId === undefined) {
-        throw CliRenderError.usage(
-            "instance invite revoke requires <inviteId>",
-        );
+        throw CliRenderError.usage("instance invite revoke requires <inviteId>");
     }
     return { inviteId, kind: "instance.invite.revoke" };
 }
 
-function parseInstanceMigrationCommand(
-    argv: readonly string[],
-): CliParsedCommand {
+function parseInstanceMigrationCommand(argv: readonly string[]): CliParsedCommand {
     const [subcommand, ...rest] = argv;
     switch (subcommand) {
         case "help":
@@ -496,16 +452,12 @@ function parseInstanceMigrationCommand(
             );
         case "status":
             if (rest.length !== 0) {
-                throw CliRenderError.usage(
-                    "instance migration status accepts no arguments",
-                );
+                throw CliRenderError.usage("instance migration status accepts no arguments");
             }
             return { kind: "instance.migration.status" };
         case "cancel":
             if (rest.length !== 0) {
-                throw CliRenderError.usage(
-                    "instance migration cancel accepts no arguments",
-                );
+                throw CliRenderError.usage("instance migration cancel accepts no arguments");
             }
             return { kind: "instance.migration.cancel" };
         case "start":
@@ -517,21 +469,14 @@ function parseInstanceMigrationCommand(
     }
 }
 
-function parseInstanceMigrationStartCommand(
-    args: readonly string[],
-): CliParsedCommand {
+function parseInstanceMigrationStartCommand(args: readonly string[]): CliParsedCommand {
     let controllerUrl: string | undefined;
     let spkiSha256: string | undefined;
 
     for (let index = 0; index < args.length; index += 1) {
         const token = args[index]!;
         if (token === "--spki-sha256" || token.startsWith("--spki-sha256=")) {
-            const value = readOptionValue(
-                args,
-                index,
-                "--spki-sha256",
-                "instance migration start",
-            );
+            const value = readOptionValue(args, index, "--spki-sha256", "instance migration start");
             index = value.nextIndex;
             const trimmed = value.raw.trim();
             if (trimmed.length === 0) {
@@ -543,14 +488,10 @@ function parseInstanceMigrationStartCommand(
             continue;
         }
         if (token.startsWith("-")) {
-            throw CliRenderError.usage(
-                `instance migration start: unknown option ${token}`,
-            );
+            throw CliRenderError.usage(`instance migration start: unknown option ${token}`);
         }
         if (controllerUrl !== undefined) {
-            throw CliRenderError.usage(
-                `instance migration start: unexpected argument ${token}`,
-            );
+            throw CliRenderError.usage(`instance migration start: unexpected argument ${token}`);
         }
         const trimmed = token.trim();
         if (trimmed.length === 0) {
@@ -562,9 +503,7 @@ function parseInstanceMigrationStartCommand(
     }
 
     if (controllerUrl === undefined) {
-        throw CliRenderError.usage(
-            "instance migration start requires <controllerUrl>",
-        );
+        throw CliRenderError.usage("instance migration start requires <controllerUrl>");
     }
 
     return {
@@ -595,22 +534,13 @@ function readOptionValue(
     return { nextIndex: index + 1, raw: next };
 }
 
-function parseBoundedInt(
-    raw: string,
-    label: string,
-    min: number,
-    max: number,
-): number {
+function parseBoundedInt(raw: string, label: string, min: number, max: number): number {
     if (!/^\d+$/u.test(raw)) {
-        throw CliRenderError.usage(
-            `${label} must be an integer between ${min} and ${max}`,
-        );
+        throw CliRenderError.usage(`${label} must be an integer between ${min} and ${max}`);
     }
     const parsed = Number.parseInt(raw, 10);
     if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
-        throw CliRenderError.usage(
-            `${label} must be an integer between ${min} and ${max}`,
-        );
+        throw CliRenderError.usage(`${label} must be an integer between ${min} and ${max}`);
     }
     return parsed;
 }

@@ -55,10 +55,7 @@ test("approval routes list pending requests through the approval port", async ()
     if (list === undefined) throw new Error("approval.list is missing");
 
     assert.deepEqual(
-        await list.handle(
-            { id: "1", name: "list", payload: { pendingOnly: true } },
-            context(),
-        ),
+        await list.handle({ id: "1", name: "list", payload: { pendingOnly: true } }, context()),
         [{ approvalId: "pending-1" }],
     );
     assert.equal(pendingReads, 1);
@@ -78,9 +75,7 @@ test("approval snapshot pairs the pending list with a replay cursor", async () =
         },
         { async subscribe() {} },
     );
-    const snapshot = module.operations.find(
-        (entry) => entry.name === "snapshot",
-    );
+    const snapshot = module.operations.find((entry) => entry.name === "snapshot");
     if (snapshot === undefined) throw new Error("approval.snapshot is missing");
     assert.deepEqual(
         await snapshot.handle(
@@ -120,8 +115,7 @@ test("approval routes expose legacy reads plus snapshot and subscribe", () => {
 test("approval subscribe uses the shared runtime stream with approval filter", async () => {
     let fromSeq: number | undefined;
     let instanceName: string | undefined;
-    let project:
-        ((event: InstanceEventRecord) => ApprovalEvent | undefined) | undefined;
+    let project: ((event: InstanceEventRecord) => ApprovalEvent | undefined) | undefined;
     const module = createApprovalRouteModule(
         {
             approval: {} as never,
@@ -143,11 +137,8 @@ test("approval subscribe uses the shared runtime stream with approval filter", a
             },
         },
     );
-    const subscribe = module.streams?.find(
-        (entry) => entry.name === "subscribe",
-    );
-    if (subscribe === undefined)
-        throw new Error("approval.subscribe is missing");
+    const subscribe = module.streams?.find((entry) => entry.name === "subscribe");
+    if (subscribe === undefined) throw new Error("approval.subscribe is missing");
     await subscribe.handle(
         {} as never,
         { id: "2", name: "subscribe", payload: { fromSeq: 8 } },

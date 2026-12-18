@@ -1,14 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import {
-    chmod,
-    mkdir,
-    readdir,
-    readFile,
-    rename,
-    rm,
-    writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -67,17 +59,11 @@ export async function ensureExtractedPiWebStandalone(
                 `Extracted Pi Web standalone archive ${options.archivePath} is missing server.js.`,
             );
         }
-        await writeFile(
-            join(stagingDir, READY_MARKER_FILENAME),
-            `${fullHash}\n`,
-            "utf8",
-        );
+        await writeFile(join(stagingDir, READY_MARKER_FILENAME), `${fullHash}\n`, "utf8");
 
         await publishStagingDirectory(stagingDir, targetDir, fullHash);
     } catch (error) {
-        await rm(stagingDir, { force: true, recursive: true }).catch(
-            () => undefined,
-        );
+        await rm(stagingDir, { force: true, recursive: true }).catch(() => undefined);
         throw error;
     }
 
@@ -85,10 +71,7 @@ export async function ensureExtractedPiWebStandalone(
     return targetDir;
 }
 
-export async function extractTarGzArchive(
-    archivePath: string,
-    targetDir: string,
-): Promise<void> {
+export async function extractTarGzArchive(archivePath: string, targetDir: string): Promise<void> {
     const canonicalTarget = resolve(targetDir);
     await mkdir(canonicalTarget, { recursive: true });
     const { extract } = await import("tar-stream");
@@ -117,8 +100,7 @@ export async function extractTarGzArchive(
         // tar-stream 3.2.0 provides the body offset on the emitted header.
         const { byteOffset } = header as Headers & { byteOffset: number };
         const size = header.size ?? 0;
-        lastEntryEnd =
-            byteOffset + Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE;
+        lastEntryEnd = byteOffset + Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE;
         activeEntry = extractEntry(header, stream).then(
             () => next(),
             (error: unknown) => {
@@ -129,12 +111,7 @@ export async function extractTarGzArchive(
         );
     });
     try {
-        await pipeline(
-            createReadStream(archivePath),
-            createGunzip(),
-            trackTarEnd,
-            parser,
-        );
+        await pipeline(createReadStream(archivePath), createGunzip(), trackTarEnd, parser);
     } catch (error) {
         await activeEntry;
         throw entryFailure ?? error;
@@ -169,7 +146,9 @@ export async function extractTarGzArchive(
                 throw new Error(`Tar directory entry must have zero size: ${normalizedPath}`);
             }
             if (extractedFiles.has(normalizedPath)) {
-                throw new Error(`Tar directory entry collides with existing file: ${normalizedPath}`);
+                throw new Error(
+                    `Tar directory entry collides with existing file: ${normalizedPath}`,
+                );
             }
             stream.resume();
             await mkdir(destPath, { recursive: true });
@@ -197,18 +176,12 @@ export async function extractTarGzArchive(
     }
 }
 
-async function isValidExtractedDir(
-    targetDir: string,
-    expectedHash: string,
-): Promise<boolean> {
+async function isValidExtractedDir(targetDir: string, expectedHash: string): Promise<boolean> {
     if (!existsSync(join(targetDir, "server.js"))) {
         return false;
     }
     try {
-        const marker = await readFile(
-            join(targetDir, READY_MARKER_FILENAME),
-            "utf8",
-        );
+        const marker = await readFile(join(targetDir, READY_MARKER_FILENAME), "utf8");
         return marker.trim() === expectedHash;
     } catch {
         return false;
@@ -225,43 +198,29 @@ async function publishStagingDirectory(
         return;
     } catch (error) {
         const code = (error as NodeJS.ErrnoException | null)?.code;
-        if (
-            code !== "EEXIST" &&
-            code !== "ENOTEMPTY" &&
-            code !== "EPERM" &&
-            code !== "EACCES"
-        ) {
+        if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EPERM" && code !== "EACCES") {
             throw error;
         }
     }
 
     if (await isValidExtractedDir(targetDir, expectedHash)) {
-        await rm(stagingDir, { force: true, recursive: true }).catch(
-            () => undefined,
-        );
+        await rm(stagingDir, { force: true, recursive: true }).catch(() => undefined);
         return;
     }
 
-    await rm(targetDir, { force: true, recursive: true }).catch(
-        () => undefined,
-    );
+    await rm(targetDir, { force: true, recursive: true }).catch(() => undefined);
     try {
         await rename(stagingDir, targetDir);
     } catch (retryError) {
         if (await isValidExtractedDir(targetDir, expectedHash)) {
-            await rm(stagingDir, { force: true, recursive: true }).catch(
-                () => undefined,
-            );
+            await rm(stagingDir, { force: true, recursive: true }).catch(() => undefined);
             return;
         }
         throw retryError;
     }
 }
 
-async function pruneStaleCacheDirectories(
-    cacheRoot: string,
-    activeHashId: string,
-): Promise<void> {
+async function pruneStaleCacheDirectories(cacheRoot: string, activeHashId: string): Promise<void> {
     try {
         const entries = await readdir(cacheRoot, { withFileTypes: true });
         for (const entry of entries) {
@@ -286,8 +245,7 @@ function validateArchivePath(rawPath: string, isDirectory: boolean): string[] {
     ) {
         throw new Error(`Unsafe tar entry path: "${rawPath}".`);
     }
-    const candidate =
-        isDirectory && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+    const candidate = isDirectory && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
     if (candidate.length === 0) {
         throw new Error(`Unsafe tar entry path: "${rawPath}".`);
     }
@@ -303,11 +261,7 @@ function validateArchivePath(rawPath: string, isDirectory: boolean): string[] {
     return segments;
 }
 
-function assertWithinTarget(
-    canonicalTarget: string,
-    destPath: string,
-    rawPath: string,
-): void {
+function assertWithinTarget(canonicalTarget: string, destPath: string, rawPath: string): void {
     const rel = relative(canonicalTarget, destPath);
     if (
         rel.length === 0 ||

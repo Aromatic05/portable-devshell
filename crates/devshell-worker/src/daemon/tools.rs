@@ -74,10 +74,6 @@ pub fn builtin_registry(
         Arc::clone(&artifacts),
         Arc::clone(&files),
     )?;
-    crate::tool::process::terminal::register_tools(
-        &mut registry,
-        &runtime.instance,
-        process_host,
-    )?;
+    crate::tool::process::terminal::register_tools(&mut registry, &runtime.instance, process_host)?;
     Ok(registry)
 }

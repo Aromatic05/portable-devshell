@@ -88,8 +88,7 @@ async function handleMessage(message: PiParentMessage): Promise<void> {
 }
 
 async function initialize(input: PiChildInitMessage): Promise<URL> {
-    if (sdk !== undefined)
-        throw new Error("Pi provider child is already initialized.");
+    if (sdk !== undefined) throw new Error("Pi provider child is already initialized.");
     process.env.PI_CODING_AGENT_DIR = input.agentDirectory;
     process.env.PI_MANAGED_INSTALL_ROOT = input.managedInstallRoot;
     sdk = await new PiSdkLoader().load(input.entrypoint);
@@ -104,8 +103,7 @@ async function initialize(input: PiChildInitMessage): Promise<URL> {
 }
 
 async function startAgent(input: PiChildAgentStartMessage): Promise<void> {
-    if (agents.has(input.agentId))
-        throw new Error(`Pi Agent already exists: ${input.agentId}`);
+    if (agents.has(input.agentId)) throw new Error(`Pi Agent already exists: ${input.agentId}`);
     const activeSdk = requireSdk();
     const activeAgentDir = requireAgentDir();
     const activeModelRuntime = requireModelRuntime();
@@ -113,23 +111,16 @@ async function startAgent(input: PiChildAgentStartMessage): Promise<void> {
     await mkdir(input.localCwd, { recursive: true });
     const tools = new PiChildToolSession({
         agentId: input.agentId,
-        ...(input.capabilities === undefined
-            ? {}
-            : { capabilities: input.capabilities }),
+        ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
         modelTools: input.modelTools,
         send,
-        ...(input.skillPolicy === undefined
-            ? {}
-            : { skillPolicy: input.skillPolicy }),
+        ...(input.skillPolicy === undefined ? {} : { skillPolicy: input.skillPolicy }),
         target: input.target,
         tools: input.tools,
     });
     toolSessions.set(input.agentId, tools);
 
-    const settingsManager = activeSdk.SettingsManager.create(
-        input.localCwd,
-        activeAgentDir,
-    );
+    const settingsManager = activeSdk.SettingsManager.create(input.localCwd, activeAgentDir);
     const main = new PiMainRuntime({
         agentDir: activeAgentDir,
         gui: activeGui,
@@ -168,15 +159,10 @@ async function startAgent(input: PiChildAgentStartMessage): Promise<void> {
             settingsManager,
         });
         session = created.session;
-        session.setSessionName?.(
-            `/root/main · ${input.target.instance}:${input.target.workspace}`,
-        );
+        session.setSessionName?.(`/root/main · ${input.target.instance}:${input.target.workspace}`);
         activeGui.attach(session, input.localCwd);
         const activeSession = session;
-        main.bindMain(
-            () => sessionMainState(activeSession),
-            activeSession,
-        );
+        main.bindMain(() => sessionMainState(activeSession), activeSession);
         agents.set(input.agentId, {
             localCwd: input.localCwd,
             main,
@@ -196,9 +182,7 @@ async function startAgent(input: PiChildAgentStartMessage): Promise<void> {
     }
 }
 
-async function commandAgent(
-    message: PiChildAgentCommandMessage,
-): Promise<void> {
+async function commandAgent(message: PiChildAgentCommandMessage): Promise<void> {
     if (message.command === "stop") {
         await stopAgent(message.agentId);
         return;
@@ -208,27 +192,15 @@ async function commandAgent(
     switch (message.command) {
         case "prompt":
             managed.main.notifyMainInput();
-            await deliverPiAgentMessage(
-                active,
-                "prompt",
-                requireMessage(message),
-            );
+            await deliverPiAgentMessage(active, "prompt", requireMessage(message));
             return;
         case "steer":
             managed.main.notifyMainInput();
-            await deliverPiAgentMessage(
-                active,
-                "steer",
-                requireMessage(message),
-            );
+            await deliverPiAgentMessage(active, "steer", requireMessage(message));
             return;
         case "followUp":
             managed.main.notifyMainInput();
-            await deliverPiAgentMessage(
-                active,
-                "followUp",
-                requireMessage(message),
-            );
+            await deliverPiAgentMessage(active, "followUp", requireMessage(message));
             return;
         case "wait":
             await active.waitForIdle();
@@ -238,9 +210,7 @@ async function commandAgent(
             return;
         case "reload":
             if (active.isStreaming === true)
-                throw new Error(
-                    "Cannot reload a Pi Agent while a turn is active.",
-                );
+                throw new Error("Cannot reload a Pi Agent while a turn is active.");
             await active.reload();
             return;
     }
@@ -322,8 +292,7 @@ function requireGui(): PiGuiWeb {
 }
 
 function requireMessage(message: PiChildAgentCommandMessage): string {
-    if (typeof message.message === "string" && message.message.length > 0)
-        return message.message;
+    if (typeof message.message === "string" && message.message.length > 0) return message.message;
     throw new Error(`${message.command} requires a message.`);
 }
 
@@ -336,9 +305,7 @@ function sessionMainState(session: PiSessionLike): {
     return {
         ...(state?.model === undefined ? {} : { model: state.model }),
         running: session.isStreaming === true,
-        ...(state?.thinkingLevel === undefined
-            ? {}
-            : { thinkingLevel: state.thinkingLevel }),
+        ...(state?.thinkingLevel === undefined ? {} : { thinkingLevel: state.thinkingLevel }),
     };
 }
 

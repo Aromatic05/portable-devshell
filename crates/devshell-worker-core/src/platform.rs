@@ -65,7 +65,14 @@ fn decode_windows_codepage(bytes: &[u8], codepage: u32, flags: u32) -> Option<St
     }
     let len = i32::try_from(bytes.len()).ok()?;
     let wide_len = unsafe {
-        MultiByteToWideChar(codepage, flags, bytes.as_ptr(), len, std::ptr::null_mut(), 0)
+        MultiByteToWideChar(
+            codepage,
+            flags,
+            bytes.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if wide_len <= 0 {
         return None;

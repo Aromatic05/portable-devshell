@@ -15,12 +15,16 @@ class RecordingHttpHost {
 
     registerRawRoute(_method: string, path: string): () => void {
         this.rawPaths.push(path);
-        return () => { this.removedPaths.push(path); };
+        return () => {
+            this.removedPaths.push(path);
+        };
     }
 
     registerUpgradeHandler(path: string): () => void {
         this.upgradePaths.push(path);
-        return () => { this.removedPaths.push(path); };
+        return () => {
+            this.removedPaths.push(path);
+        };
     }
 }
 
@@ -47,10 +51,7 @@ test("reverse ingress can install before the first reverse instance exists", asy
     assert.equal(host.rawPaths.includes("/reverse/v1/diagnostics"), true);
     assert.equal(host.upgradePaths.includes("/reverse/v1/connect"), true);
     ingress.stop();
-    assert.equal(
-        host.removedPaths.length,
-        host.rawPaths.length + host.upgradePaths.length,
-    );
+    assert.equal(host.removedPaths.length, host.rawPaths.length + host.upgradePaths.length);
 });
 
 test("reverse ingress and credentials adopt a replacement public URL", async (t) => {
@@ -89,10 +90,7 @@ test("reverse ingress and credentials adopt a replacement public URL", async (t)
     );
 
     assert.equal(nextHost.rawPaths.includes("/new/reverse/v1/enroll"), true);
-    assert.equal(
-        nextHost.upgradePaths.includes("/new/reverse/v1/connect"),
-        true,
-    );
+    assert.equal(nextHost.upgradePaths.includes("/new/reverse/v1/connect"), true);
     const code = await credentials.createDeviceCode("reverse-worker");
     assert.equal(code.controllerUrl, "https://controller.example.test/new");
     ingress.stop();

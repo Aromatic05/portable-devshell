@@ -2,8 +2,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use devshell_worker_core::artifact::types::ArtifactReference;
 use crate::ToolError;
+use devshell_worker_core::artifact::types::ArtifactReference;
 
 const CURSOR_PREFIX: &str = "tc3_";
 

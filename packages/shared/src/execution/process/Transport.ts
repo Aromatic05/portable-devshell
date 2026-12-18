@@ -10,11 +10,7 @@ import {
     InstanceEventStream,
     type InstanceEventStreamPort,
 } from "../../client/Stream.js";
-import type {
-    ProcessEvent,
-    InstanceLogEntry,
-    InstanceLogQuery,
-} from "./Event.js";
+import type { ProcessEvent, InstanceLogEntry, InstanceLogQuery } from "./Event.js";
 import { asInstanceName } from "../../types/Instance.js";
 import { readInstanceSnapshot } from "./Snapshot.js";
 import type { InstanceProcessEnvelope, InstanceSnapshot } from "./Model.js";
@@ -42,21 +38,17 @@ export interface ProcessTransport {
     subscribe(fromSeq: number): Promise<InstanceEventStreamPort<ProcessEvent>>;
 }
 
-export function createProcessTransport(
-    endpoint: Endpoint,
-    instance: string,
-): ProcessTransport {
+export function createProcessTransport(endpoint: Endpoint, instance: string): ProcessTransport {
     const instanceName = asInstanceName(instance);
     const port = createPortClient(endpoint, instanceName, PROCESS_PORT);
-    const open = (
-        operation: string,
-        payload?: JsonValue,
-    ): Promise<MessageStream> => port.open(operation, payload);
+    const open = (operation: string, payload?: JsonValue): Promise<MessageStream> =>
+        port.open(operation, payload);
     return {
         readLogs: (query, signal) => port.request<InstanceLogEntry[]>("readLogs", query, signal),
         refresh: (signal) => port.request<InstanceProcessEnvelope>("refresh", undefined, signal),
         snapshot: (signal) => port.request<InstanceProcessEnvelope>("snapshot", undefined, signal),
-        start: (options = {}) => startProcess(() => port.open("start", undefined, options.signal), options),
+        start: (options = {}) =>
+            startProcess(() => port.open("start", undefined, options.signal), options),
         stop: (signal) => port.request<InstanceSnapshot>("stop", undefined, signal),
         subscribe: async (fromSeq) =>
             new InstanceEventStream<ProcessEvent>(
@@ -77,8 +69,7 @@ async function startProcess(
         const envelope = message as EventStreamEnvelope;
         if (envelope.name !== "output") return;
         const payload = Input.asRecord(envelope.payload);
-        if (typeof payload?.chunk === "string")
-            options.onOutput?.(payload.chunk);
+        if (typeof payload?.chunk === "string") options.onOutput?.(payload.chunk);
     });
     const start = new Promise<InstanceSnapshot>((resolve, reject) => {
         stream.onClose((message) => {
@@ -123,8 +114,6 @@ function objectError(error: {
     return Object.assign(new Error(error.message), {
         ...(error.code === undefined ? {} : { code: error.code }),
         ...(error.details === undefined ? {} : { details: error.details }),
-        ...(error.retryable === undefined
-            ? {}
-            : { retryable: error.retryable }),
+        ...(error.retryable === undefined ? {} : { retryable: error.retryable }),
     });
 }

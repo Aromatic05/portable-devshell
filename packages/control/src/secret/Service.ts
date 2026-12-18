@@ -22,10 +22,7 @@ import type {
     SecretServiceApi,
     SecretSetFromFileInput,
 } from "./Api.js";
-import {
-    defaultVisibilityForScope,
-    validateSecretVisibility,
-} from "./PersistentSecretStore.js";
+import { defaultVisibilityForScope, validateSecretVisibility } from "./PersistentSecretStore.js";
 
 export interface SecretServiceOptions {
     readonly declaredSlots?: ExtensionSecretSlotReader;
@@ -161,11 +158,7 @@ export class SecretService implements SecretServiceApi {
         signal?: AbortSignal,
     ): Promise<ContextSecretSummary> {
         this.#assertTargetAllowed(input.instance, input.entryInstance);
-        const port = createPortClient(
-            this.#endpoint,
-            asInstanceName(input.instance),
-            "secret",
-        );
+        const port = createPortClient(this.#endpoint, asInstanceName(input.instance), "secret");
         let reply: WorkerSecretReadReply;
         if (input.ssh !== undefined) {
             reply = await port.request<WorkerSecretReadReply>(
@@ -201,9 +194,7 @@ export class SecretService implements SecretServiceApi {
             return this.#store.set({
                 bytes: new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength),
                 ctxId: input.ctxId,
-                ...(input.scopeInstance === undefined
-                    ? {}
-                    : { instance: input.scopeInstance }),
+                ...(input.scopeInstance === undefined ? {} : { instance: input.scopeInstance }),
                 key: input.key,
                 ...(input.once === undefined ? {} : { once: input.once }),
                 source: input.ssh !== undefined ? "ssh-file" : "worker-file",
@@ -214,10 +205,7 @@ export class SecretService implements SecretServiceApi {
         }
     }
 
-    async putToFile(
-        input: SecretPutToFileInput,
-        signal?: AbortSignal,
-    ): Promise<SecretPutResult> {
+    async putToFile(input: SecretPutToFileInput, signal?: AbortSignal): Promise<SecretPutResult> {
         this.#assertTargetAllowed(input.instance, input.entryInstance);
         const resolved = this.#store.readBytes(input.ctxId, input.key, input.instance);
         if (resolved === undefined) {
@@ -229,11 +217,7 @@ export class SecretService implements SecretServiceApi {
             });
         }
 
-        const port = createPortClient(
-            this.#endpoint,
-            asInstanceName(input.instance),
-            "secret",
-        );
+        const port = createPortClient(this.#endpoint, asInstanceName(input.instance), "secret");
         try {
             if (input.ssh !== undefined) {
                 const reply = await port.request<WorkerSecretSshWriteReply>(
@@ -244,9 +228,7 @@ export class SecretService implements SecretServiceApi {
                         overwrite: input.overwrite === true,
                         remotePath: input.ssh.remotePath,
                         ...(input.mode === undefined ? {} : { mode: input.mode }),
-                        ...(input.transport === undefined
-                            ? {}
-                            : { transport: input.transport }),
+                        ...(input.transport === undefined ? {} : { transport: input.transport }),
                     },
                     signal,
                 );
@@ -266,9 +248,7 @@ export class SecretService implements SecretServiceApi {
                         overwrite: input.overwrite === true,
                         path: input.path,
                         ...(input.mode === undefined ? {} : { mode: input.mode }),
-                        ...(input.workspace === undefined
-                            ? {}
-                            : { workspace: input.workspace }),
+                        ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
                     },
                     signal,
                 );
@@ -329,7 +309,12 @@ export async function dispatchSecretStoreRequest(
     }
     const req = raw as Record<string, unknown>;
     const op = req.op;
-    if (op === "persistentSet" || op === "persistentList" || op === "persistentDelete" || op === "slots") {
+    if (
+        op === "persistentSet" ||
+        op === "persistentList" ||
+        op === "persistentDelete" ||
+        op === "slots"
+    ) {
         if (options?.localOwner !== true) {
             throw createRemoteError({
                 code: controlErrorCodes.debugAccessDenied,
@@ -346,9 +331,7 @@ export async function dispatchSecretStoreRequest(
         }
         if (op === "persistentList") {
             const scope =
-                typeof req.scope === "string" && req.scope.length > 0
-                    ? req.scope
-                    : undefined;
+                typeof req.scope === "string" && req.scope.length > 0 ? req.scope : undefined;
             const visibilities = Array.isArray(req.visibilities)
                 ? req.visibilities.map((v) => validateSecretVisibility(v))
                 : undefined;
@@ -368,10 +351,7 @@ export async function dispatchSecretStoreRequest(
                     retryable: false,
                 });
             }
-            return service.deletePersistent(
-                String(req.scope ?? ""),
-                String(req.key ?? ""),
-            );
+            return service.deletePersistent(String(req.scope ?? ""), String(req.key ?? ""));
         }
         if (service.setPersistent === undefined) {
             throw createRemoteError({
@@ -384,11 +364,7 @@ export async function dispatchSecretStoreRequest(
         try {
             const scope = String(req.scope ?? "");
             return service.setPersistent({
-                bytes: new Uint8Array(
-                    decoded.buffer,
-                    decoded.byteOffset,
-                    decoded.byteLength,
-                ),
+                bytes: new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength),
                 key: String(req.key ?? ""),
                 scope,
                 source:
@@ -418,11 +394,7 @@ export async function dispatchSecretStoreRequest(
         const decoded = Buffer.from(String(req.bytesBase64 ?? ""), "base64");
         try {
             return service.set({
-                bytes: new Uint8Array(
-                    decoded.buffer,
-                    decoded.byteOffset,
-                    decoded.byteLength,
-                ),
+                bytes: new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength),
                 ctxId: String(req.ctxId ?? ""),
                 ...(typeof req.instance === "string" && req.instance.length > 0
                     ? { instance: req.instance }
@@ -455,9 +427,7 @@ export async function dispatchSecretStoreRequest(
                 key: String(req.key ?? ""),
                 ...(typeof req.maxBytes === "number" ? { maxBytes: req.maxBytes } : {}),
                 ...(req.once === true ? { once: true } : {}),
-                ...(typeof req.path === "string" && req.path.length > 0
-                    ? { path: req.path }
-                    : {}),
+                ...(typeof req.path === "string" && req.path.length > 0 ? { path: req.path } : {}),
                 ...(typeof req.scopeInstance === "string" && req.scopeInstance.length > 0
                     ? { scopeInstance: req.scopeInstance }
                     : {}),
@@ -487,9 +457,7 @@ export async function dispatchSecretStoreRequest(
                 key: String(req.key ?? ""),
                 ...(typeof req.mode === "number" ? { mode: req.mode } : {}),
                 ...(req.overwrite === true ? { overwrite: true } : {}),
-                ...(typeof req.path === "string" && req.path.length > 0
-                    ? { path: req.path }
-                    : {}),
+                ...(typeof req.path === "string" && req.path.length > 0 ? { path: req.path } : {}),
                 ...(ssh === undefined ? {} : { ssh }),
                 ...(req.transport === "auto" ||
                 req.transport === "sftp" ||

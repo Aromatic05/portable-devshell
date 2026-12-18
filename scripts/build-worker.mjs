@@ -12,10 +12,7 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 
-import {
-    ensureAndroidNdkBuild,
-    verifyElf16KbAlignment,
-} from "./android-ndk.mjs";
+import { ensureAndroidNdkBuild, verifyElf16KbAlignment } from "./android-ndk.mjs";
 
 const CARGO_ZIGBUILD_VERSION = "0.23.0";
 const ZIG_VERSION = "0.14.1";
@@ -63,17 +60,13 @@ const TARGETS = {
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
-const explicitTarget =
-    args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
+const explicitTarget = args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
 const optionArgs = explicitTarget === undefined ? args : args.slice(1);
 const outputDirectory = readOption(optionArgs, "--output-dir");
 const verifyElf = optionArgs.includes("--verify-elf");
 assertNoUnknownOptions(optionArgs, ["--output-dir", "--verify-elf"]);
 
-const target =
-    explicitTarget === undefined
-        ? detectHostTarget()
-        : resolveTarget(explicitTarget);
+const target = explicitTarget === undefined ? detectHostTarget() : resolveTarget(explicitTarget);
 const workerSource = resolveSourcePath(target, "release");
 const cargoSubcommand = target.key.startsWith("linux-") ? "zigbuild" : "build";
 const buildEnvironment = target.key.startsWith("linux-")
@@ -113,28 +106,16 @@ if (outputDirectory !== undefined) {
     const outputPath = resolve(outputDirectory, workerAssetName(target));
     const shaPath = `${outputPath}.sha256`;
     const bytes = copyWorker(workerSource, outputPath);
-    writeFileSync(
-        shaPath,
-        `${createHash("sha256").update(bytes).digest("hex")}\n`,
-        "utf8",
-    );
+    writeFileSync(shaPath, `${createHash("sha256").update(bytes).digest("hex")}\n`, "utf8");
 }
 
 function ensureZigBuild(baseEnvironment) {
     const environment = { ...baseEnvironment };
 
-    if (
-        !commandSucceeds(CARGO_COMMAND, ["zigbuild", "--help"], environment)
-    ) {
+    if (!commandSucceeds(CARGO_COMMAND, ["zigbuild", "--help"], environment)) {
         run(
             CARGO_COMMAND,
-            [
-                "install",
-                "--locked",
-                "cargo-zigbuild",
-                "--version",
-                CARGO_ZIGBUILD_VERSION,
-            ],
+            ["install", "--locked", "cargo-zigbuild", "--version", CARGO_ZIGBUILD_VERSION],
             { env: environment },
         );
     }
@@ -161,20 +142,12 @@ function ensureZigBuild(baseEnvironment) {
 
 function installZig() {
     const host = zigHost();
-    const cacheRoot = resolve(
-        homedir(),
-        ".cache",
-        "portable-devshell",
-        "toolchains",
-    );
+    const cacheRoot = resolve(homedir(), ".cache", "portable-devshell", "toolchains");
     const installDirectory = resolve(
         cacheRoot,
         `zig-${ZIG_VERSION}-${host.archivePlatform}-${host.archiveArch}`,
     );
-    const executable = resolve(
-        installDirectory,
-        process.platform === "win32" ? "zig.exe" : "zig",
-    );
+    const executable = resolve(installDirectory, process.platform === "win32" ? "zig.exe" : "zig");
     if (existsSync(executable)) {
         return installDirectory;
     }
@@ -186,32 +159,20 @@ function installZig() {
     run("curl", ["-fsSL", downloadUrl, "-o", archivePath], {
         env: process.env,
     });
-    run(
-        "tar",
-        ["-xJf", archivePath, "--strip-components=1", "-C", installDirectory],
-        { env: process.env },
-    );
+    run("tar", ["-xJf", archivePath, "--strip-components=1", "-C", installDirectory], {
+        env: process.env,
+    });
     if (!existsSync(executable)) {
-        throw new Error(
-            `Zig archive did not contain the expected executable: ${executable}`,
-        );
+        throw new Error(`Zig archive did not contain the expected executable: ${executable}`);
     }
     return installDirectory;
 }
 
 function zigHost() {
-    const archivePlatform =
-        process.platform === "darwin" ? "macos" : process.platform;
+    const archivePlatform = process.platform === "darwin" ? "macos" : process.platform;
     const archiveArch =
-        process.arch === "x64"
-            ? "x86_64"
-            : process.arch === "arm64"
-              ? "aarch64"
-              : undefined;
-    if (
-        !["linux", "macos"].includes(archivePlatform) ||
-        archiveArch === undefined
-    ) {
+        process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : undefined;
+    if (!["linux", "macos"].includes(archivePlatform) || archiveArch === undefined) {
         throw new Error(
             `automatic Zig installation is unsupported on ${process.platform}-${process.arch}`,
         );
@@ -271,9 +232,7 @@ function readCommandSpec(environmentName, fallback) {
         parsed.length === 0 ||
         parsed.some((value) => typeof value !== "string" || value.length === 0)
     ) {
-        throw new Error(
-            `${environmentName} must be a non-empty JSON string array`,
-        );
+        throw new Error(`${environmentName} must be a non-empty JSON string array`);
     }
     return { args: parsed.slice(1), command: parsed[0] };
 }
@@ -310,13 +269,7 @@ function assertNoUnknownOptions(values, supportedOptions) {
 }
 
 function resolveSourcePath(target, profile) {
-    return resolve(
-        repoRoot,
-        "target",
-        target.rustTarget,
-        profile,
-        workerBinaryName(target),
-    );
+    return resolve(repoRoot, "target", target.rustTarget, profile, workerBinaryName(target));
 }
 
 function copyWorker(sourcePath, outputPath) {
@@ -328,9 +281,7 @@ function copyWorker(sourcePath, outputPath) {
 }
 
 function workerBinaryName(target) {
-    return target.key.startsWith("windows-")
-        ? "devshell-worker.exe"
-        : "devshell-worker";
+    return target.key.startsWith("windows-") ? "devshell-worker.exe" : "devshell-worker";
 }
 
 function workerAssetName(target) {
@@ -340,9 +291,7 @@ function workerAssetName(target) {
 }
 
 function detectHostTarget() {
-    return resolveTarget(
-        `${normalizeOs(process.platform)}-${normalizeArch(process.arch)}`,
-    );
+    return resolveTarget(`${normalizeOs(process.platform)}-${normalizeArch(process.arch)}`);
 }
 
 function resolveTarget(key) {

@@ -33,9 +33,7 @@ export interface DevshellPiLoadedControlSkill {
 
 export interface DevshellPiControlSkillProvider {
     listControlSkills?(): Promise<readonly DevshellPiControlSkillEntry[]>;
-    loadControlSkill?(
-        name: string,
-    ): Promise<DevshellPiLoadedControlSkill | undefined>;
+    loadControlSkill?(name: string): Promise<DevshellPiLoadedControlSkill | undefined>;
 }
 
 export interface DevshellPiSkillPolicyOptions {
@@ -49,16 +47,11 @@ export const AGENTS_PROJECT_SKILLS = "./.agents/skills/";
 export const PI_PROJECT_SKILLS_DIRECTORY = "./.pi/skills";
 export const AGENTS_PROJECT_SKILLS_DIRECTORY = "./.agents/skills";
 
-export function selectAgentProjectSkillPaths(
-    paths: readonly string[],
-): string[] {
+export function selectAgentProjectSkillPaths(paths: readonly string[]): string[] {
     return [
         ...new Set(
             paths.filter((path) => {
-                if (
-                    !path.startsWith(AGENTS_PROJECT_SKILLS) ||
-                    !path.endsWith("/SKILL.md")
-                ) {
+                if (!path.startsWith(AGENTS_PROJECT_SKILLS) || !path.endsWith("/SKILL.md")) {
                     return false;
                 }
                 const relative = path.slice(AGENTS_PROJECT_SKILLS.length);
@@ -78,10 +71,7 @@ export function selectProjectSkillPaths(paths: readonly string[]): string[] {
     const candidates = [
         ...new Set(
             paths.filter((path) => {
-                if (
-                    !path.startsWith(PI_PROJECT_SKILLS) ||
-                    !path.endsWith(".md")
-                ) {
+                if (!path.startsWith(PI_PROJECT_SKILLS) || !path.endsWith(".md")) {
                     return false;
                 }
                 const relative = path.slice(PI_PROJECT_SKILLS.length);
@@ -102,19 +92,13 @@ export function selectProjectSkillPaths(paths: readonly string[]): string[] {
     const rootSkill = `${PI_PROJECT_SKILLS}SKILL.md`;
     if (candidates.includes(rootSkill)) return [rootSkill];
 
-    const direct = candidates.filter(
-        (path) => !path.slice(PI_PROJECT_SKILLS.length).includes("/"),
-    );
+    const direct = candidates.filter((path) => !path.slice(PI_PROJECT_SKILLS.length).includes("/"));
     const nested = candidates
         .filter(
             (path) =>
-                path.slice(PI_PROJECT_SKILLS.length).includes("/") &&
-                path.endsWith("/SKILL.md"),
+                path.slice(PI_PROJECT_SKILLS.length).includes("/") && path.endsWith("/SKILL.md"),
         )
-        .sort(
-            (left, right) =>
-                pathDepth(left) - pathDepth(right) || left.localeCompare(right),
-        );
+        .sort((left, right) => pathDepth(left) - pathDepth(right) || left.localeCompare(right));
     const selected = [...direct.sort()];
     const roots: string[] = [];
     for (const path of nested) {
@@ -154,9 +138,7 @@ export async function loadDevshellManagedSkills(
                 "pi-managed-skills-metadata",
             ),
         );
-        const first = Array.isArray(meta?.files)
-            ? asRecord(meta.files[0])
-            : undefined;
+        const first = Array.isArray(meta?.files) ? asRecord(meta.files[0]) : undefined;
         const metadata = asRecord(first?.metadata);
         if (metadata?.exists !== true || metadata.type !== "directory") {
             return [];
@@ -209,17 +191,11 @@ export async function loadControlCatalogSkills(
     seenSkillNames: ReadonlySet<string>,
     options?: DevshellPiSkillPolicyOptions,
 ): Promise<DevshellPiWorkspaceSkill[]> {
-    if (
-        options?.allowedExtensions !== undefined &&
-        !options.allowedExtensions.includes("skill")
-    ) {
+    if (options?.allowedExtensions !== undefined && !options.allowedExtensions.includes("skill")) {
         return [];
     }
     const provider = options?.controlSkills;
-    if (
-        provider?.listControlSkills !== undefined &&
-        provider?.loadControlSkill !== undefined
-    ) {
+    if (provider?.listControlSkills !== undefined && provider?.loadControlSkill !== undefined) {
         return await loadControlSkillsViaProvider(
             provider.listControlSkills,
             provider.loadControlSkill,
@@ -227,19 +203,12 @@ export async function loadControlCatalogSkills(
             options,
         );
     }
-    return await loadControlSkillsViaCodeEval(
-        toolNames,
-        callTool,
-        seenSkillNames,
-        options,
-    );
+    return await loadControlSkillsViaCodeEval(toolNames, callTool, seenSkillNames, options);
 }
 
 async function loadControlSkillsViaProvider(
     listControlSkills: () => Promise<readonly DevshellPiControlSkillEntry[]>,
-    loadControlSkill: (
-        name: string,
-    ) => Promise<DevshellPiLoadedControlSkill | undefined>,
+    loadControlSkill: (name: string) => Promise<DevshellPiLoadedControlSkill | undefined>,
     seenSkillNames: ReadonlySet<string>,
     options?: DevshellPiSkillPolicyOptions,
 ): Promise<DevshellPiWorkspaceSkill[]> {
@@ -262,23 +231,13 @@ async function loadControlSkillsViaProvider(
         );
         const skills: DevshellPiWorkspaceSkill[] = [];
         for (const item of loaded) {
-            if (
-                item === undefined ||
-                item.name.length === 0 ||
-                typeof item.content !== "string"
-            ) {
+            if (item === undefined || item.name.length === 0 || typeof item.content !== "string") {
                 continue;
             }
-            const skill = toControlCatalogSkill(
-                item.name,
-                item.content,
-                options,
-            );
+            const skill = toControlCatalogSkill(item.name, item.content, options);
             if (skill !== undefined) skills.push(skill);
         }
-        return skills.sort((left, right) =>
-            left.resource.name.localeCompare(right.resource.name),
-        );
+        return skills.sort((left, right) => left.resource.name.localeCompare(right.resource.name));
     } catch {
         // Control skill provider is best-effort when skill extension is unavailable.
         return [];
@@ -302,9 +261,7 @@ async function loadControlSkillsViaCodeEval(
         "return loaded.filter(Boolean);",
     ].join("\n");
     try {
-        const raw = asRecord(
-            await callTool("code_eval", { source }, "pi-control-skills-load"),
-        );
+        const raw = asRecord(await callTool("code_eval", { source }, "pi-control-skills-load"));
         const value = raw?.value;
         if (!Array.isArray(value)) return [];
         const skills: DevshellPiWorkspaceSkill[] = [];
@@ -318,16 +275,10 @@ async function loadControlSkillsViaCodeEval(
             ) {
                 continue;
             }
-            const skill = toControlCatalogSkill(
-                entry.name,
-                entry.content,
-                options,
-            );
+            const skill = toControlCatalogSkill(entry.name, entry.content, options);
             if (skill !== undefined) skills.push(skill);
         }
-        return skills.sort((left, right) =>
-            left.resource.name.localeCompare(right.resource.name),
-        );
+        return skills.sort((left, right) => left.resource.name.localeCompare(right.resource.name));
     } catch {
         // Control catalog fallback is best-effort when skill/code_eval is unavailable.
         return [];
@@ -363,13 +314,10 @@ function toDevshellSkill(
     options?: DevshellPiSkillPolicyOptions,
 ): DevshellPiWorkspaceSkill | undefined {
     try {
-        const { frontmatter } =
-            parseFrontmatter<Record<string, unknown>>(content);
+        const { frontmatter } = parseFrontmatter<Record<string, unknown>>(content);
         if (!isSkillAllowedByPiPolicy(frontmatter, options)) return undefined;
         const description =
-            typeof frontmatter.description === "string"
-                ? frontmatter.description
-                : "";
+            typeof frontmatter.description === "string" ? frontmatter.description : "";
         if (description.trim().length === 0) return undefined;
         const baseDir = remoteDirname(remoteFilePath);
         const name =
@@ -379,8 +327,7 @@ function toDevshellSkill(
         const resource: Skill = {
             baseDir,
             description,
-            disableModelInvocation:
-                frontmatter["disable-model-invocation"] === true,
+            disableModelInvocation: frontmatter["disable-model-invocation"] === true,
             filePath: remoteFilePath,
             name,
             sourceInfo: createSyntheticSourceInfo(remoteFilePath, {

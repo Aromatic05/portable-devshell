@@ -1,9 +1,9 @@
 use serde::Serialize;
 
+use super::status::local_hostname;
 use crate::capability::rpc::bridge::send_request_with_timeout;
 use crate::capability::rpc::codec::PROTOCOL_VERSION;
 use crate::capability::rpc::request::RpcRequest;
-use super::status::local_hostname;
 use crate::daemon::process;
 use crate::daemon::process::DaemonState;
 use crate::daemon::process::lifecycle::{readiness, shutdown};
@@ -46,10 +46,7 @@ pub fn run_for_instance(instance_raw: &str) -> Result<String, String> {
     let started = match process::daemon_state(&instance_paths, &socket_paths) {
         DaemonState::Running if running_daemon_matches_current_worker(&socket_paths)? => false,
         DaemonState::Running => {
-            super::stop::stop_running_daemon(
-                &instance_paths,
-                &socket_paths,
-            )?;
+            super::stop::stop_running_daemon(&instance_paths, &socket_paths)?;
             start_daemon(&instance, &instance_paths, &socket_paths)?;
             true
         }
@@ -393,21 +390,20 @@ fn format_reverse_progress(instance: &str, connection: &ReverseConnectionState) 
             format!(" · {mode}{scope}{endpoint}{rtt}")
         })
         .unwrap_or_default();
-    let probe_label = if connection.state == "connected"
-        && connection.link_mode.as_deref() == Some("relay")
-    {
-        match connection
-            .last_probe
-            .as_ref()
-            .map(|probe| probe.outcome.as_str())
-        {
-            Some("probing") => " (probing direct endpoints...)".to_string(),
-            Some(outcome) if outcome != "upgraded" => format!(" (direct probe: {outcome})"),
-            _ => String::new(),
-        }
-    } else {
-        String::new()
-    };
+    let probe_label =
+        if connection.state == "connected" && connection.link_mode.as_deref() == Some("relay") {
+            match connection
+                .last_probe
+                .as_ref()
+                .map(|probe| probe.outcome.as_str())
+            {
+                Some("probing") => " (probing direct endpoints...)".to_string(),
+                Some(outcome) if outcome != "upgraded" => format!(" (direct probe: {outcome})"),
+                _ => String::new(),
+            }
+        } else {
+            String::new()
+        };
     format!(
         "Reverse Worker {instance}: {}{transport_label}{link_label}{probe_label}{error_label}",
         connection.state
@@ -479,8 +475,7 @@ fn wait_for_reverse_ready(
                     // Once an upgrade is observed, later reconnecting states
                     // must not turn the bounded upgrade wait into an infinite
                     // ordinary-offline wait.
-                    upgrade_deadline =
-                        Some(now + std::time::Duration::from_secs(300));
+                    upgrade_deadline = Some(now + std::time::Duration::from_secs(300));
                 }
             } else if settle.deadline_reached(now, settle_budget) {
                 return Ok(());

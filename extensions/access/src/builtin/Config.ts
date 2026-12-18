@@ -42,10 +42,7 @@ export interface SshAccessEndpoint extends AccessEndpointBase {
     readonly user?: string;
 }
 
-export type AccessEndpoint =
-    | CloudflaredAccessEndpoint
-    | FrpAccessEndpoint
-    | SshAccessEndpoint;
+export type AccessEndpoint = CloudflaredAccessEndpoint | FrpAccessEndpoint | SshAccessEndpoint;
 
 export interface AccessConfig {
     readonly endpoints: readonly AccessEndpoint[];
@@ -54,8 +51,7 @@ export interface AccessConfig {
 export function parseAccessConfig(value: ExtensionJsonValue | undefined): AccessConfig {
     if (!isRecord(value)) throw new TypeError("Access Config must be an object.");
     const endpoints = value.endpoints;
-    if (!Array.isArray(endpoints))
-        throw new TypeError("Access Config endpoints must be an array.");
+    if (!Array.isArray(endpoints)) throw new TypeError("Access Config endpoints must be an array.");
     const parsed = endpoints.map((entry, index) => parseEndpoint(entry, index));
     const ids = parsed.map((entry) => entry.id);
     if (new Set(ids).size !== ids.length)
@@ -68,8 +64,7 @@ export function endpointToJson(endpoint: AccessEndpoint): ExtensionJsonValue {
 }
 
 function parseEndpoint(value: unknown, index: number): AccessEndpoint {
-    if (!isRecord(value))
-        throw new TypeError(`Access endpoint ${index} must be an object.`);
+    if (!isRecord(value)) throw new TypeError(`Access endpoint ${index} must be an object.`);
     const id = readId(value.id, `endpoints[${index}].id`);
     const enabled = readBoolean(value.enabled, `endpoints[${index}].enabled`);
     const provider = readProvider(value.provider, `endpoints[${index}].provider`);
@@ -83,10 +78,7 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
                 ? {}
                 : {
                       arguments: Object.freeze(
-                          readStringArray(
-                              value.arguments,
-                              `endpoints[${index}].arguments`,
-                          ),
+                          readStringArray(value.arguments, `endpoints[${index}].arguments`),
                       ),
                   }),
             enabled,
@@ -95,10 +87,7 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
             ...(value.publicUrl === undefined
                 ? {}
                 : {
-                      publicUrl: readHttpUrl(
-                          value.publicUrl,
-                          `endpoints[${index}].publicUrl`,
-                      ),
+                      publicUrl: readHttpUrl(value.publicUrl, `endpoints[${index}].publicUrl`),
                   }),
             target,
             token: readString(value.token, `endpoints[${index}].token`),
@@ -110,10 +99,7 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
                 ? {}
                 : {
                       arguments: Object.freeze(
-                          readStringArray(
-                              value.arguments,
-                              `endpoints[${index}].arguments`,
-                          ),
+                          readStringArray(value.arguments, `endpoints[${index}].arguments`),
                       ),
                   }),
             ...(binary === undefined ? {} : { binary }),
@@ -123,34 +109,19 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
             ...(value.publicUrl === undefined
                 ? {}
                 : {
-                      publicUrl: readHttpUrl(
-                          value.publicUrl,
-                          `endpoints[${index}].publicUrl`,
-                      ),
+                      publicUrl: readHttpUrl(value.publicUrl, `endpoints[${index}].publicUrl`),
                   }),
-            remotePort: readPort(
-                value.remotePort,
-                `endpoints[${index}].remotePort`,
-            ),
-            serverHost: readString(
-                value.serverHost,
-                `endpoints[${index}].serverHost`,
-            ),
+            remotePort: readPort(value.remotePort, `endpoints[${index}].remotePort`),
+            serverHost: readString(value.serverHost, `endpoints[${index}].serverHost`),
             serverPort:
                 value.serverPort === undefined
                     ? 7000
-                    : readPort(
-                          value.serverPort,
-                          `endpoints[${index}].serverPort`,
-                      ),
+                    : readPort(value.serverPort, `endpoints[${index}].serverPort`),
             target,
             ...(value.token === undefined
                 ? {}
                 : {
-                      token: readStringAllowEmpty(
-                          value.token,
-                          `endpoints[${index}].token`,
-                      ),
+                      token: readStringAllowEmpty(value.token, `endpoints[${index}].token`),
                   }),
         });
     }
@@ -162,45 +133,27 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
         ...(value.identityFile === undefined
             ? {}
             : {
-                  identityFile: readString(
-                      value.identityFile,
-                      `endpoints[${index}].identityFile`,
-                  ),
+                  identityFile: readString(value.identityFile, `endpoints[${index}].identityFile`),
               }),
         ...(value.options === undefined
             ? {}
             : {
                   options: Object.freeze(
-                      readStringArray(
-                          value.options,
-                          `endpoints[${index}].options`,
-                      ),
+                      readStringArray(value.options, `endpoints[${index}].options`),
                   ),
               }),
-        port:
-            value.port === undefined
-                ? 22
-                : readPort(value.port, `endpoints[${index}].port`),
+        port: value.port === undefined ? 22 : readPort(value.port, `endpoints[${index}].port`),
         provider,
         ...(value.publicUrl === undefined
             ? {}
             : {
-                  publicUrl: readHttpUrl(
-                      value.publicUrl,
-                      `endpoints[${index}].publicUrl`,
-                  ),
+                  publicUrl: readHttpUrl(value.publicUrl, `endpoints[${index}].publicUrl`),
               }),
         remoteBindHost:
             value.remoteBindHost === undefined
                 ? "127.0.0.1"
-                : readString(
-                      value.remoteBindHost,
-                      `endpoints[${index}].remoteBindHost`,
-                  ),
-        remotePort: readPort(
-            value.remotePort,
-            `endpoints[${index}].remotePort`,
-        ),
+                : readString(value.remoteBindHost, `endpoints[${index}].remoteBindHost`),
+        remotePort: readPort(value.remotePort, `endpoints[${index}].remotePort`),
         target,
         ...(value.user === undefined
             ? {}
@@ -209,8 +162,7 @@ function parseEndpoint(value: unknown, index: number): AccessEndpoint {
 }
 
 function readProvider(value: unknown, field: string): AccessProviderKind {
-    if (value === "cloudflared" || value === "frp" || value === "ssh")
-        return value;
+    if (value === "cloudflared" || value === "frp" || value === "ssh") return value;
     throw new TypeError(`${field} must be cloudflared, frp, or ssh.`);
 }
 
@@ -226,12 +178,7 @@ function readId(value: unknown, field: string): string {
 }
 
 function readPort(value: unknown, field: string): number {
-    if (
-        typeof value === "number" &&
-        Number.isSafeInteger(value) &&
-        value >= 1 &&
-        value <= 65535
-    )
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 65535)
         return value;
     throw new TypeError(`${field} must be an integer from 1 through 65535.`);
 }
@@ -246,8 +193,7 @@ function readOptionalString(value: unknown, field: string): string | undefined {
 }
 
 function readString(value: unknown, field: string): string {
-    if (typeof value === "string" && value.trim() === value && value.length > 0)
-        return value;
+    if (typeof value === "string" && value.trim() === value && value.length > 0) return value;
     throw new TypeError(`${field} must be a non-empty trimmed string.`);
 }
 

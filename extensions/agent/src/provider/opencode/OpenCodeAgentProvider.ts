@@ -42,28 +42,17 @@ export class OpenCodeAgentProvider implements AgentProvider {
         this.#installer =
             options.installer ??
             new OpenCodeProviderInstaller({
-                version:
-                    options.openCodeRuntimeVersion ?? OPENCODE_RUNTIME_VERSION,
+                version: options.openCodeRuntimeVersion ?? OPENCODE_RUNTIME_VERSION,
             });
-        this.#runtimeFactory =
-            options.runtimeFactory ?? new OpenCodeAgentProcessFactory();
+        this.#runtimeFactory = options.runtimeFactory ?? new OpenCodeAgentProcessFactory();
     }
 
-    async start(
-        context: AgentProviderStartContext,
-    ): Promise<AgentProviderHandle> {
-        const installation = await this.#installer.ensureInstalled(
-            context.runtime,
-        );
+    async start(context: AgentProviderStartContext): Promise<AgentProviderHandle> {
+        const installation = await this.#installer.ensureInstalled(context.runtime);
         return await this.#runtimeFactory.start({
             agentId: context.agentId,
             command: installation.command,
-            localCwd: join(
-                context.runtime.stateDirectory,
-                "agents",
-                context.agentId,
-                "cwd",
-            ),
+            localCwd: join(context.runtime.stateDirectory, "agents", context.agentId, "cwd"),
             moduleRoot: installation.moduleRoot,
             processes: context.processes,
             stateDirectory: context.runtime.stateDirectory,

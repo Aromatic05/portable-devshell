@@ -19,10 +19,7 @@ import type { WebStore } from "../../state/Store.js";
 import { ListInput } from "../component/ListInput.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
 import { ReverseMigrationPanel } from "../component/ReverseMigrationPanel.js";
-import {
-    ReverseDirectProbeDetails,
-    ReverseLinkBadge,
-} from "../component/ReverseLinkBadge.js";
+import { ReverseDirectProbeDetails, ReverseLinkBadge } from "../component/ReverseLinkBadge.js";
 import { useNow } from "../Clock.js";
 import {
     normalizeMcpModelOutput,
@@ -56,50 +53,80 @@ export function Connections({
     const configView = config.view;
     const instances = useMemo(() => configInstances(configView), [configView]);
     const selectedName =
-        instance !== undefined &&
-        instances.some((entry) => entry.name === instance)
+        instance !== undefined && instances.some((entry) => entry.name === instance)
             ? instance
             : undefined;
-    const missingInstance =
-        instance !== undefined && selectedName === undefined;
-    const selectedSecurity = Input.asRecord(instances.find((entry) => entry.name === selectedName)?.security);
-    const statelessBlocked = (selectedSecurity?.effectiveMode ?? selectedSecurity?.mode) === "workspace";
+    const missingInstance = instance !== undefined && selectedName === undefined;
+    const selectedSecurity = Input.asRecord(
+        instances.find((entry) => entry.name === selectedName)?.security,
+    );
+    const statelessBlocked =
+        (selectedSecurity?.effectiveMode ?? selectedSecurity?.mode) === "workspace";
     const base = useMemo(
         () => connectionDrafts(configView, selectedName),
         [configView, selectedName],
     );
     const baseText = JSON.stringify(base);
-    const formatBaseUrls = (urls?: readonly string[] | null) => (Array.isArray(urls) ? urls.join(", ") : "");
+    const formatBaseUrls = (urls?: readonly string[] | null) =>
+        Array.isArray(urls) ? urls.join(", ") : "";
     const [editor, setEditor] = useState(() => ({
         additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls),
         baseline: baseText,
         drafts: base,
     }));
     const { additionalBaseUrlsText, drafts } = editor;
-    function setDrafts(value: ConnectionDrafts | ((current: ConnectionDrafts) => ConnectionDrafts)): void {
-        setEditor((current) => ({ ...current, drafts: typeof value === "function" ? value(current.drafts) : value }));
+    function setDrafts(
+        value: ConnectionDrafts | ((current: ConnectionDrafts) => ConnectionDrafts),
+    ): void {
+        setEditor((current) => ({
+            ...current,
+            drafts: typeof value === "function" ? value(current.drafts) : value,
+        }));
     }
     function patchDraft(section: keyof ConnectionDrafts, patch: object) {
         setDrafts((current) => ({ ...current, [section]: { ...current[section], ...patch } }));
     }
     function listenerFields(section: "mcp" | "web") {
         const listener = drafts[section];
-        return <>
-            <ObjectField spec={{ label: "Enabled", type: "boolean", initial: true }} value={listener.enabled}
-                disabled={disabled} change={(enabled) => patchDraft(section, { enabled })} />
-            <ObjectField spec={{ label: "Listen host", initial: "127.0.0.1", required: true }} value={listener.listenHost}
-                disabled={disabled} change={(listenHost) => patchDraft(section, { listenHost })} />
-            <Field label="Listen port">
-                <input inputMode="numeric" value={String(listener.listenPort ?? 0)}
-                    onChange={(event) => patchDraft(section, { listenPort: parsePort(event.target.value) })} />
-            </Field>
-            <ObjectField spec={{ label: "Public base URL", required: true }} value={listener.publicBaseUrl}
-                disabled={disabled} change={(publicBaseUrl) => patchDraft(section, { publicBaseUrl })} />
-        </>;
+        return (
+            <>
+                <ObjectField
+                    spec={{ label: "Enabled", type: "boolean", initial: true }}
+                    value={listener.enabled}
+                    disabled={disabled}
+                    change={(enabled) => patchDraft(section, { enabled })}
+                />
+                <ObjectField
+                    spec={{ label: "Listen host", initial: "127.0.0.1", required: true }}
+                    value={listener.listenHost}
+                    disabled={disabled}
+                    change={(listenHost) => patchDraft(section, { listenHost })}
+                />
+                <Field label="Listen port">
+                    <input
+                        inputMode="numeric"
+                        value={String(listener.listenPort ?? 0)}
+                        onChange={(event) =>
+                            patchDraft(section, { listenPort: parsePort(event.target.value) })
+                        }
+                    />
+                </Field>
+                <ObjectField
+                    spec={{ label: "Public base URL", required: true }}
+                    value={listener.publicBaseUrl}
+                    disabled={disabled}
+                    change={(publicBaseUrl) => patchDraft(section, { publicBaseUrl })}
+                />
+            </>
+        );
     }
     const [saving, setSaving] = useState(false);
     const working = useRef(false);
-    const operations = useSyncExternalStore(store.subscribe, () => store.state.operations, () => store.state.operations);
+    const operations = useSyncExternalStore(
+        store.subscribe,
+        () => store.state.operations,
+        () => store.state.operations,
+    );
     const [feedback, setFeedback] = useState<{
         kind: "error" | "success";
         text: string;
@@ -113,7 +140,11 @@ export function Connections({
     const [globalWebOpen, setGlobalWebOpen] = useState(selectedName === undefined);
 
     useEffect(() => {
-        setEditor({ additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls), baseline: baseText, drafts: base });
+        setEditor({
+            additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls),
+            baseline: baseText,
+            drafts: base,
+        });
         setFeedback(undefined);
         setEnrollment(undefined);
         setCopyFeedback(undefined);
@@ -122,51 +153,51 @@ export function Connections({
         setEditor((current) =>
             JSON.stringify(current.drafts) !== current.baseline
                 ? current
-                : { additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls), baseline: baseText, drafts: base },
+                : {
+                      additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls),
+                      baseline: baseText,
+                      drafts: base,
+                  },
         );
     }, [baseText]);
 
-    const selectedEntry = instances.find(
-        (entry) => entry.name === selectedName,
-    );
+    const selectedEntry = instances.find((entry) => entry.name === selectedName);
     const snapshot =
         selectedName === undefined
             ? undefined
-            : (overviewState.overview?.instances.find(
-                  (entry) => entry.name === selectedName,
-              )?.snapshot ??
-              instancesState.instances.find(
-                  (entry) => entry.name === selectedName,
-              )?.snapshot);
+            : (overviewState.overview?.instances.find((entry) => entry.name === selectedName)
+                  ?.snapshot ??
+              instancesState.instances.find((entry) => entry.name === selectedName)?.snapshot);
     const dirty = JSON.stringify(drafts) !== editor.baseline;
     useUnsavedChangesGuard(dirty);
     const conflict = dirty && editor.baseline !== baseText;
-    const pending = saving || operations["config:update"] !== undefined || operations["config:validate"] !== undefined;
+    const pending =
+        saving ||
+        operations["config:update"] !== undefined ||
+        operations["config:validate"] !== undefined;
     const interactive = server.status === "online" && !disabled && !pending;
     const mcpStatus = mcp.status;
     const oauthApproval = globalOAuthApproval(configView);
     const controlRestartRequired = configView?.restartControlRequired === true;
-    const expiresText = enrollment?.split("\n").find((line) =>
-        line.startsWith("Code expires: "))?.slice("Code expires: ".length);
+    const expiresText = enrollment
+        ?.split("\n")
+        .find((line) => line.startsWith("Code expires: "))
+        ?.slice("Code expires: ".length);
     const expiration = expiresText === undefined ? NaN : Date.parse(expiresText);
     const expiresIn = Number.isFinite(expiration)
-        ? Math.max(0, Math.ceil((expiration - now) / 1_000)) : undefined;
+        ? Math.max(0, Math.ceil((expiration - now) / 1_000))
+        : undefined;
 
     if (missingInstance) {
         return (
             <section className="connections-page instance-subview">
                 <h3>Connections</h3>
-                <p className="empty">
-                    No connection configuration is available for {instance}.
-                </p>
+                <p className="empty">No connection configuration is available for {instance}.</p>
             </section>
         );
     }
 
-    async function updateOAuthApproval(
-        mode: "token" | "tui",
-        rotate = false,
-    ): Promise<void> {
+    async function updateOAuthApproval(mode: "token" | "tui", rotate = false): Promise<void> {
         const token =
             mode === "token" && (rotate || !oauthApproval.tokenConfigured)
                 ? generateOAuth2ApprovalToken()
@@ -185,9 +216,7 @@ export function Connections({
         if (!succeeded) {
             setFeedback({
                 kind: "error",
-                text:
-                    store.state.error ??
-                    "OAuth2 approval configuration could not be saved.",
+                text: store.state.error ?? "OAuth2 approval configuration could not be saved.",
             });
             return;
         }
@@ -216,8 +245,7 @@ export function Connections({
                   }
                 : {
                       kind: "error",
-                      text:
-                          store.state.error ?? "Connection validation failed.",
+                      text: store.state.error ?? "Connection validation failed.",
                   },
         );
         return succeeded;
@@ -229,19 +257,25 @@ export function Connections({
         setSaving(true);
         try {
             if (!(await validate())) return;
-            if (JSON.stringify(connectionDrafts(domains.config.state.view, selectedName)) !== baseText) {
-                setFeedback({ kind: "error", text: "Connection settings changed during validation. Your draft was not saved. Cancel to load the latest settings." });
+            if (
+                JSON.stringify(connectionDrafts(domains.config.state.view, selectedName)) !==
+                baseText
+            ) {
+                setFeedback({
+                    kind: "error",
+                    text: "Connection settings changed during validation. Your draft was not saved. Cancel to load the latest settings.",
+                });
                 return;
             }
             // Control merges these fields into its current config under runExclusive.
             // A locally cached view (including its revision) is not an atomic CAS.
             const baseline = JSON.parse(editor.baseline) as ConnectionDrafts;
-            const instanceMcp = changedConnectionFields(baseline.instanceMcp ?? {}, drafts.instanceMcp ?? {});
+            const instanceMcp = changedConnectionFields(
+                baseline.instanceMcp ?? {},
+                drafts.instanceMcp ?? {},
+            );
             const mcp = changedConnectionFields(baseline.mcp, drafts.mcp);
-            if (
-                baseline.mcp.modelOutput !== undefined &&
-                drafts.mcp.modelOutput === undefined
-            ) {
+            if (baseline.mcp.modelOutput !== undefined && drafts.mcp.modelOutput === undefined) {
                 mcp.modelOutput = null;
             }
             if (
@@ -266,15 +300,17 @@ export function Connections({
             if (!succeeded) {
                 setFeedback({
                     kind: "error",
-                    text:
-                        store.state.error ??
-                        "Connection configuration could not be saved.",
+                    text: store.state.error ?? "Connection configuration could not be saved.",
                 });
                 return;
             }
             const savedView = domains.config.state.view;
             const savedDrafts = connectionDrafts(savedView, selectedName);
-            setEditor({ additionalBaseUrlsText: formatBaseUrls(savedDrafts.mcp.additionalBaseUrls), baseline: JSON.stringify(savedDrafts), drafts: savedDrafts });
+            setEditor({
+                additionalBaseUrlsText: formatBaseUrls(savedDrafts.mcp.additionalBaseUrls),
+                baseline: JSON.stringify(savedDrafts),
+                drafts: savedDrafts,
+            });
             setFeedback({
                 kind: "success",
                 text:
@@ -301,204 +337,275 @@ export function Connections({
                 </div>
             </div>
 
-            <fieldset disabled={!interactive} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-            <div className="control-grid">
-                <article className="card connection-status-card">
-                    <h3>Saved connection configuration</h3>
-                    <p className="hint">Configured addresses; runtime reachability is not verified here.</p>
-                    {selectedName === undefined ? null : (
+            <fieldset
+                disabled={!interactive}
+                style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+            >
+                <div className="control-grid">
+                    <article className="card connection-status-card">
+                        <h3>Saved connection configuration</h3>
                         <p className="hint">
-                            Recommended for Gemini Web and most MCP clients: append <code>/stateless</code> (absolute Worker paths without a Context).
-                            OpenAI: use the bare MCP URL or append <code>/openai-session</code>.
+                            Configured addresses; runtime reachability is not verified here.
                         </p>
-                    )}
-                    <dl>
-                        <dt>Local MCP</dt>
-                        <dd>{selectedName === undefined ? "Select an instance" : <McpAddress url={localMcpEndpoint(selectedName, base)} />}</dd>
-                        <dt>Public MCP</dt>
-                        <dd>{selectedName === undefined ? "Select an instance" : <McpAddress url={publicMcpEndpoint(base)} />}</dd>
-                        {Array.isArray(base.mcp.additionalBaseUrls) &&
-                        base.mcp.additionalBaseUrls.length > 0 ? (
-                            <>
-                                <dt>Additional OAuth origins</dt>
-                                <dd>{base.mcp.additionalBaseUrls.join(", ")}</dd>
-                            </>
-                        ) : null}
-                        <dt>Web UI</dt>
-                        <dd>{configView === undefined ? "unknown" : webEndpoint(base)}</dd>
-                        <dt>MCP runtime</dt>
-                        <dd>
-                            {mcpStatus?.running === true
-                                ? "running"
-                                : mcpStatus === undefined ? "unknown" : "stopped"}
-                        </dd>
-                        <dt>Instance auth</dt>
-                        <dd>
-                            {selectedName === undefined
-                                ? "not selected"
-                                : configView === undefined ? "unknown" : String(base.instanceMcp?.auth ?? "none")}
-                        </dd>
-                    </dl>
-                    {selectedName === undefined ? null : (
-                        <details className="connection-alt-endpoints">
-                            <summary>
-                                Alternative client endpoints (Explicit, AGY, Stateless)
-                            </summary>
-                            <dl>
-                                {([
-                                    ["Explicit", "/explicit"],
-                                    ["AGY", "/agy-session"],
-                                    ["Stateless", "/stateless"],
-                                ] as const).map(([label, suffix]) => (
-                                    <ConnectionModeAddresses
-                                        key={suffix}
-                                        label={label}
-                                        suffix={suffix}
-                                        local={localMcpEndpoint(
-                                            selectedName,
-                                            base,
-                                        )}
-                                        publicUrl={publicMcpEndpoint(base)}
-                                    />
-                                ))}
-                            </dl>
-                        </details>
-                    )}
-                    {statelessBlocked ? <p className="notice">Stateless requires absolute paths, which workspace security denies.</p> : null}
-                    {controlRestartRequired ? (
-                        <p className="notice">
-                            Saved endpoint configuration is pending a Control
-                            restart.
-                        </p>
-                    ) : null}
-                </article>
-
-                {dirty ? (
-                    <article className="card">
-                        <h3>Unsaved endpoint preview</h3>
-                        <p className="hint">Save and apply these settings before using these addresses.</p>
+                        {selectedName === undefined ? null : (
+                            <p className="hint">
+                                Recommended for Gemini Web and most MCP clients: append{" "}
+                                <code>/stateless</code> (absolute Worker paths without a Context).
+                                OpenAI: use the bare MCP URL or append <code>/openai-session</code>.
+                            </p>
+                        )}
                         <dl>
-                            <dt>Local MCP</dt><dd>{selectedName === undefined ? "Select an instance" : localMcpEndpoint(selectedName, drafts) ?? "unavailable"}</dd>
-                            <dt>Public MCP</dt><dd>{selectedName === undefined ? "Select an instance" : publicMcpEndpoint(drafts) ?? "unavailable"}</dd>
-                            <dt>Web UI</dt><dd>{webEndpoint(drafts)}</dd>
+                            <dt>Local MCP</dt>
+                            <dd>
+                                {selectedName === undefined ? (
+                                    "Select an instance"
+                                ) : (
+                                    <McpAddress url={localMcpEndpoint(selectedName, base)} />
+                                )}
+                            </dd>
+                            <dt>Public MCP</dt>
+                            <dd>
+                                {selectedName === undefined ? (
+                                    "Select an instance"
+                                ) : (
+                                    <McpAddress url={publicMcpEndpoint(base)} />
+                                )}
+                            </dd>
+                            {Array.isArray(base.mcp.additionalBaseUrls) &&
+                            base.mcp.additionalBaseUrls.length > 0 ? (
+                                <>
+                                    <dt>Additional OAuth origins</dt>
+                                    <dd>{base.mcp.additionalBaseUrls.join(", ")}</dd>
+                                </>
+                            ) : null}
+                            <dt>Web UI</dt>
+                            <dd>{configView === undefined ? "unknown" : webEndpoint(base)}</dd>
+                            <dt>MCP runtime</dt>
+                            <dd>
+                                {mcpStatus?.running === true
+                                    ? "running"
+                                    : mcpStatus === undefined
+                                      ? "unknown"
+                                      : "stopped"}
+                            </dd>
+                            <dt>Instance auth</dt>
+                            <dd>
+                                {selectedName === undefined
+                                    ? "not selected"
+                                    : configView === undefined
+                                      ? "unknown"
+                                      : String(base.instanceMcp?.auth ?? "none")}
+                            </dd>
                         </dl>
+                        {selectedName === undefined ? null : (
+                            <details className="connection-alt-endpoints">
+                                <summary>
+                                    Alternative client endpoints (Explicit, AGY, Stateless)
+                                </summary>
+                                <dl>
+                                    {(
+                                        [
+                                            ["Explicit", "/explicit"],
+                                            ["AGY", "/agy-session"],
+                                            ["Stateless", "/stateless"],
+                                        ] as const
+                                    ).map(([label, suffix]) => (
+                                        <ConnectionModeAddresses
+                                            key={suffix}
+                                            label={label}
+                                            suffix={suffix}
+                                            local={localMcpEndpoint(selectedName, base)}
+                                            publicUrl={publicMcpEndpoint(base)}
+                                        />
+                                    ))}
+                                </dl>
+                            </details>
+                        )}
+                        {statelessBlocked ? (
+                            <p className="notice">
+                                Stateless requires absolute paths, which workspace security denies.
+                            </p>
+                        ) : null}
+                        {controlRestartRequired ? (
+                            <p className="notice">
+                                Saved endpoint configuration is pending a Control restart.
+                            </p>
+                        ) : null}
                     </article>
-                ) : null}
-                {selectedName === undefined ? null : (
-                    <article className="card">
-                        <h3>[Instance] MCP</h3>
-                        <div className="form-grid">
-                            <ObjectField spec={{ label: "Enabled", type: "boolean", initial: true }} value={drafts.instanceMcp?.enabled}
-                                disabled={disabled} change={(enabled) => patchDraft("instanceMcp", { enabled })} />
-                            <ObjectField spec={{ label: "Path", initial: `/${selectedName}/mcp`, required: true }} value={drafts.instanceMcp?.path}
-                                disabled={disabled} change={(path) => patchDraft("instanceMcp", { path })} />
-                            <AuthFields
-                                auth={drafts.instanceMcp?.auth ?? "none"}
-                                oauth2={drafts.instanceMcp?.oauth2}
-                                onChange={(patch) => patchDraft("instanceMcp", patch)}
-                                token={drafts.instanceMcp?.token}
-                            />
+
+                    {dirty ? (
+                        <article className="card">
+                            <h3>Unsaved endpoint preview</h3>
+                            <p className="hint">
+                                Save and apply these settings before using these addresses.
+                            </p>
+                            <dl>
+                                <dt>Local MCP</dt>
+                                <dd>
+                                    {selectedName === undefined
+                                        ? "Select an instance"
+                                        : (localMcpEndpoint(selectedName, drafts) ?? "unavailable")}
+                                </dd>
+                                <dt>Public MCP</dt>
+                                <dd>
+                                    {selectedName === undefined
+                                        ? "Select an instance"
+                                        : (publicMcpEndpoint(drafts) ?? "unavailable")}
+                                </dd>
+                                <dt>Web UI</dt>
+                                <dd>{webEndpoint(drafts)}</dd>
+                            </dl>
+                        </article>
+                    ) : null}
+                    {selectedName === undefined ? null : (
+                        <article className="card">
+                            <h3>[Instance] MCP</h3>
+                            <div className="form-grid">
+                                <ObjectField
+                                    spec={{ label: "Enabled", type: "boolean", initial: true }}
+                                    value={drafts.instanceMcp?.enabled}
+                                    disabled={disabled}
+                                    change={(enabled) => patchDraft("instanceMcp", { enabled })}
+                                />
+                                <ObjectField
+                                    spec={{
+                                        label: "Path",
+                                        initial: `/${selectedName}/mcp`,
+                                        required: true,
+                                    }}
+                                    value={drafts.instanceMcp?.path}
+                                    disabled={disabled}
+                                    change={(path) => patchDraft("instanceMcp", { path })}
+                                />
+                                <AuthFields
+                                    auth={drafts.instanceMcp?.auth ?? "none"}
+                                    oauth2={drafts.instanceMcp?.oauth2}
+                                    onChange={(patch) => patchDraft("instanceMcp", patch)}
+                                    token={drafts.instanceMcp?.token}
+                                />
+                            </div>
+                        </article>
+                    )}
+
+                    <article
+                        className={`card collapsible-card${globalMcpOpen ? "" : " is-collapsed"}`}
+                    >
+                        <h3>[Global] MCP listener</h3>
+                        <p className="hint">Shared across all instances on this Control server.</p>
+                        <button
+                            aria-expanded={globalMcpOpen}
+                            className="card-collapse-toggle"
+                            onClick={() => setGlobalMcpOpen((open) => !open)}
+                            type="button"
+                        >
+                            {globalMcpOpen ? "Hide" : "Configure"}
+                        </button>
+                        <div className="card-collapsible-body">
+                            <div className="form-grid">
+                                {listenerFields("mcp")}
+                                <Field label="Additional base URLs (comma-separated)">
+                                    <input
+                                        onChange={(event) => {
+                                            const raw = event.target.value;
+                                            const urls = parseBaseUrlList(raw);
+                                            setEditor((current) => {
+                                                const { additionalBaseUrls: _prev, ...rest } =
+                                                    current.drafts.mcp;
+                                                return {
+                                                    ...current,
+                                                    additionalBaseUrlsText: raw,
+                                                    drafts: {
+                                                        ...current.drafts,
+                                                        mcp:
+                                                            urls === undefined
+                                                                ? rest
+                                                                : {
+                                                                      ...rest,
+                                                                      additionalBaseUrls: urls,
+                                                                  },
+                                                    },
+                                                };
+                                            });
+                                        }}
+                                        placeholder="https://devshell.tailnet.ts.net, http://10.0.0.5:17890"
+                                        value={additionalBaseUrlsText}
+                                    />
+                                </Field>
+                                {(["defaultTokens", "maxTokens"] as const).map((key) => (
+                                    <Field
+                                        key={key}
+                                        label={`Model output ${key === "defaultTokens" ? "default" : "max"} tokens`}
+                                    >
+                                        <input
+                                            min={1}
+                                            type="number"
+                                            step={1}
+                                            value={drafts.mcp.modelOutput?.[key] ?? ""}
+                                            onChange={({ target }) => {
+                                                const parsed = parseOptionalInteger(target.value);
+                                                setDrafts((current) => {
+                                                    const { modelOutput, ...mcp } = current.mcp;
+                                                    const next = updateMcpModelOutput(
+                                                        modelOutput ?? undefined,
+                                                        { [key]: parsed },
+                                                    );
+                                                    return {
+                                                        ...current,
+                                                        mcp:
+                                                            next === undefined
+                                                                ? mcp
+                                                                : { ...mcp, modelOutput: next },
+                                                    };
+                                                });
+                                            }}
+                                        />
+                                    </Field>
+                                ))}
+                            </div>
                         </div>
                     </article>
-                )}
 
-                <article
-                    className={`card collapsible-card${globalMcpOpen ? "" : " is-collapsed"}`}
-                >
-                    <h3>[Global] MCP listener</h3>
-                    <p className="hint">
-                        Shared across all instances on this Control server.
-                    </p>
-                    <button
-                        aria-expanded={globalMcpOpen}
-                        className="card-collapse-toggle"
-                        onClick={() => setGlobalMcpOpen((open) => !open)}
-                        type="button"
+                    <article
+                        className={`card collapsible-card${globalWebOpen ? "" : " is-collapsed"}`}
                     >
-                        {globalMcpOpen ? "Hide" : "Configure"}
-                    </button>
-                    <div className="card-collapsible-body">
-                    <div className="form-grid">
-                        {listenerFields("mcp")}
-                        <Field label="Additional base URLs (comma-separated)">
-                            <input
-                                onChange={(event) => {
-                                    const raw = event.target.value;
-                                    const urls = parseBaseUrlList(raw);
-                                    setEditor((current) => {
-                                        const { additionalBaseUrls: _prev, ...rest } = current.drafts.mcp;
-                                        return {
-                                            ...current,
-                                            additionalBaseUrlsText: raw,
-                                            drafts: {
-                                                ...current.drafts,
-                                                mcp: urls === undefined ? rest : { ...rest, additionalBaseUrls: urls },
-                                            },
-                                        };
-                                    });
-                                }}
-                                placeholder="https://devshell.tailnet.ts.net, http://10.0.0.5:17890"
-                                value={additionalBaseUrlsText}
-                            />
-                        </Field>
-                        {(["defaultTokens", "maxTokens"] as const).map((key) => (
-                            <Field key={key} label={`Model output ${key === "defaultTokens" ? "default" : "max"} tokens`}>
-                                <input min={1} type="number" step={1} value={drafts.mcp.modelOutput?.[key] ?? ""}
-                                    onChange={({ target }) => {
-                                        const parsed = parseOptionalInteger(target.value);
-                                        setDrafts((current) => {
-                                            const { modelOutput, ...mcp } = current.mcp;
-                                            const next = updateMcpModelOutput(modelOutput ?? undefined, { [key]: parsed });
-                                            return { ...current, mcp: next === undefined ? mcp : { ...mcp, modelOutput: next } };
-                                        });
-                                    }} />
-                            </Field>
-                        ))}
-                    </div>
-                    </div>
-                </article>
-
-                <article
-                    className={`card collapsible-card${globalWebOpen ? "" : " is-collapsed"}`}
-                >
-                    <h3>[Global] Web UI</h3>
-                    <p className="hint">
-                        Shared across all instances on this Control server.
-                    </p>
-                    <button
-                        aria-expanded={globalWebOpen}
-                        className="card-collapse-toggle"
-                        onClick={() => setGlobalWebOpen((open) => !open)}
-                        type="button"
-                    >
-                        {globalWebOpen ? "Hide" : "Configure"}
-                    </button>
-                    <div className="card-collapsible-body">
-                    <div className="form-grid">
-                        {listenerFields("web")}
-                        <AuthFields
-                            auth={drafts.web.auth ?? "none"}
-                            oauth2={drafts.web.oauth2}
-                            onChange={(patch) => patchDraft("web", patch)}
-                            token={drafts.web.token}
-                        />
-                    </div>
-                    </div>
-                </article>
-            </div>
-
+                        <h3>[Global] Web UI</h3>
+                        <p className="hint">Shared across all instances on this Control server.</p>
+                        <button
+                            aria-expanded={globalWebOpen}
+                            className="card-collapse-toggle"
+                            onClick={() => setGlobalWebOpen((open) => !open)}
+                            type="button"
+                        >
+                            {globalWebOpen ? "Hide" : "Configure"}
+                        </button>
+                        <div className="card-collapsible-body">
+                            <div className="form-grid">
+                                {listenerFields("web")}
+                                <AuthFields
+                                    auth={drafts.web.auth ?? "none"}
+                                    oauth2={drafts.web.oauth2}
+                                    onChange={(patch) => patchDraft("web", patch)}
+                                    token={drafts.web.token}
+                                />
+                            </div>
+                        </div>
+                    </article>
+                </div>
             </fieldset>
 
             <article
                 className={`detail connection-actions sticky-save-bar${dirty ? " is-dirty" : ""}`}
             >
                 <h3>Configuration actions</h3>
-                {conflict ? <p role="alert">Connection settings changed on the server. Your unsaved draft is preserved. Cancel to load the latest settings before editing again.</p> : null}
+                {conflict ? (
+                    <p role="alert">
+                        Connection settings changed on the server. Your unsaved draft is preserved.
+                        Cancel to load the latest settings before editing again.
+                    </p>
+                ) : null}
                 {feedback === undefined ? null : (
                     <p
-                        className={
-                            feedback.kind === "error" ? "error" : "notice"
-                        }
+                        className={feedback.kind === "error" ? "error" : "notice"}
                         role={feedback.kind === "error" ? "alert" : "status"}
                     >
                         {feedback.text}
@@ -507,16 +614,19 @@ export function Connections({
                 <div className="actions">
                     <button
                         disabled={!interactive || !dirty}
-                        onClick={() => { setEditor({ additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls), baseline: baseText, drafts: base }); setFeedback(undefined); }}
+                        onClick={() => {
+                            setEditor({
+                                additionalBaseUrlsText: formatBaseUrls(base.mcp.additionalBaseUrls),
+                                baseline: baseText,
+                                drafts: base,
+                            });
+                            setFeedback(undefined);
+                        }}
                         type="button"
                     >
                         Cancel
                     </button>
-                    <button
-                        disabled={!interactive}
-                        onClick={() => void validate()}
-                        type="button"
-                    >
+                    <button disabled={!interactive} onClick={() => void validate()} type="button">
                         Validate
                     </button>
                     <button
@@ -528,11 +638,7 @@ export function Connections({
                         Save
                     </button>
                     <button
-                        disabled={
-                            !interactive ||
-                            !controlRestartRequired ||
-                            restartingControl
-                        }
+                        disabled={!interactive || !controlRestartRequired || restartingControl}
                         onClick={() => {
                             setRestartingControl(true);
                             void store.restartControl().then((succeeded) => {
@@ -544,9 +650,7 @@ export function Connections({
                                           }
                                         : {
                                               kind: "error",
-                                              text:
-                                                  store.state.error ??
-                                                  "Control restart failed.",
+                                              text: store.state.error ?? "Control restart failed.",
                                           },
                                 );
                                 setRestartingControl(false);
@@ -570,7 +674,9 @@ export function Connections({
                 status={mcpStatus}
             />
 
-            {selectedName === undefined ? <ReverseMigrationPanel disabled={!interactive} store={store} /> : null}
+            {selectedName === undefined ? (
+                <ReverseMigrationPanel disabled={!interactive} store={store} />
+            ) : null}
 
             {selectedEntry?.provider === "reverse" ? (
                 <article className="detail reverse-connection-panel">
@@ -586,9 +692,7 @@ export function Connections({
                             <>
                                 <dt>Link</dt>
                                 <dd>
-                                    <ReverseLinkBadge
-                                        reverse={snapshot.reverse}
-                                    />
+                                    <ReverseLinkBadge reverse={snapshot.reverse} />
                                 </dd>
                             </>
                         )}
@@ -607,22 +711,21 @@ export function Connections({
                             </>
                         )}
                     </dl>
-                    <ReverseDirectProbeDetails
-                        probe={snapshot?.reverse?.lastProbe}
-                    />
+                    <ReverseDirectProbeDetails probe={snapshot?.reverse?.lastProbe} />
                     <p className="hint">
-                        If enrollment fails or the code expires, create a new
-                        code here. The instance does not need to be recreated.
-                        Existing worker credentials stay active until the new
-                        code is used.
+                        If enrollment fails or the code expires, create a new code here. The
+                        instance does not need to be recreated. Existing worker credentials stay
+                        active until the new code is used.
                     </p>
                     {enrollment === undefined ? null : <pre>{enrollment}</pre>}
                     {enrollment !== undefined && (
                         <p className="hint" role="status">
                             Code generated. Run the enrollment command on the remote worker.
-                            {expiresIn === undefined ? null : expiresIn === 0
-                                ? " This code has expired; generate a new one to enroll."
-                                : ` Expires in ${Format.duration(expiresIn)}.`}
+                            {expiresIn === undefined
+                                ? null
+                                : expiresIn === 0
+                                  ? " This code has expired; generate a new one to enroll."
+                                  : ` Expires in ${Format.duration(expiresIn)}.`}
                         </p>
                     )}
                     {copyFeedback === undefined ? null : <p role="status">{copyFeedback}</p>}
@@ -630,31 +733,34 @@ export function Connections({
                         <button
                             disabled={!interactive}
                             onClick={() =>
-                                void store
-                                    .createReverseCode(selectedEntry.name)
-                                    .then((value) => {
-                                        if (value !== undefined) {
-                                            setEnrollment(value);
-                                            setCopyFeedback(undefined);
-                                        }
-                                    })
+                                void store.createReverseCode(selectedEntry.name).then((value) => {
+                                    if (value !== undefined) {
+                                        setEnrollment(value);
+                                        setCopyFeedback(undefined);
+                                    }
+                                })
                             }
                             type="button"
                         >
                             Generate enrollment code
                         </button>
                         {enrollment !== undefined && (
-                            <button type="button" onClick={() => {
-                                const command = enrollment.split("\n", 1)[0]!;
-                                void (async () => {
-                                    const ok = await copyToClipboard(command);
-                                    if (ok) {
-                                        setCopyFeedback("Enrollment command copied.");
-                                    } else {
-                                        setCopyFeedback("Clipboard is unavailable; select the command above to copy it.");
-                                    }
-                                })();
-                            }}>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const command = enrollment.split("\n", 1)[0]!;
+                                    void (async () => {
+                                        const ok = await copyToClipboard(command);
+                                        if (ok) {
+                                            setCopyFeedback("Enrollment command copied.");
+                                        } else {
+                                            setCopyFeedback(
+                                                "Clipboard is unavailable; select the command above to copy it.",
+                                            );
+                                        }
+                                    })();
+                                }}
+                            >
                                 Copy enrollment command
                             </button>
                         )}
@@ -670,24 +776,19 @@ export function Connections({
                 </article>
             ) : null}
 
-            {confirm === undefined ||
-            selectedEntry?.provider !== "reverse" ? null : (
+            {confirm === undefined || selectedEntry?.provider !== "reverse" ? null : (
                 <ConfirmationDialog
                     actionLabel="Revoke"
                     busy={
-                        store.state.operations[
-                            `reverse:revoke:${selectedEntry.name}`
-                        ] !== undefined
+                        store.state.operations[`reverse:revoke:${selectedEntry.name}`] !== undefined
                     }
                     description={`Revoke the device token for ${selectedEntry.name}? The remote worker must enroll again.`}
                     variant="destructive"
                     onCancel={() => setConfirm(undefined)}
                     onConfirm={() => {
-                        void store
-                            .revokeReverseToken(selectedEntry.name)
-                            .then((succeeded) => {
-                                if (succeeded) setConfirm(undefined);
-                            });
+                        void store.revokeReverseToken(selectedEntry.name).then((succeeded) => {
+                            if (succeeded) setConfirm(undefined);
+                        });
                     }}
                 />
             )}
@@ -714,9 +815,7 @@ function OAuthSection({
     onUseTui(): void;
     status: AuthStatus | undefined;
 }) {
-    const pending = approvals.filter(
-        (approval) => approval.status === "pending",
-    );
+    const pending = approvals.filter((approval) => approval.status === "pending");
     const [copiedToken, setCopiedToken] = useState(false);
     useEffect(() => {
         setCopiedToken(false);
@@ -726,32 +825,23 @@ function OAuthSection({
             <h3>OAuth runtime</h3>
             <p className="hint">
                 provider={status?.authMode ?? "unknown"} · runtime=
-                {status === undefined ? "unknown" : status.running ? "running" : "stopped"} · pending=
+                {status === undefined ? "unknown" : status.running ? "running" : "stopped"} ·
+                pending=
                 {status === undefined ? "unknown" : pending.length}
             </p>
             <dl>
                 <dt>Approval mode</dt>
                 <dd>{approval.mode}</dd>
                 <dt>Approval token</dt>
-                <dd>
-                    {approval.tokenConfigured ? "configured" : "not configured"}
-                </dd>
+                <dd>{approval.tokenConfigured ? "configured" : "not configured"}</dd>
             </dl>
             <div className="actions">
                 {approval.mode === "token" ? (
                     <>
-                        <button
-                            disabled={!interactive}
-                            onClick={onUseTui}
-                            type="button"
-                        >
+                        <button disabled={!interactive} onClick={onUseTui} type="button">
                             Use TUI approval
                         </button>
-                        <button
-                            disabled={!interactive}
-                            onClick={onRotate}
-                            type="button"
-                        >
+                        <button disabled={!interactive} onClick={onRotate} type="button">
                             Rotate approval token
                         </button>
                     </>
@@ -768,10 +858,7 @@ function OAuthSection({
             </div>
             {newToken === undefined ? null : (
                 <div className="oauth-token-once" role="status">
-                    <p>
-                        Save this token now. It will be masked in later
-                        configuration reads.
-                    </p>
+                    <p>Save this token now. It will be masked in later configuration reads.</p>
                     <pre>{newToken}</pre>
                     <div className="actions">
                         <button
@@ -818,9 +905,7 @@ function AuthFields({
         <>
             <Field label="Auth">
                 <select
-                    onChange={(event) =>
-                        onChange({ auth: event.target.value as typeof auth })
-                    }
+                    onChange={(event) => onChange({ auth: event.target.value as typeof auth })}
                     value={auth}
                 >
                     <option value="none">none</option>
@@ -831,9 +916,7 @@ function AuthFields({
             {auth === "token" ? (
                 <Field label="Token">
                     <input
-                        onChange={(event) =>
-                            onChange({ token: event.target.value })
-                        }
+                        onChange={(event) => onChange({ token: event.target.value })}
                         type="password"
                         value={token ?? ""}
                     />
@@ -846,10 +929,8 @@ function AuthFields({
                             onChange={(event) =>
                                 onChange({
                                     oauth2: {
-                                        documentationUrl:
-                                            oauth2?.documentationUrl,
-                                        requiredScopes:
-                                            oauth2?.requiredScopes ?? [],
+                                        documentationUrl: oauth2?.documentationUrl,
+                                        requiredScopes: oauth2?.requiredScopes ?? [],
                                         resourceName: event.target.value,
                                     },
                                 })
@@ -862,11 +943,9 @@ function AuthFields({
                             onChange={(raw) =>
                                 onChange({
                                     oauth2: {
-                                        documentationUrl:
-                                            oauth2?.documentationUrl,
+                                        documentationUrl: oauth2?.documentationUrl,
                                         requiredScopes: splitList(raw),
-                                        resourceName:
-                                            oauth2?.resourceName ?? "",
+                                        resourceName: oauth2?.resourceName ?? "",
                                     },
                                 })
                             }
@@ -879,13 +958,7 @@ function AuthFields({
     );
 }
 
-function Field({
-    children,
-    label,
-}: {
-    children: React.ReactNode;
-    label: string;
-}) {
+function Field({ children, label }: { children: React.ReactNode; label: string }) {
     return (
         <label className="form-field">
             <span>{label}</span>
@@ -898,9 +971,7 @@ function connectionDrafts(
     configView: ConfigView | undefined,
     instance: string | undefined,
 ): ConnectionDrafts {
-    const entry = configInstances(configView).find(
-        (candidate) => candidate.name === instance,
-    );
+    const entry = configInstances(configView).find((candidate) => candidate.name === instance);
     const mcp = Input.asRecord(entry?.mcp);
     return {
         instanceMcp: {
@@ -923,8 +994,7 @@ function connectionDrafts(
 function changedConnectionFields<T extends object>(baseline: T, draft: T): Partial<T> {
     const patch: Partial<T> = {};
     for (const key of Object.keys(draft) as (keyof T)[]) {
-        if (JSON.stringify(draft[key]) !== JSON.stringify(baseline[key]))
-            patch[key] = draft[key];
+        if (JSON.stringify(draft[key]) !== JSON.stringify(baseline[key])) patch[key] = draft[key];
     }
     // The existing API replaces auth as a unit and ignores token/oauth2 without
     // auth. Include that unit only when an auth field was actually edited.
@@ -953,8 +1023,7 @@ function configMcpPatch(value: unknown): ConfigMcpPatch {
     const modelOutput = normalizeMcpModelOutput(record?.modelOutput);
     const additionalBaseUrls = Array.isArray(record?.additionalBaseUrls)
         ? record.additionalBaseUrls.filter(
-              (entry): entry is string =>
-                  typeof entry === "string" && entry.trim().length > 0,
+              (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
           )
         : undefined;
     return {
@@ -962,17 +1031,10 @@ function configMcpPatch(value: unknown): ConfigMcpPatch {
             ? { additionalBaseUrls }
             : {}),
         enabled: record?.enabled !== false,
-        listenHost:
-            typeof record?.listenHost === "string"
-                ? record.listenHost
-                : "127.0.0.1",
-        listenPort:
-            typeof record?.listenPort === "number" ? record.listenPort : 0,
+        listenHost: typeof record?.listenHost === "string" ? record.listenHost : "127.0.0.1",
+        listenPort: typeof record?.listenPort === "number" ? record.listenPort : 0,
         ...(modelOutput === undefined ? {} : { modelOutput }),
-        publicBaseUrl:
-            typeof record?.publicBaseUrl === "string"
-                ? record.publicBaseUrl
-                : "",
+        publicBaseUrl: typeof record?.publicBaseUrl === "string" ? record.publicBaseUrl : "",
     };
 }
 
@@ -993,17 +1055,10 @@ function configWebPatch(value: unknown): ConfigWebPatch {
     return {
         auth: authMode(record?.auth),
         enabled: record?.enabled !== false,
-        listenHost:
-            typeof record?.listenHost === "string"
-                ? record.listenHost
-                : "127.0.0.1",
-        listenPort:
-            typeof record?.listenPort === "number" ? record.listenPort : 0,
+        listenHost: typeof record?.listenHost === "string" ? record.listenHost : "127.0.0.1",
+        listenPort: typeof record?.listenPort === "number" ? record.listenPort : 0,
         oauth2: oauthDraft(record?.oauth2),
-        publicBaseUrl:
-            typeof record?.publicBaseUrl === "string"
-                ? record.publicBaseUrl
-                : "",
+        publicBaseUrl: typeof record?.publicBaseUrl === "string" ? record.publicBaseUrl : "",
         token: typeof record?.token === "string" ? record.token : undefined,
     };
 }
@@ -1024,9 +1079,7 @@ function fullValidationDraft(
         instances,
         mcp: {
             ...mcpRest,
-            ...(modelOutput === undefined || modelOutput === null
-                ? {}
-                : { modelOutput }),
+            ...(modelOutput === undefined || modelOutput === null ? {} : { modelOutput }),
         } as ConfigDraft["mcp"],
         web: drafts.web as ConfigDraft["web"],
     };
@@ -1050,12 +1103,9 @@ function oauthDraft(value: unknown):
             ? { documentationUrl: record.documentationUrl }
             : {}),
         requiredScopes: Array.isArray(record.requiredScopes)
-            ? record.requiredScopes.filter(
-                  (scope): scope is string => typeof scope === "string",
-              )
+            ? record.requiredScopes.filter((scope): scope is string => typeof scope === "string")
             : [],
-        resourceName:
-            typeof record.resourceName === "string" ? record.resourceName : "",
+        resourceName: typeof record.resourceName === "string" ? record.resourceName : "",
     };
 }
 
@@ -1067,36 +1117,51 @@ function McpAddress({ url }: { url: string | undefined }) {
         return () => window.clearTimeout(timer);
     }, [copied]);
     if (url === undefined) return "unavailable";
-    return <>
-        <span>{url}</span>{" "}
-        <button type="button" onClick={() => {
-            void copyToClipboard(url).then(ok => setCopied(ok ? url : undefined));
-        }}>{copied === url ? "Copied" : "Copy"}</button>
-    </>;
+    return (
+        <>
+            <span>{url}</span>{" "}
+            <button
+                type="button"
+                onClick={() => {
+                    void copyToClipboard(url).then((ok) => setCopied(ok ? url : undefined));
+                }}
+            >
+                {copied === url ? "Copied" : "Copy"}
+            </button>
+        </>
+    );
 }
 
-function ConnectionModeAddresses({ label, suffix, local, publicUrl }: {
-    label: string; suffix: string; local: string | undefined; publicUrl: string | undefined;
+function ConnectionModeAddresses({
+    label,
+    suffix,
+    local,
+    publicUrl,
+}: {
+    label: string;
+    suffix: string;
+    local: string | undefined;
+    publicUrl: string | undefined;
 }) {
-    return <>
-        <dt>Local {label}</dt><dd>{local === undefined ? "unavailable" : local + suffix}</dd>
-        <dt>Public {label}</dt><dd>{publicUrl === undefined ? "unavailable" : publicUrl + suffix}</dd>
-    </>;
+    return (
+        <>
+            <dt>Local {label}</dt>
+            <dd>{local === undefined ? "unavailable" : local + suffix}</dd>
+            <dt>Public {label}</dt>
+            <dd>{publicUrl === undefined ? "unavailable" : publicUrl + suffix}</dd>
+        </>
+    );
 }
 
 function localMcpEndpoint(instance: string, drafts: ConnectionDrafts): string | undefined {
-    if (drafts.mcp.enabled === false || drafts.instanceMcp?.enabled === false)
-        return undefined;
+    if (drafts.mcp.enabled === false || drafts.instanceMcp?.enabled === false) return undefined;
     return `http://${drafts.mcp.listenHost ?? "127.0.0.1"}:${drafts.mcp.listenPort ?? 0}${drafts.instanceMcp?.path ?? `/${instance}/mcp`}`;
 }
 
 function publicMcpEndpoint(drafts: ConnectionDrafts): string | undefined {
-    if (drafts.mcp.enabled === false || drafts.instanceMcp?.enabled === false)
-        return undefined;
+    if (drafts.mcp.enabled === false || drafts.instanceMcp?.enabled === false) return undefined;
     const base = String(drafts.mcp.publicBaseUrl ?? "").replace(/\/$/u, "");
-    return base.length === 0
-        ? undefined
-        : `${base}${drafts.instanceMcp?.path ?? "/mcp"}`;
+    return base.length === 0 ? undefined : `${base}${drafts.instanceMcp?.path ?? "/mcp"}`;
 }
 
 function webEndpoint(drafts: ConnectionDrafts): string {

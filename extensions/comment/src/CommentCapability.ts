@@ -5,7 +5,10 @@ import {
     optStr,
     strictObj,
 } from "@portable-devshell/extension/capability";
-import type { CodeObjectBinding, CodeObjectInvocationContext } from "@portable-devshell/extension/code";
+import type {
+    CodeObjectBinding,
+    CodeObjectInvocationContext,
+} from "@portable-devshell/extension/code";
 
 import type { MailingService } from "./mailing/Service.js";
 
@@ -106,11 +109,43 @@ export const progressCapabilityDescriptor = progressCapability.descriptor;
 export const messageCapability = defineCapabilityObject({
     id: "message",
     methods: [
-        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), name: "listContextMessages", summary: "List queued context messages for an instance.", visibility: "owner" },
-        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), mutating: true, name: "queueContextMessage", summary: "Queue a context message for an instance.", visibility: "owner" },
-        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), name: "listMessageEntries", summary: "List message history entries for an instance.", visibility: "owner" },
-        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), name: "preferences", summary: "Read message preferences.", visibility: "owner" },
-        { audiences: ["native"], input: Type.Record(Type.String(), Type.Any()), mutating: true, name: "updatePreferences", summary: "Update message preferences.", visibility: "owner" },
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            name: "listContextMessages",
+            summary: "List queued context messages for an instance.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            mutating: true,
+            name: "queueContextMessage",
+            summary: "Queue a context message for an instance.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            name: "listMessageEntries",
+            summary: "List message history entries for an instance.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            name: "preferences",
+            summary: "Read message preferences.",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            input: Type.Record(Type.String(), Type.Any()),
+            mutating: true,
+            name: "updatePreferences",
+            summary: "Update message preferences.",
+            visibility: "owner",
+        },
     ],
     requiresWorkspace: false,
     scopeLevel: "control",
@@ -142,7 +177,8 @@ export function createMemoryCapabilityBinding(mailing: MailingService): CodeObje
             requireNativeLocalOwner(ctx);
             const instance = trimmed(args.instance);
             const workspace = trimmed(args.workspace);
-            if (!instance || !workspace) throw new TypeError("Usage: devshell memory list <instance> <workspace>");
+            if (!instance || !workspace)
+                throw new TypeError("Usage: devshell memory list <instance> <workspace>");
             return toJson(await mailing.list({ instance, workspace }));
         },
         release: async (args, ctx) => {
@@ -159,7 +195,12 @@ export function createMemoryCapabilityBinding(mailing: MailingService): CodeObje
 export function createProgressCapabilityBinding(
     source: { refresh(): Promise<void> },
     comment: {
-        reportProgress(instance: string, ctxId: string, message: string, callId: string): Promise<void>;
+        reportProgress(
+            instance: string,
+            ctxId: string,
+            message: string,
+            callId: string,
+        ): Promise<void>;
     },
 ): CodeObjectBinding {
     return progressCapability.bind({
@@ -206,9 +247,14 @@ export function createProgressCapabilityBinding(
     });
 }
 
-function requireModelIdentity(ctx: CodeObjectInvocationContext): { ctxId: string; instance: string; workspace: string } {
+function requireModelIdentity(ctx: CodeObjectInvocationContext): {
+    ctxId: string;
+    instance: string;
+    workspace: string;
+} {
     if (!ctx.ctxId) throw new Error("Memory requires an authenticated MCP Context");
-    if (!ctx.instance || !ctx.workspace) throw new Error("Memory requires an active Instance and Workspace");
+    if (!ctx.instance || !ctx.workspace)
+        throw new Error("Memory requires an active Instance and Workspace");
     return { ctxId: ctx.ctxId, instance: ctx.instance, workspace: ctx.workspace };
 }
 
@@ -228,7 +274,11 @@ function resolveContextTarget(
     ctx: CodeObjectInvocationContext,
 ): { ctxId: string; instance: string; workspace: string } {
     if (ctx.audience === "model") {
-        if (args.instance !== undefined || args.workspace !== undefined || args.ctxId !== undefined) {
+        if (
+            args.instance !== undefined ||
+            args.workspace !== undefined ||
+            args.ctxId !== undefined
+        ) {
             throw new TypeError(`Usage: devshell memory ${command}`);
         }
         return requireModelIdentity(ctx);
@@ -266,7 +316,9 @@ function resolveBind(
     const ctxId = trimmed(args.ctxId);
     const name = trimmed(args.name);
     if (!instance || !workspace || !ctxId || !name) {
-        throw new TypeError(`Usage: devshell memory ${command} <instance> <workspace> <ctxId> <name>`);
+        throw new TypeError(
+            `Usage: devshell memory ${command} <instance> <workspace> <ctxId> <name>`,
+        );
     }
     return { identity: { ctxId, instance, workspace }, name };
 }

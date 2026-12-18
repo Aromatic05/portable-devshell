@@ -20,17 +20,26 @@ for (const page of ["messages", "audit"] as const) {
         history.loadContext = async () => {
             selected = true;
             enters++;
-            if (enters === 1) { firstStarted.resolve(); await firstDone.promise; }
-            else secondStarted.resolve();
+            if (enters === 1) {
+                firstStarted.resolve();
+                await firstDone.promise;
+            } else secondStarted.resolve();
         };
-        history.clearContext = () => { selected = false; clears++; };
+        history.clearContext = () => {
+            selected = false;
+            clears++;
+        };
         const loader = new TuiRouteDataLoader({ domains, store });
-        const controller = new TuiRouteLifecycleController({ store, onEnter: (context) => loader.enter(context) });
+        const controller = new TuiRouteLifecycleController({
+            store,
+            onEnter: (context) => loader.enter(context),
+        });
         store.setSelectedInstance("alpha");
         store.setSelectedPage(page);
-        const route = page === "messages"
-            ? { page, view: "thread" as const, instance: "alpha", ctxId: "A" }
-            : { page, view: "context" as const, scope: "context" as const, ctxId: "A" };
+        const route =
+            page === "messages"
+                ? { page, view: "thread" as const, instance: "alpha", ctxId: "A" }
+                : { page, view: "context" as const, scope: "context" as const, ctxId: "A" };
         store.pushRoute(route);
         controller.start();
         await firstStarted.promise;

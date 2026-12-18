@@ -24,17 +24,28 @@ export class BrowserRuntime {
 
     readonly credentials: BrowserCredentials;
 
-    constructor(private readonly context: ExtensionContext, readonly store: BrowserStore) {
+    constructor(
+        private readonly context: ExtensionContext,
+        readonly store: BrowserStore,
+    ) {
         this.credentials = new BrowserCredentials(join(context.paths.dataDirectory, "credentials"));
     }
 
-    async install(instance: string, directory: string, signal: AbortSignal): Promise<ExtensionJsonValue> {
+    async install(
+        instance: string,
+        directory: string,
+        signal: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
         const assets = requireCapability(this.context.capabilities.assets, "assets");
         const bundle = await assets.installDirectory(directory);
         return this.useRuntime(instance, bundle.generation, signal);
     }
 
-    async useRuntime(instance: string, generation: string, signal: AbortSignal): Promise<ExtensionJsonValue> {
+    async useRuntime(
+        instance: string,
+        generation: string,
+        signal: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
         return await this.#projectRuntime(instance, generation, signal, true);
     }
 
@@ -47,8 +58,11 @@ export class BrowserRuntime {
         const assets = requireCapability(this.context.capabilities.assets, "assets");
         const bundle = await assets.resolveBundle(generation);
         if (!bundle) throw new Error("Browser runtime bundle is not installed.");
-        const manifest = JSON.parse(await readFile(join(bundle.directory, "runtime.json"), "utf8")) as { executable: string };
-        if (!["bin/node", "bin/node.exe"].includes(manifest.executable)) throw new Error("Invalid Browser runtime executable.");
+        const manifest = JSON.parse(
+            await readFile(join(bundle.directory, "runtime.json"), "utf8"),
+        ) as { executable: string };
+        if (!["bin/node", "bin/node.exe"].includes(manifest.executable))
+            throw new Error("Invalid Browser runtime executable.");
         let transferredBytes = 0;
         try {
             // The Worker projection commits independently of the final launch check.
@@ -57,32 +71,62 @@ export class BrowserRuntime {
         } catch {
             signal.throwIfAborted();
             if (checkActiveSessions) {
-                const active = [...this.#sessions.entries()].filter(([key]) => (JSON.parse(key) as string[])[0] === instance);
+                const active = [...this.#sessions.entries()].filter(
+                    ([key]) => (JSON.parse(key) as string[])[0] === instance,
+                );
                 for (const [, pending] of active) {
                     const session = await pending.catch(() => undefined);
-                    if (session && !session.closed) throw new Error("Close the instance's browser sessions before repairing its runtime.");
+                    if (session && !session.closed)
+                        throw new Error(
+                            "Close the instance's browser sessions before repairing its runtime.",
+                        );
                 }
             }
             const projected = await assets.projectBundle({
-                generation: bundle.generation, target: { instance, collection: "runtime", key: bundle.generation },
-                overwrite: true, signal,
+                generation: bundle.generation,
+                target: { instance, collection: "runtime", key: bundle.generation },
+                overwrite: true,
+                signal,
             });
             transferredBytes = projected.transferredBytes;
             await this.#probe(instance, generation, manifest.executable, signal);
         }
-        await this.store.setRuntime({ instance, generation: bundle.generation, executable: manifest.executable });
+        await this.store.setRuntime({
+            instance,
+            generation: bundle.generation,
+            executable: manifest.executable,
+        });
         return { generation: bundle.generation, transferredBytes };
     }
 
-    async #probe(instance: string, generation: string, executable: string, signal: AbortSignal): Promise<void> {
-        const workerProcesses = requireCapability(this.context.capabilities.workerProcesses, "workerProcesses");
-        const process = await workerProcesses.start({
-            instance, executable: { collection: "runtime", key: generation, path: executable },
-            args: [{ collection: "runtime", key: generation, path: "helper.mjs" }, "--probe"],
-        }, signal);
-        const probe = new BrowserSession(process, async () => {}, () => {});
-        try { await probe.request("probe", null, { signal }); }
-        finally { await probe.close(); }
+    async #probe(
+        instance: string,
+        generation: string,
+        executable: string,
+        signal: AbortSignal,
+    ): Promise<void> {
+        const workerProcesses = requireCapability(
+            this.context.capabilities.workerProcesses,
+            "workerProcesses",
+        );
+        const process = await workerProcesses.start(
+            {
+                instance,
+                executable: { collection: "runtime", key: generation, path: executable },
+                args: [{ collection: "runtime", key: generation, path: "helper.mjs" }, "--probe"],
+            },
+            signal,
+        );
+        const probe = new BrowserSession(
+            process,
+            async () => {},
+            () => {},
+        );
+        try {
+            await probe.request("probe", null, { signal });
+        } finally {
+            await probe.close();
+        }
     }
 
     async #transition<T>(target: BrowserTarget, operation: () => Promise<T>): Promise<T> {
@@ -90,8 +134,11 @@ export class BrowserRuntime {
         const previous = this.#transitions.get(key) ?? Promise.resolve();
         const pending = previous.catch(() => undefined).then(operation);
         this.#transitions.set(key, pending);
-        try { return await pending; }
-        finally { if (this.#transitions.get(key) === pending) this.#transitions.delete(key); }
+        try {
+            return await pending;
+        } finally {
+            if (this.#transitions.get(key) === pending) this.#transitions.delete(key);
+        }
     }
 
     session(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
@@ -110,8 +157,9 @@ export class BrowserRuntime {
         }
         pending = this.#start(target, signal);
         this.#sessions.set(key, pending);
-        try { return await pending; }
-        catch (error) {
+        try {
+            return await pending;
+        } catch (error) {
             if (this.#sessions.get(key) === pending) this.#sessions.delete(key);
             throw error;
         }
@@ -139,7 +187,12 @@ export class BrowserRuntime {
                 effectiveSignal.throwIfAborted();
                 const candidate = bundles[i]!;
                 try {
-                    await this.#projectRuntime(instance, candidate.generation, effectiveSignal, false);
+                    await this.#projectRuntime(
+                        instance,
+                        candidate.generation,
+                        effectiveSignal,
+                        false,
+                    );
                     const projected = await this.store.runtime(instance);
                     if (projected !== undefined) return projected;
                 } catch {
@@ -157,15 +210,26 @@ export class BrowserRuntime {
         signal?.throwIfAborted();
         const runtime = await this.#ensureRuntime(target.instance, signal);
         const root = { collection: "runtime", key: runtime.generation };
-        const workerProcesses = requireCapability(this.context.capabilities.workerProcesses, "workerProcesses");
-        const process = await workerProcesses.start({
-            instance: target.instance,
-            executable: { ...root, path: runtime.executable },
-            args: [{ ...root, path: "helper.mjs" }, { collection: "profiles", key: target.profile }],
-        }, signal);
-        return new BrowserSession(process,
-            event => this.store.request(target, event),
-            error => this.context.logger.error("Browser process failed: " + String(error)));
+        const workerProcesses = requireCapability(
+            this.context.capabilities.workerProcesses,
+            "workerProcesses",
+        );
+        const process = await workerProcesses.start(
+            {
+                instance: target.instance,
+                executable: { ...root, path: runtime.executable },
+                args: [
+                    { ...root, path: "helper.mjs" },
+                    { collection: "profiles", key: target.profile },
+                ],
+            },
+            signal,
+        );
+        return new BrowserSession(
+            process,
+            (event) => this.store.request(target, event),
+            (error) => this.context.logger.error("Browser process failed: " + String(error)),
+        );
     }
 
     async #start(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
@@ -175,22 +239,33 @@ export class BrowserRuntime {
         const session = await this.#helper(target, signal);
         try {
             if (source.kind === "extension") {
-                const capabilities = await session.request("capabilities", null, { signal }).catch(() => {
-                    signal?.throwIfAborted();
-                    return null;
-                });
+                const capabilities = await session
+                    .request("capabilities", null, { signal })
+                    .catch(() => {
+                        signal?.throwIfAborted();
+                        return null;
+                    });
                 if (!Array.isArray(capabilities) || !capabilities.includes("extension"))
                     throw new Error("Install a Browser runtime that supports attached browsers.");
             }
-            await session.request("open", { source, credentials: await this.credentials.read(target) }, { signal });
+            await session.request(
+                "open",
+                { source, credentials: await this.credentials.read(target) },
+                { signal },
+            );
             return session;
+        } catch (error) {
+            await session.close().catch(() => undefined);
+            throw error;
         }
-        catch (error) { await session.close().catch(() => undefined); throw error; }
     }
 
     async configureSource(target: BrowserTarget, source: BrowserSource): Promise<BrowserSource> {
         return this.#transition(target, async () => {
-            if (await this.existing(target)) throw new Error("Close or disconnect the browser session before changing its source.");
+            if (await this.existing(target))
+                throw new Error(
+                    "Close or disconnect the browser session before changing its source.",
+                );
             await this.store.setProfileSource(target, source);
             return source;
         });
@@ -205,35 +280,50 @@ export class BrowserRuntime {
         identity(target);
         signal?.throwIfAborted();
         if (argv[0] === "files") {
-            if (argv.length === 1 || argv[1] === "list") return (await this.files(target, signal)).entries;
-            if (argv[1] === "export" && argv.length === 4 && workspace) return this.exportFile(target, argv[2]!, workspace, argv[3]!, signal);
-            throw new Error("Usage: files list | files export <file> <workspace destination> (model command)");
+            if (argv.length === 1 || argv[1] === "list")
+                return (await this.files(target, signal)).entries;
+            if (argv[1] === "export" && argv.length === 4 && workspace)
+                return this.exportFile(target, argv[2]!, workspace, argv[3]!, signal);
+            throw new Error(
+                "Usage: files list | files export <file> <workspace destination> (model command)",
+            );
         }
         const command = argv[0];
-        if (command === undefined || command === "help") return "Use open [url], close, snapshot, click, fill, goto, screenshot or other Playwright CLI commands.";
+        if (command === undefined || command === "help")
+            return "Use open [url], close, snapshot, click, fill, goto, screenshot or other Playwright CLI commands.";
         if (command === "close") {
             await this.close(target, signal);
             await this.store.action(target, command, true);
-            return (await this.store.profileSource(target)).kind === "extension" ? "Browser disconnected." : "Browser closed.";
+            return (await this.store.profileSource(target)).kind === "extension"
+                ? "Browser disconnected."
+                : "Browser closed.";
         }
-        if (command === "profile" && argv[1] === "list") return this.store.profiles(target.instance);
+        if (command === "profile" && argv[1] === "list")
+            return this.store.profiles(target.instance);
         if (command === "profile" && argv[1] === "source") {
-            if (argv.length !== 2) throw new Error("Changing a browser profile source requires the user.");
+            if (argv.length !== 2)
+                throw new Error("Changing a browser profile source requires the user.");
             return this.store.profileSource(target);
         }
         if (command === "profile" && argv[1] === "create" && argv[2] !== undefined) {
             const created = { ...target, profile: argv[2] };
-            identity(created); await this.store.ensureProfile(created); return created.profile;
+            identity(created);
+            await this.store.ensureProfile(created);
+            return created.profile;
         }
         try {
-            const session = command === "open" ? await this.session(target, signal) : await this.existing(target);
+            const session =
+                command === "open"
+                    ? await this.session(target, signal)
+                    : await this.existing(target);
             if (session === undefined) throw new Error("Open the browser first.");
             const reqOptions = signal === undefined ? undefined : { signal };
-            const result = command === "open"
-                ? (argv[1] === undefined
-                    ? await session.request("state", null, reqOptions)
-                    : await session.request("cli", ["goto", argv[1]], reqOptions))
-                : await session.request("cli", [...argv], reqOptions);
+            const result =
+                command === "open"
+                    ? argv[1] === undefined
+                        ? await session.request("state", null, reqOptions)
+                        : await session.request("cli", ["goto", argv[1]], reqOptions)
+                    : await session.request("cli", [...argv], reqOptions);
             await this.store.action(target, command, true);
             return result;
         } catch (error) {
@@ -264,16 +354,29 @@ export class BrowserRuntime {
         }
     }
 
-    async input(target: BrowserTarget, args: ExtensionJsonValue | undefined, signal?: AbortSignal): Promise<ExtensionJsonValue> {
+    async input(
+        target: BrowserTarget,
+        args: ExtensionJsonValue | undefined,
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
         signal?.throwIfAborted();
         const session = await this.existing(target);
         if (!session) throw new Error("Open the browser first.");
-        if (!args || typeof args !== "object" || Array.isArray(args) || typeof args.type !== "string")
+        if (
+            !args ||
+            typeof args !== "object" ||
+            Array.isArray(args) ||
+            typeof args.type !== "string"
+        )
             throw new Error("Invalid browser input.");
         const action = "viewer:" + args.type;
         const log = args.type !== "move";
         try {
-            const result = await session.request("input", args, signal === undefined ? undefined : { signal });
+            const result = await session.request(
+                "input",
+                args,
+                signal === undefined ? undefined : { signal },
+            );
             if (log) await this.store.action(target, action, true);
             return result;
         } catch (error) {
@@ -293,56 +396,96 @@ export class BrowserRuntime {
         const key = identity(target);
         const pending = this.#sessions.get(key);
         if (pending === undefined) return;
-        try { await (await pending).close(); }
-        finally { if (this.#sessions.get(key) === pending) this.#sessions.delete(key); }
+        try {
+            await (await pending).close();
+        } finally {
+            if (this.#sessions.get(key) === pending) this.#sessions.delete(key);
+        }
     }
 
     async removeProfile(target: BrowserTarget): Promise<void> {
         await this.#transition(target, async () => {
             await this.#close(target);
             const helper = await this.#helper(target);
-            try { await helper.request("profile-delete"); }
-            finally { await helper.close(); }
+            try {
+                await helper.request("profile-delete");
+            } finally {
+                await helper.close();
+            }
             await this.credentials.clear(target);
             await this.store.removeProfile(target);
         });
     }
 
-    async files(target: BrowserTarget, signal?: AbortSignal): Promise<{ directory: string; entries: { path: string; bytes: number }[] }> {
+    async files(
+        target: BrowserTarget,
+        signal?: AbortSignal,
+    ): Promise<{ directory: string; entries: { path: string; bytes: number }[] }> {
         return this.#transition(target, async () => {
             signal?.throwIfAborted();
             const current = await this.existing(target);
-            const helper = current ?? await this.#helper(target, signal);
-            try { return await helper.request("files", null, { signal }) as { directory: string; entries: { path: string; bytes: number }[] }; }
-            finally { if (!current) await helper.close(); }
+            const helper = current ?? (await this.#helper(target, signal));
+            try {
+                return (await helper.request("files", null, { signal })) as {
+                    directory: string;
+                    entries: { path: string; bytes: number }[];
+                };
+            } finally {
+                if (!current) await helper.close();
+            }
         });
     }
 
     async #source(target: BrowserTarget, name: string, signal?: AbortSignal) {
         const files = await this.files(target, signal);
-        if (!files.entries.some(file => file.path === name)) throw new Error("Browser output file not found.");
-        return { instance: target.instance, workspace: files.directory, path: './' + name };
+        if (!files.entries.some((file) => file.path === name))
+            throw new Error("Browser output file not found.");
+        return { instance: target.instance, workspace: files.directory, path: "./" + name };
     }
 
-    async exportFile(target: BrowserTarget, name: string, workspace: string, destination: string, signal?: AbortSignal): Promise<ExtensionJsonValue> {
-        if (!destination || destination.startsWith("/") || destination.includes("\\") || destination.split("/").some(part => part === "..") || posix.isAbsolute(destination))
+    async exportFile(
+        target: BrowserTarget,
+        name: string,
+        workspace: string,
+        destination: string,
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
+        if (
+            !destination ||
+            destination.startsWith("/") ||
+            destination.includes("\\") ||
+            destination.split("/").some((part) => part === "..") ||
+            posix.isAbsolute(destination)
+        )
             throw new Error("Destination must be a relative path in the model workspace.");
         const artifacts = requireCapability(this.context.capabilities.artifacts, "artifacts");
         const source = await this.#source(target, name, signal);
         signal?.throwIfAborted();
         const transfer = await artifacts.startTransfer({
-            authorityInstance: target.instance, source,
-            target: { instance: target.instance, workspace, path: './' + destination.replace(/^\.\//, '') },
+            authorityInstance: target.instance,
+            source,
+            target: {
+                instance: target.instance,
+                workspace,
+                path: "./" + destination.replace(/^\.\//, ""),
+            },
         });
         const completed = await artifacts.waitForTransfer(transfer.transfer.transferId);
-        if (completed.status !== "completed") throw new Error(completed.failure?.message ?? "Browser file export failed.");
+        if (completed.status !== "completed")
+            throw new Error(completed.failure?.message ?? "Browser file export failed.");
         return { path: destination, bytes: completed.transferredBytes };
     }
 
-    async shareFile(target: BrowserTarget, name: string, signal?: AbortSignal): Promise<ExtensionJsonValue> {
+    async shareFile(
+        target: BrowserTarget,
+        name: string,
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
         const artifacts = requireCapability(this.context.capabilities.artifacts, "artifacts");
         const share = await artifacts.createShare({
-            authorityInstance: target.instance, source: await this.#source(target, name, signal), expiresInSeconds: 300,
+            authorityInstance: target.instance,
+            source: await this.#source(target, name, signal),
+            expiresInSeconds: 300,
         });
         return { url: share.url, name: share.downloadName };
     }
@@ -356,6 +499,8 @@ export class BrowserRuntime {
                 targets.push({ instance: sessionInstance, profile });
             }
         }
-        await Promise.allSettled(targets.map(target => this.#transition(target, () => this.#close(target))));
+        await Promise.allSettled(
+            targets.map((target) => this.#transition(target, () => this.#close(target))),
+        );
     }
 }

@@ -308,7 +308,11 @@ fn process_image_bytes_with_probe(
 
     let mut reader = ImageReader::with_format(Cursor::new(bytes), probe.format.image_format());
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_IMAGE_PIXELS.saturating_mul(4).saturating_add(16 * 1024 * 1024));
+    limits.max_alloc = Some(
+        MAX_IMAGE_PIXELS
+            .saturating_mul(4)
+            .saturating_add(16 * 1024 * 1024),
+    );
     reader.limits(limits);
     let mut decoded = reader.decode().map_err(|error| {
         ToolError::new(
@@ -443,9 +447,8 @@ fn flatten_to_rgb(img: &DynamicImage) -> RgbImage {
     for (x, y, pixel) in rgba.enumerate_pixels() {
         let alpha = u16::from(pixel[3]);
         let inv = 255u16.saturating_sub(alpha);
-        let blend = |channel: u8| -> u8 {
-            ((u16::from(channel) * alpha + 255 * inv + 127) / 255) as u8
-        };
+        let blend =
+            |channel: u8| -> u8 { ((u16::from(channel) * alpha + 255 * inv + 127) / 255) as u8 };
         out.put_pixel(
             x,
             y,

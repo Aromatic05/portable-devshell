@@ -10,17 +10,11 @@ test("secret scan reports locations without returning secret values", async () =
     const root = await mkdtemp(join(tmpdir(), "devshell-secret-scan-"));
     try {
         const token = "ghp_1234567890123456789012345678901234567890";
-        await writeFile(
-            join(root, "visible.txt"),
-            `const value = '${token}';\n`,
-            "utf8",
-        );
+        await writeFile(join(root, "visible.txt"), `const value = '${token}';\n`, "utf8");
 
         const result = await scanSecrets({ cwd: root, limit: 20 });
 
-        assert.deepEqual(result.findings, [
-            { line: 1, path: "visible.txt", type: "github_token" },
-        ]);
+        assert.deepEqual(result.findings, [{ line: 1, path: "visible.txt", type: "github_token" }]);
         assert.equal(JSON.stringify(result).includes(token), false);
         assert.equal(result.truncated, false);
     } finally {
@@ -60,9 +54,7 @@ test("secret scan respects ignore files and skips obvious placeholders", async (
 });
 
 test("secret scan respects ignored directories", async () => {
-    const root = await mkdtemp(
-        join(tmpdir(), "devshell-secret-ignore-directory-"),
-    );
+    const root = await mkdtemp(join(tmpdir(), "devshell-secret-ignore-directory-"));
     try {
         await mkdir(join(root, "ignored"));
         await writeFile(join(root, ".gitignore"), "ignored/\n", "utf8");
@@ -71,11 +63,7 @@ test("secret scan respects ignored directories", async () => {
             "PASSWORD = 'ignored-secret-value'\n",
             "utf8",
         );
-        await writeFile(
-            join(root, "visible.env"),
-            "PASSWORD = 'visible-secret-value'\n",
-            "utf8",
-        );
+        await writeFile(join(root, "visible.env"), "PASSWORD = 'visible-secret-value'\n", "utf8");
         const result = await scanSecrets({ cwd: root, limit: 20 });
         assert.deepEqual(
             result.findings.map((finding) => finding.path),
@@ -89,21 +77,9 @@ test("secret scan respects ignored directories", async () => {
 test("secret scan applies glob and result limits", async () => {
     const root = await mkdtemp(join(tmpdir(), "devshell-secret-limit-"));
     try {
-        await writeFile(
-            join(root, "a.env"),
-            "PASSWORD = 'real-secret-value-a'\n",
-            "utf8",
-        );
-        await writeFile(
-            join(root, "b.env"),
-            "PASSWORD = 'real-secret-value-b'\n",
-            "utf8",
-        );
-        await writeFile(
-            join(root, "c.txt"),
-            "PASSWORD = 'real-secret-value-c'\n",
-            "utf8",
-        );
+        await writeFile(join(root, "a.env"), "PASSWORD = 'real-secret-value-a'\n", "utf8");
+        await writeFile(join(root, "b.env"), "PASSWORD = 'real-secret-value-b'\n", "utf8");
+        await writeFile(join(root, "c.txt"), "PASSWORD = 'real-secret-value-c'\n", "utf8");
 
         const result = await scanSecrets({
             cwd: root,
@@ -120,22 +96,12 @@ test("secret scan applies glob and result limits", async () => {
 });
 
 test("secret scan honors nested ignore scopes and negation", async () => {
-    const root = await mkdtemp(
-        join(tmpdir(), "devshell-secret-nested-ignore-"),
-    );
+    const root = await mkdtemp(join(tmpdir(), "devshell-secret-nested-ignore-"));
     try {
         await mkdir(join(root, "nested"));
         await writeFile(join(root, ".gitignore"), "*.env\n!keep.env\n", "utf8");
-        await writeFile(
-            join(root, "drop.env"),
-            "PASSWORD = 'drop-secret-value'\n",
-            "utf8",
-        );
-        await writeFile(
-            join(root, "keep.env"),
-            "PASSWORD = 'keep-secret-value'\n",
-            "utf8",
-        );
+        await writeFile(join(root, "drop.env"), "PASSWORD = 'drop-secret-value'\n", "utf8");
+        await writeFile(join(root, "keep.env"), "PASSWORD = 'keep-secret-value'\n", "utf8");
         await writeFile(join(root, "nested", ".ignore"), "local.txt\n", "utf8");
         await writeFile(
             join(root, "nested", "local.txt"),

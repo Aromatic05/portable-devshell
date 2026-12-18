@@ -1,7 +1,4 @@
-import type {
-    ContextMessageQueueInput,
-    ContextMessageRecord,
-} from "@portable-devshell/shared";
+import type { ContextMessageQueueInput, ContextMessageRecord } from "@portable-devshell/shared";
 import { ExtensionError } from "@portable-devshell/extension";
 import { randomUUID } from "node:crypto";
 
@@ -18,11 +15,7 @@ export class CommentState {
     }
 
     normalizeDocument(value: unknown): CommentDocument {
-        if (
-            !isRecord(value) ||
-            value.version !== 1 ||
-            !Array.isArray(value.messages)
-        ) {
+        if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.messages)) {
             throw new Error("context message document must be version 1");
         }
         return {
@@ -64,8 +57,7 @@ export class CommentState {
     ): { delivered: ContextMessageRecord[]; document: CommentDocument } {
         const delivered: ContextMessageRecord[] = [];
         const messages = document.messages.map((message) => {
-            if (message.ctxId !== ctxId || message.status !== "sent")
-                return message;
+            if (message.ctxId !== ctxId || message.status !== "sent") return message;
             const next = {
                 ...message,
                 callId,
@@ -105,17 +97,11 @@ export class CommentState {
         maxTerminalMessages = MAX_TERMINAL_MESSAGES,
     ): CommentDocument {
         const active = document.messages.filter(
-            (message) =>
-                message.status === "pending" || message.status === "sent",
+            (message) => message.status === "pending" || message.status === "sent",
         );
         const terminal = document.messages
-            .filter(
-                (message) =>
-                    message.status !== "pending" && message.status !== "sent",
-            )
-            .sort((left, right) =>
-                right.createdAt.localeCompare(left.createdAt),
-            )
+            .filter((message) => message.status !== "pending" && message.status !== "sent")
+            .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
             .slice(0, Math.max(0, maxTerminalMessages));
         return {
             ...document,
@@ -129,24 +115,15 @@ export class CommentState {
 function normalizeRecord(value: unknown): ContextMessageRecord {
     if (!isRecord(value)) throw new Error("context message must be an object");
     const status = value.status;
-    if (
-        status !== "pending" &&
-        status !== "sent" &&
-        status !== "delivered" &&
-        status !== "failed"
-    )
+    if (status !== "pending" && status !== "sent" && status !== "delivered" && status !== "failed")
         throw new Error("invalid context message status");
     return {
         ...(typeof value.callId === "string" ? { callId: value.callId } : {}),
         createdAt: requireStoredText(value.createdAt, "createdAt"),
         ctxId: requireStoredText(value.ctxId, "ctxId"),
-        ...(typeof value.deliveredAt === "string"
-            ? { deliveredAt: value.deliveredAt }
-            : {}),
+        ...(typeof value.deliveredAt === "string" ? { deliveredAt: value.deliveredAt } : {}),
         ...(typeof value.error === "string" ? { error: value.error } : {}),
-        ...(typeof value.failedAt === "string"
-            ? { failedAt: value.failedAt }
-            : {}),
+        ...(typeof value.failedAt === "string" ? { failedAt: value.failedAt } : {}),
         id: requireStoredText(value.id, "id"),
         instance: requireStoredText(value.instance, "instance"),
         status,
@@ -155,11 +132,7 @@ function normalizeRecord(value: unknown): ContextMessageRecord {
 }
 
 function requireText(value: unknown, field: string, maxLength: number): string {
-    if (
-        typeof value !== "string" ||
-        value.trim().length === 0 ||
-        value.length > maxLength
-    ) {
+    if (typeof value !== "string" || value.trim().length === 0 || value.length > maxLength) {
         throw new ExtensionError({
             code: "control.invalidTarget",
             details: { field, maxLength },

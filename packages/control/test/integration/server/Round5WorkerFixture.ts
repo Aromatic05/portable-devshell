@@ -13,7 +13,10 @@ export function realRetirement(home: string, name = "round5-delete") {
     const env = { PORTABLE_DEVSHELL_HOME: join(home, ".devshell"), XDG_RUNTIME_DIR: home };
     const runtime = new LocalExecution({ workerBinary: new WorkerBinary(binary) });
     const client = new WorkerCommandClient(runtime, name, env);
-    const retirement = new WorkerInstanceRetirement({ config: { name } as never, commandClient: client });
+    const retirement = new WorkerInstanceRetirement({
+        config: { name } as never,
+        commandClient: client,
+    });
     return { client, retirement, env, root: join(env.PORTABLE_DEVSHELL_HOME, name) };
 }
 
@@ -23,6 +26,9 @@ export async function staleWorkerFixture(home: string) {
     // Invalid PID is deterministic residue and cannot designate any live process.
     await writeFile(join(worker.root, "state", "worker.pid"), "round5-no-process\n");
     await mkdir(join(worker.root, "artifacts"), { recursive: true });
-    await writeFile(join(worker.root, "artifacts", "retained.txt"), "must survive failed retirement");
+    await writeFile(
+        join(worker.root, "artifacts", "retained.txt"),
+        "must survive failed retirement",
+    );
     return worker;
 }

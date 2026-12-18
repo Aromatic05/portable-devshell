@@ -1,8 +1,4 @@
-import {
-    DOCTOR_SECTIONS,
-    isDoctorSection,
-    type DoctorSection,
-} from "@portable-devshell/shared";
+import { DOCTOR_SECTIONS, isDoctorSection, type DoctorSection } from "@portable-devshell/shared";
 
 import { CliRenderError } from "../../app/Failure.js";
 

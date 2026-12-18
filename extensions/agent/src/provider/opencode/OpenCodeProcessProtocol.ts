@@ -65,6 +65,4 @@ export interface OpenCodeChildToolCallMessage {
 }
 
 export type OpenCodeChildMessage =
-    | OpenCodeChildReadyMessage
-    | OpenCodeChildResultMessage
-    | OpenCodeChildToolCallMessage;
+    OpenCodeChildReadyMessage | OpenCodeChildResultMessage | OpenCodeChildToolCallMessage;

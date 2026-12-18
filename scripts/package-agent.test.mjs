@@ -1,14 +1,5 @@
 import assert from "node:assert/strict";
-import {
-    lstat,
-    mkdir,
-    mkdtemp,
-    readdir,
-    readFile,
-    rm,
-    symlink,
-    writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -34,46 +25,34 @@ const testTsconfigPath = fileURLToPath(new URL("../tsconfig.test.json", import.m
 
 async function loadExtensionValidators() {
     const { tsImport } = await import("tsx/esm/api");
-    const [{ parseExtensionManifest }, { validateCanonicalCapabilityObjectDescriptor }] = await Promise.all([
-        tsImport("../packages/extension/src/ExtensionManifest.ts", {
-            parentURL: import.meta.url,
-            tsconfig: testTsconfigPath,
-        }),
-        tsImport("../packages/extension/src/domain/capability.ts", {
-            parentURL: import.meta.url,
-            tsconfig: testTsconfigPath,
-        }),
-    ]);
+    const [{ parseExtensionManifest }, { validateCanonicalCapabilityObjectDescriptor }] =
+        await Promise.all([
+            tsImport("../packages/extension/src/ExtensionManifest.ts", {
+                parentURL: import.meta.url,
+                tsconfig: testTsconfigPath,
+            }),
+            tsImport("../packages/extension/src/domain/capability.ts", {
+                parentURL: import.meta.url,
+                tsconfig: testTsconfigPath,
+            }),
+        ]);
     return { parseExtensionManifest, validateCanonicalCapabilityObjectDescriptor };
 }
 
 test("Agent Extension source package owns provider adapters without separate Agent workspace packages", async () => {
     const agentExtension = JSON.parse(
-        await readFile(
-            new URL("extensions/agent/package.json", repoRoot),
-            "utf8",
-        ),
+        await readFile(new URL("extensions/agent/package.json", repoRoot), "utf8"),
     );
     assert.equal(agentExtension.private, true);
     assert.equal(agentExtension.publishConfig, undefined);
     assert.equal(agentExtension.devDependencies.diff, "9.0.0");
     assert.equal(agentExtension.dependencies, undefined);
     assert.ok(agentExtension.files.includes("dist/devshell-extension.json"));
+    await assert.rejects(readFile(new URL("packages/agentd/package.json", repoRoot), "utf8"));
     await assert.rejects(
-        readFile(new URL("packages/agentd/package.json", repoRoot), "utf8"),
+        readFile(new URL("packages/agent-provider-pi/package.json", repoRoot), "utf8"),
     );
-    await assert.rejects(
-        readFile(
-            new URL("packages/agent-provider-pi/package.json", repoRoot),
-            "utf8",
-        ),
-    );
-    await assert.rejects(
-        readFile(
-            new URL("packages/pi-extension/package.json", repoRoot),
-            "utf8",
-        ),
-    );
+    await assert.rejects(readFile(new URL("packages/pi-extension/package.json", repoRoot), "utf8"));
 });
 
 test("thin Agent Extension payload guard rejects private node_modules and bundled Provider artifacts", async (t) => {
@@ -88,11 +67,7 @@ test("thin Agent Extension payload guard rejects private node_modules and bundle
     );
     await rm(join(root, "node_modules"), { force: true, recursive: true });
     await mkdir(join(root, "bundled-providers"), { recursive: true });
-    await writeFile(
-        join(root, "bundled-providers", "legacy-provider.bundle"),
-        "legacy\n",
-        "utf8",
-    );
+    await writeFile(join(root, "bundled-providers", "legacy-provider.bundle"), "legacy\n", "utf8");
     await assert.rejects(
         () => assertThinAgentExtensionTree(root),
         /must not contain bundled Provider artifacts/u,
@@ -109,16 +84,9 @@ test("thin Agent Extension shaping keeps provider adapter code and removes deplo
     const root = await mkdtemp(join(tmpdir(), "devshell-agent-shape-"));
     t.after(async () => await rm(root, { force: true, recursive: true }));
     await mkdir(join(root, "dist", "provider", "pi"), { recursive: true });
-    await writeFile(
-        join(root, "dist", "provider", "pi", "index.js"),
-        "export {};\n",
-        "utf8",
-    );
+    await writeFile(join(root, "dist", "provider", "pi", "index.js"), "export {};\n", "utf8");
     const sourceManifest = JSON.parse(
-        await readFile(
-            new URL("extensions/agent/devshell-extension.json", repoRoot),
-            "utf8",
-        ),
+        await readFile(new URL("extensions/agent/devshell-extension.json", repoRoot), "utf8"),
     );
     await writeFile(
         join(root, "devshell-extension.json"),
@@ -164,10 +132,9 @@ test("thin Agent Extension shaping keeps provider adapter code and removes deplo
     await mkdir(join(root, "node_modules", "@portable-devshell", "extension"), {
         recursive: true,
     });
-    await mkdir(
-        join(root, "node_modules", "@earendil-works", "pi-coding-agent"),
-        { recursive: true },
-    );
+    await mkdir(join(root, "node_modules", "@earendil-works", "pi-coding-agent"), {
+        recursive: true,
+    });
     await writeFile(
         join(root, "package.json"),
         JSON.stringify({ name: "source", type: "module", version: "9.9.9" }),
@@ -177,29 +144,19 @@ test("thin Agent Extension shaping keeps provider adapter code and removes deplo
     await shapeThinAgentExtensionTree(root);
     await assertThinAgentExtensionTree(root);
     await assert.rejects(() => lstat(join(root, "node_modules")), /ENOENT/u);
-    await assert.rejects(
-        () => lstat(join(root, "dist", "devshell-extension.json")),
-        /ENOENT/u,
-    );
+    await assert.rejects(() => lstat(join(root, "dist", "devshell-extension.json")), /ENOENT/u);
     assert.equal(
         await readFile(join(root, "dist", "provider", "pi", "index.js"), "utf8"),
         "export {};\n",
     );
-    const manifest = JSON.parse(
-        await readFile(join(root, "package.json"), "utf8"),
-    );
+    const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     assert.equal(manifest.name, "@portable-devshell/agent-extension");
     assert.deepEqual(Object.keys(manifest.dependencies).sort(), []);
-    const rawExtensionManifest = await readFile(
-        join(root, "devshell-extension.json"),
-        "utf8",
-    );
+    const rawExtensionManifest = await readFile(join(root, "devshell-extension.json"), "utf8");
     assert.ok(rawExtensionManifest.includes('\n  "'));
     const { parseExtensionManifest, validateCanonicalCapabilityObjectDescriptor } =
         await loadExtensionValidators();
-    const extensionManifest = parseExtensionManifest(
-        JSON.parse(rawExtensionManifest),
-    );
+    const extensionManifest = parseExtensionManifest(JSON.parse(rawExtensionManifest));
     assert.equal(extensionManifest.entry, "dist/builtin/index.js");
     const capabilityDescriptor = validateCanonicalCapabilityObjectDescriptor(
         extensionManifest.extensions["capability.objects"]?.[0],
@@ -216,13 +173,7 @@ test("Agent artifact sanitizer removes pnpm deployment metadata and symlink guar
     await writeFile(join(root, "node_modules", ".modules.yaml"), "x", "utf8");
     await writeFile(join(root, "pnpm-lock.yaml"), "x", "utf8");
     await writeFile(join(root, "plain"), "x", "utf8");
-    const nestedBin = join(
-        root,
-        "node_modules",
-        "esbuild",
-        "node_modules",
-        ".bin",
-    );
+    const nestedBin = join(root, "node_modules", "esbuild", "node_modules", ".bin");
     await mkdir(nestedBin, { recursive: true });
     await symlink(join(root, "plain"), join(nestedBin, "esbuild"));
     await sanitizeDeployTree(root);
@@ -235,16 +186,10 @@ test("Agent artifact sanitizer removes pnpm deployment metadata and symlink guar
 
 test("Agent Extension package.json and devshell-extension.json share the same version", async () => {
     const pkg = JSON.parse(
-        await readFile(
-            new URL("extensions/agent/package.json", repoRoot),
-            "utf8",
-        ),
+        await readFile(new URL("extensions/agent/package.json", repoRoot), "utf8"),
     );
     const manifest = JSON.parse(
-        await readFile(
-            new URL("extensions/agent/devshell-extension.json", repoRoot),
-            "utf8",
-        ),
+        await readFile(new URL("extensions/agent/devshell-extension.json", repoRoot), "utf8"),
     );
     assert.equal(pkg.version, manifest.version);
 });
@@ -268,14 +213,12 @@ test("stagePiWebStandalone packs verified standalone runtime into tar.gz with ZE
     await mkdir(join(standalone, "node_modules", "sharp", "dist"), {
         recursive: true,
     });
-    await mkdir(
-        join(standalone, "node_modules", "@img", "sharp-linux-x64", "lib"),
-        { recursive: true },
-    );
-    await mkdir(
-        join(standalone, "node_modules", "@img", "sharp-libvips-linux-x64", "lib"),
-        { recursive: true },
-    );
+    await mkdir(join(standalone, "node_modules", "@img", "sharp-linux-x64", "lib"), {
+        recursive: true,
+    });
+    await mkdir(join(standalone, "node_modules", "@img", "sharp-libvips-linux-x64", "lib"), {
+        recursive: true,
+    });
     await mkdir(join(standalone, "node_modules", "@next", "swc-linux-x64-gnu"), {
         recursive: true,
     });
@@ -294,11 +237,7 @@ test("stagePiWebStandalone packs verified standalone runtime into tar.gz with ZE
         "export {};\n",
         "utf8",
     );
-    await writeFile(
-        join(standalone, "public", "offline.html"),
-        "<html></html>\n",
-        "utf8",
-    );
+    await writeFile(join(standalone, "public", "offline.html"), "<html></html>\n", "utf8");
     // Valid WASM header (\0asm) should be accepted as platform-neutral.
     await writeFile(
         join(standalone, "node_modules", "quickjs-wasi", "quickjs.wasm"),
@@ -314,14 +253,7 @@ test("stagePiWebStandalone packs verified standalone runtime into tar.gz with ZE
         "utf8",
     );
     await writeFile(
-        join(
-            standalone,
-            "node_modules",
-            "@img",
-            "sharp-linux-x64",
-            "lib",
-            "sharp-linux-x64.node",
-        ),
+        join(standalone, "node_modules", "@img", "sharp-linux-x64", "lib", "sharp-linux-x64.node"),
         Buffer.from([0x7f, 0x45, 0x4c, 0x46]),
     );
     await writeFile(
@@ -345,15 +277,8 @@ test("stagePiWebStandalone packs verified standalone runtime into tar.gz with ZE
         ),
         Buffer.from([0x7f, 0x45, 0x4c, 0x46]),
     );
-    await writeFile(
-        join(standalone, "linked-target.txt"),
-        "hello\n",
-        "utf8",
-    );
-    await symlink(
-        join(standalone, "linked-target.txt"),
-        join(standalone, "linked.txt"),
-    );
+    await writeFile(join(standalone, "linked-target.txt"), "hello\n", "utf8");
+    await symlink(join(standalone, "linked-target.txt"), join(standalone, "linked.txt"));
 
     await mkdir(join(targetExt, "dist"), { recursive: true });
     await stagePiWebStandalone(targetExt, sourceWeb);
@@ -368,10 +293,10 @@ test("stagePiWebStandalone packs verified standalone runtime into tar.gz with ZE
         stagedPaths.filter((p) => p.split("/").includes("node_modules")),
         [],
     );
-    assert.deepEqual(
-        stagedPaths.filter((p) => p.startsWith("web/")).sort(),
-        ["web/package.json", `web/${PI_WEB_ARCHIVE_FILENAME}`],
-    );
+    assert.deepEqual(stagedPaths.filter((p) => p.startsWith("web/")).sort(), [
+        "web/package.json",
+        `web/${PI_WEB_ARCHIVE_FILENAME}`,
+    ]);
 
     // Round-trip unpack via PiWebArchive and confirm pruned optional native deps & dereferenced links.
     const cacheRoot = join(root, "cache");
@@ -379,32 +304,15 @@ test("stagePiWebStandalone packs verified standalone runtime into tar.gz with ZE
         archivePath: join(targetExt, "web", PI_WEB_ARCHIVE_FILENAME),
         cacheRoot,
     });
-    assert.equal(
-        await readFile(join(extractedDir, "server.js"), "utf8"),
-        "console.log('ok');\n",
-    );
-    assert.equal(
-        await readFile(join(extractedDir, "linked.txt"), "utf8"),
-        "hello\n",
-    );
+    assert.equal(await readFile(join(extractedDir, "server.js"), "utf8"), "console.log('ok');\n");
+    assert.equal(await readFile(join(extractedDir, "linked.txt"), "utf8"), "hello\n");
     assert.deepEqual(
-        await readFile(
-            join(extractedDir, "node_modules", "quickjs-wasi", "quickjs.wasm"),
-        ),
+        await readFile(join(extractedDir, "node_modules", "quickjs-wasi", "quickjs.wasm")),
         Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
     );
-    await assert.rejects(
-        () => lstat(join(extractedDir, "node_modules", "sharp")),
-        /ENOENT/u,
-    );
-    await assert.rejects(
-        () => lstat(join(extractedDir, "node_modules", "@img")),
-        /ENOENT/u,
-    );
-    await assert.rejects(
-        () => lstat(join(extractedDir, "node_modules", "@next")),
-        /ENOENT/u,
-    );
+    await assert.rejects(() => lstat(join(extractedDir, "node_modules", "sharp")), /ENOENT/u);
+    await assert.rejects(() => lstat(join(extractedDir, "node_modules", "@img")), /ENOENT/u);
+    await assert.rejects(() => lstat(join(extractedDir, "node_modules", "@next")), /ENOENT/u);
 });
 
 test("stagePiWebStandalone rejects missing required standalone files and native binaries inside standalone", async (t) => {
@@ -451,11 +359,7 @@ test("stagePiWebStandalone rejects missing required standalone files and native 
     await rm(elfPath, { force: true });
 
     // Plain text starting with "MZ" must not be misclassified as a PE binary.
-    await writeFile(
-        join(standalone, "mz-text.txt"),
-        "MZ is just text here\n",
-        "utf8",
-    );
+    await writeFile(join(standalone, "mz-text.txt"), "MZ is just text here\n", "utf8");
     await stagePiWebStandalone(targetExt, sourceWeb);
     await assertThinAgentExtensionTree(targetExt, { requirePiWeb: true });
 });
@@ -479,10 +383,7 @@ test("thin Agent Extension guard forbids node_modules anywhere and restricts web
     const dummySrc = join(root, "dummy-src");
     await mkdir(dummySrc, { recursive: true });
     await writeFile(join(dummySrc, "server.js"), "export {};\n", "utf8");
-    await createDeterministicTarGz(
-        dummySrc,
-        join(root, "web", PI_WEB_ARCHIVE_FILENAME),
-    );
+    await createDeterministicTarGz(dummySrc, join(root, "web", PI_WEB_ARCHIVE_FILENAME));
     await assertThinAgentExtensionTree(root, { requirePiWeb: true });
 
     // Nested node_modules anywhere in extension tree is strictly forbidden.
@@ -515,23 +416,13 @@ test("thin Agent Extension guard forbids node_modules anywhere and restricts web
 
     // Plain text starting with "MZ" must not be misclassified as a PE binary.
     await mkdir(join(root, "dist"), { recursive: true });
-    await writeFile(
-        join(root, "dist", "mz-text.txt"),
-        "MZ is just text here\n",
-        "utf8",
-    );
+    await writeFile(join(root, "dist", "mz-text.txt"), "MZ is just text here\n", "utf8");
     await assertNoNativeBinaries(root);
 
     // Round-trip verify tar.gz created by createDeterministicTarGz
     const roundTripOut = join(root, "roundtrip");
-    await extractTarGzArchive(
-        join(root, "web", PI_WEB_ARCHIVE_FILENAME),
-        roundTripOut,
-    );
-    assert.equal(
-        await readFile(join(roundTripOut, "server.js"), "utf8"),
-        "export {};\n",
-    );
+    await extractTarGzArchive(join(root, "web", PI_WEB_ARCHIVE_FILENAME), roundTripOut);
+    assert.equal(await readFile(join(roundTripOut, "server.js"), "utf8"), "export {};\n");
 });
 
 async function listRelativePaths(root) {

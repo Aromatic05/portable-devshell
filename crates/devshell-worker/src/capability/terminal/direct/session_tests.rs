@@ -68,14 +68,12 @@ fn resolve_authorized_attach_scope_enforces_control_terminal_scope_and_seq_offse
 
 #[test]
 fn resolve_authorized_attach_scope_falls_back_when_no_terminal_scope_metadata() {
-    let resolved =
-        resolve_authorized_attach_scope("alpha", "t-1", 1, Some(true), 5, true, None)
-            .expect("unscoped attach should succeed");
+    let resolved = resolve_authorized_attach_scope("alpha", "t-1", 1, Some(true), 5, true, None)
+        .expect("unscoped attach should succeed");
     assert_eq!(resolved.seq_offset, 5);
     assert!(resolved.allow_takeover);
-    let read_only =
-        resolve_authorized_attach_scope("alpha", "t-1", 1, Some(false), 5, true, None)
-            .expect("read-only gateway attach should succeed");
+    let read_only = resolve_authorized_attach_scope("alpha", "t-1", 1, Some(false), 5, true, None)
+        .expect("read-only gateway attach should succeed");
     assert!(!read_only.allow_takeover);
     let default_scope = resolve_authorized_attach_scope("alpha", "t-1", 1, None, 5, true, None)
         .expect("omitted takeover retains the existing default");

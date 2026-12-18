@@ -64,7 +64,9 @@ export function pageRoute(page: WebPage): WebRoute {
     }
 }
 
-export function readSharedInvite(hash: string): { code: string; controllerUrl: string } | undefined {
+export function readSharedInvite(
+    hash: string,
+): { code: string; controllerUrl: string } | undefined {
     const [path, query = ""] = hash.replace(/^#\/?/u, "").split("?", 2);
     if (path !== "connect") return undefined;
     const params = new URLSearchParams(query);
@@ -73,7 +75,14 @@ export function readSharedInvite(hash: string): { code: string; controllerUrl: s
     if (code === null || !isReverseInviteCode(code) || controllerUrl === null) return undefined;
     try {
         const url = new URL(controllerUrl);
-        if (!/^https?:$/u.test(url.protocol) || url.username || url.password || url.search || url.hash) return undefined;
+        if (
+            !/^https?:$/u.test(url.protocol) ||
+            url.username ||
+            url.password ||
+            url.search ||
+            url.hash
+        )
+            return undefined;
         return { code, controllerUrl };
     } catch {
         return undefined;
@@ -106,8 +115,7 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
                 terminalId: third,
             };
         }
-        const tab: WebTerminalTab =
-            tabParam === "instances" ? "instances" : "sessions";
+        const tab: WebTerminalTab = tabParam === "instances" ? "instances" : "sessions";
         return {
             page,
             ...(first === undefined ? {} : { instance: first }),
@@ -120,11 +128,7 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
             : pageRoute(page);
     }
     if (page === "audit") {
-        if (
-            first === "context" &&
-            second !== undefined &&
-            third !== undefined
-        ) {
+        if (first === "context" && second !== undefined && third !== undefined) {
             if (segments[4] === "call" && segments[5] !== undefined) {
                 return {
                     page,
@@ -169,9 +173,7 @@ export function webRouteHref(route: WebRoute): string {
                 route.instance === undefined
                     ? "#/instances"
                     : `#/instances/${encodeSegment(route.instance)}`;
-            return route.view === undefined
-                ? base
-                : `${base}?view=${route.view}`;
+            return route.view === undefined ? base : `${base}?view=${route.view}`;
         }
         case "terminal": {
             if (
@@ -219,7 +221,11 @@ export function useHashRoute(): [WebRoute, (route: WebRoute) => boolean] {
             const hash = window.location.hash;
             if (hash === acceptedHash.current) return;
             if (!confirmLeave()) {
-                window.history.replaceState(window.history.state, "", acceptedHash.current || window.location.pathname + window.location.search);
+                window.history.replaceState(
+                    window.history.state,
+                    "",
+                    acceptedHash.current || window.location.pathname + window.location.search,
+                );
                 return;
             }
             acceptedHash.current = hash;
@@ -233,15 +239,18 @@ export function useHashRoute(): [WebRoute, (route: WebRoute) => boolean] {
         };
     }, []);
 
-    return [route, (nextRoute) => {
-        const hash = webRouteHref(nextRoute);
-        if (hash === acceptedHash.current) return true;
-        if (!confirmLeave()) return false;
-        window.location.hash = hash;
-        acceptedHash.current = window.location.hash;
-        setRoute(nextRoute);
-        return true;
-    }];
+    return [
+        route,
+        (nextRoute) => {
+            const hash = webRouteHref(nextRoute);
+            if (hash === acceptedHash.current) return true;
+            if (!confirmLeave()) return false;
+            window.location.hash = hash;
+            acceptedHash.current = window.location.hash;
+            setRoute(nextRoute);
+            return true;
+        },
+    ];
 }
 
 function encodeSegment(value: string): string {

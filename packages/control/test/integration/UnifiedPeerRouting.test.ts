@@ -226,10 +226,7 @@ test(
         coreRpc.close();
 
         // 5. Control revokes grant -> immediate teardown & transparent fallback to Control Gateway.
-        assert.equal(
-            coordinator.revokeGrant(status.grantId!, "policy revoked"),
-            true,
-        );
+        assert.equal(coordinator.revokeGrant(status.grantId!, "policy revoked"), true);
         assert.equal(tuiPeerMgr.status("alpha-worker").state, "revoked");
         assert.equal(tui.hasPeer("alpha-worker"), false);
 

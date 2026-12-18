@@ -1,13 +1,5 @@
 import assert from "node:assert/strict";
-import {
-    chmod,
-    mkdir,
-    readFile,
-    rm,
-    stat,
-    symlink,
-    writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -18,9 +10,7 @@ import { ArtifactHostBridge } from "../../../../src/artifact/host/index.ts";
 import { type ArtifactHostAccessContext } from "../../../../src/artifact/host/Model.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
-function context(
-    overrides?: Partial<ArtifactHostAccessContext>,
-): ArtifactHostAccessContext {
+function context(overrides?: Partial<ArtifactHostAccessContext>): ArtifactHostAccessContext {
     return {
         authorityInstance: "demo-local",
         provider: "local",
@@ -29,10 +19,7 @@ function context(
     };
 }
 
-function fileDescriptor(
-    bytes: Buffer,
-    name = "payload.bin",
-): ArtifactPayloadDescriptor {
+function fileDescriptor(bytes: Buffer, name = "payload.bin"): ArtifactPayloadDescriptor {
     return {
         mediaType: "application/octet-stream",
         name,
@@ -92,11 +79,7 @@ test("host source snapshots arbitrary paths when security is disabled and persis
     const reopenedEndpoint = reopenedBridge.endpointFor(context());
     assert.equal(
         (
-            await readPayload(
-                reopenedEndpoint,
-                opened.payloadId,
-                opened.descriptor.payloadBytes,
-            )
+            await readPayload(reopenedEndpoint, opened.payloadId, opened.descriptor.payloadBytes)
         ).toString(),
         "before",
     );
@@ -116,14 +99,10 @@ test("host receive initialization cleans only its private staging directory", as
     const bridge = new ArtifactHostBridge({ homeDirectory, storageDir });
     await bridge.initialize();
 
-    assert.equal(
-        await readFile(join(downloadDirectory, "unrelated.txt"), "utf8"),
-        "keep",
-    );
-    await assert.rejects(
-        readFile(join(stagingDirectory, "orphan.payload"), "utf8"),
-        { code: "ENOENT" },
-    );
+    assert.equal(await readFile(join(downloadDirectory, "unrelated.txt"), "utf8"), "keep");
+    await assert.rejects(readFile(join(stagingDirectory, "orphan.payload"), "utf8"), {
+        code: "ENOENT",
+    });
     t.after(() => rm(root, { force: true, recursive: true }));
 });
 
@@ -143,9 +122,7 @@ test("host source workspace mode permits only a local provider workspace and rej
     } else {
         await symlink(outsideDirectory, linkPath, "dir");
     }
-    const local = bridge.endpointFor(
-        context({ provider: "local", securityMode: "workspace" }),
-    );
+    const local = bridge.endpointFor(context({ provider: "local", securityMode: "workspace" }));
 
     const inside = await local.openArtifactPayload({
         expiresAtMs: Date.now() + 60_000,
@@ -153,13 +130,7 @@ test("host source workspace mode permits only a local provider workspace and rej
         workspace,
     });
     assert.equal(
-        (
-            await readPayload(
-                local,
-                inside.payloadId,
-                inside.descriptor.payloadBytes,
-            )
-        ).toString(),
+        (await readPayload(local, inside.payloadId, inside.descriptor.payloadBytes)).toString(),
         "inside",
     );
     await assert.rejects(
@@ -179,9 +150,7 @@ test("host source workspace mode permits only a local provider workspace and rej
         hasAnyCode("artifact.directoryUnsafe", "artifact.hostPathDenied"),
     );
 
-    const remote = bridge.endpointFor(
-        context({ provider: "ssh", securityMode: "workspace" }),
-    );
+    const remote = bridge.endpointFor(context({ provider: "ssh", securityMode: "workspace" }));
     await assert.rejects(
         remote.openArtifactPayload({
             expiresAtMs: Date.now() + 60_000,
@@ -222,10 +191,7 @@ test("host target redirects any path to a direct child of ~/Download", async (t)
     });
     const finished = await endpoint.finishArtifactReceive(receive.receiveId);
 
-    assert.equal(
-        finished.targetPath,
-        join(homeDirectory, "Download", "passwd"),
-    );
+    assert.equal(finished.targetPath, join(homeDirectory, "Download", "passwd"));
     assert.equal(await readFile(finished.targetPath, "utf8"), "host target");
 });
 
@@ -245,11 +211,7 @@ test("host directory payload round-trips through tar.zst and restores executable
         workspace: root,
     });
     assert.equal(opened.descriptor.type, "directoryArchive");
-    const archive = await readPayload(
-        endpoint,
-        opened.payloadId,
-        opened.descriptor.payloadBytes,
-    );
+    const archive = await readPayload(endpoint, opened.payloadId, opened.descriptor.payloadBytes);
     const receive = await endpoint.beginArtifactReceive({
         descriptor: opened.descriptor,
         overwrite: false,
@@ -264,19 +226,12 @@ test("host directory payload round-trips through tar.zst and restores executable
     await endpoint.finishArtifactReceive(receive.receiveId);
 
     assert.equal(
-        await readFile(
-            join(homeDirectory, "Download", "app", "index.html"),
-            "utf8",
-        ),
+        await readFile(join(homeDirectory, "Download", "app", "index.html"), "utf8"),
         "index",
     );
     if (process.platform !== "win32") {
         assert.equal(
-            (
-                await stat(
-                    join(homeDirectory, "Download", "app", "assets", "app.sh"),
-                )
-            ).mode & 0o777,
+            (await stat(join(homeDirectory, "Download", "app", "assets", "app.sh"))).mode & 0o777,
             0o755,
         );
     }
@@ -288,15 +243,13 @@ test("artifact service routes hidden host source and target with the real author
     await writeFile(source, "host bridge");
     const authority = context();
     const authorities: Array<string | undefined> = [];
-    const { ArtifactService } =
-        await import("../../../../src/artifact/Service.ts");
+    const { ArtifactService } = await import("../../../../src/artifact/Service.ts");
     const objectRegistry = new ObjectRegistry();
     const service = new ArtifactService({
         objectRegistry,
         resolveEndpoint: (name, authorityInstance) => {
             authorities.push(authorityInstance);
-            return name === "host" &&
-                authorityInstance === authority.authorityInstance
+            return name === "host" && authorityInstance === authority.authorityInstance
                 ? bridge.endpointFor(authority)
                 : undefined;
         },
@@ -304,7 +257,10 @@ test("artifact service routes hidden host source and target with the real author
         storageDir: join(root, "service"),
     });
     await service.initialize();
-    t.after(async () => { await service.stop(); objectRegistry.dispose(); });
+    t.after(async () => {
+        await service.stop();
+        objectRegistry.dispose();
+    });
 
     const started = await service.startTransfer(
         {
@@ -318,26 +274,19 @@ test("artifact service routes hidden host source and target with the real author
         },
         authority.authorityInstance,
     );
-    const completed = await service.waitForTransfer(
-        started.transfer.transferId,
-    );
+    const completed = await service.waitForTransfer(started.transfer.transferId);
     assert.equal(completed.status, "completed");
     assert.equal(
         await readFile(join(homeDirectory, "Download", "copy.txt"), "utf8"),
         "host bridge",
     );
     assert.ok(authorities.length >= 2);
-    assert.ok(
-        authorities.every((value) => value === authority.authorityInstance),
-    );
+    assert.ok(authorities.every((value) => value === authority.authorityInstance));
 });
 
 function hasCode(code: string): (error: unknown) => boolean {
     return (error) =>
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === code;
+        typeof error === "object" && error !== null && "code" in error && error.code === code;
 }
 
 function hasAnyCode(...codes: string[]): (error: unknown) => boolean {

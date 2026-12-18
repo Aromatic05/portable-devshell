@@ -8,9 +8,10 @@ import { runRepo } from "./Repo.mjs";
 const workDir = process.argv[2];
 if (!workDir) throw new Error("Web helper working directory is required.");
 
-const send = bytes => new Promise((resolve, reject) => {
-    process.stdout.write(bytes, error => (error ? reject(error) : resolve()));
-});
+const send = (bytes) =>
+    new Promise((resolve, reject) => {
+        process.stdout.write(bytes, (error) => (error ? reject(error) : resolve()));
+    });
 
 const decoder = new WireDecoder();
 const cache = new WebFetchCache(workDir);

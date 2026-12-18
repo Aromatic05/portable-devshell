@@ -22,17 +22,11 @@ import {
     textContentLines,
 } from "./Utils.js";
 
-export function formatShellCall(
-    record: Record<string, unknown>,
-    theme?: PiThemeLike,
-): string {
+export function formatShellCall(record: Record<string, unknown>, theme?: PiThemeLike): string {
     const command = stringField(record, "command");
-    const display =
-        command === undefined ? "$ ..." : `$ ${oneLine(command, 180)}`;
+    const display = command === undefined ? "$ ..." : `$ ${oneLine(command, 180)}`;
     const suffix = [
-        stringField(record, "cwd") === undefined
-            ? undefined
-            : `in ${stringField(record, "cwd")}`,
+        stringField(record, "cwd") === undefined ? undefined : `in ${stringField(record, "cwd")}`,
         record.pty === true ? "pty" : undefined,
         numberField(record, "waitMs") === undefined
             ? undefined
@@ -56,10 +50,7 @@ export function renderBashResultComponent(
 ): Component {
     const details = asRecord(result.details);
     if (details === undefined)
-        return setText(
-            context.lastComponent,
-            textContentLines(result).join("\n"),
-        );
+        return setText(context.lastComponent, textContentLines(result).join("\n"));
     const stdout = stringField(details, "stdout") ?? "";
     const stderr = stringField(details, "stderr") ?? "";
     const lines = [
@@ -81,10 +72,7 @@ export function renderBashResultComponent(
     return component;
 }
 
-export function renderBashResult(
-    value: JsonValue | undefined,
-    expanded: boolean,
-): string[] {
+export function renderBashResult(value: JsonValue | undefined, expanded: boolean): string[] {
     const record = asRecord(value);
     if (record === undefined) return [];
     const lines = [
@@ -106,13 +94,9 @@ function bashFooter(
     const warnings: string[] = [];
     if (record.stdoutTruncated === true) warnings.push("stdout truncated");
     if (record.stderrTruncated === true) warnings.push("stderr truncated");
-    if (
-        record.timedOut === true ||
-        stringField(record, "termination") === "timeout"
-    )
+    if (record.timedOut === true || stringField(record, "termination") === "timeout")
         warnings.push("timed out");
-    if (warnings.length > 0)
-        lines.push(style(theme, "warning", `[${warnings.join(" · ")}]`));
+    if (warnings.length > 0) lines.push(style(theme, "warning", `[${warnings.join(" · ")}]`));
     const exit = numberField(record, "exitCode");
     const signal = numberField(record, "termSignal");
     const duration = numberField(record, "durationMs");

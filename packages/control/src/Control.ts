@@ -59,8 +59,7 @@ export class Control {
                 mcpFactory: options.mcpWiringService,
             });
         this.#socketFile = new ControlSocketFile(options.xdgRuntimeDir);
-        this.#startupDiagnostic =
-            options.startupDiagnostic ?? (() => undefined);
+        this.#startupDiagnostic = options.startupDiagnostic ?? (() => undefined);
     }
 
     get socketPath(): string {
@@ -107,13 +106,9 @@ export class Control {
         let server: ControlServer | undefined;
         try {
             this.#startupDiagnostic("control composition input load completed");
-            this.#startupDiagnostic(
-                "control runtime directory initialization started",
-            );
+            this.#startupDiagnostic("control runtime directory initialization started");
             await this.#socketFile.ensureRuntimeDir();
-            this.#startupDiagnostic(
-                "control runtime directory initialization completed",
-            );
+            this.#startupDiagnostic("control runtime directory initialization completed");
             this.#startupDiagnostic("control composition started");
             const composition = await this.#factory.create({
                 config: this.#config,
@@ -145,15 +140,11 @@ export class Control {
             this.#startupDiagnostic("control start completed");
         } catch (error) {
             const cleanupFailures: unknown[] = [];
-            await server?.stop().catch((cleanupError) =>
-                cleanupFailures.push(cleanupError),
-            );
-            await state?.close().catch((cleanupError) =>
-                cleanupFailures.push(cleanupError),
-            );
-            await this.#instances.close().catch((cleanupError) =>
-                cleanupFailures.push(cleanupError),
-            );
+            await server?.stop().catch((cleanupError) => cleanupFailures.push(cleanupError));
+            await state?.close().catch((cleanupError) => cleanupFailures.push(cleanupError));
+            await this.#instances
+                .close()
+                .catch((cleanupError) => cleanupFailures.push(cleanupError));
             if (cleanupFailures.length > 0) {
                 this.#state = state;
                 this.#server = server;
@@ -175,10 +166,7 @@ export class Control {
         await this.#state?.close().catch((error) => failures.push(error));
         await this.#instances.close().catch((error) => failures.push(error));
         if (failures.length > 0) {
-            throw new AggregateError(
-                failures,
-                "Control failed to stop cleanly.",
-            );
+            throw new AggregateError(failures, "Control failed to stop cleanly.");
         }
         this.#server = undefined;
         this.#state = undefined;
@@ -197,14 +185,19 @@ export class Control {
         // has yielded. An unreachable legacy provider must not block Control.
         recovery.timer = setImmediate(() => {
             recovery.timer = undefined;
-            if (this.#backgroundCleanup !== recovery ||
-                recovery.controller.signal.aborted || this.#server !== server) return;
-            void this.#instances.reconcile(recovery.controller.signal)
+            if (
+                this.#backgroundCleanup !== recovery ||
+                recovery.controller.signal.aborted ||
+                this.#server !== server
+            )
+                return;
+            void this.#instances
+                .reconcile(recovery.controller.signal)
                 .catch((error: unknown) =>
                     console.warn("Deferred instance cleanup recovery failed:", error),
-                ).finally(() => {
-                    if (this.#backgroundCleanup === recovery)
-                        this.#backgroundCleanup = undefined;
+                )
+                .finally(() => {
+                    if (this.#backgroundCleanup === recovery) this.#backgroundCleanup = undefined;
                 });
         });
         recovery.timer.unref();

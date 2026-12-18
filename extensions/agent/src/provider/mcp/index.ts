@@ -19,8 +19,4 @@ export {
     type ExplicitMcpShimHttpHandle,
     type ExplicitMcpShimOptions,
 } from "./ExplicitMcpShim.js";
-export {
-    parseMcpBridgeCliArgs,
-    runMcpBridgeCli,
-    type ParsedMcpBridgeCliArgs,
-} from "./CliEntry.js";
+export { parseMcpBridgeCliArgs, runMcpBridgeCli, type ParsedMcpBridgeCliArgs } from "./CliEntry.js";

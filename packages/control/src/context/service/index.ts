@@ -1,5 +1,16 @@
-import type { ContextLifecycleCleanupPort, ContextRecordSourcePort, } from "../Api.js";
-import { contextErrorCodes, controlErrorCodes, createRemoteError, isRemoteInstanceAllowed, type ContextAutoSessionInput, type ContextAutoSessionResult, type ContextResolveInput, type ContextRecord, type EnvironmentTransport, type ProcessTransport } from "@portable-devshell/shared";
+import type { ContextLifecycleCleanupPort, ContextRecordSourcePort } from "../Api.js";
+import {
+    contextErrorCodes,
+    controlErrorCodes,
+    createRemoteError,
+    isRemoteInstanceAllowed,
+    type ContextAutoSessionInput,
+    type ContextAutoSessionResult,
+    type ContextResolveInput,
+    type ContextRecord,
+    type EnvironmentTransport,
+    type ProcessTransport,
+} from "@portable-devshell/shared";
 import type { ContextEnvironmentPort } from "../Api.js";
 
 export class ContextService {
@@ -62,15 +73,12 @@ export class ContextService {
         if (ctxId === undefined)
             throw createRemoteError({
                 code: contextErrorCodes.invalid,
-                message:
-                    "No Context is bound to this request. Call environ_info with workspace.",
+                message: "No Context is bound to this request. Call environ_info with workspace.",
                 retryable: false,
             });
 
         let shouldReconcile = false;
-        let pendingAutoAttach:
-            | { entryInstance: string; targetInstance: string }
-            | undefined;
+        let pendingAutoAttach: { entryInstance: string; targetInstance: string } | undefined;
         let resolvedRecord = await this.cleanup.withContext(ctxId, async () => {
             if (
                 input.entryInstance !== undefined &&
@@ -132,10 +140,12 @@ export class ContextService {
                     );
                     mutated = true;
                     shouldReconcile = true;
-                } else if (input.touch !== false && (
-                    previous.status === "expired" ||
-                    (environment?.workspace !== undefined && environment.temporaryDirectory === undefined)
-                )) {
+                } else if (
+                    input.touch !== false &&
+                    (previous.status === "expired" ||
+                        (environment?.workspace !== undefined &&
+                            environment.temporaryDirectory === undefined))
+                ) {
                     try {
                         await this.environment.recover(ctxId, input.instance);
                         mutated = true;
@@ -146,9 +156,7 @@ export class ContextService {
                 }
             }
             if (input.touch === false) {
-                return mutated
-                    ? await this.registry.lookup(ctxId, { principal })
-                    : previous;
+                return mutated ? await this.registry.lookup(ctxId, { principal }) : previous;
             }
             return await this.registry.renewForPrincipal(ctxId, { principal });
         });
@@ -232,10 +240,7 @@ export class ContextService {
                 continue;
             }
             try {
-                if (
-                    (await this.#process(environment.instance).snapshot()).snapshot
-                        .ready === true
-                )
+                if ((await this.#process(environment.instance).snapshot()).snapshot.ready === true)
                     await this.#environment(environment.instance).touchAlerts(
                         environment.workspace,
                     );

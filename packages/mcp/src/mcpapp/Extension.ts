@@ -16,9 +16,7 @@ import {
     mcpAppIsHashedInteractionResourceUri,
 } from "./app/App.js";
 
-const inlineToolCalls = new Set([
-    "artifact_viewImage", "bash_run", "file_edit", "file_read",
-]);
+const inlineToolCalls = new Set(["artifact_viewImage", "bash_run", "file_edit", "file_read"]);
 
 export function createMcpAppMcpExtension(
     publicBaseUrl?: string,
@@ -35,15 +33,14 @@ export function createMcpAppMcpExtension(
             interactionResourceUri: mcpAppInteractionResourceUri,
             // Returning undefined suppresses the environment bootstrap's
             // Fullscreen fallback when Inline ToolCall UI is disabled.
-            toolCallResourceUriForTool: (name) => options.inlineToolCalls === true &&
-                inlineToolCalls.has(name) ? mcpAppToolCallResourceUriForTool(name) : undefined,
+            toolCallResourceUriForTool: (name) =>
+                options.inlineToolCalls === true && inlineToolCalls.has(name)
+                    ? mcpAppToolCallResourceUriForTool(name)
+                    : undefined,
         },
         resources: [
             Object.freeze({
-                aliases: [
-                    mcpAppStableResourceUri,
-                    ...mcpAppLegacyResourceUris,
-                ],
+                aliases: [mcpAppStableResourceUri, ...mcpAppLegacyResourceUris],
                 app: true,
                 matchesUri: mcpAppIsHashedWorkspaceResourceUri,
                 mimeType: MCP_APPS_RESOURCE_MIME_TYPE,
@@ -74,8 +71,11 @@ export function createMcpAppMcpExtension(
                 name: "portable-devshell ToolCall Inline",
                 read: (uri: string) => ({
                     _meta: toolCallMeta,
-                    text: mcpAppHtmlForPublicBaseUrl(publicBaseUrl, "toolcall",
-                        mcpAppToolCallToolNameFromUri(uri)),
+                    text: mcpAppHtmlForPublicBaseUrl(
+                        publicBaseUrl,
+                        "toolcall",
+                        mcpAppToolCallToolNameFromUri(uri),
+                    ),
                 }),
                 uri: mcpAppToolCallResourceUri,
             }),

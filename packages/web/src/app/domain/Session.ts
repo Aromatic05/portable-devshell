@@ -29,48 +29,46 @@ export class WebDomainSession extends ObjectSession {
     #transportLink?: BrowserTransportLinkInfo;
 
     constructor(options: WebDomainSessionOptions) {
-        super(new ServerSession({
-            clientKind: "web",
-            connectChannel: (signal) => {
-                const inCooldown = Date.now() < this.#webrtcCooldownUntilMs;
-                return options.connectChannel(signal, {
-                    onLinkChange: (link) => {
-                        if (
-                            link.mode === "relay" &&
-                            link.fallbackReason !== undefined
-                        ) {
-                            this.#webrtcCooldownUntilMs =
-                                Date.now() + WEBRTC_FAILURE_COOLDOWN_MS;
-                        } else if (link.mode === "webrtc") {
-                            this.#webrtcCooldownUntilMs = 0;
-                        }
-                        this.#setTransportLink(link);
-                    },
-                    ...(inCooldown ? { webrtc: false } : {}),
-                });
-            },
-        }), options);
-        this.#unsubscribeTransportClose = this.endpoint.onTransportClose(
-            () => {
-                if (
-                    this.closed ||
-                    this.#autoFailoverInProgress ||
-                    this.#transportLink?.mode !== "webrtc"
-                ) {
-                    return;
-                }
-                // Automatic mid-session WebRTC-to-WSS failover when UDP path breaks,
-                // with a cooldown so subsequent retries don't stall on WebRTC timeouts.
-                this.#autoFailoverInProgress = true;
-                this.#webrtcCooldownUntilMs =
-                    Date.now() + WEBRTC_FAILURE_COOLDOWN_MS;
-                void super.reconnect()
-                    .catch(() => undefined)
-                    .finally(() => {
-                        this.#autoFailoverInProgress = false;
+        super(
+            new ServerSession({
+                clientKind: "web",
+                connectChannel: (signal) => {
+                    const inCooldown = Date.now() < this.#webrtcCooldownUntilMs;
+                    return options.connectChannel(signal, {
+                        onLinkChange: (link) => {
+                            if (link.mode === "relay" && link.fallbackReason !== undefined) {
+                                this.#webrtcCooldownUntilMs =
+                                    Date.now() + WEBRTC_FAILURE_COOLDOWN_MS;
+                            } else if (link.mode === "webrtc") {
+                                this.#webrtcCooldownUntilMs = 0;
+                            }
+                            this.#setTransportLink(link);
+                        },
+                        ...(inCooldown ? { webrtc: false } : {}),
                     });
-            },
+                },
+            }),
+            options,
         );
+        this.#unsubscribeTransportClose = this.endpoint.onTransportClose(() => {
+            if (
+                this.closed ||
+                this.#autoFailoverInProgress ||
+                this.#transportLink?.mode !== "webrtc"
+            ) {
+                return;
+            }
+            // Automatic mid-session WebRTC-to-WSS failover when UDP path breaks,
+            // with a cooldown so subsequent retries don't stall on WebRTC timeouts.
+            this.#autoFailoverInProgress = true;
+            this.#webrtcCooldownUntilMs = Date.now() + WEBRTC_FAILURE_COOLDOWN_MS;
+            void super
+                .reconnect()
+                .catch(() => undefined)
+                .finally(() => {
+                    this.#autoFailoverInProgress = false;
+                });
+        });
     }
 
     override reconnect(): Promise<void> {

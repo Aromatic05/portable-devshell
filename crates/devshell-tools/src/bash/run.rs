@@ -1,10 +1,5 @@
 use std::sync::Arc;
 
-use devshell_worker_core::artifact::store::ArtifactStore;
-use devshell_worker_core::instance::sandbox::path::{
-    FilesystemCapability, PathNamespace, ResolvedPath, resolve_existing_target,
-};
-use devshell_worker_core::process_host::{ExecutionEnvResolver, ProcessHostFactory};
 use crate::ToolCommandEnvironmentProvider;
 use crate::bash::bash_run_name;
 use crate::bash::model::{BashRunOutput, BashRunParams, BashTermination};
@@ -12,6 +7,11 @@ use crate::bash::model::{BashRunOutput, BashRunParams, BashTermination};
 use crate::file::observation::{CommandReadPlan, MAX_OUTPUT_BYTES};
 use crate::file::{FileToolState, requested_path};
 use crate::{ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName};
+use devshell_worker_core::artifact::store::ArtifactStore;
+use devshell_worker_core::instance::sandbox::path::{
+    FilesystemCapability, PathNamespace, ResolvedPath, resolve_existing_target,
+};
+use devshell_worker_core::process_host::{ExecutionEnvResolver, ProcessHostFactory};
 
 const DEFAULT_MAX_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WAIT_MS: u64 = 3_600_000;
@@ -130,7 +130,9 @@ impl ToolHandler for BashRunTool {
             {
                 params.env.insert(
                     devshell_worker_core::process_host::WORKSPACE_ENV.to_string(),
-                    Some(devshell_worker_core::instance::path::protocol_path(&cwd.canonical)),
+                    Some(devshell_worker_core::instance::path::protocol_path(
+                        &cwd.canonical,
+                    )),
                 );
             }
         }

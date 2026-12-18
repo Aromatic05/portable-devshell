@@ -59,10 +59,9 @@ fn parse_migrate_and_cancel_control_frames() {
     assert_eq!(m.controller_url, "https://new.example");
     assert!(parse_migrate_control(r#"{"type":"endpoints","version":1}"#).is_none());
 
-    let c = parse_migrate_cancel_control(
-        r#"{"type":"migrateCancel","version":1,"migrationId":"m1"}"#,
-    )
-    .unwrap();
+    let c =
+        parse_migrate_cancel_control(r#"{"type":"migrateCancel","version":1,"migrationId":"m1"}"#)
+            .unwrap();
     assert_eq!(c.migration_id, "m1");
 }
 

@@ -21,11 +21,7 @@ export interface WorkerToolSchedulerPoolLimits {
 }
 
 export type WorkerToolSchedulerCallClass =
-    | "standard"
-    | "readonly"
-    | "orchestration"
-    | "urgent"
-    | "observation";
+    "standard" | "readonly" | "orchestration" | "urgent" | "observation";
 
 export const DEFAULT_MAX_OBSERVATIONS = 16;
 
@@ -86,13 +82,7 @@ export interface WorkerToolSchedulerReservation {
 }
 
 type ToolSchedulerEntryState =
-    | "reserved"
-    | "queued"
-    | "running"
-    | "completed"
-    | "failed"
-    | "cancelled"
-    | "queueTimeout";
+    "reserved" | "queued" | "running" | "completed" | "failed" | "cancelled" | "queueTimeout";
 
 type SchedulerDetails = Record<string, JsonValue | undefined>;
 
@@ -132,9 +122,7 @@ export function isOrchestrationTool(toolName: string): boolean {
     return orchestrationToolNames.has(toolName);
 }
 
-function resolveCallClass(
-    request: WorkerToolSchedulerRequest,
-): WorkerToolSchedulerCallClass {
+function resolveCallClass(request: WorkerToolSchedulerRequest): WorkerToolSchedulerCallClass {
     if (request.toolCallClass !== undefined) {
         return request.toolCallClass;
     }
@@ -144,9 +132,7 @@ function resolveCallClass(
     return "standard";
 }
 
-function resolveFairnessKey(
-    request: WorkerToolSchedulerRequest,
-): string | undefined {
+function resolveFairnessKey(request: WorkerToolSchedulerRequest): string | undefined {
     if (request.fairnessKey === null) return undefined;
     return request.fairnessKey ?? request.ctxId;
 }
@@ -204,9 +190,7 @@ export class WorkerToolCallScheduler {
     #closed = false;
     #closePromise?: Promise<void>;
 
-    constructor(
-        limits: WorkerToolSchedulerLimits = defaultWorkerToolSchedulerLimits,
-    ) {
+    constructor(limits: WorkerToolSchedulerLimits = defaultWorkerToolSchedulerLimits) {
         this.#limits = limits;
     }
 
@@ -235,16 +219,14 @@ export class WorkerToolCallScheduler {
                 this.#cancel(entry);
             };
             signal.addEventListener("abort", onAbort, { once: true });
-            entry.removeAbortListener = () =>
-                signal.removeEventListener("abort", onAbort);
+            entry.removeAbortListener = () => signal.removeEventListener("abort", onAbort);
         }
 
         return {
             release: () => {
                 this.#cancel(entry);
             },
-            run: async <T>(work: () => Promise<T>): Promise<T> =>
-                await this.#queue(entry, work),
+            run: async <T>(work: () => Promise<T>): Promise<T> => await this.#queue(entry, work),
         };
     }
 
@@ -253,12 +235,7 @@ export class WorkerToolCallScheduler {
         this.#closed = true;
         for (const entry of this.#entries.values()) {
             if (entry.state === "running") continue;
-            this.#finish(
-                entry,
-                "cancelled",
-                undefined,
-                this.#cancelledError(entry),
-            );
+            this.#finish(entry, "cancelled", undefined, this.#cancelledError(entry));
         }
         this.#closePromise =
             this.#entries.size === 0
@@ -283,7 +260,10 @@ export class WorkerToolCallScheduler {
             if (snapshot.observationsAccepted < this.#maxObservations) {
                 return;
             }
-            const standardToolLimit = this.#toolLimit(request.toolName, this.#poolLimits("standard"));
+            const standardToolLimit = this.#toolLimit(
+                request.toolName,
+                this.#poolLimits("standard"),
+            );
             throw new WorkerToolSchedulerFullError({
                 fullReasons: ["observation"],
                 instance: request.instanceName,
@@ -353,10 +333,7 @@ export class WorkerToolCallScheduler {
         });
     }
 
-    async #queue<T>(
-        entry: ToolSchedulerEntry,
-        work: () => Promise<T>,
-    ): Promise<T> {
+    async #queue<T>(entry: ToolSchedulerEntry, work: () => Promise<T>): Promise<T> {
         if (terminalStates.has(entry.state)) {
             throw this.#cancelledError(entry);
         }
@@ -373,8 +350,10 @@ export class WorkerToolCallScheduler {
             entry.run = work;
             entry.state = "queued";
             const deadline = entry.request.syncDeadlineMs;
-            const queueTimeoutMs = deadline === undefined ? this.#limits.queueTimeoutMs
-                : Math.max(0, Math.min(this.#limits.queueTimeoutMs, deadline - entry.queuedAt));
+            const queueTimeoutMs =
+                deadline === undefined
+                    ? this.#limits.queueTimeoutMs
+                    : Math.max(0, Math.min(this.#limits.queueTimeoutMs, deadline - entry.queuedAt));
             entry.timeout = setTimeout(() => {
                 if (entry.state !== "queued") {
                     return;
@@ -387,10 +366,7 @@ export class WorkerToolCallScheduler {
                         callId: entry.request.callId,
                         instance: entry.request.instanceName,
                         queueTimeoutMs,
-                        queuedForMs:
-                            entry.queuedAt === undefined
-                                ? 0
-                                : Date.now() - entry.queuedAt,
+                        queuedForMs: entry.queuedAt === undefined ? 0 : Date.now() - entry.queuedAt,
                         ctxId: entry.request.ctxId,
                         toolName: entry.request.toolName,
                     }),
@@ -413,8 +389,7 @@ export class WorkerToolCallScheduler {
             );
             if (index === -1) {
                 index = this.#waiting.findIndex(
-                    (entry) =>
-                        entry.state === "queued" && this.#canRun(entry.request),
+                    (entry) => entry.state === "queued" && this.#canRun(entry.request),
                 );
             }
             if (index === -1) {
@@ -459,12 +434,7 @@ export class WorkerToolCallScheduler {
         if (terminalStates.has(entry.state) || entry.state === "running") {
             return;
         }
-        this.#finish(
-            entry,
-            "cancelled",
-            undefined,
-            this.#cancelledError(entry),
-        );
+        this.#finish(entry, "cancelled", undefined, this.#cancelledError(entry));
         this.#drain();
     }
 
@@ -503,16 +473,10 @@ export class WorkerToolCallScheduler {
     }
 
     #cancelledError(entry: ToolSchedulerEntry) {
-        return this.#cancelledErrorForRequest(
-            entry.request,
-            entry.cancellationReason,
-        );
+        return this.#cancelledErrorForRequest(entry.request, entry.cancellationReason);
     }
 
-    #cancelledErrorForRequest(
-        request: WorkerToolSchedulerRequest,
-        reason: unknown,
-    ) {
+    #cancelledErrorForRequest(request: WorkerToolSchedulerRequest, reason: unknown) {
         return createRemoteError({
             code: runtimeErrorCodes.toolCallCancelled,
             message: "Tool call was cancelled before it started.",
@@ -590,16 +554,10 @@ export class WorkerToolCallScheduler {
             (entry) => resolveCallClass(entry.request) === callClass,
         );
         const queuedEntries = entries.filter(
-            (entry) =>
-                entry.state === "reserved" ||
-                entry.state === "queued",
+            (entry) => entry.state === "reserved" || entry.state === "queued",
         );
-        const runningEntries = entries.filter(
-            (entry) => entry.state === "running",
-        );
-        const toolEntries = entries.filter(
-            (entry) => entry.request.toolName === request.toolName,
-        );
+        const runningEntries = entries.filter((entry) => entry.state === "running");
+        const toolEntries = entries.filter((entry) => entry.request.toolName === request.toolName);
         const toolQueuedEntries = queuedEntries.filter(
             (entry) => entry.request.toolName === request.toolName,
         );
@@ -610,9 +568,7 @@ export class WorkerToolCallScheduler {
         const contextEntries =
             fairnessKey === undefined
                 ? []
-                : entries.filter(
-                      (entry) => resolveFairnessKey(entry.request) === fairnessKey,
-                  );
+                : entries.filter((entry) => resolveFairnessKey(entry.request) === fairnessKey);
         const contextQueuedEntries =
             fairnessKey === undefined
                 ? []
@@ -637,9 +593,8 @@ export class WorkerToolCallScheduler {
             toolQueued: toolQueuedEntries.length,
             toolRunning: toolRunningEntries.length,
             observationsAccepted: observationEntries.length,
-            observationsRunning: observationEntries.filter(
-                (entry) => entry.state === "running",
-            ).length,
+            observationsRunning: observationEntries.filter((entry) => entry.state === "running")
+                .length,
         };
     }
 
@@ -692,26 +647,18 @@ export function resolveWorkerToolSchedulerLimits(
             ...defaultWorkerToolSchedulerLimits.byTool,
             ...(input?.byTool ?? {}),
         },
-        maxObservations:
-            input?.maxObservations ??
-            defaultWorkerToolSchedulerLimits.maxObservations,
-        maxRunning:
-            input?.maxRunning ?? defaultWorkerToolSchedulerLimits.maxRunning,
+        maxObservations: input?.maxObservations ?? defaultWorkerToolSchedulerLimits.maxObservations,
+        maxRunning: input?.maxRunning ?? defaultWorkerToolSchedulerLimits.maxRunning,
         maxRunningPerSession:
-            input?.maxRunningPerSession ??
-            defaultWorkerToolSchedulerLimits.maxRunningPerSession,
+            input?.maxRunningPerSession ?? defaultWorkerToolSchedulerLimits.maxRunningPerSession,
         orchestrationPool: {
             ...DEFAULT_ORCHESTRATION_POOL_LIMITS,
             ...(input?.orchestrationPool ?? {}),
         },
-        queueDepth:
-            input?.queueDepth ?? defaultWorkerToolSchedulerLimits.queueDepth,
+        queueDepth: input?.queueDepth ?? defaultWorkerToolSchedulerLimits.queueDepth,
         queueDepthPerSession:
-            input?.queueDepthPerSession ??
-            defaultWorkerToolSchedulerLimits.queueDepthPerSession,
-        queueTimeoutMs:
-            input?.queueTimeoutMs ??
-            defaultWorkerToolSchedulerLimits.queueTimeoutMs,
+            input?.queueDepthPerSession ?? defaultWorkerToolSchedulerLimits.queueDepthPerSession,
+        queueTimeoutMs: input?.queueTimeoutMs ?? defaultWorkerToolSchedulerLimits.queueTimeoutMs,
         readonlyPool: {
             ...DEFAULT_READONLY_POOL_LIMITS,
             ...(input?.readonlyPool ?? {}),

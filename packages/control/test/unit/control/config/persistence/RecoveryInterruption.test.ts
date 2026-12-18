@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { cp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { ControlPathHome, createDefaultControlConfig, normalizeConfigInstanceDraft } from "@portable-devshell/shared";
+import {
+    ControlPathHome,
+    createDefaultControlConfig,
+    normalizeConfigInstanceDraft,
+} from "@portable-devshell/shared";
 import { ControlConfigStore } from "../../../../../src/config/store/index.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 import { runPersistenceProcess } from "./CrashProcess.ts";
@@ -17,16 +21,25 @@ async function interrupted(t: test.TestContext) {
     const paths = new ControlPathHome(home);
     const original = createDefaultControlConfig();
     original.web.listenPort = 17920;
-    original.instances = ["alpha-local", "stale-local"].map((name) => normalizeConfigInstanceDraft({ name, provider: "local" }));
+    original.instances = ["alpha-local", "stale-local"].map((name) =>
+        normalizeConfigInstanceDraft({ name, provider: "local" }),
+    );
     await new ControlConfigStore().write(original, home);
     const foreign = join(paths.instancesDir, "operator-notes.toml");
     await writeFile(foreign, "invalid TOML retained for manual recovery");
-    const files = [paths.configFile, ...original.instances.map((entry) => paths.instanceConfigFile(entry.name)), foreign];
+    const files = [
+        paths.configFile,
+        ...original.instances.map((entry) => paths.instanceConfigFile(entry.name)),
+        foreign,
+    ];
     const bytes = await Promise.all(files.map((file) => readFile(file, "utf8")));
     const next = structuredClone(original);
     next.web.listenPort = 17921;
-    next.instances = ["alpha-local", "added-local"].map((name) => normalizeConfigInstanceDraft({ name, provider: "local", enabled: false }));
-    runPersistenceProcess(`
+    next.instances = ["alpha-local", "added-local"].map((name) =>
+        normalizeConfigInstanceDraft({ name, provider: "local", enabled: false }),
+    );
+    runPersistenceProcess(
+        `
         import fs from 'node:fs/promises';
         import { syncBuiltinESMExports } from 'node:module';
         const { home, next, stale } = JSON.parse(process.argv[1]);
@@ -39,7 +52,10 @@ async function interrupted(t: test.TestContext) {
         const { ControlConfigStore } = await import(${JSON.stringify(moduleUrl)});
         await new ControlConfigStore().write(next, home);
         throw new Error('writer kill boundary not reached');
-    `, { home, next, stale: paths.instanceConfigFile("stale-local") }, true);
+    `,
+        { home, next, stale: paths.instanceConfigFile("stale-local") },
+        true,
+    );
     return { home, paths, original, files, bytes };
 }
 
@@ -47,9 +63,14 @@ for (const boundary of ["global", "instance", "added-removal", "marker-removal"]
     test(`recovery survives SIGKILL during its own ${boundary} and a second restart`, async (t) => {
         const { home, paths, original, files, bytes } = await interrupted(t);
         const marker = join(paths.controlHomeDir, ".config-transaction");
-        const target = { global: paths.configFile, instance: paths.instanceConfigFile("alpha-local"),
-            "added-removal": paths.instanceConfigFile("added-local"), "marker-removal": marker }[boundary];
-        runPersistenceProcess(`
+        const target = {
+            global: paths.configFile,
+            instance: paths.instanceConfigFile("alpha-local"),
+            "added-removal": paths.instanceConfigFile("added-local"),
+            "marker-removal": marker,
+        }[boundary];
+        runPersistenceProcess(
+            `
             import fs from 'node:fs/promises';
             import { syncBuiltinESMExports } from 'node:module';
             const { home, target, boundary } = JSON.parse(process.argv[1]);
@@ -63,13 +84,25 @@ for (const boundary of ["global", "instance", "added-removal", "marker-removal"]
             const { ControlConfigStore } = await import(${JSON.stringify(moduleUrl)});
             await new ControlConfigStore().readOrCreate(home);
             throw new Error('recovery kill boundary not reached');
-        `, { home, target, boundary }, true);
-        assert.equal((await readdir(paths.controlHomeDir)).includes(".config-transaction"), boundary !== "marker-removal");
+        `,
+            { home, target, boundary },
+            true,
+        );
+        assert.equal(
+            (await readdir(paths.controlHomeDir)).includes(".config-transaction"),
+            boundary !== "marker-removal",
+        );
         const recovered = JSON.parse(runPersistenceProcess(read, home));
         assert.equal(recovered.web.listenPort, original.web.listenPort);
-        assert.deepEqual(recovered.instances.map((entry: { name: string }) => entry.name), ["alpha-local", "stale-local"]);
+        assert.deepEqual(
+            recovered.instances.map((entry: { name: string }) => entry.name),
+            ["alpha-local", "stale-local"],
+        );
         assert.deepEqual(await Promise.all(files.map((file) => readFile(file, "utf8"))), bytes);
-        assert.deepEqual((await readdir(paths.instancesDir)).filter((name) => name.endsWith(".toml")).sort(), ["alpha-local.toml", "operator-notes.toml", "stale-local.toml"]);
+        assert.deepEqual(
+            (await readdir(paths.instancesDir)).filter((name) => name.endsWith(".toml")).sort(),
+            ["alpha-local.toml", "operator-notes.toml", "stale-local.toml"],
+        );
         assert.deepEqual(JSON.parse(runPersistenceProcess(read, home)), recovered);
     });
 }
@@ -79,7 +112,8 @@ for (const fault of ["rename", "fsync"] as const) {
         const { home, paths, files, bytes } = await interrupted(t);
         const marker = join(paths.controlHomeDir, ".config-transaction");
         const before = await readFile(marker, "utf8");
-        const output = runPersistenceProcess(`
+        const output = runPersistenceProcess(
+            `
             import assert from 'node:assert/strict';
             import fs from 'node:fs/promises';
             import { syncBuiltinESMExports } from 'node:module';
@@ -103,7 +137,9 @@ for (const fault of ["rename", "fsync"] as const) {
             await assert.rejects(new ControlConfigStore().readOrCreate(home), /Failed to write control config/);
             assert.equal(hits, 1);
             process.stdout.write('fault observed');
-        `, { home, target: paths.configFile, fault });
+        `,
+            { home, target: paths.configFile, fault },
+        );
         assert.equal(output, "fault observed");
         assert.equal(await readFile(marker, "utf8"), before);
         runPersistenceProcess(read, home);

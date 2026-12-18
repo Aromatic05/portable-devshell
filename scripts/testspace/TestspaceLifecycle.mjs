@@ -21,9 +21,7 @@ export async function ensureConnectorProcesses(targets, options) {
                     ? await options.readHealth(target)
                     : undefined;
             const reusable =
-                running &&
-                (options.readHealth === undefined ||
-                    connectorHealthIsUsable(health));
+                running && (options.readHealth === undefined || connectorHealthIsUsable(health));
             if (reusable) {
                 result[target.instance] = {
                     pid: existingPid,
@@ -39,16 +37,10 @@ export async function ensureConnectorProcesses(targets, options) {
         }
         return result;
     } catch (error) {
-        const rollbackFailures = await rollbackChangedConnectors(
-            changed,
-            options,
-        );
+        const rollbackFailures = await rollbackChangedConnectors(changed, options);
         if (rollbackFailures.length > 0) {
             throw new AggregateError(
-                [
-                    error instanceof Error ? error : new Error(String(error)),
-                    ...rollbackFailures,
-                ],
+                [error instanceof Error ? error : new Error(String(error)), ...rollbackFailures],
                 "Testspace connector startup failed and rollback was incomplete.",
             );
         }
@@ -58,9 +50,7 @@ export async function ensureConnectorProcesses(targets, options) {
 
 export async function waitForConnectorReady(target, pid, options) {
     const timeoutMs = options.timeoutMs ?? 5_000;
-    const delay =
-        options.delay ??
-        ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    const delay = options.delay ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const deadline = Date.now() + timeoutMs;
     let lastHealth;
     while (Date.now() <= deadline) {
@@ -104,16 +94,11 @@ export function stopWorkerProcesses(targets) {
         try {
             result[target.instance] = target.stop();
         } catch (error) {
-            failures.push(
-                error instanceof Error ? error : new Error(String(error)),
-            );
+            failures.push(error instanceof Error ? error : new Error(String(error)));
         }
     }
     if (failures.length > 0) {
-        throw new AggregateError(
-            failures,
-            "Failed to stop all Testspace Worker processes.",
-        );
+        throw new AggregateError(failures, "Failed to stop all Testspace Worker processes.");
     }
     return result;
 }
@@ -132,9 +117,7 @@ function connectorHealthIsFailed(health) {
 
 function requireRestartConnector(options) {
     if (options.restartConnector !== undefined) return options.restartConnector;
-    throw new Error(
-        "restartConnector is required to replace an unhealthy running connector.",
-    );
+    throw new Error("restartConnector is required to replace an unhealthy running connector.");
 }
 
 async function rollbackChangedConnectors(changed, options) {
@@ -144,9 +127,7 @@ async function rollbackChangedConnectors(changed, options) {
         try {
             await options.rollbackConnector(target, pid);
         } catch (error) {
-            failures.push(
-                error instanceof Error ? error : new Error(String(error)),
-            );
+            failures.push(error instanceof Error ? error : new Error(String(error)));
         }
     }
     return failures;

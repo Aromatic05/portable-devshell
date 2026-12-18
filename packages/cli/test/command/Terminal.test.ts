@@ -84,15 +84,12 @@ test("CliParser parses terminal list/create/attach/inspect/close and help", () =
             workspace: "/ws",
         },
     );
-    assert.deepEqual(
-        parser.parse(["terminal", "attach", "alpha", "shell", "--takeover"]),
-        {
-            instance: "alpha",
-            kind: "terminal.attach",
-            takeover: true,
-            target: "shell",
-        },
-    );
+    assert.deepEqual(parser.parse(["terminal", "attach", "alpha", "shell", "--takeover"]), {
+        instance: "alpha",
+        kind: "terminal.attach",
+        takeover: true,
+        target: "shell",
+    });
     assert.deepEqual(parser.parse(["terminal", "inspect", "alpha"]), {
         instance: "alpha",
         kind: "terminal.inspect",
@@ -112,10 +109,7 @@ test("resolveTerminalTarget resolves exact ID, name, unique UUID prefix, or sole
     });
     assert.equal(resolveTerminalTarget([first], undefined, true), first);
     assert.equal(resolveTerminalTarget([first, second], "worker", true), second);
-    assert.equal(
-        resolveTerminalTarget([first, second], "11111111", true),
-        first,
-    );
+    assert.equal(resolveTerminalTarget([first, second], "11111111", true), first);
     assert.throws(
         () => resolveTerminalTarget([first, second], undefined, true),
         /Multiple running terminals/u,
@@ -137,8 +131,7 @@ test("executeTerminalCommand handles list, create --detach, inspect, and close",
         attach: async () => {
             throw new Error("attach not expected in non-interactive test");
         },
-        get: async (identity) =>
-            sessions.find((s) => s.terminalId === identity.terminalId)!,
+        get: async (identity) => sessions.find((s) => s.terminalId === identity.terminalId)!,
         inspect: async (identity): Promise<TerminalInspectResult> => ({
             cols: 120,
             cursor: { col: 4, row: 1 },
@@ -149,9 +142,7 @@ test("executeTerminalCommand handles list, create --detach, inspect, and close",
         }),
         kill: async (identity) => {
             killedIds.push(identity.terminalId);
-            const target = sessions.find(
-                (s) => s.terminalId === identity.terminalId,
-            )!;
+            const target = sessions.find((s) => s.terminalId === identity.terminalId)!;
             return { ...target, state: "killed", version: target.version + 1 };
         },
         list: async () => [...sessions],
@@ -172,9 +163,7 @@ test("executeTerminalCommand handles list, create --detach, inspect, and close",
     const context = {
         clients: {
             instance: {
-                listInstances: async () => [
-                    { homeDirectory: "/home/alpha", name: "alpha" },
-                ],
+                listInstances: async () => [{ homeDirectory: "/home/alpha", name: "alpha" }],
             },
             terminal: () => transport,
         },
@@ -184,15 +173,11 @@ test("executeTerminalCommand handles list, create --detach, inspect, and close",
         stdin: Readable.from([]),
         stdout: { write: (chunk: string) => output.push(chunk) },
         writeJson: (value: unknown) => output.push(JSON.stringify(value)),
-        writeRecords: (_values: readonly unknown[], text: string) =>
-            output.push(text),
+        writeRecords: (_values: readonly unknown[], text: string) => output.push(text),
         writeValue: (_value: unknown, text: string) => output.push(text),
     } as unknown as CliDispatchContext;
 
-    await executeTerminalCommand(
-        { all: false, instance: "alpha", kind: "terminal.list" },
-        context,
-    );
+    await executeTerminalCommand({ all: false, instance: "alpha", kind: "terminal.list" }, context);
     const listed = output.splice(0).join("");
     assert.match(listed, /dev-server/u);
     assert.doesNotMatch(listed, /\bdone\b/u);
@@ -239,10 +224,7 @@ class FakeAttachStream {
     readonly #messages: TerminalStreamMessage[] = [];
     readonly #waiters: Array<(message: TerminalStreamMessage) => void> = [];
 
-    ack(
-        identity: TerminalVersionedIdentity,
-        throughSeq: number,
-    ): Promise<void> {
+    ack(identity: TerminalVersionedIdentity, throughSeq: number): Promise<void> {
         this.sent.push({
             operation: "ack",
             payload: {
@@ -267,10 +249,7 @@ class FakeAttachStream {
         return new Promise((resolve) => this.#waiters.push(resolve));
     }
 
-    sendControl(
-        takeover: boolean,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    sendControl(takeover: boolean, command: TerminalStreamCommandIdentity): Promise<void> {
         this.sent.push({
             operation: "control",
             payload: { ...command, takeover },
@@ -278,10 +257,7 @@ class FakeAttachStream {
         return Promise.resolve();
     }
 
-    sendInput(
-        data: string,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    sendInput(data: string, command: TerminalStreamCommandIdentity): Promise<void> {
         this.sent.push({
             operation: "input",
             payload: { ...command, data },
@@ -289,11 +265,7 @@ class FakeAttachStream {
         return Promise.resolve();
     }
 
-    sendResize(
-        cols: number,
-        rows: number,
-        command: TerminalStreamCommandIdentity,
-    ): Promise<void> {
+    sendResize(cols: number, rows: number, command: TerminalStreamCommandIdentity): Promise<void> {
         this.sent.push({
             operation: "resize",
             payload: { ...command, cols, rows },
@@ -369,9 +341,7 @@ test("attachControlTerminal emits full ANSI reset on detach and handles Ctrl+] k
         transport: h.transport,
     });
 
-    await waitFor(() =>
-        h.stream.sent.some((entry) => entry.operation === "resize"),
-    );
+    await waitFor(() => h.stream.sent.some((entry) => entry.operation === "resize"));
 
     // Ctrl+] then ] sends literal 0x1d
     h.stdin.write(Buffer.from([0x1d, 0x5d]));
@@ -389,8 +359,7 @@ test("attachControlTerminal emits full ANSI reset on detach and handles Ctrl+] k
     await waitFor(() =>
         h.stream.sent.some(
             (entry) =>
-                entry.operation === "input" &&
-                (entry.payload as { data: string }).data === "😀",
+                entry.operation === "input" && (entry.payload as { data: string }).data === "😀",
         ),
     );
 
@@ -426,9 +395,7 @@ test("attachControlTerminal detaches on Ctrl+] Ctrl+]", async () => {
         transport: h.transport,
     });
 
-    await waitFor(() =>
-        h.stdoutChunks.some((chunk) => chunk.includes("[CONTROL]")),
-    );
+    await waitFor(() => h.stdoutChunks.some((chunk) => chunk.includes("[CONTROL]")));
 
     h.stdin.write(Buffer.from([0x1d, 0x1d]));
     await running;
@@ -448,17 +415,12 @@ test("attachControlTerminal keeps observe session alive on controlChanged error 
         transport: h.transport,
     });
 
-    await waitFor(() =>
-        h.stdoutChunks.some((chunk) => chunk.includes("[OBSERVE]")),
-    );
+    await waitFor(() => h.stdoutChunks.some((chunk) => chunk.includes("[OBSERVE]")));
 
     h.stdin.write(Buffer.from([0x1d, 0x74])); // Ctrl+] t
-    await waitFor(() =>
-        h.stream.sent.some((entry) => entry.operation === "control"),
-    );
-    const controlCmd = h.stream.sent.find(
-        (entry) => entry.operation === "control",
-    )!.payload as TerminalStreamCommandIdentity;
+    await waitFor(() => h.stream.sent.some((entry) => entry.operation === "control"));
+    const controlCmd = h.stream.sent.find((entry) => entry.operation === "control")!
+        .payload as TerminalStreamCommandIdentity;
 
     h.stream.push({
         clientSeq: controlCmd.clientSeq,
@@ -469,9 +431,7 @@ test("attachControlTerminal keeps observe session alive on controlChanged error 
     });
 
     await waitFor(() =>
-        h.stdoutChunks.some((chunk) =>
-            chunk.includes("another human holds control"),
-        ),
+        h.stdoutChunks.some((chunk) => chunk.includes("another human holds control")),
     );
     assert.equal(h.stdoutChunks.includes("\x07"), true);
     assert.equal(h.stream.closed, false);
@@ -567,9 +527,7 @@ test("attachControlTerminal detaches cleanly on stdin EOF", async () => {
         transport: h.transport,
     });
 
-    await waitFor(() =>
-        h.stdoutChunks.some((chunk) => chunk.includes("[CONTROL]")),
-    );
+    await waitFor(() => h.stdoutChunks.some((chunk) => chunk.includes("[CONTROL]")));
 
     h.stdin.end();
     await running;
@@ -589,9 +547,7 @@ test("terminal.create and terminal.attach print workspace and shortcut banners t
     const createContext = {
         clients: {
             instance: {
-                listInstances: async () => [
-                    { homeDirectory: "/home/alpha", name: "alpha" },
-                ],
+                listInstances: async () => [{ homeDirectory: "/home/alpha", name: "alpha" }],
             },
             terminal: () => ({
                 ...createHarness.transport,
@@ -622,9 +578,7 @@ test("terminal.create and terminal.attach print workspace and shortcut banners t
         },
         createContext,
     );
-    await waitFor(() =>
-        createHarness.stdoutChunks.some((chunk) => chunk.includes("[CONTROL]")),
-    );
+    await waitFor(() => createHarness.stdoutChunks.some((chunk) => chunk.includes("[CONTROL]")));
     createHarness.stdin.write(Buffer.from([0x1d, 0x64]));
     await creating;
 
@@ -658,9 +612,7 @@ test("terminal.create and terminal.attach print workspace and shortcut banners t
         },
         attachContext,
     );
-    await waitFor(() =>
-        attachHarness.stdoutChunks.some((chunk) => chunk.includes("[OBSERVE]")),
-    );
+    await waitFor(() => attachHarness.stdoutChunks.some((chunk) => chunk.includes("[OBSERVE]")));
     attachHarness.stdin.write(Buffer.from([0x1d, 0x64]));
     await attaching;
 
@@ -672,14 +624,7 @@ test("terminal.create and terminal.attach print workspace and shortcut banners t
 
 test("terminal create parses --shell and forwards it to transport.open", async () => {
     const parser = new CliParser();
-    const parsed = parser.parse([
-        "terminal",
-        "create",
-        "alpha",
-        "--shell",
-        "/bin/zsh",
-        "--detach",
-    ]);
+    const parsed = parser.parse(["terminal", "create", "alpha", "--shell", "/bin/zsh", "--detach"]);
     assert.deepEqual(parsed, {
         detach: true,
         ephemeral: false,
@@ -708,9 +653,7 @@ test("terminal create parses --shell and forwards it to transport.open", async (
     const context = {
         clients: {
             instance: {
-                listInstances: async () => [
-                    { homeDirectory: "/home/alpha", name: "alpha" },
-                ],
+                listInstances: async () => [{ homeDirectory: "/home/alpha", name: "alpha" }],
             },
             terminal: () => transport,
         },
@@ -805,18 +748,12 @@ test("pipe tasks render pipe/read-only in table, reject takeover/inspect, ignore
         },
         context,
     );
-    await waitFor(() =>
-        h.stdoutChunks.some((chunk) => chunk.includes("[PIPE]")),
-    );
+    await waitFor(() => h.stdoutChunks.some((chunk) => chunk.includes("[PIPE]")));
     assert.doesNotMatch(h.stdoutChunks[0] ?? "", /0x0/u);
 
     // Ctrl+] t on pipe task rings bell and does not sendControl
     h.stdin.write(Buffer.from([0x1d, 0x74]));
-    await waitFor(() =>
-        h.stdoutChunks.some((chunk) =>
-            chunk.includes("pipe tasks are read-only"),
-        ),
-    );
+    await waitFor(() => h.stdoutChunks.some((chunk) => chunk.includes("pipe tasks are read-only")));
     assert.equal(h.stdoutChunks.includes("\x07"), true);
     assert.equal(
         h.stream.sent.some((entry) => entry.operation === "control"),
@@ -849,9 +786,7 @@ test("attachControlTerminal does not print detach banner when session exits", as
         transport: h.transport,
     });
 
-    await waitFor(() =>
-        h.stdoutChunks.some((chunk) => chunk.includes("[OBSERVE]")),
-    );
+    await waitFor(() => h.stdoutChunks.some((chunk) => chunk.includes("[OBSERVE]")));
     h.stream.push({ event: { exitCode: 0 }, kind: "exit" });
     await running;
 

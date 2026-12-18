@@ -64,13 +64,7 @@ fn enroll_accepts_no_service_flag_and_service_subcommand_parses() {
     };
     assert!(args.no_service);
 
-    let svc = Cli::try_parse_from([
-        "devshell-worker",
-        "service",
-        "status",
-        "--instance",
-        "dev",
-    ])
-    .unwrap();
+    let svc =
+        Cli::try_parse_from(["devshell-worker", "service", "status", "--instance", "dev"]).unwrap();
     assert!(matches!(svc.command, Command::Service(_)));
 }

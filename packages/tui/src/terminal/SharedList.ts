@@ -44,8 +44,7 @@ export class TuiSharedTerminalList {
             | ((instance: string) => Promise<TerminalSessionDescriptor[]>)
             | TuiSharedTerminalOperations,
     ) {
-        this.#operations =
-            typeof source === "function" ? { list: source } : source;
+        this.#operations = typeof source === "function" ? { list: source } : source;
     }
 
     getSnapshot(): SharedTerminalSnapshot {
@@ -72,24 +71,19 @@ export class TuiSharedTerminalList {
         const instance = this.#snapshot.instance;
         if (instance === undefined) return;
         const revision = ++this.#revision;
-        const selected =
-            this.#snapshot.sessions[this.#snapshot.selectedIndex]?.terminalId;
+        const selected = this.#snapshot.sessions[this.#snapshot.selectedIndex]?.terminalId;
         this.#update({ ...this.#snapshot, loading: true, error: undefined });
         try {
             const sessions = (await this.#operations.list(instance)).filter(
                 (session) => session.state === "running",
             );
             if (revision !== this.#revision) return;
-            const index = sessions.findIndex(
-                (session) => session.terminalId === selected,
-            );
+            const index = sessions.findIndex((session) => session.terminalId === selected);
             const active =
                 this.#snapshot.active === undefined
                     ? undefined
                     : (sessions.find(
-                          (session) =>
-                              session.terminalId ===
-                              this.#snapshot.active?.terminalId,
+                          (session) => session.terminalId === this.#snapshot.active?.terminalId,
                       ) ?? this.#snapshot.active);
             this.#update({
                 ...this.#snapshot,
@@ -110,10 +104,7 @@ export class TuiSharedTerminalList {
     move(delta: number): void {
         const selectedIndex = Math.max(
             0,
-            Math.min(
-                this.#snapshot.sessions.length - 1,
-                this.#snapshot.selectedIndex + delta,
-            ),
+            Math.min(this.#snapshot.sessions.length - 1, this.#snapshot.selectedIndex + delta),
         );
         this.#update({ ...this.#snapshot, selectedIndex });
     }
@@ -175,8 +166,7 @@ export class TuiSharedTerminalList {
         name?: string,
     ): Promise<TerminalSessionDescriptor | undefined> {
         const instance = this.#snapshot.instance;
-        if (instance === undefined || this.#operations.open === undefined)
-            return undefined;
+        if (instance === undefined || this.#operations.open === undefined) return undefined;
         const trimmedName = name?.trim();
         if (
             trimmedName !== undefined &&
@@ -226,11 +216,7 @@ export class TuiSharedTerminalList {
     async closeSelected(): Promise<boolean> {
         const instance = this.#snapshot.instance;
         const selected = this.#snapshot.sessions[this.#snapshot.selectedIndex];
-        if (
-            instance === undefined ||
-            selected === undefined ||
-            this.#operations.kill === undefined
-        )
+        if (instance === undefined || selected === undefined || this.#operations.kill === undefined)
             return false;
         this.#update({ ...this.#snapshot, loading: true, error: undefined });
         try {
@@ -246,8 +232,7 @@ export class TuiSharedTerminalList {
                 if (this.#snapshot.error !== undefined) return false;
                 const fresh = this.#snapshot.sessions.find(
                     (session) =>
-                        session.terminalId === selected.terminalId &&
-                        session.state === "running",
+                        session.terminalId === selected.terminalId && session.state === "running",
                 );
                 if (fresh === undefined) return true;
                 await this.#operations.kill(instance, {

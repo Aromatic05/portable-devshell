@@ -1,17 +1,7 @@
 import type { RemoteErrorBody } from "@portable-devshell/shared";
 import type { JsonValue } from "@portable-devshell/shared";
-import {
-    asArray,
-    asBoolean,
-    asNumber,
-    asRecord,
-    asString,
-} from "../Value.js";
-import {
-    diagnosticHint,
-    errorHint,
-    type ToolDiagnosticHint,
-} from "../../Hint.js";
+import { asArray, asBoolean, asNumber, asRecord, asString } from "../Value.js";
+import { diagnosticHint, errorHint, type ToolDiagnosticHint } from "../../Hint.js";
 import { workerErrorHints } from "../Error.js";
 
 export function fileReadResultHints(result: JsonValue): ToolDiagnosticHint[] {
@@ -28,22 +18,14 @@ export function fileReadResultHints(result: JsonValue): ToolDiagnosticHint[] {
     if (
         reads.some(
             (read) =>
-                asString(read.nextSelector) !== undefined ||
-                asBoolean(read.truncated) === true,
+                asString(read.nextSelector) !== undefined || asBoolean(read.truncated) === true,
         )
     ) {
-        hints.push(
-            diagnosticHint("file.partialRead", "Continue with nextSelector."),
-        );
+        hints.push(diagnosticHint("file.partialRead", "Continue with nextSelector."));
     }
 
     if (reads.some((read) => asString(read.parseStatus) === "partial")) {
-        hints.push(
-            diagnosticHint(
-                "file.partialParse",
-                "Verify with content view or file_grep.",
-            ),
-        );
+        hints.push(diagnosticHint("file.partialParse", "Verify with content view or file_grep."));
     }
 
     return hints;
@@ -60,14 +42,17 @@ export function fileGrepResultHints(result: JsonValue): ToolDiagnosticHint[] {
     const record = asRecord(result);
     if (record === undefined) return [];
     const hints: ToolDiagnosticHint[] = [];
-    if (asArray(record.files)?.some((entry) =>
-        asNumber(asRecord(entry)?.nextLine) !== undefined))
-        hints.push(diagnosticHint(
-            "file.partialFileResults",
-            "Continue file_grep on the exact file path with startLine from its nextLine.",
-        ));
+    if (asArray(record.files)?.some((entry) => asNumber(asRecord(entry)?.nextLine) !== undefined))
+        hints.push(
+            diagnosticHint(
+                "file.partialFileResults",
+                "Continue file_grep on the exact file path with startLine from its nextLine.",
+            ),
+        );
     if (asString(record.nextCursor) !== undefined)
-        hints.push(diagnosticHint("file.partialResults", "Continue with nextCursor alone for more files."));
+        hints.push(
+            diagnosticHint("file.partialResults", "Continue with nextCursor alone for more files."),
+        );
     return hints;
 }
 
@@ -77,11 +62,7 @@ export function fileEditResultHints(result: JsonValue): ToolDiagnosticHint[] {
     const operations = asArray(record.operations);
     if (operations === undefined) return [];
 
-    if (
-        operations.some(
-            (entry) => asString(asRecord(entry)?.status) === "failed",
-        )
-    ) {
+    if (operations.some((entry) => asString(asRecord(entry)?.status) === "failed")) {
         return [partialEditHint(operations)];
     }
 
@@ -97,25 +78,15 @@ export function fileEditResultHints(result: JsonValue): ToolDiagnosticHint[] {
             (addedLines === undefined && removedLines === undefined) ||
             (addedLines === 0 && removedLines === 0);
         if ((action === "patch" || action === "rewrite") && noContentChange) {
-            hints.push(
-                diagnosticHint("file.noContentChange", "No content changed."),
-            );
+            hints.push(diagnosticHint("file.noContentChange", "No content changed."));
             break;
         }
     }
     for (const entry of operations) {
         const op = asRecord(entry);
         if (op === undefined) continue;
-        if (
-            asString(op.status) === "applied" &&
-            asBoolean(op.truncated) === true
-        ) {
-            hints.push(
-                diagnosticHint(
-                    "file.diffTruncated",
-                    "Re-read the affected region.",
-                ),
-            );
+        if (asString(op.status) === "applied" && asBoolean(op.truncated) === true) {
+            hints.push(diagnosticHint("file.diffTruncated", "Re-read the affected region."));
             break;
         }
     }
@@ -152,23 +123,13 @@ function failedCode(op: Record<string, JsonValue>): string {
     return asString(error?.code) ?? "unknown";
 }
 
-export function fileErrorHints(
-    toolName: string,
-    body: RemoteErrorBody,
-): ToolDiagnosticHint[] {
+export function fileErrorHints(toolName: string, body: RemoteErrorBody): ToolDiagnosticHint[] {
     switch (body.code) {
         case "file.invalidPath":
-            return [
-                errorHint("file.invalidPath", "Use a valid canonical path."),
-            ];
+            return [errorHint("file.invalidPath", "Use a valid canonical path.")];
         case "file.pathEscapesWorkspace":
         case "security.denied":
-            return [
-                errorHint(
-                    body.code,
-                    "Use a path allowed by the security policy.",
-                ),
-            ];
+            return [errorHint(body.code, "Use a path allowed by the security policy.")];
         case "file.notFound":
             return [
                 errorHint(
@@ -177,12 +138,7 @@ export function fileErrorHints(
                 ),
             ];
         case "file.notText":
-            return [
-                errorHint(
-                    "file.notText",
-                    "Use a byte-level tool for this file.",
-                ),
-            ];
+            return [errorHint("file.notText", "Use a byte-level tool for this file.")];
         case "file.notFile":
             return [
                 errorHint(
@@ -200,40 +156,15 @@ export function fileErrorHints(
         case "file.invalidPattern":
             return [errorHint("file.invalidPattern", "Fix the glob pattern.")];
         case "file.invalidRegex":
-            return [
-                errorHint(
-                    "file.invalidRegex",
-                    "Fix the regex or use literal syntax.",
-                ),
-            ];
+            return [errorHint("file.invalidRegex", "Fix the regex or use literal syntax.")];
         case "file.invalidCursor":
-            return [
-                errorHint(
-                    "file.invalidCursor",
-                    "Restart the same query without a cursor.",
-                ),
-            ];
+            return [errorHint("file.invalidCursor", "Restart the same query without a cursor.")];
         case "file.invalidRange":
-            return [
-                errorHint(
-                    "file.invalidRange",
-                    "Use a valid one-based line range.",
-                ),
-            ];
+            return [errorHint("file.invalidRange", "Use a valid one-based line range.")];
         case "file.lineTooLarge":
-            return [
-                errorHint(
-                    "file.lineTooLarge",
-                    "Use a narrower or byte-level read.",
-                ),
-            ];
+            return [errorHint("file.lineTooLarge", "Use a narrower or byte-level read.")];
         case "file.outlineTooLarge":
-            return [
-                errorHint(
-                    "file.outlineTooLarge",
-                    "Use content ranges or file_grep.",
-                ),
-            ];
+            return [errorHint("file.outlineTooLarge", "Use content ranges or file_grep.")];
         case "file.outlineUnavailable":
         case "file.parseFailed":
             return [errorHint(body.code, "Use content view or file_grep.")];
@@ -248,10 +179,7 @@ export function fileErrorHints(
             ];
         case "file.snapshotRequired":
             return [
-                errorHint(
-                    "file.snapshotRequired",
-                    "Read or search the target before editing.",
-                ),
+                errorHint("file.snapshotRequired", "Read or search the target before editing."),
             ];
         case "file.invalidEdit":
         case "file.invalidPatch":
@@ -264,16 +192,9 @@ export function fileErrorHints(
                 ),
             ];
         case "file.emptyOperation":
-            return [
-                errorHint(
-                    "file.emptyOperation",
-                    "Provide a non-empty operation.",
-                ),
-            ];
+            return [errorHint("file.emptyOperation", "Provide a non-empty operation.")];
         case "file.tooManyOperations":
-            return [
-                errorHint("file.tooManyOperations", "Split the change set."),
-            ];
+            return [errorHint("file.tooManyOperations", "Split the change set.")];
         case "file.alreadyExists":
             return [
                 errorHint(
@@ -282,30 +203,13 @@ export function fileErrorHints(
                 ),
             ];
         case "file.pathConflict":
-            return [
-                errorHint(
-                    "file.pathConflict",
-                    "Resolve conflicting path operations.",
-                ),
-            ];
+            return [errorHint("file.pathConflict", "Resolve conflicting path operations.")];
         case "file.patchOverlap":
-            return [
-                errorHint(
-                    "file.patchOverlap",
-                    "Regenerate non-overlapping hunks.",
-                ),
-            ];
+            return [errorHint("file.patchOverlap", "Regenerate non-overlapping hunks.")];
         case "file.patchNotFound":
-            return [
-                errorHint(
-                    "file.patchNotFound",
-                    "Re-read the region and regenerate the hunk.",
-                ),
-            ];
+            return [errorHint("file.patchNotFound", "Re-read the region and regenerate the hunk.")];
         case "file.patchAmbiguous":
-            return [
-                errorHint("file.patchAmbiguous", "Add unique patch context."),
-            ];
+            return [errorHint("file.patchAmbiguous", "Add unique patch context.")];
         case "file.unreadRange":
             return [
                 errorHint(
@@ -315,20 +219,11 @@ export function fileErrorHints(
             ];
         case "file.crossDeviceMoveUnsupported":
         case "file.atomicMoveUnsupported":
-            return [
-                errorHint(body.code, "Choose a target supporting atomic move."),
-            ];
+            return [errorHint(body.code, "Choose a target supporting atomic move.")];
         case "file.readFailed":
-            return [
-                errorHint("file.readFailed", "Check the path and I/O state."),
-            ];
+            return [errorHint("file.readFailed", "Check the path and I/O state.")];
         case "file.writeFailed":
-            return [
-                errorHint(
-                    "file.writeFailed",
-                    "Inspect the write error and filesystem state.",
-                ),
-            ];
+            return [errorHint("file.writeFailed", "Inspect the write error and filesystem state.")];
         case "tool.cancelled":
             return [
                 errorHint(

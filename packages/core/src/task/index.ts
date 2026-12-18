@@ -1,15 +1,7 @@
 import type { TaskRuntimeOptions, TaskRuntime } from "./Api.js";
 
-
-
 import { GoalService } from "./goal/index.js";
 import { WaitService } from "./wait/index.js";
-
-
-
-
-
-
 
 export function createTaskRuntime(options: TaskRuntimeOptions): TaskRuntime {
     const appendEvent = options.appendEvent;

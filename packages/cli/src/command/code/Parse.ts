@@ -4,9 +4,7 @@ import type { CliParsedCommand } from "../Parse.js";
 import { renderCliTopicUsage } from "../Usage.js";
 
 export type CliCodeInput =
-    | { kind: "file"; path: string }
-    | { kind: "inline-or-file"; value: string }
-    | { kind: "stdin" };
+    { kind: "file"; path: string } | { kind: "inline-or-file"; value: string } | { kind: "stdin" };
 
 export type CliCodeCommand =
     | {
@@ -67,18 +65,14 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
         }
         if (arg === "-i" || arg === "--instance") {
             if (instance !== undefined) {
-                throw CliRenderError.usage(
-                    "--instance may only be specified once",
-                );
+                throw CliRenderError.usage("--instance may only be specified once");
             }
             instance = CliArgs.requireOptionValue(argv, ++index, arg);
             continue;
         }
         if (arg.startsWith("--instance=")) {
             if (instance !== undefined) {
-                throw CliRenderError.usage(
-                    "--instance may only be specified once",
-                );
+                throw CliRenderError.usage("--instance may only be specified once");
             }
             instance = requireInlineOptionValue(arg, "--instance");
             continue;
@@ -130,11 +124,7 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
     }
 
     if (dts) {
-        if (
-            file !== undefined ||
-            workspace !== undefined ||
-            timeoutMs !== undefined
-        ) {
+        if (file !== undefined || workspace !== undefined || timeoutMs !== undefined) {
             throw CliRenderError.usage(
                 "--dts cannot be combined with --file, --workspace, or --timeout",
             );
@@ -157,28 +147,19 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
         throw CliRenderError.usage("--filter is only supported with --dts");
     }
     if (file !== undefined && positionals.length > 0) {
-        throw CliRenderError.usage(
-            "Cannot specify both --file and a positional source argument",
-        );
+        throw CliRenderError.usage("Cannot specify both --file and a positional source argument");
     }
     if (positionals.length > 1) {
-        throw CliRenderError.usage(
-            `Unexpected argument for code: ${positionals[1]}`,
-        );
+        throw CliRenderError.usage(`Unexpected argument for code: ${positionals[1]}`);
     }
 
     let input: CliCodeInput;
     if (file !== undefined) {
-        input =
-            file === "-"
-                ? { kind: "stdin" }
-                : { kind: "file", path: file };
+        input = file === "-" ? { kind: "stdin" } : { kind: "file", path: file };
     } else if (positionals.length === 1) {
         const positional = positionals[0]!;
         input =
-            positional === "-"
-                ? { kind: "stdin" }
-                : { kind: "inline-or-file", value: positional };
+            positional === "-" ? { kind: "stdin" } : { kind: "inline-or-file", value: positional };
     } else {
         throw CliRenderError.usage(
             `code requires <source-or-file>, --file <path>, -, or --dts\n\n${renderCliTopicUsage("code")}`,

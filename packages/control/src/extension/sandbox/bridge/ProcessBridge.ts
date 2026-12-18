@@ -47,7 +47,9 @@ export class ExtensionSandboxProcessBridge {
         const registration: SandboxManagedProcess = { process: started, unsubscribes: [] };
         const processId = this.#pool.add(registration);
         registration.unsubscribes = [
-            started.onMessage((message) => this.#send({ message, processId, type: "processMessage" })),
+            started.onMessage((message) =>
+                this.#send({ message, processId, type: "processMessage" }),
+            ),
             started.onStderr((chunk) => this.#send({ chunk, processId, type: "processStderr" })),
             started.onStdout((chunk) => this.#send({ chunk, processId, type: "processStdout" })),
         ];

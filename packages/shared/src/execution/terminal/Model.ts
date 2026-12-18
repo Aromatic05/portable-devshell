@@ -3,8 +3,7 @@
 // the server seeds a session, emits ordered output frames, and acknowledges
 // input/resize; the client acknowledges output through a bounded window.
 
-export type TerminalSessionState =
-    "running" | "exited" | "killed" | "lost" | "failed";
+export type TerminalSessionState = "running" | "exited" | "killed" | "lost" | "failed";
 
 export interface TerminalSessionDescriptor {
     cols: number;

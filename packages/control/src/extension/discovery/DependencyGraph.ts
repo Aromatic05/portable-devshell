@@ -22,9 +22,7 @@ function allDeclaredDependencies(manifest: ExtensionManifest): string[] {
  * Verify that the combined dependency graph (strong + optional) across
  * `manifests` is a strict DAG with no cycles.
  */
-export function assertNoDependencyCycle(
-    manifests: ReadonlyMap<string, ExtensionManifest>,
-): void {
+export function assertNoDependencyCycle(manifests: ReadonlyMap<string, ExtensionManifest>): void {
     const cycle = findFirstCycle(manifests);
     if (cycle !== undefined) {
         throw extensionInvalid(
@@ -45,9 +43,7 @@ export function assertStrongDependenciesSatisfied(
 ): void {
     const strongDeps = manifest.extensionDependencies;
     if (strongDeps === undefined) return;
-    for (const depId of Object.keys(strongDeps).sort((a, b) =>
-        a.localeCompare(b),
-    )) {
+    for (const depId of Object.keys(strongDeps).sort((a, b) => a.localeCompare(b))) {
         const range = strongDeps[depId]!;
         const depManifest = activeManifests.get(depId);
         if (depManifest === undefined) {
@@ -80,9 +76,7 @@ export function assertUpgradePreservesDependents(
     nextManifest: ExtensionManifest,
     activeManifests: ReadonlyMap<string, ExtensionManifest>,
 ): void {
-    for (const otherId of [...activeManifests.keys()].sort((a, b) =>
-        a.localeCompare(b),
-    )) {
+    for (const otherId of [...activeManifests.keys()].sort((a, b) => a.localeCompare(b))) {
         if (otherId === id) continue;
         const otherManifest = activeManifests.get(otherId)!;
         const requiredRange = otherManifest.extensionDependencies?.[id];
@@ -132,10 +126,7 @@ export function resolveCascadeDisableOrder(
     const queue = [targetId];
     while (queue.length > 0) {
         const current = queue.shift()!;
-        for (const dependent of listDirectStrongDependents(
-            current,
-            activeManifests,
-        )) {
+        for (const dependent of listDirectStrongDependents(current, activeManifests)) {
             if (affected.has(dependent)) continue;
             affected.add(dependent);
             queue.push(dependent);
@@ -175,10 +166,7 @@ export function resolveStartupDependencyPlan(
             surviving.delete(nodeId);
             failures.set(
                 nodeId,
-                extensionInvalid(
-                    nodeId,
-                    `has a circular extension dependency: ${cycleLabel}`,
-                ),
+                extensionInvalid(nodeId, `has a circular extension dependency: ${cycleLabel}`),
             );
         }
         cycle = findFirstCycle(surviving);
@@ -188,18 +176,13 @@ export function resolveStartupDependencyPlan(
     let changed = true;
     while (changed) {
         changed = false;
-        for (const id of [...surviving.keys()].sort((a, b) =>
-            a.localeCompare(b),
-        )) {
+        for (const id of [...surviving.keys()].sort((a, b) => a.localeCompare(b))) {
             const manifest = surviving.get(id)!;
             try {
                 assertStrongDependenciesSatisfied(id, manifest, surviving);
             } catch (error) {
                 surviving.delete(id);
-                failures.set(
-                    id,
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                failures.set(id, error instanceof Error ? error : new Error(String(error)));
                 changed = true;
             }
         }
@@ -246,14 +229,10 @@ function findFirstCycle(
     return undefined;
 }
 
-function topologicalOrder(
-    manifests: ReadonlyMap<string, ExtensionManifest>,
-): readonly string[] {
+function topologicalOrder(manifests: ReadonlyMap<string, ExtensionManifest>): readonly string[] {
     const inDegree = new Map<string, number>();
     const reverseEdges = new Map<string, string[]>();
-    const ids = [...manifests.keys()].sort((left, right) =>
-        left.localeCompare(right),
-    );
+    const ids = [...manifests.keys()].sort((left, right) => left.localeCompare(right));
     for (const id of ids) {
         inDegree.set(id, 0);
         reverseEdges.set(id, []);

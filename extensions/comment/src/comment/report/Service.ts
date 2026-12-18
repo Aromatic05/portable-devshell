@@ -1,7 +1,4 @@
-import type {
-    MessageEntry,
-    MessageListInput,
-} from "@portable-devshell/shared";
+import type { MessageEntry, MessageListInput } from "@portable-devshell/shared";
 
 import {
     COMMENT_REPORT_CONVERSATION_WINDOW,

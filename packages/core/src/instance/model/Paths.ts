@@ -20,11 +20,11 @@ export class InstancePaths {
         this.homeDirectory = homeDirectory;
         this.instanceRootDir = join(homeDirectory, ".devshell", instanceName);
         this.controlWorkerDir = join(this.instanceRootDir, "control-worker");
-        this.containerAdoptionDatabaseFile = join(this.controlWorkerDir, "container-adoption.sqlite3");
-        this.messageDatabaseFile = join(
+        this.containerAdoptionDatabaseFile = join(
             this.controlWorkerDir,
-            "message.sqlite3",
+            "container-adoption.sqlite3",
         );
+        this.messageDatabaseFile = join(this.controlWorkerDir, "message.sqlite3");
         this.goalsFile = join(this.controlWorkerDir, "goals.json");
         this.auditDatabaseFile = join(this.controlWorkerDir, "audit.sqlite3");
         this.waitsFile = join(this.controlWorkerDir, "detached-waits.json");

@@ -122,10 +122,7 @@ async function harness(t: test.TestContext) {
     await mkdir(stateDirectory, { recursive: true });
     const registryPath = join(stateDirectory, "providers.json");
     const database = databaseFixture(join(root, "providers.sqlite3"));
-    const store = new AgentProviderRegistryStore(
-        database.capability,
-        registryPath,
-    );
+    const store = new AgentProviderRegistryStore(database.capability, registryPath);
     t.after(async () => {
         await store.close();
         await rm(root, { force: true, recursive: true });
@@ -169,11 +166,7 @@ async function harness(t: test.TestContext) {
         store,
     };
 
-    function definition(
-        id: string,
-        name: string,
-        version: string,
-    ): AgentProviderDefinition {
+    function definition(id: string, name: string, version: string): AgentProviderDefinition {
         return {
             create: () => provider(id, version),
             id,

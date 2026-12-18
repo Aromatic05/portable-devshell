@@ -13,20 +13,14 @@ export function parseConfigCommand(argv: readonly string[]): CliParsedCommand {
             return CliArgs.expectNoExtra(argv, { kind: "config.get" });
         case "validate":
             return {
-                draftSource: singleJsonSource(
-                    argv,
-                    "config validate requires <jsonDraft|@file|->",
-                ),
+                draftSource: singleJsonSource(argv, "config validate requires <jsonDraft|@file|->"),
                 kind: "config.validate",
             };
         case "update":
             return {
                 input: {
                     kind: "batch",
-                    source: singleJsonSource(
-                        argv,
-                        "config update requires <jsonUpdate|@file|->",
-                    ),
+                    source: singleJsonSource(argv, "config update requires <jsonUpdate|@file|->"),
                 },
                 kind: "config.update",
             };
@@ -80,9 +74,7 @@ function parsePatch(
     }
     if (argv[0] === "set") {
         if (argv.length < 2) {
-            throw CliRenderError.usage(
-                `config ${target} set requires <key=value ...>`,
-            );
+            throw CliRenderError.usage(`config ${target} set requires <key=value ...>`);
         }
         return {
             input: {
@@ -105,16 +97,12 @@ function parsePatch(
     };
 }
 
-function parseKeyValueAssignments(
-    pairs: readonly string[],
-): Record<string, unknown> {
+function parseKeyValueAssignments(pairs: readonly string[]): Record<string, unknown> {
     const root: Record<string, unknown> = {};
     for (const pair of pairs) {
         const separator = pair.indexOf("=");
         if (separator <= 0) {
-            throw CliRenderError.usage(
-                `Expected key=value assignment, got "${pair}".`,
-            );
+            throw CliRenderError.usage(`Expected key=value assignment, got "${pair}".`);
         }
         const rawPath = pair.slice(0, separator).trim();
         const rawValue = pair.slice(separator + 1);

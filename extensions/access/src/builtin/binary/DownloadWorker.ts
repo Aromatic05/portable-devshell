@@ -11,15 +11,12 @@ if (url === undefined || output === undefined) {
             redirect: "follow",
             signal: AbortSignal.timeout(120_000),
         });
-        if (!response.ok)
-            throw new Error(`HTTP ${response.status} ${response.statusText}`);
+        if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
         await writeFile(output, Buffer.from(await response.arrayBuffer()), {
             mode: 0o600,
         });
     } catch (error) {
-        process.stderr.write(
-            `${error instanceof Error ? error.message : String(error)}\n`,
-        );
+        process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
         process.exitCode = 1;
     }
 }

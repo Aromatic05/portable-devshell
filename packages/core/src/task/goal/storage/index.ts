@@ -24,13 +24,12 @@ export class GoalCommitError extends RemoteError {
     ) {
         super({
             cause,
-            code: committed === true
-                ? "goal.commitDurabilityUnconfirmed"
-                : "goal.commitUncertain",
+            code: committed === true ? "goal.commitDurabilityUnconfirmed" : "goal.commitUncertain",
             details: { committed, filePath, phase },
-            message: committed === true
-                ? "Goal update is committed, but crash durability is unconfirmed; read the Goal before changing it again."
-                : "Goal commit outcome is unknown; read the Goal before retrying.",
+            message:
+                committed === true
+                    ? "Goal update is committed, but crash durability is unconfirmed; read the Goal before changing it again."
+                    : "Goal commit outcome is unknown; read the Goal before retrying.",
             retryable: false,
         });
         this.name = "GoalCommitError";
@@ -50,14 +49,8 @@ export class GoalStore {
         onCommitted?: () => Promise<void>;
     };
 
-    constructor(options: {
-        filePath: string;
-        instanceName: string;
-        state: GoalState;
-    }) {
-        this.#activityStore = new GoalActivityStore(
-            goalActivityFilePath(options.filePath),
-        );
+    constructor(options: { filePath: string; instanceName: string; state: GoalState }) {
+        this.#activityStore = new GoalActivityStore(goalActivityFilePath(options.filePath));
         this.#filePath = options.filePath;
         this.#instanceName = options.instanceName;
         this.#state = options.state;
@@ -75,21 +68,14 @@ export class GoalStore {
 
     readRecord(ctxId: string): GoalRecord | undefined {
         this.#hydrateContextActivity(ctxId);
-        const record = this.#current().goals.find(
-            (goal) => goal.createdByCtxId === ctxId,
-        );
+        const record = this.#current().goals.find((goal) => goal.createdByCtxId === ctxId);
         return record === undefined ? undefined : structuredClone(record);
     }
 
     writeActivity(record: GoalRecord): void {
         const current = this.#current();
-        const index = current.goals.findIndex(
-            (goal) => goal.goalId === record.goalId,
-        );
-        if (index === -1)
-            throw new Error(
-                `Workspace Goal ${record.goalId} is no longer stored.`,
-            );
+        const index = current.goals.findIndex((goal) => goal.goalId === record.goalId);
+        if (index === -1) throw new Error(`Workspace Goal ${record.goalId} is no longer stored.`);
         const structureHash = this.#structuralHashes.get(record.goalId);
         if (structureHash === undefined)
             throw new Error(`Workspace Goal ${record.goalId} has no structural generation.`);
@@ -112,14 +98,10 @@ export class GoalStore {
         this.#document = stored;
         this.#rememberStructure(stored);
         this.#pendingCommit = undefined;
-        if (isDeepStrictEqual(stored, pending.document))
-            await pending.onCommitted?.();
+        if (isDeepStrictEqual(stored, pending.document)) await pending.onCommitted?.();
     }
 
-    async write(
-        document: GoalDocument,
-        onCommitted?: () => Promise<void>,
-    ): Promise<GoalDocument> {
+    async write(document: GoalDocument, onCommitted?: () => Promise<void>): Promise<GoalDocument> {
         await this.reconcile();
         const normalized = this.#state.normalizeDocument(document);
         let failure: GoalCommitError | undefined;
@@ -145,9 +127,7 @@ export class GoalStore {
 
     #hydrateAllActivity(): void {
         const document = this.#current();
-        const pending = document.goals.filter(
-            (goal) => !this.#activityHydrated.has(goal.goalId),
-        );
+        const pending = document.goals.filter((goal) => !this.#activityHydrated.has(goal.goalId));
         if (pending.length === 0) return;
         // A missing SQLite heartbeat is not proof that execution has been
         // idle. Surface the read error; the next read retries the sidecar.
@@ -156,23 +136,18 @@ export class GoalStore {
             const activity = activities.get(goal.goalId);
             // Structural progress may have committed after the last sidecar
             // heartbeat. Never replace that newer state with a stale row.
-            if (activity !== undefined && shouldHydrateActivity(
-                goal, activity, this.#structuralHashes.get(goal.goalId),
-            ))
+            if (
+                activity !== undefined &&
+                shouldHydrateActivity(goal, activity, this.#structuralHashes.get(goal.goalId))
+            )
                 applyGoalActivity(goal, activity);
             this.#activityHydrated.add(goal.goalId);
         }
     }
 
     #hydrateContextActivity(ctxId: string): void {
-        const goal = this.#current().goals.find(
-            (entry) => entry.createdByCtxId === ctxId,
-        );
-        if (
-            goal === undefined ||
-            this.#activityHydrated.has(goal.goalId)
-        )
-            return;
+        const goal = this.#current().goals.find((entry) => entry.createdByCtxId === ctxId);
+        if (goal === undefined || this.#activityHydrated.has(goal.goalId)) return;
         const activity = this.#activityStore.read(goal.goalId);
         if (
             activity !== undefined &&
@@ -272,8 +247,13 @@ export class GoalStore {
                 stored = this.#load();
             } catch (probeError) {
                 throw new GoalCommitError(
-                    new AggregateError([error, probeError], "Goal rename and reconciliation failed."),
-                    "unknown", this.#filePath, "rename",
+                    new AggregateError(
+                        [error, probeError],
+                        "Goal rename and reconciliation failed.",
+                    ),
+                    "unknown",
+                    this.#filePath,
+                    "rename",
                 );
             } finally {
                 await unlink(temporary).catch(() => undefined);
@@ -297,10 +277,7 @@ export class GoalStore {
     }
 }
 
-function applyGoalActivity(
-    record: GoalRecord,
-    activity: GoalActivityRecord,
-): void {
+function applyGoalActivity(record: GoalRecord, activity: GoalActivityRecord): void {
     record.lastAgentActivityAt = activity.lastAgentActivityAt;
     if (activity.lastExecutionAt === undefined) delete record.lastExecutionAt;
     else record.lastExecutionAt = activity.lastExecutionAt;
@@ -313,14 +290,15 @@ function shouldHydrateActivity(
     structuralHash: string | undefined,
 ): boolean {
     if (goal.status !== "active") return false;
-    if (activity.structureHash === structuralHash && structuralHash !== undefined)
-        return true;
+    if (activity.structureHash === structuralHash && structuralHash !== undefined) return true;
     // A previous Sidecar version hashed only non-activity fields. Accept an
     // old heartbeat only when the clock proves that it followed the JSON.
     // An old equal/earlier timestamp cannot safely override newer JSON.
-    return (activity.structureHash === undefined ||
-        activity.structureHash === legacyGoalStructureHash(goal)) &&
-        activity.lastAgentActivityAt > goal.lastAgentActivityAt;
+    return (
+        (activity.structureHash === undefined ||
+            activity.structureHash === legacyGoalStructureHash(goal)) &&
+        activity.lastAgentActivityAt > goal.lastAgentActivityAt
+    );
 }
 
 function goalStructureHash(record: GoalRecord): string {
@@ -329,8 +307,12 @@ function goalStructureHash(record: GoalRecord): string {
 }
 
 function legacyGoalStructureHash(record: GoalRecord): string {
-    const { lastAgentActivityAt: _activity, lastExecutionAt: _execution,
-        noActionStreak: _streak, ...structure } = record;
+    const {
+        lastAgentActivityAt: _activity,
+        lastExecutionAt: _execution,
+        noActionStreak: _streak,
+        ...structure
+    } = record;
     const canonical = Object.entries(structure).sort(([a], [b]) => a.localeCompare(b));
     return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }

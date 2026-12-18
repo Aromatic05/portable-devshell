@@ -8,10 +8,7 @@ export interface TerminalSessionListProps {
     formatSessionDetail(session: TerminalSessionDescriptor): string;
     interactive: boolean;
     newShellName: string;
-    onAttachSession(
-        session: TerminalSessionDescriptor,
-        mode: "control" | "observe",
-    ): void;
+    onAttachSession(session: TerminalSessionDescriptor, mode: "control" | "observe"): void;
     onCancelClose(): void;
     onCreatePersistentShell(event: FormEvent<HTMLFormElement>): void;
     onKillSession(session: TerminalSessionDescriptor): void;
@@ -45,34 +42,24 @@ export function TerminalSessionList({
 }: TerminalSessionListProps) {
     return (
         <div className="terminal-sessions-pane">
-            <form
-                className="terminal-create-form"
-                onSubmit={onCreatePersistentShell}
-            >
+            <form className="terminal-create-form" onSubmit={onCreatePersistentShell}>
                 <input
                     aria-label="New persistent shell name"
                     disabled={!interactive || creating}
                     maxLength={64}
-                    onChange={(event) =>
-                        onNewShellNameChange(event.target.value)
-                    }
+                    onChange={(event) => onNewShellNameChange(event.target.value)}
                     placeholder="Optional persistent shell name (e.g. build-shell)"
                     type="text"
                     value={newShellName}
                 />
-                <button
-                    className="primary"
-                    disabled={!interactive || creating}
-                    type="submit"
-                >
+                <button className="primary" disabled={!interactive || creating} type="submit">
                     {creating ? "Creating…" : "New persistent shell"}
                 </button>
             </form>
 
             {sessionsError === undefined ? null : (
                 <p className="error" role="alert">
-                    Could not load sessions for {selectedInstance}:{" "}
-                    {sessionsError}
+                    Could not load sessions for {selectedInstance}: {sessionsError}
                 </p>
             )}
 
@@ -80,28 +67,21 @@ export function TerminalSessionList({
                 <p className="empty">Loading sessions…</p>
             ) : sessions.length === 0 ? (
                 <p className="empty">
-                    No running terminal or task sessions on {selectedInstance}.
-                    Start a bash/task session or create a persistent shell
-                    above.
+                    No running terminal or task sessions on {selectedInstance}. Start a bash/task
+                    session or create a persistent shell above.
                 </p>
             ) : (
                 <ol className="terminal-session-list">
                     {sessions.map((session) => {
                         const pipe = session.pty === false;
                         const closing = closingId === session.terminalId;
-                        const confirming =
-                            confirmCloseId === session.terminalId;
+                        const confirming = confirmCloseId === session.terminalId;
                         return (
-                            <li
-                                className="card terminal-session-row"
-                                key={session.terminalId}
-                            >
+                            <li className="card terminal-session-row" key={session.terminalId}>
                                 <div className="terminal-session-meta">
                                     <div className="terminal-session-title">
                                         <strong>{sessionLabel(session)}</strong>
-                                        <span
-                                            className={`terminal-badge ${pipe ? "pipe" : "pty"}`}
-                                        >
+                                        <span className={`terminal-badge ${pipe ? "pipe" : "pty"}`}>
                                             {pipe ? "PIPE" : "PTY"}
                                         </span>
                                         {session.persistent ? (
@@ -110,9 +90,7 @@ export function TerminalSessionList({
                                             </span>
                                         ) : null}
                                         {session.humanControl ? (
-                                            <span className="terminal-badge control">
-                                                CONTROL
-                                            </span>
+                                            <span className="terminal-badge control">CONTROL</span>
                                         ) : null}
                                     </div>
                                     <p className="hint terminal-session-detail">
@@ -124,12 +102,7 @@ export function TerminalSessionList({
                                         <button
                                             className="primary"
                                             disabled={!interactive || closing}
-                                            onClick={() =>
-                                                onAttachSession(
-                                                    session,
-                                                    "observe",
-                                                )
-                                            }
+                                            onClick={() => onAttachSession(session, "observe")}
                                             type="button"
                                         >
                                             View log
@@ -138,29 +111,15 @@ export function TerminalSessionList({
                                         <>
                                             <button
                                                 className="primary"
-                                                disabled={
-                                                    !interactive || closing
-                                                }
-                                                onClick={() =>
-                                                    onAttachSession(
-                                                        session,
-                                                        "control",
-                                                    )
-                                                }
+                                                disabled={!interactive || closing}
+                                                onClick={() => onAttachSession(session, "control")}
                                                 type="button"
                                             >
                                                 Take control
                                             </button>
                                             <button
-                                                disabled={
-                                                    !interactive || closing
-                                                }
-                                                onClick={() =>
-                                                    onAttachSession(
-                                                        session,
-                                                        "observe",
-                                                    )
-                                                }
+                                                disabled={!interactive || closing}
+                                                onClick={() => onAttachSession(session, "observe")}
                                                 type="button"
                                             >
                                                 Observe
@@ -171,17 +130,11 @@ export function TerminalSessionList({
                                         <>
                                             <button
                                                 className="danger"
-                                                disabled={
-                                                    !interactive || closing
-                                                }
-                                                onClick={() =>
-                                                    onKillSession(session)
-                                                }
+                                                disabled={!interactive || closing}
+                                                onClick={() => onKillSession(session)}
                                                 type="button"
                                             >
-                                                {closing
-                                                    ? "Closing…"
-                                                    : "Confirm close"}
+                                                {closing ? "Closing…" : "Confirm close"}
                                             </button>
                                             <button
                                                 disabled={closing}
@@ -195,11 +148,7 @@ export function TerminalSessionList({
                                         <button
                                             className="danger"
                                             disabled={!interactive || closing}
-                                            onClick={() =>
-                                                onRequestClose(
-                                                    session.terminalId,
-                                                )
-                                            }
+                                            onClick={() => onRequestClose(session.terminalId)}
                                             type="button"
                                         >
                                             {closing ? "Closing…" : "Close"}

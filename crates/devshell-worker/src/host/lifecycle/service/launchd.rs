@@ -69,7 +69,10 @@ pub(super) fn ownership(
         match home {
             Some(home) => {
                 args.next() == Some(Some("--home"))
-                    && args.next().flatten().is_some_and(|arg| Some(arg) == home.to_str())
+                    && args
+                        .next()
+                        .flatten()
+                        .is_some_and(|arg| Some(arg) == home.to_str())
                     && args.next().is_none()
             }
             None => {
@@ -158,7 +161,11 @@ pub fn install(
 ) -> Result<ServiceStatus, String> {
     let label = service_label(&spec.instance);
     let path = plist_path(agents_dir, &spec.instance);
-    let owner = ownership(&path, &spec.instance, spec.devshell_home_override.as_deref())?;
+    let owner = ownership(
+        &path,
+        &spec.instance,
+        spec.devshell_home_override.as_deref(),
+    )?;
     owner.reject_foreign()?;
     let plist_str = path.display().to_string();
     let domain = format!("gui/{uid}");

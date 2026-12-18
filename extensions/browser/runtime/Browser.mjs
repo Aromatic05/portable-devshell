@@ -31,11 +31,16 @@ export class Browser {
         process.env.PLAYWRIGHT_BROWSERS_PATH = join(this.root, "browsers");
         const { chromium } = await import("./node_modules/playwright/index.mjs");
         const browser = await chromium.launch({ headless: true });
-        try { return { version: browser.version() }; }
-        finally { await browser.close(); }
+        try {
+            return { version: browser.version() };
+        } finally {
+            await browser.close();
+        }
     }
 
-    files() { return listFiles(this.cliDir); }
+    files() {
+        return listFiles(this.cliDir);
+    }
 
     async removeProfile() {
         if (this.#context) throw new Error("Close the browser before deleting its profile.");
@@ -62,52 +67,83 @@ export class Browser {
                 env.PLAYWRIGHT_MCP_SECRETS_FILE = secretFile;
             }
             if (this.#attached) {
-                this.#browser = await attachBrowser(chromium, source, this.#name, this.#executeCli.bind(this), env);
+                this.#browser = await attachBrowser(
+                    chromium,
+                    source,
+                    this.#name,
+                    this.#executeCli.bind(this),
+                    env,
+                );
                 this.#context = this.#browser.contexts()[0];
-                if (!this.#context) throw new Error("The attached browser has no accessible context.");
+                if (!this.#context)
+                    throw new Error("The attached browser has no accessible context.");
             } else {
-                this.#context = await chromium.launchPersistentContext(join(this.profile, "chromium"), { headless: true, viewport: { width: 1280, height: 800 } });
+                this.#context = await chromium.launchPersistentContext(
+                    join(this.profile, "chromium"),
+                    { headless: true, viewport: { width: 1280, height: 800 } },
+                );
                 this.#browser = this.#context.browser();
                 const bound = await this.#browser.bind(this.#name);
                 await this.#cli(["attach", "--endpoint=" + bound.endpoint], env);
             }
-        } finally { await rm(secretFile, { force: true }); }
+        } finally {
+            await rm(secretFile, { force: true });
+        }
         this.#browser.on("disconnected", () => {
             if (!this.#closing) this.output.disconnected();
         });
-        this.#page = this.#context.pages()[0] ?? await this.#context.newPage();
-        const observePage = page => {
-            if (!this.#page) void this.#select(page).catch(error => console.error("Browser tab: " + error.message));
+        this.#page = this.#context.pages()[0] ?? (await this.#context.newPage());
+        const observePage = (page) => {
+            if (!this.#page)
+                void this.#select(page).catch((error) =>
+                    console.error("Browser tab: " + error.message),
+                );
             page.on("close", () => {
                 if (!this.#closing && this.#page === page)
-                    void this.#select(this.#context.pages().find(candidate => candidate !== page && !candidate.isClosed()))
-                        .catch(error => console.error("Browser tab: " + error.message));
+                    void this.#select(
+                        this.#context
+                            .pages()
+                            .find((candidate) => candidate !== page && !candidate.isClosed()),
+                    ).catch((error) => console.error("Browser tab: " + error.message));
             });
-            page.on("download", download => {
+            page.on("download", (download) => {
                 void (async () => {
                     const dir = join(this.cliDir, "downloads");
                     await mkdir(dir, { recursive: true });
                     const name = download.suggestedFilename().split(/[\\/]/).pop() || "download";
                     await download.saveAs(join(dir, randomUUID() + "-" + name));
-                })().catch(error => console.error("Browser download: " + error.message));
+                })().catch((error) => console.error("Browser download: " + error.message));
             });
         };
         this.#context.pages().forEach(observePage);
         this.#context.on("page", observePage);
-        this.#context.on("response", response => {
-            this.output.message({ event: "request", method: response.request().method(), url: response.url(), status: response.status() });
+        this.#context.on("response", (response) => {
+            this.output.message({
+                event: "request",
+                method: response.request().method(),
+                url: response.url(),
+                status: response.status(),
+            });
         });
         return this.state();
     }
 
     async #executeCli(argv, env = process.env, timeout = 120000) {
         try {
-            return await execute(process.execPath, [
-                join(this.root, "node_modules", "@playwright", "cli", "playwright-cli.js"),
-                "-s=" + this.#name, ...argv,
-            ], { cwd: this.cliDir, env, timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+            return await execute(
+                process.execPath,
+                [
+                    join(this.root, "node_modules", "@playwright", "cli", "playwright-cli.js"),
+                    "-s=" + this.#name,
+                    ...argv,
+                ],
+                { cwd: this.cliDir, env, timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+            );
         } catch (error) {
-            throw new Error("Playwright CLI failed: " + (error.stderr || error.stdout || String(error.code ?? "unknown error")));
+            throw new Error(
+                "Playwright CLI failed: " +
+                    (error.stderr || error.stdout || String(error.code ?? "unknown error")),
+            );
         }
     }
 
@@ -117,11 +153,29 @@ export class Browser {
     }
 
     async cli(argv) {
-        if (["attach", "detach", "open", "close", "close-all", "kill-all", "show", "install", "delete-data"].includes(argv[0]) || argv.some(arg => /^(?:-s(?:=|$)|--session(?:=|$)|--all(?:=|$))/.test(arg)))
+        if (
+            [
+                "attach",
+                "detach",
+                "open",
+                "close",
+                "close-all",
+                "kill-all",
+                "show",
+                "install",
+                "delete-data",
+            ].includes(argv[0]) ||
+            argv.some((arg) => /^(?:-s(?:=|$)|--session(?:=|$)|--all(?:=|$))/.test(arg))
+        )
             throw new Error("Browser sessions and runtimes are owned by DevShell.");
         const before = this.#context.pages().length;
         const result = await this.#cli(argv);
-        if (before === this.#context.pages().length && !argv[0]?.startsWith("tab-") && argv[0] !== "run-code") return result;
+        if (
+            before === this.#context.pages().length &&
+            !argv[0]?.startsWith("tab-") &&
+            argv[0] !== "run-code"
+        )
+            return result;
         // The Playwright CLI owns tab selection; use the corresponding tab for the Viewer.
         const selected = await this.#cli(["tab-list"]);
         const match = selected.match(/^\s*-\s*(\d+):\s*\(current\)/m);
@@ -132,7 +186,16 @@ export class Browser {
 
     async state() {
         const pages = this.#context.pages();
-        return { tabs: await Promise.all(pages.map(async (page, index) => ({ index, url: page.url(), title: await page.title() }))), active: pages.indexOf(this.#page) };
+        return {
+            tabs: await Promise.all(
+                pages.map(async (page, index) => ({
+                    index,
+                    url: page.url(),
+                    title: await page.title(),
+                })),
+            ),
+            active: pages.indexOf(this.#page),
+        };
     }
 
     async renderExtract(args) {
@@ -147,10 +210,15 @@ export class Browser {
             : 1200;
         const page = await this.#context.newPage();
         try {
-            const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
-            await page.waitForLoadState("networkidle", { timeout: Math.min(waitMs + 1500, timeoutMs) }).catch(() => {});
+            const response = await page.goto(url, {
+                waitUntil: "domcontentloaded",
+                timeout: timeoutMs,
+            });
+            await page
+                .waitForLoadState("networkidle", { timeout: Math.min(waitMs + 1500, timeoutMs) })
+                .catch(() => {});
             if (waitMs > 0) {
-                await new Promise(resolve => setTimeout(resolve, Math.min(waitMs, 5000)));
+                await new Promise((resolve) => setTimeout(resolve, Math.min(waitMs, 5000)));
             }
             const [finalUrl, title, html, text] = await Promise.all([
                 Promise.resolve(page.url()),
@@ -191,8 +259,9 @@ export class Browser {
         if (previous && !previous.isClosed()) await previous.screencast.stop();
         if (page) {
             await page.screencast.start({
-                quality: 75, size: { width: 1280, height: 800 },
-                onFrame: frame => this.output.frame(frame),
+                quality: 75,
+                size: { width: 1280, height: 800 },
+                onFrame: (frame) => this.output.frame(frame),
             });
             this.#castPage = page;
         }
@@ -204,20 +273,46 @@ export class Browser {
         if (!["tab", "newTab", "closeTab"].includes(args.type) && (!page || page.isClosed()))
             throw new Error("Select a browser tab first.");
         switch (args.type) {
-            case "move": await page.mouse.move(args.x, args.y); break;
-            case "down": await page.mouse.move(args.x, args.y); await page.mouse.down({ button: args.button }); break;
-            case "up": await page.mouse.move(args.x, args.y); await page.mouse.up({ button: args.button }); break;
-            case "wheel": await page.mouse.wheel(args.dx, args.dy); break;
-            case "keyDown": await page.keyboard.down(args.key); break;
-            case "keyUp": await page.keyboard.up(args.key); break;
-            case "text": await page.keyboard.insertText(args.text); break;
-            case "tab": await this.#cli(["tab-select", String(args.index)]); await this.#select(this.#context.pages()[args.index]); break;
-            case "newTab": await this.cli(["tab-new"]); break;
-            case "closeTab": await this.cli(["tab-close", String(args.index)]); break;
+            case "move":
+                await page.mouse.move(args.x, args.y);
+                break;
+            case "down":
+                await page.mouse.move(args.x, args.y);
+                await page.mouse.down({ button: args.button });
+                break;
+            case "up":
+                await page.mouse.move(args.x, args.y);
+                await page.mouse.up({ button: args.button });
+                break;
+            case "wheel":
+                await page.mouse.wheel(args.dx, args.dy);
+                break;
+            case "keyDown":
+                await page.keyboard.down(args.key);
+                break;
+            case "keyUp":
+                await page.keyboard.up(args.key);
+                break;
+            case "text":
+                await page.keyboard.insertText(args.text);
+                break;
+            case "tab":
+                await this.#cli(["tab-select", String(args.index)]);
+                await this.#select(this.#context.pages()[args.index]);
+                break;
+            case "newTab":
+                await this.cli(["tab-new"]);
+                break;
+            case "closeTab":
+                await this.cli(["tab-close", String(args.index)]);
+                break;
             case "resize":
-                if (this.#attached) throw new Error("Resize the attached browser in its own window.");
-                await page.setViewportSize({ width: args.width, height: args.height }); break;
-            default: throw new Error("Unknown browser input.");
+                if (this.#attached)
+                    throw new Error("Resize the attached browser in its own window.");
+                await page.setViewportSize({ width: args.width, height: args.height });
+                break;
+            default:
+                throw new Error("Unknown browser input.");
         }
         return ["tab", "newTab", "closeTab"].includes(args.type) ? this.state() : null;
     }
@@ -234,7 +329,8 @@ export class Browser {
         } finally {
             try {
                 if (this.#attached) await this.#cli(["detach"], process.env, 3000);
-                else if (this.#context) await this.#cli(["detach"], process.env, 3000).catch(() => {});
+                else if (this.#context)
+                    await this.#cli(["detach"], process.env, 3000).catch(() => {});
             } finally {
                 this.#context = undefined;
                 this.#browser = undefined;

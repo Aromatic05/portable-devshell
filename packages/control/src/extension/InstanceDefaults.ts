@@ -28,7 +28,9 @@ export interface DefaultLocalInstanceResolution {
 
 export function isInstanceLive(instance: ReturnType<InstanceRegistry["list"]>[number]): boolean {
     const snapshot = instance.supervision?.snapshot?.();
-    return snapshot !== undefined && (snapshot.ready === true || snapshot.daemonState === "starting");
+    return (
+        snapshot !== undefined && (snapshot.ready === true || snapshot.daemonState === "starting")
+    );
 }
 
 export function resolveDefaultLocalInstance(
@@ -66,7 +68,10 @@ function resolveDefaultsCore(
     allowSingleNonLocalFallback: boolean,
 ): DefaultLocalInstanceResolution & { availableInstances: string[] } {
     const byName = new Map<string, InstanceDefaultCandidate>();
-    const record = (config: Pick<ControlInstanceConfig, "createdAt" | "enabled" | "name" | "provider">, live: boolean) => {
+    const record = (
+        config: Pick<ControlInstanceConfig, "createdAt" | "enabled" | "name" | "provider">,
+        live: boolean,
+    ) => {
         if (!config.enabled) return;
         const createdAt = config.createdAt ?? byName.get(config.name)?.createdAt;
         byName.set(config.name, {
@@ -78,10 +83,13 @@ function resolveDefaultsCore(
         });
     };
     for (const configured of options.configuredInstances ?? []) record(configured, false);
-    for (const entry of options.instances?.list() ?? []) record(entry.config, isInstanceLive(entry));
+    for (const entry of options.instances?.list() ?? [])
+        record(entry.config, isInstanceLive(entry));
 
     const enabled = [...byName.values()];
-    const availableInstances = enabled.map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
+    const availableInstances = enabled
+        .map((entry) => entry.name)
+        .sort((a, b) => a.localeCompare(b));
 
     const explicit = options.explicitDefault?.trim() || undefined;
     if (explicit !== undefined) return { availableInstances, defaultInstance: explicit };

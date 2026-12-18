@@ -3,9 +3,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createRemoteError, TRANSPORT_RPC_RESULT_UNCERTAIN_CODE } from "@portable-devshell/shared";
 
-import {
-    WorkerTerminalBackend,
-} from "../../../src/terminal/Backend.ts";
+import { WorkerTerminalBackend } from "../../../src/terminal/Backend.ts";
 import type {
     TerminalProcessExit,
     WorkerTerminalAttachResult,
@@ -21,9 +19,7 @@ class FakeWorkerTerminal implements WorkerTerminalPort {
     readonly attaches: Array<Parameters<WorkerTerminalPort["attach"]>[0]> = [];
     readonly attachErrors: Error[] = [];
     readonly writes: Array<WorkerTerminalIdentity & { data: string }> = [];
-    readonly resizes: Array<
-        WorkerTerminalIdentity & { cols: number; rows: number }
-    > = [];
+    readonly resizes: Array<WorkerTerminalIdentity & { cols: number; rows: number }> = [];
     readonly kills: WorkerTerminalIdentity[] = [];
     notification?: (notification: WorkerTerminalNotification) => void;
     connected?: () => void;
@@ -87,18 +83,14 @@ class FakeWorkerTerminal implements WorkerTerminalPort {
         return { ...input, accepted: true };
     }
 
-    async resize(
-        input: WorkerTerminalIdentity & { cols: number; rows: number },
-    ) {
+    async resize(input: WorkerTerminalIdentity & { cols: number; rows: number }) {
         this.resizes.push(input);
         await this.resizeGate;
         this.version += 1;
         return { ...input, accepted: true, version: this.version };
     }
 
-    async kill(
-        input: WorkerTerminalIdentity,
-    ): Promise<WorkerTerminalDescriptor> {
+    async kill(input: WorkerTerminalIdentity): Promise<WorkerTerminalDescriptor> {
         this.kills.push(input);
         if (this.killError !== undefined) throw this.killError;
         return {
@@ -112,9 +104,7 @@ class FakeWorkerTerminal implements WorkerTerminalPort {
         return [this.descriptor()];
     }
 
-    onNotification(
-        listener: (notification: WorkerTerminalNotification) => void,
-    ): () => void {
+    onNotification(listener: (notification: WorkerTerminalNotification) => void): () => void {
         this.notification = listener;
         return () => {
             this.notification = undefined;
@@ -191,7 +181,9 @@ test("disconnect clears the attachment without announcing a remote handoff befor
     const worker = new ControllableWorkerTerminal();
     const released: string[] = [];
     const service = new TerminalSessionService({
-        onControlReleased(session) { released.push(session.terminalId); },
+        onControlReleased(session) {
+            released.push(session.terminalId);
+        },
     });
     t.after(() => service.close());
     const opened = await service.open({
@@ -201,12 +193,13 @@ test("disconnect clears the attachment without announcing a remote handoff befor
         rows: 24,
         workspace: "/workspace",
     });
-    const attach = () => service.attach({
-        fromSeq: 0,
-        generation: opened.generation,
-        onOutput() {},
-        terminalId: opened.terminalId,
-    });
+    const attach = () =>
+        service.attach({
+            fromSeq: 0,
+            generation: opened.generation,
+            onOutput() {},
+            terminalId: opened.terminalId,
+        });
     const previous = attach();
     const next = attach();
     await previous.takeControl();
@@ -229,14 +222,18 @@ test("detaching during takeover cannot release the attachment queued behind it",
     t.after(() => service.close());
     const opened = await service.open({
         backend: new WorkerTerminalBackend({ worker }),
-        cols: 80, rows: 24, instance: "alpha", workspace: "/workspace",
+        cols: 80,
+        rows: 24,
+        instance: "alpha",
+        workspace: "/workspace",
     });
-    const attach = () => service.attach({
-        fromSeq: 0,
-        generation: opened.generation,
-        onOutput() {},
-        terminalId: opened.terminalId,
-    });
+    const attach = () =>
+        service.attach({
+            fromSeq: 0,
+            generation: opened.generation,
+            onOutput() {},
+            terminalId: opened.terminalId,
+        });
     const previous = attach();
     const next = attach();
     let resolveAcquire!: () => void;
@@ -411,10 +408,7 @@ test("worker terminal backend replays, fences async operations, and resumes afte
     });
     await waitFor(() => worker.writes.length === 1);
     assert.equal(writeSettled, false);
-    assert.equal(
-        Buffer.from(worker.writes[0]!.data, "base64").toString(),
-        "pwd\r",
-    );
+    assert.equal(Buffer.from(worker.writes[0]!.data, "base64").toString(), "pwd\r");
     releaseWrite();
     await writing;
 
@@ -501,11 +495,13 @@ test("a lost resume reply keeps the session running until the next reconnect", a
     assert.ok(connected);
 
     worker.latestSeq = 2;
-    worker.attachErrors.push(createRemoteError({
-        code: TRANSPORT_RPC_RESULT_UNCERTAIN_CODE,
-        message: "connection closed before the attach reply",
-        retryable: false,
-    }));
+    worker.attachErrors.push(
+        createRemoteError({
+            code: TRANSPORT_RPC_RESULT_UNCERTAIN_CODE,
+            message: "connection closed before the attach reply",
+            retryable: false,
+        }),
+    );
     connected();
     await setImmediate();
 
@@ -545,7 +541,10 @@ test("a lost resume reply keeps the session running until the next reconnect", a
             version: 2,
         },
     });
-    assert.deepEqual(output, [{ data: "replay", seq: 2 }, { data: "live", seq: 3 }]);
+    assert.deepEqual(output, [
+        { data: "replay", seq: 2 },
+        { data: "live", seq: 3 },
+    ]);
     assert.deepEqual(exits, [{ exitCode: 7, signal: 0 }]);
     assert.equal(service.get(opened.terminalId).state, "exited");
     assert.equal(worker.connected, undefined);
@@ -568,10 +567,12 @@ test("terminal.error requests recovery but a definitive remote rejection still f
         params: { generation: 9, message: "stream disconnected", terminalId: "remote-terminal" },
     };
 
-    worker.attachErrors.push(Object.assign(new Error("stream disconnected"), {
-        code: "terminal.bridgeFailed",
-        retryable: false,
-    }));
+    worker.attachErrors.push(
+        Object.assign(new Error("stream disconnected"), {
+            code: "terminal.bridgeFailed",
+            retryable: false,
+        }),
+    );
     notify(notification);
     await setImmediate();
     assert.deepEqual(worker.attaches, [openAttachInput, resumeInput]);
@@ -774,18 +775,27 @@ test("a snapshot reply cannot rewind output delivered while the restore was in f
         return snapshot;
     };
     const opened = await new WorkerTerminalBackend({ worker }).open({
-        cols: 80, rows: 24, workspace: "/workspace",
+        cols: 80,
+        rows: 24,
+        workspace: "/workspace",
     });
     assert.ok("process" in opened);
     const frames: string[] = [];
     opened.process.onData((data) => frames.push(data));
-    worker.attachErrors.push(createRemoteError({
-        code: "stream.gap", message: "restore required", retryable: true,
-    }));
+    worker.attachErrors.push(
+        createRemoteError({
+            code: "stream.gap",
+            message: "restore required",
+            retryable: true,
+        }),
+    );
     worker.connected!();
     await setImmediate();
     assert.deepEqual(worker.attaches.at(-1), { ...openAttachInput, fromSeq: 1, restore: true });
-    for (const [seq, data] of [[2, "second"], [3, "third"]] as const) {
+    for (const [seq, data] of [
+        [2, "second"],
+        [3, "third"],
+    ] as const) {
         worker.notification!({
             method: "terminal.output",
             params: { ...openAttachInput, seq, dataBase64: Buffer.from(data).toString("base64") },
@@ -935,9 +945,7 @@ test("worker terminal backend syncs post-release session metadata and version so
 
 test("worker terminal backend forwards shell on open, propagates pty=false, and anchors rotated pipe replay", async () => {
     const openInputs: WorkerTerminalOpenInput[] = [];
-    const metadataListeners = new Set<
-        (notification: WorkerTerminalNotification) => void
-    >();
+    const metadataListeners = new Set<(notification: WorkerTerminalNotification) => void>();
     const pipeDescriptor = (version = 1): WorkerTerminalDescriptor => ({
         cols: 80,
         createdAtMs: 1,
@@ -1038,8 +1046,7 @@ test("worker terminal backend forwards shell on open, propagates pty=false, and 
 async function waitFor(predicate: () => boolean): Promise<void> {
     const deadline = Date.now() + 2_000;
     while (!predicate()) {
-        if (Date.now() >= deadline)
-            throw new Error("Timed out waiting for condition.");
+        if (Date.now() >= deadline) throw new Error("Timed out waiting for condition.");
         await new Promise((resolve) => setTimeout(resolve, 5));
     }
 }

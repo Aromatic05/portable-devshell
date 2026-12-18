@@ -1,9 +1,4 @@
-import {
-    resolveToolOutput,
-    type JsonValue,
-    Format,
-} from "@portable-devshell/shared";
-
+import { resolveToolOutput, type JsonValue, Format } from "@portable-devshell/shared";
 
 interface AuditLinkedLog {
     callId?: string;
@@ -18,10 +13,7 @@ export function resolveAuditCtxId(
     callId: string,
 ): string | undefined {
     return (
-        ctxId ??
-        logs.find(
-            (entry) => entry.callId === callId && entry.ctxId !== undefined,
-        )?.ctxId
+        ctxId ?? logs.find((entry) => entry.callId === callId && entry.ctxId !== undefined)?.ctxId
     );
 }
 
@@ -37,10 +29,7 @@ export function resolveAuditOutput(
     );
 }
 
-export function auditInputText(
-    input: JsonValue | undefined,
-    fallback: string | undefined,
-): string {
+export function auditInputText(input: JsonValue | undefined, fallback: string | undefined): string {
     return Format.json(input ?? Format.parseJsonFallback(fallback));
 }
 

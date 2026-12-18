@@ -1,7 +1,4 @@
-import {
-    defineExtensionPoint,
-    type ExtensionPointDeclaration,
-} from "../ExtensionCore.js";
+import { defineExtensionPoint, type ExtensionPointDeclaration } from "../ExtensionCore.js";
 
 export interface SkillEntryDeclaration extends ExtensionPointDeclaration {
     readonly directory: string;
@@ -14,7 +11,6 @@ export interface SkillEntryBinding {
 }
 
 /** Static built-in Agent Skills contributed by an Extension generation. */
-export const entries = defineExtensionPoint<
-    SkillEntryDeclaration,
-    SkillEntryBinding
->("skill.entries");
+export const entries = defineExtensionPoint<SkillEntryDeclaration, SkillEntryBinding>(
+    "skill.entries",
+);

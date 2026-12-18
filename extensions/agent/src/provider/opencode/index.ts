@@ -22,7 +22,6 @@ export {
 export async function createAgentProvider(): Promise<
     import("../../builtin/provider/AgentProvider.js").AgentProvider
 > {
-    const { OpenCodeAgentProvider } =
-        await import("./OpenCodeAgentProvider.js");
+    const { OpenCodeAgentProvider } = await import("./OpenCodeAgentProvider.js");
     return new OpenCodeAgentProvider();
 }

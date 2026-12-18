@@ -15,9 +15,7 @@ test("GoalStore defers loading while WaitService validates on creation", async (
         wait: join(root, "waits.json"),
     };
     await Promise.all(
-        Object.values(files).map(
-            async (path) => await writeFile(path, "not-json\n", "utf8"),
-        ),
+        Object.values(files).map(async (path) => await writeFile(path, "not-json\n", "utf8")),
     );
 
     const goal = new GoalStore({

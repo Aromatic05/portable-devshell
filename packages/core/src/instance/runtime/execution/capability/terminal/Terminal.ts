@@ -59,9 +59,7 @@ export class WorkerTerminal implements WorkerTerminalPort {
         return await this.#request("terminal.directOffer", input);
     }
 
-    async directInvalidate(input: {
-        terminalId: string;
-    }): Promise<{ closed: number }> {
+    async directInvalidate(input: { terminalId: string }): Promise<{ closed: number }> {
         return await this.#request("terminal.directInvalidate", input);
     }
 
@@ -70,9 +68,7 @@ export class WorkerTerminal implements WorkerTerminalPort {
         generation: number;
         controller?: string;
         renew?: boolean;
-    }): Promise<
-        Awaited<ReturnType<NonNullable<WorkerTerminalPort["control"]>>>
-    > {
+    }): Promise<Awaited<ReturnType<NonNullable<WorkerTerminalPort["control"]>>>> {
         return await this.#request("terminal.control", input);
     }
 
@@ -95,9 +91,7 @@ export class WorkerTerminal implements WorkerTerminalPort {
         return await this.#request("terminal.resize", input);
     }
 
-    async kill(
-        input: WorkerTerminalIdentity,
-    ): Promise<WorkerTerminalDescriptor> {
+    async kill(input: WorkerTerminalIdentity): Promise<WorkerTerminalDescriptor> {
         return await this.#request("terminal.kill", input);
     }
 
@@ -105,9 +99,7 @@ export class WorkerTerminal implements WorkerTerminalPort {
         return await this.#request("terminal.list", {});
     }
 
-    onNotification(
-        listener: (notification: WorkerTerminalNotification) => void,
-    ): () => void {
+    onNotification(listener: (notification: WorkerTerminalNotification) => void): () => void {
         return this.#events.onEvent((name, message, peer) => {
             if (peer.host !== this.#workerHost) return;
             const notification = parseNotification(
@@ -144,8 +136,7 @@ function parseNotification(
         method !== "terminal.control"
     )
         return undefined;
-    if (typeof params !== "object" || params === null || Array.isArray(params))
-        return undefined;
+    if (typeof params !== "object" || params === null || Array.isArray(params)) return undefined;
     const value = params as Record<string, JsonValue>;
     const terminalId = readString(value.terminalId);
     const generation = readInteger(value.generation);
@@ -206,9 +197,7 @@ function parseNotification(
 }
 
 function readInteger(value: JsonValue | undefined): number | undefined {
-    return typeof value === "number" && Number.isSafeInteger(value)
-        ? value
-        : undefined;
+    return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
 }
 
 function readString(value: JsonValue | undefined): string | undefined {

@@ -1,16 +1,22 @@
+import { summarizeFileEditOperations, type JsonValue } from "@portable-devshell/shared";
 import {
-    summarizeFileEditOperations,
-    type JsonValue,
-} from "@portable-devshell/shared";
-import { isPresentationBinaryPayload, isPresentationSecretKey, redactPresentationText } from "./Presentation.js";
+    isPresentationBinaryPayload,
+    isPresentationSecretKey,
+    redactPresentationText,
+} from "./Presentation.js";
 
 export const mcpAppWidgetPayloadKey = "portable-devshell/widgetPayload";
 export const mcpAppWidgetPayloadSchema = "portable-devshell.toolcall.v1";
 
 /** Compute batch outcomes before any presentation truncation. */
 export function mcpAppFileEditSummary(output: unknown): Record<string, JsonValue> | undefined {
-    if (typeof output !== "object" || output === null || !("operations" in output) ||
-        !Array.isArray(output.operations)) return undefined;
+    if (
+        typeof output !== "object" ||
+        output === null ||
+        !("operations" in output) ||
+        !Array.isArray(output.operations)
+    )
+        return undefined;
     const summary = summarizeFileEditOperations(output.operations, {
         sanitize: redactPresentationText,
     });
@@ -39,15 +45,16 @@ function widgetPreview(value: JsonValue, limit: number): JsonValue {
         }
         if (entry === null || typeof entry !== "object") return entry;
         if (depth >= 7) return "[nested value]";
-        if (Array.isArray(entry))
-            return entry.slice(0, 40).map((item) => read(item, depth + 1));
+        if (Array.isArray(entry)) return entry.slice(0, 40).map((item) => read(item, depth + 1));
         const result: Record<string, JsonValue> = {};
         for (const [key, item] of Object.entries(entry).slice(0, 50)) {
             if (remaining <= 0) break;
             remaining -= key.length;
-            result[key] = isPresentationSecretKey(key) ? "[redacted]" :
-                isPresentationBinaryPayload(key, item) ? "[binary payload omitted]" :
-                    read(item, depth + 1);
+            result[key] = isPresentationSecretKey(key)
+                ? "[redacted]"
+                : isPresentationBinaryPayload(key, item)
+                  ? "[binary payload omitted]"
+                  : read(item, depth + 1);
         }
         return result;
     };
@@ -55,7 +62,10 @@ function widgetPreview(value: JsonValue, limit: number): JsonValue {
 }
 
 export function mcpAppToolCallWidgetPayload(
-    toolName: string, input: JsonValue | undefined, output: JsonValue, isError: boolean,
+    toolName: string,
+    input: JsonValue | undefined,
+    output: JsonValue,
+    isError: boolean,
 ): Record<string, JsonValue> {
     const editSummary = toolName === "file_edit" ? mcpAppFileEditSummary(output) : undefined;
     return {
@@ -63,8 +73,14 @@ export function mcpAppToolCallWidgetPayload(
         toolName,
         isError,
         ...(input === undefined ? {} : { input: widgetPreview(input, 3_000) }),
-        output: widgetPreview(editSummary === undefined ? output : {
-            editSummary, ...output as Record<string, JsonValue>,
-        }, 32_000),
+        output: widgetPreview(
+            editSummary === undefined
+                ? output
+                : {
+                      editSummary,
+                      ...(output as Record<string, JsonValue>),
+                  },
+            32_000,
+        ),
     };
 }

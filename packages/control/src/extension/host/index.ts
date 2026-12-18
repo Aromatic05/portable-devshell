@@ -9,10 +9,7 @@ import {
 import type { ObjectRegistry, StreamNode } from "../../object/Api.js";
 import type { ConfigRegistry } from "../../config/Api.js";
 
-import {
-    ExtensionGeneration,
-    type ExtensionGenerationLease,
-} from "../registration/Generation.js";
+import { ExtensionGeneration, type ExtensionGenerationLease } from "../registration/Generation.js";
 import {
     notifyContextEnvironmentRetired,
     notifyInstanceGenerationRetired,
@@ -48,10 +45,7 @@ import {
     type ExtensionRegistryPort,
     type ExtensionRegistrySnapshot,
 } from "../state/Model.js";
-import {
-    projectExtensionRuntimeRecord,
-    type ExtensionFailureRecord,
-} from "./Record.js";
+import { projectExtensionRuntimeRecord, type ExtensionFailureRecord } from "./Record.js";
 import type { ExtensionRegistrationLease } from "../Api.js";
 
 export interface ExtensionGenerationLoader {
@@ -66,10 +60,7 @@ export interface ExtensionHostOptions {
     loader: ExtensionGenerationLoader;
     objectRegistry?: ObjectRegistry;
     registry: ExtensionRegistryPort;
-    shouldActivateEager?: (
-        id: string,
-        manifest: ExtensionManifest,
-    ) => boolean | Promise<boolean>;
+    shouldActivateEager?: (id: string, manifest: ExtensionManifest) => boolean | Promise<boolean>;
 }
 
 export class ExtensionHost {
@@ -100,9 +91,8 @@ export class ExtensionHost {
         this.#loader = options.loader;
         this.#registry = options.registry;
         this.#shouldActivateEager = options.shouldActivateEager;
-        this.#retirement = new ExtensionRetirementTracker(
-            (id, generation, error) =>
-                this.#recordFailure(id, generation, error, true),
+        this.#retirement = new ExtensionRetirementTracker((id, generation, error) =>
+            this.#recordFailure(id, generation, error, true),
         );
     }
 
@@ -112,8 +102,8 @@ export class ExtensionHost {
             const snapshot = await this.#registry.read();
             this.#registrySnapshot = snapshot;
             for (const id of Object.keys(snapshot.extensions)) this.#dirtyIds.add(id);
-            const entries = Object.entries(snapshot.extensions).sort(
-                ([left], [right]) => left.localeCompare(right),
+            const entries = Object.entries(snapshot.extensions).sort(([left], [right]) =>
+                left.localeCompare(right),
             );
             const entryById = new Map<string, ExtensionRegistryEntry>(entries);
             const readableManifests = new Map<string, ExtensionManifest>();
@@ -144,8 +134,7 @@ export class ExtensionHost {
                     id,
                     entry,
                     false,
-                    preloadedGeneration !== undefined &&
-                        preloadedManifest !== undefined
+                    preloadedGeneration !== undefined && preloadedManifest !== undefined
                         ? {
                               generation: preloadedGeneration,
                               manifest: preloadedManifest,
@@ -164,12 +153,9 @@ export class ExtensionHost {
                     !(await this.#wantsEagerActivation(id, catalog.manifest))
                 )
                     continue;
-                await this.#activateCatalogEntry(id, "eager").catch(
-                    (error: unknown) => {
-                        if (!this.#failures.has(id))
-                            this.#recordFailure(id, catalog.generation, error);
-                    },
-                );
+                await this.#activateCatalogEntry(id, "eager").catch((error: unknown) => {
+                    if (!this.#failures.has(id)) this.#recordFailure(id, catalog.generation, error);
+                });
             }
             this.#started = true;
         });
@@ -183,11 +169,7 @@ export class ExtensionHost {
 
     acquire(id: string): ExtensionGenerationLease {
         if (this.#stopping)
-            throw extensionFailure(
-                id,
-                undefined,
-                new Error("Extension host is stopping."),
-            );
+            throw extensionFailure(id, undefined, new Error("Extension host is stopping."));
         const active = this.#active.get(id);
         if (active === undefined) {
             const entry = this.#registrySnapshot?.extensions[id];
@@ -198,8 +180,7 @@ export class ExtensionHost {
             throw extensionFailure(
                 id,
                 active.generation,
-                active.faultError ??
-                    new Error(`Extension ${id} sandbox faulted.`),
+                active.faultError ?? new Error(`Extension ${id} sandbox faulted.`),
             );
         }
         return active.acquire();
@@ -225,12 +206,7 @@ export class ExtensionHost {
         id: string,
         expected?: Pick<ExtensionCatalogRegistration, "extensionId" | "declaration">,
     ): Promise<ExtensionRegistrationLease> {
-        return await this.acquireRegistrationForCaller(
-            undefined,
-            pointId,
-            id,
-            expected,
-        );
+        return await this.acquireRegistrationForCaller(undefined, pointId, id, expected);
     }
 
     async acquireRegistrationForCaller(
@@ -247,10 +223,7 @@ export class ExtensionHost {
         const identity = expected ?? catalog;
         assertRegistrationIdentity(identity, catalog);
         const active = this.#active.get(catalog.extensionId);
-        if (
-            active?.generation === catalog.generation &&
-            active.state === "active"
-        ) {
+        if (active?.generation === catalog.generation && active.state === "active") {
             return this.#acquireRegistrationFromGeneration(
                 catalog.extensionId,
                 active,
@@ -258,25 +231,17 @@ export class ExtensionHost {
                 id,
             );
         }
-        if (
-            callerExtensionId !== undefined &&
-            this.#activating.has(callerExtensionId)
-        ) {
+        if (callerExtensionId !== undefined && this.#activating.has(callerExtensionId)) {
             if (this.#activating.has(catalog.extensionId)) {
                 throw extensionInvalid(
                     callerExtensionId,
                     `cannot re-entrantly invoke activating Extension ${catalog.extensionId}`,
                 );
             }
-            return await this.#acquireRegistrationUnlocked(
-                pointId,
-                id,
-                identity,
-            );
+            return await this.#acquireRegistrationUnlocked(pointId, id, identity);
         }
         return await this.#exclusive(
-            async () =>
-                await this.#acquireRegistrationUnlocked(pointId, id, identity),
+            async () => await this.#acquireRegistrationUnlocked(pointId, id, identity),
         );
     }
 
@@ -299,10 +264,7 @@ export class ExtensionHost {
         if (currentActive?.state === "faulted")
             await this.#recoverFaulted(current.extensionId, currentActive);
         const available = this.#active.get(current.extensionId);
-        if (
-            available?.generation === current.generation &&
-            available.state === "active"
-        ) {
+        if (available?.generation === current.generation && available.state === "active") {
             return this.#acquireRegistrationFromGeneration(
                 current.extensionId,
                 available,
@@ -317,10 +279,7 @@ export class ExtensionHost {
         }
         assertRegistrationIdentity(identity, resolved);
         const activated = this.#active.get(resolved.extensionId);
-        if (
-            activated === undefined ||
-            activated.generation !== resolved.generation
-        ) {
+        if (activated === undefined || activated.generation !== resolved.generation) {
             throw extensionNotActive(resolved.extensionId);
         }
         return this.#acquireRegistrationFromGeneration(
@@ -346,8 +305,11 @@ export class ExtensionHost {
             );
         }
         const catalog = this.#catalog.get(pointId, id);
-        if (catalog === undefined || catalog.extensionId !== extensionId ||
-            !isDeepStrictEqual(catalog.declaration, registration.declaration)) {
+        if (
+            catalog === undefined ||
+            catalog.extensionId !== extensionId ||
+            !isDeepStrictEqual(catalog.declaration, registration.declaration)
+        ) {
             lease.release();
             throw new Error(`Extension registration ${pointId}/${id} declaration changed.`);
         }
@@ -392,12 +354,19 @@ export class ExtensionHost {
             } catch (error) {
                 validationFailure = error;
             }
-            const retireError = await this.#retirement.retire(id, candidate).then(() => undefined, (e: unknown) => e);
+            const retireError = await this.#retirement.retire(id, candidate).then(
+                () => undefined,
+                (e: unknown) => e,
+            );
             if (validationFailure !== undefined || retireError !== undefined) {
                 const failures = [validationFailure, retireError].filter((e) => e !== undefined);
-                const cause = failures.length === 1
-                    ? failures[0]
-                    : new AggregateError(failures, `Extension ${id} generation ${generation} validation cleanup was incomplete.`);
+                const cause =
+                    failures.length === 1
+                        ? failures[0]
+                        : new AggregateError(
+                              failures,
+                              `Extension ${id} generation ${generation} validation cleanup was incomplete.`,
+                          );
                 throw extensionFailure(id, generation, cause);
             }
 
@@ -442,8 +411,7 @@ export class ExtensionHost {
             if (entry === undefined) throw extensionNotFound(id);
             if (!entry.enabled) throw extensionNotActive(id, "disabled");
             const generation = entry.selectedGeneration;
-            if (generation === undefined)
-                throw extensionInvalid(id, "has no selected generation");
+            if (generation === undefined) throw extensionInvalid(id, "has no selected generation");
             const candidate = await this.#loadOrThrow(id, generation, false, true, true);
             const next = cloneExtensionRegistry(snapshot);
             next.extensions[id] = { ...entry, lastKnownGoodGeneration: generation };
@@ -468,10 +436,7 @@ export class ExtensionHost {
         });
     }
 
-    resolveDisableTargets(
-        id: string,
-        options?: { cascade?: boolean },
-    ): readonly string[] {
+    resolveDisableTargets(id: string, options?: { cascade?: boolean }): readonly string[] {
         if (options?.cascade !== true) return [id];
         return resolveCascadeDisableOrder(id, this.#catalog.listManifests());
     }
@@ -483,10 +448,7 @@ export class ExtensionHost {
             const entry = snapshot.extensions[id];
             if (entry === undefined) throw extensionNotFound(id);
             const activeManifests = this.#catalog.listManifests();
-            const directDependents = listDirectStrongDependents(
-                id,
-                activeManifests,
-            );
+            const directDependents = listDirectStrongDependents(id, activeManifests);
             if (directDependents.length > 0 && options?.cascade !== true) {
                 throw extensionDependencyUnsatisfied(
                     id,
@@ -495,9 +457,7 @@ export class ExtensionHost {
                 );
             }
             const targets =
-                options?.cascade === true
-                    ? resolveCascadeDisableOrder(id, activeManifests)
-                    : [id];
+                options?.cascade === true ? resolveCascadeDisableOrder(id, activeManifests) : [id];
             const next = cloneExtensionRegistry(snapshot);
             let registryChanged = false;
             for (const targetId of targets) {
@@ -537,15 +497,9 @@ export class ExtensionHost {
         await this.#exclusive(async () => {
             this.#assertRunning();
             const snapshot = this.#requireRegistry();
-            if (snapshot.extensions[id] === undefined)
-                throw extensionNotFound(id);
-            if (
-                this.#active.has(id) || this.#retirement.has(id)
-            ) {
-                throw extensionInvalid(
-                    id,
-                    "still has active or draining generations",
-                );
+            if (snapshot.extensions[id] === undefined) throw extensionNotFound(id);
+            if (this.#active.has(id) || this.#retirement.has(id)) {
+                throw extensionInvalid(id, "still has active or draining generations");
             }
             const next = cloneExtensionRegistry(snapshot);
             delete next.extensions[id];
@@ -609,11 +563,7 @@ export class ExtensionHost {
         for (const listener of this.#listeners) listener();
     }
 
-    #replaceCatalog(
-        id: string,
-        generation: string,
-        manifest: ExtensionManifest,
-    ): void {
+    #replaceCatalog(id: string, generation: string, manifest: ExtensionManifest): void {
         this.#catalog.replace(id, generation, manifest);
         this.#dirtyIds.add(id);
         if (this.#started) this.#notifyChange();
@@ -630,20 +580,15 @@ export class ExtensionHost {
     }
 
     async list(): Promise<ExtensionRuntimeRecord[]> {
-        const snapshot =
-            this.#registrySnapshot ?? (await this.#registry.read());
-        if (this.#registrySnapshot === undefined)
-            this.#registrySnapshot = snapshot;
+        const snapshot = this.#registrySnapshot ?? (await this.#registry.read());
+        if (this.#registrySnapshot === undefined) this.#registrySnapshot = snapshot;
         return Object.entries(snapshot.extensions)
             .sort(([left], [right]) => left.localeCompare(right))
             .map(([id, entry]) => this.#record(id, entry));
     }
 
     async readPublicState<Result>(
-        read: (state: {
-            extensions: ExtensionPublicRuntimeRecord[];
-            revision: number;
-        }) => Result,
+        read: (state: { extensions: ExtensionPublicRuntimeRecord[]; revision: number }) => Result,
     ): Promise<Result> {
         const objectRegistry = this.#objectRegistry;
         if (objectRegistry === undefined)
@@ -698,16 +643,24 @@ export class ExtensionHost {
                 this.#eventStreams.delete(id);
                 continue;
             }
-            const status = this.#runtimeFailures.has(id) || this.#active.get(id)?.state === "faulted"
-                ? "error"
-                : entry.enabled ? "active" : "disabled";
+            const status =
+                this.#runtimeFailures.has(id) || this.#active.get(id)?.state === "faulted"
+                    ? "error"
+                    : entry.enabled
+                      ? "active"
+                      : "disabled";
             registry.upsertControlObject(nodePath, "extension.node", status, "state");
             this.#ensureEventStream(id);
         }
         registry.notify("extension", { extensionIds: changed }, "/extensions");
     }
 
-    #appendExtensionEvent(id: string, type: string, level: "info" | "warn" | "error", payload: Record<string, JsonValue>): void {
+    #appendExtensionEvent(
+        id: string,
+        type: string,
+        level: "info" | "warn" | "error",
+        payload: Record<string, JsonValue>,
+    ): void {
         this.#ensureEventStream(id)?.append(type, level, payload);
     }
 
@@ -758,11 +711,13 @@ export class ExtensionHost {
         throwOnFailure = false,
         preloaded?: { generation: string; manifest: ExtensionManifest },
     ): Promise<void> {
-        const candidates = uniqueDefined(preloaded?.generation, entry.selectedGeneration, entry.lastKnownGoodGeneration);
+        const candidates = uniqueDefined(
+            preloaded?.generation,
+            entry.selectedGeneration,
+            entry.lastKnownGoodGeneration,
+        );
         if (candidates.length === 0) {
-            const error = new Error(
-                `Extension ${id} has no selected generation.`,
-            );
+            const error = new Error(`Extension ${id} has no selected generation.`);
             this.#recordFailure(id, undefined, error);
             if (throwOnFailure) throw error;
             return;
@@ -772,8 +727,7 @@ export class ExtensionHost {
             let manifest: ExtensionManifest;
             try {
                 manifest =
-                    preloaded !== undefined &&
-                    preloaded.generation === generation
+                    preloaded !== undefined && preloaded.generation === generation
                         ? preloaded.manifest
                         : await this.#loader.readManifest(id, generation);
                 this.#assertManifestReplaceable(id, generation, manifest, true);
@@ -801,8 +755,7 @@ export class ExtensionHost {
             return;
         }
         const failure =
-            selectedFailure ??
-            new Error(`Extension ${id} has no usable manifest generation.`);
+            selectedFailure ?? new Error(`Extension ${id} has no usable manifest generation.`);
         if (throwOnFailure) throw failure;
     }
 
@@ -818,8 +771,7 @@ export class ExtensionHost {
         if (catalog === undefined)
             throw extensionNotActive(id, "not present in the static catalog");
         const existing = this.#active.get(id);
-        if (existing?.state === "faulted")
-            await this.#recoverFaulted(id, existing);
+        if (existing?.state === "faulted") await this.#recoverFaulted(id, existing);
         if (
             this.#active.get(id)?.state === "active" &&
             this.#active.get(id)?.generation === catalog.generation
@@ -831,10 +783,7 @@ export class ExtensionHost {
         for (const generation of candidates) {
             let candidate: ExtensionGeneration;
             try {
-                const manifest = await this.#preflightGeneration(
-                    id,
-                    generation,
-                );
+                const manifest = await this.#preflightGeneration(id, generation);
                 if (mode === "eager" && manifest.activation !== "eager") {
                     await this.#catalogEntry(
                         id,
@@ -867,12 +816,7 @@ export class ExtensionHost {
                 selectedGeneration: generation,
             };
             try {
-                await this.#commitCandidate(
-                    id,
-                    candidate,
-                    currentSnapshot,
-                    next,
-                );
+                await this.#commitCandidate(id, candidate, currentSnapshot, next);
             } catch (error) {
                 if (!(error instanceof ExtensionCandidatePublicationError)) {
                     this.#recordFailure(id, generation, error);
@@ -892,18 +836,21 @@ export class ExtensionHost {
         );
     }
 
-    async #loadCandidate(
-        id: string,
-        generation: string,
-    ): Promise<ExtensionGeneration> {
+    async #loadCandidate(id: string, generation: string): Promise<ExtensionGeneration> {
         if (this.#loader.sandboxEnabled === false) {
             // Native ESM module instances are shared for an immutable code
             // directory. Never overlap two activations of the same module.
             const active = this.#active.get(id);
-            const retired = this.#retirement.list(id).filter((entry) => entry.generation === generation);
-            if ((active?.generation === generation && active.inFlight !== 0) ||
-                retired.some((entry) => entry.inFlight !== 0)) {
-                throw new Error(`Extension ${id} generation ${generation} is still in use; retry after its leases are released in no-sandbox mode.`);
+            const retired = this.#retirement
+                .list(id)
+                .filter((entry) => entry.generation === generation);
+            if (
+                (active?.generation === generation && active.inFlight !== 0) ||
+                retired.some((entry) => entry.inFlight !== 0)
+            ) {
+                throw new Error(
+                    `Extension ${id} generation ${generation} is still in use; retry after its leases are released in no-sandbox mode.`,
+                );
             }
             if (active?.generation === generation) {
                 this.#active.delete(id);
@@ -927,7 +874,9 @@ export class ExtensionHost {
             throw await this.#retireWithCause(
                 id,
                 candidate,
-                new Error(`Extension generation ${generation} declares id ${candidate.manifest.id}, expected ${id}.`),
+                new Error(
+                    `Extension generation ${generation} declares id ${candidate.manifest.id}, expected ${id}.`,
+                ),
                 `Extension generation ${generation} identity validation failed and cleanup was incomplete.`,
             );
         }
@@ -1011,10 +960,7 @@ export class ExtensionHost {
         }
     }
 
-    #assertDependencyGraphAllows(
-        id: string,
-        manifest: ExtensionManifest,
-    ): void {
+    #assertDependencyGraphAllows(id: string, manifest: ExtensionManifest): void {
         const nextManifests = new Map(this.#catalog.listManifests());
         nextManifests.set(id, manifest);
         assertNoDependencyCycle(nextManifests);
@@ -1065,10 +1011,7 @@ export class ExtensionHost {
                 .retire(id, candidate)
                 .catch((error) => rollbackFailures.push(error));
             if (rollbackFailures.length === 0) {
-                throw new ExtensionCandidatePublicationError(
-                    candidate.generation,
-                    failure,
-                );
+                throw new ExtensionCandidatePublicationError(candidate.generation, failure);
             }
             throw new AggregateError(
                 [failure, ...rollbackFailures],
@@ -1102,8 +1045,10 @@ export class ExtensionHost {
                 console.warn("Extension idle retirement failed", {
                     extensionId: id,
                     generation: candidate.generation,
-                    errorCode: error instanceof Error && "code" in error
-                        ? String(error.code) : "extension.retirementFailed",
+                    errorCode:
+                        error instanceof Error && "code" in error
+                            ? String(error.code)
+                            : "extension.retirementFailed",
                 });
             });
         });
@@ -1117,15 +1062,16 @@ export class ExtensionHost {
             this.#syncExtensionObjects();
             // Recreate only the sandbox generation. Never replay the ToolCall.
             void this.#exclusive(async () => {
-                if (this.#stopping || !this.#started ||
-                    this.#active.get(id) !== candidate) return;
+                if (this.#stopping || !this.#started || this.#active.get(id) !== candidate) return;
                 await this.#recoverFaulted(id, candidate);
             }).catch((error: unknown) => {
                 console.warn("Extension sandbox recovery unavailable", {
                     extensionId: id,
                     generation: candidate.generation,
-                    errorCode: error instanceof Error && "code" in error
-                        ? String(error.code) : "extension.recoveryFailed",
+                    errorCode:
+                        error instanceof Error && "code" in error
+                            ? String(error.code)
+                            : "extension.recoveryFailed",
                 });
             });
         });
@@ -1140,12 +1086,14 @@ export class ExtensionHost {
             throw extensionNotActive(id);
         const now = Date.now();
         const last = this.#recoveryAttempts.get(id);
-        const attempts = last !== undefined && now - last.at < 60_000
-            ? last.attempts : 0;
+        const attempts = last !== undefined && now - last.at < 60_000 ? last.attempts : 0;
         const cooldown = attempts === 0 ? 0 : Math.min(250 * 2 ** (attempts - 1), 10_000);
         if (last !== undefined && now - last.at < cooldown)
-            throw extensionFailure(id, previous.generation,
-                previous.faultError ?? new Error("Extension recovery cooling down."));
+            throw extensionFailure(
+                id,
+                previous.generation,
+                previous.faultError ?? new Error("Extension recovery cooling down."),
+            );
         this.#recoveryAttempts.set(id, { attempts: attempts + 1, at: now });
         let replacement: ExtensionGeneration | undefined;
         try {
@@ -1157,15 +1105,19 @@ export class ExtensionHost {
             this.#publish(id, replacement);
             this.#failures.delete(id);
             this.#runtimeFailures.delete(id);
-            this.#appendExtensionEvent(id, "extension.recovered", "info", { generation: previous.generation });
+            this.#appendExtensionEvent(id, "extension.recovered", "info", {
+                generation: previous.generation,
+            });
         } catch (error) {
             let failure = error;
             if (replacement !== undefined && this.#active.get(id) !== replacement) {
                 try {
                     await this.#retirement.retire(id, replacement);
                 } catch (cleanupError) {
-                    failure = new AggregateError([error, cleanupError],
-                        `Extension ${id} recovery failed and candidate cleanup was incomplete.`);
+                    failure = new AggregateError(
+                        [error, cleanupError],
+                        `Extension ${id} recovery failed and candidate cleanup was incomplete.`,
+                    );
                 }
             }
             this.#recordFailure(id, previous.generation, failure);
@@ -1199,16 +1151,18 @@ export class ExtensionHost {
             this.#runtimeFailures.set(id, failure);
             this.#dirtyIds.add(id);
         }
-        this.#appendExtensionEvent(id, retirement ? "extension.retirementFailed" : "extension.failed", "error", {
-            ...(generation === undefined ? {} : { generation }),
-            message: failure.message,
-        });
+        this.#appendExtensionEvent(
+            id,
+            retirement ? "extension.retirementFailed" : "extension.failed",
+            "error",
+            {
+                ...(generation === undefined ? {} : { generation }),
+                message: failure.message,
+            },
+        );
     }
 
-    async #wantsEagerActivation(
-        id: string,
-        manifest: ExtensionManifest,
-    ): Promise<boolean> {
+    async #wantsEagerActivation(id: string, manifest: ExtensionManifest): Promise<boolean> {
         if (manifest.activation !== "eager") return false;
         if (this.#shouldActivateEager === undefined) return true;
         return await this.#shouldActivateEager(id, manifest);
@@ -1221,17 +1175,9 @@ export class ExtensionHost {
 
     #assertRunning(): void {
         if (!this.#started)
-            throw extensionFailure(
-                "host",
-                undefined,
-                new Error("Extension host has not started."),
-            );
+            throw extensionFailure("host", undefined, new Error("Extension host has not started."));
         if (this.#stopping)
-            throw extensionFailure(
-                "host",
-                undefined,
-                new Error("Extension host is stopping."),
-            );
+            throw extensionFailure("host", undefined, new Error("Extension host is stopping."));
     }
 
     async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -1257,9 +1203,13 @@ function assertRegistrationIdentity(
     expected: Pick<ExtensionCatalogRegistration, "extensionId" | "declaration">,
     current: ExtensionCatalogRegistration,
 ): void {
-    if (expected.extensionId !== current.extensionId ||
-        !isDeepStrictEqual(expected.declaration, current.declaration)) {
-        throw new Error(`Extension registration ${current.pointId}/${current.id} declaration changed.`);
+    if (
+        expected.extensionId !== current.extensionId ||
+        !isDeepStrictEqual(expected.declaration, current.declaration)
+    ) {
+        throw new Error(
+            `Extension registration ${current.pointId}/${current.id} declaration changed.`,
+        );
     }
 }
 

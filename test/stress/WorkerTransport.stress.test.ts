@@ -63,10 +63,7 @@ test("stress: real Rust Worker keeps multiplexed TCP and process streams stable"
         host: instanceName,
         connectChannel: (signal) => connection.connect(signal),
     });
-    const services = new WorkerTunnel(
-        endpoint,
-        `${instanceName}-worker`,
-    );
+    const services = new WorkerTunnel(endpoint, `${instanceName}-worker`);
     const echoServer = createServer((socket) => socket.pipe(socket));
 
     t.after(async () => {

@@ -112,7 +112,8 @@ export class TerminalHandoffWatcher {
                     state.lastSeq = await this.#options.readCursor(instance);
                     if (state.lastSeq === undefined) {
                         signal.throwIfAborted();
-                        initialCursor ??= (await this.#options.instanceObserve.snapshot(instance)).lastSeq;
+                        initialCursor ??= (await this.#options.instanceObserve.snapshot(instance))
+                            .lastSeq;
                         await acknowledge(initialCursor);
                     }
                 }
@@ -141,7 +142,9 @@ export class TerminalHandoffWatcher {
             const pending = tail.then(async () => {
                 if (!signal.aborted) await work();
             });
-            tail = pending.catch((error: unknown) => { attempt.abort(error); });
+            tail = pending.catch((error: unknown) => {
+                attempt.abort(error);
+            });
             return pending;
         };
         let failure: { error: unknown } | undefined;
@@ -149,19 +152,21 @@ export class TerminalHandoffWatcher {
             await this.#options.instanceObserve.watchEvents(instance, {
                 eventTypes: [TERMINAL_CONTROL_RELEASED_EVENT],
                 fromSeq,
-                onEvent: (event) => deliver(async () => {
-                    if (event.seq <= state.lastSeq!) return;
-                    await this.#handleEvent(instance, event, signal);
-                    await acknowledge(event.seq);
-                }),
-                onGap: (gap) => deliver(async () => {
-                    if (!validGap(gap)) throw new Error("Invalid terminal handoff stream gap");
-                    if (gap.lastSeq < state.lastSeq!) state.resetSeq = gap.nextSeq - 1;
-                    if (state.resetSeq !== undefined || gap.nextSeq > state.lastSeq! + 1) {
-                        // Only the prefix before the oldest retained event is lost.
-                        await acknowledge(gap.nextSeq - 1);
-                    }
-                }),
+                onEvent: (event) =>
+                    deliver(async () => {
+                        if (event.seq <= state.lastSeq!) return;
+                        await this.#handleEvent(instance, event, signal);
+                        await acknowledge(event.seq);
+                    }),
+                onGap: (gap) =>
+                    deliver(async () => {
+                        if (!validGap(gap)) throw new Error("Invalid terminal handoff stream gap");
+                        if (gap.lastSeq < state.lastSeq!) state.resetSeq = gap.nextSeq - 1;
+                        if (state.resetSeq !== undefined || gap.nextSeq > state.lastSeq! + 1) {
+                            // Only the prefix before the oldest retained event is lost.
+                            await acknowledge(gap.nextSeq - 1);
+                        }
+                    }),
                 signal,
             });
         } catch (error) {
@@ -173,8 +178,14 @@ export class TerminalHandoffWatcher {
         if (attempt.signal.aborted) throw attempt.signal.reason;
         if (signal.aborted || failure === undefined) return;
         const gap = readStreamGap(failure.error);
-        if (gap === undefined || gap.fromSeq !== fromSeq || state.lastSeq !== fromSeq - 1 ||
-            !validGap(gap) || (fromSeq >= gap.nextSeq && fromSeq <= gap.lastSeq + 1)) throw failure.error;
+        if (
+            gap === undefined ||
+            gap.fromSeq !== fromSeq ||
+            state.lastSeq !== fromSeq - 1 ||
+            !validGap(gap) ||
+            (fromSeq >= gap.nextSeq && fromSeq <= gap.lastSeq + 1)
+        )
+            throw failure.error;
         // Initial subscription failed. Reconnect at the oldest retained
         // event, also when the source reports that the old cursor is ahead.
         // A failed reset write must not reopen the new source at the old
@@ -195,17 +206,27 @@ export class TerminalHandoffWatcher {
         const data = event.data as Record<string, ExtensionJsonValue>;
         // seq is scoped to the event log; include release identity so a
         // replacement log reusing a sequence does not reuse the old receipt.
-        const id = JSON.stringify([event.seq, event.at, payload.terminalId, data.generation, data.releasedAt]);
+        const id = JSON.stringify([
+            event.seq,
+            event.at,
+            payload.terminalId,
+            data.generation,
+            data.releasedAt,
+        ]);
         const targetWorkspace = normalizeWorkspace(payload.workspace);
         await this.#options.queue(instance, id, formatHandoffComment(payload), async () => {
             signal.throwIfAborted();
             const contexts = await observe.list({ instance, status: "active" });
             signal.throwIfAborted();
-            return selectHandoffRecipient(contexts.filter((ctx) =>
-                ctx.environments.some(
-                    (env) => env.instance === instance && normalizeWorkspace(env.workspace) === targetWorkspace,
+            return selectHandoffRecipient(
+                contexts.filter((ctx) =>
+                    ctx.environments.some(
+                        (env) =>
+                            env.instance === instance &&
+                            normalizeWorkspace(env.workspace) === targetWorkspace,
+                    ),
                 ),
-            ))?.ctxId;
+            )?.ctxId;
         });
     }
 
@@ -247,18 +268,12 @@ interface ControlReleasedPayload {
 function parseReleasePayload(
     data: ExtensionJsonValue | undefined,
 ): ControlReleasedPayload | undefined {
-    if (typeof data !== "object" || data === null || Array.isArray(data))
-        return undefined;
-    if (typeof data.terminalId !== "string" || data.terminalId.length === 0)
-        return undefined;
+    if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+    if (typeof data.terminalId !== "string" || data.terminalId.length === 0) return undefined;
     return {
         ...(typeof data.cols === "number" ? { cols: data.cols } : {}),
-        ...(typeof data.cwd === "string" && data.cwd.length > 0
-            ? { cwd: data.cwd }
-            : {}),
-        ...(typeof data.name === "string" && data.name.length > 0
-            ? { name: data.name }
-            : {}),
+        ...(typeof data.cwd === "string" && data.cwd.length > 0 ? { cwd: data.cwd } : {}),
+        ...(typeof data.name === "string" && data.name.length > 0 ? { name: data.name } : {}),
         ...(typeof data.rows === "number" ? { rows: data.rows } : {}),
         terminalId: data.terminalId,
         ...(typeof data.workspace === "string" && data.workspace.length > 0
@@ -270,10 +285,11 @@ function parseReleasePayload(
 function selectHandoffRecipient(
     contexts: readonly ExtensionContextRecord[],
 ): ExtensionContextRecord | undefined {
-    return [...contexts].sort((left, right) =>
-        right.lastAccessedAt.localeCompare(left.lastAccessedAt) ||
-        right.createdAt.localeCompare(left.createdAt) ||
-        left.ctxId.localeCompare(right.ctxId),
+    return [...contexts].sort(
+        (left, right) =>
+            right.lastAccessedAt.localeCompare(left.lastAccessedAt) ||
+            right.createdAt.localeCompare(left.createdAt) ||
+            left.ctxId.localeCompare(right.ctxId),
     )[0];
 }
 
@@ -293,9 +309,7 @@ function formatHandoffComment(payload: ControlReleasedPayload): string {
     return `[Terminal handoff] Human released control of terminal ${label}${suffix}. If this terminal belongs to your current task, inspect its screen with task_inspect before resuming. Only send input if your task needs it; when using task_input, omit any pre-handoff cursor to anchor at the latest output.`;
 }
 
-function normalizeWorkspace(
-    workspace: string | undefined,
-): string | undefined {
+function normalizeWorkspace(workspace: string | undefined): string | undefined {
     if (workspace === undefined || workspace.length === 0) return undefined;
     if (workspace === "/") return "/";
     const trimmed = workspace.replace(/\/+$/u, "");
@@ -303,6 +317,10 @@ function normalizeWorkspace(
 }
 
 function validGap(gap: { lastSeq: number; nextSeq: number }): boolean {
-    return Number.isSafeInteger(gap.lastSeq) && Number.isSafeInteger(gap.nextSeq) &&
-        gap.nextSeq >= 1 && gap.nextSeq <= gap.lastSeq + 1;
+    return (
+        Number.isSafeInteger(gap.lastSeq) &&
+        Number.isSafeInteger(gap.nextSeq) &&
+        gap.nextSeq >= 1 &&
+        gap.nextSeq <= gap.lastSeq + 1
+    );
 }

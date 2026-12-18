@@ -93,9 +93,7 @@ export class EnvelopeCodec {
         if (this.#channel.closed || chunk.byteLength === 0) return;
         this.#append(chunk);
         while (this.#start < this.#end) {
-            const decoded = decodeWireEnvelope(
-                this.#buffer.subarray(this.#start, this.#end),
-            );
+            const decoded = decodeWireEnvelope(this.#buffer.subarray(this.#start, this.#end));
             if (decoded === undefined) break;
             for (const listener of this.#listeners) listener(decoded.envelope);
             if (this.#channel.closed) return;
@@ -113,7 +111,8 @@ export class EnvelopeCodec {
             this.#releaseTimer !== undefined ||
             this.#buffer.byteLength <= MAX_RETAINED_BUFFER_SIZE ||
             this.#end - this.#start > MAX_RETAINED_BUFFER_SIZE
-        ) return;
+        )
+            return;
         // Amortize large-buffer reuse during bursts rather than reallocating it
         // for every large Envelope. At most one release is pending per link.
         this.#releaseTimer = setTimeout(() => {
@@ -122,7 +121,8 @@ export class EnvelopeCodec {
                 this.#channel.closed ||
                 this.#buffer.byteLength <= MAX_RETAINED_BUFFER_SIZE ||
                 this.#end - this.#start > MAX_RETAINED_BUFFER_SIZE
-            ) return;
+            )
+                return;
             const unread = this.#buffer.subarray(this.#start, this.#end);
             let capacity = IDLE_RETAINED_BUFFER_SIZE;
             while (capacity < unread.byteLength) capacity *= 2;
@@ -141,8 +141,7 @@ export class EnvelopeCodec {
             let capacity = this.#buffer.byteLength;
             while (capacity < required) capacity *= 2;
             const next = new Uint8Array(capacity);
-            if (unread > 0)
-                next.set(this.#buffer.subarray(this.#start, this.#end), 0);
+            if (unread > 0) next.set(this.#buffer.subarray(this.#start, this.#end), 0);
             this.#buffer = next;
             this.#start = 0;
             this.#end = unread;

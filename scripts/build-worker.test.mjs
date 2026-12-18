@@ -31,8 +31,7 @@ for (const target of [
         cargoSubcommand: "build",
         extraEnv: {
             AR_aarch64_linux_android: "/fake/ndk/llvm-ar",
-            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER:
-                "/fake/ndk/aarch64-linux-android28-clang",
+            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: "/fake/ndk/aarch64-linux-android28-clang",
             CC_aarch64_linux_android: "/fake/ndk/aarch64-linux-android28-clang",
         },
         key: "android-arm64",
@@ -42,8 +41,7 @@ for (const target of [
         cargoSubcommand: "build",
         extraEnv: {
             AR_x86_64_linux_android: "/fake/ndk/llvm-ar",
-            CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER:
-                "/fake/ndk/x86_64-linux-android28-clang",
+            CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER: "/fake/ndk/x86_64-linux-android28-clang",
             CC_x86_64_linux_android: "/fake/ndk/x86_64-linux-android28-clang",
         },
         key: "android-x64",
@@ -61,10 +59,7 @@ for (const target of [
             assert.ok(cargoArgs.includes("--release"));
             assert.equal(valueAfter(cargoArgs, "--target"), target.rustTarget);
             if (target.cargoSubcommand === "zigbuild") {
-                const commands = await readFile(
-                    resolve(fixture.root, "cargo-history"),
-                    "utf8",
-                );
+                const commands = await readFile(resolve(fixture.root, "cargo-history"), "utf8");
                 assert.match(commands, /^zigbuild --help$/m);
                 assert.doesNotMatch(commands, /^install /m);
             }
@@ -139,14 +134,8 @@ function runFixture(fixture, args, extraEnv = {}) {
             ...process.env,
             ...extraEnv,
             BUILD_WORKER_TEST_ROOT: fixture.root,
-            PORTABLE_DEVSHELL_BUILD_CARGO: JSON.stringify([
-                process.execPath,
-                fixture.cargoScript,
-            ]),
-            PORTABLE_DEVSHELL_BUILD_ZIG: JSON.stringify([
-                process.execPath,
-                fixture.zigScript,
-            ]),
+            PORTABLE_DEVSHELL_BUILD_CARGO: JSON.stringify([process.execPath, fixture.cargoScript]),
+            PORTABLE_DEVSHELL_BUILD_ZIG: JSON.stringify([process.execPath, fixture.zigScript]),
         },
         windowsHide: true,
     });

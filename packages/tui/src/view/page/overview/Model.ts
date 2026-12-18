@@ -1,7 +1,6 @@
 import { Format } from "@portable-devshell/shared";
 
-export type TuiOverviewTone =
-    "normal" | "muted" | "accent" | "success" | "warning" | "danger";
+export type TuiOverviewTone = "normal" | "muted" | "accent" | "success" | "warning" | "danger";
 
 export interface TuiOverviewMeterModel {
     readonly detail: string;
@@ -67,9 +66,7 @@ export interface TuiOverviewPresentation {
     readonly query: string;
 }
 
-export const formatOverviewDuration = (seconds: number): string =>
-    Format.duration(seconds, "—");
+export const formatOverviewDuration = (seconds: number): string => Format.duration(seconds, "—");
 export const formatOverviewPercent = (value: number | undefined): string =>
     Format.percent(value, "—");
-export const formatOverviewBytes = (bytes: number): string =>
-    Format.bytes(bytes, "0 B");
+export const formatOverviewBytes = (bytes: number): string => Format.bytes(bytes, "0 B");

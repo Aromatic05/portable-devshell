@@ -47,9 +47,7 @@ export async function readCompleteTextFile(
 
         const content = typeof file?.content === "string" ? file.content : "";
         const resolvedView =
-            file?.view === "raw" || file?.view === "content"
-                ? file.view
-                : undefined;
+            file?.view === "raw" || file?.view === "content" ? file.view : undefined;
 
         if (decodeMode === undefined) {
             if (resolvedView === "raw") {
@@ -57,9 +55,7 @@ export async function readCompleteTextFile(
             } else if (resolvedView === "content" || activeView === "content") {
                 decodeMode = "numbered";
             } else {
-                decodeMode = isNumberedContentPayload(content)
-                    ? "numbered"
-                    : "raw";
+                decodeMode = isNumberedContentPayload(content) ? "numbered" : "raw";
             }
         }
 
@@ -71,12 +67,8 @@ export async function readCompleteTextFile(
             appendNumberedLines(numberedLines, content, path);
         }
 
-        const next =
-            typeof file?.nextSelector === "string"
-                ? file.nextSelector
-                : undefined;
-        selector =
-            next !== undefined && /^\d+$/u.test(next) ? `${next}:raw` : next;
+        const next = typeof file?.nextSelector === "string" ? file.nextSelector : undefined;
+        selector = next !== undefined && /^\d+$/u.test(next) ? `${next}:raw` : next;
     } while (selector !== undefined);
 
     const text =
@@ -112,9 +104,7 @@ async function readFilePage(
                 operationId,
             ),
         );
-        return Array.isArray(result?.files)
-            ? asRecord(result.files[0])
-            : undefined;
+        return Array.isArray(result?.files) ? asRecord(result.files[0]) : undefined;
     } catch (error) {
         if (view === "raw") return undefined;
         throw error;
@@ -129,18 +119,12 @@ function isNumberedContentPayload(content: string): boolean {
     return nonEmpty.every((line) => /^\d+:/u.test(line));
 }
 
-function appendNumberedLines(
-    lines: Map<number, string>,
-    content: string,
-    path: string,
-): void {
+function appendNumberedLines(lines: Map<number, string>, content: string, path: string): void {
     for (const line of content.split("\n")) {
         if (line.length === 0) continue;
         const match = /^(\d+):(.*)$/u.exec(line);
         if (match === null) {
-            throw new Error(
-                `file_read returned malformed context content for ${path}.`,
-            );
+            throw new Error(`file_read returned malformed context content for ${path}.`);
         }
         lines.set(Number(match[1]), match[2] ?? "");
     }
@@ -148,9 +132,7 @@ function appendNumberedLines(
 
 export function normalizeResourcePath(path: string): string {
     const normalized = path.replaceAll("\\", "/");
-    return normalized.startsWith("./")
-        ? normalized
-        : `./${normalized.replace(/^\/+/, "")}`;
+    return normalized.startsWith("./") ? normalized : `./${normalized.replace(/^\/+/, "")}`;
 }
 
 export function resourceBasename(path: string): string {
@@ -158,14 +140,9 @@ export function resourceBasename(path: string): string {
     return normalized.slice(normalized.lastIndexOf("/") + 1);
 }
 
-export function remoteProjectPath(
-    target: DevshellPiTarget,
-    path: string,
-): string {
+export function remoteProjectPath(target: DevshellPiTarget, path: string): string {
     const separator = remoteSeparator(target.workspace);
-    const relative = normalizeResourcePath(path)
-        .slice(2)
-        .replaceAll("/", separator);
+    const relative = normalizeResourcePath(path).slice(2).replaceAll("/", separator);
     const workspace = target.workspace.replace(/[\\/]+$/u, "");
     return workspace.length === 0
         ? `${separator}${relative}`
@@ -179,9 +156,7 @@ export function remoteSeparator(workspace: string): "\\" | "/" {
 export function remoteDirname(path: string): string {
     const separator = remoteSeparator(path);
     const index = path.lastIndexOf(separator);
-    return index <= 0
-        ? path.slice(0, Math.max(index, 1))
-        : path.slice(0, index);
+    return index <= 0 ? path.slice(0, Math.max(index, 1)) : path.slice(0, index);
 }
 
 export function remoteBasename(path: string): string {
@@ -189,18 +164,13 @@ export function remoteBasename(path: string): string {
     return path.slice(path.lastIndexOf(separator) + 1);
 }
 
-export function remoteContextPath(
-    target: DevshellPiTarget,
-    name: string,
-): string {
+export function remoteContextPath(target: DevshellPiTarget, name: string): string {
     const separator = remoteSeparator(target.workspace);
     const workspace = target.workspace.replace(/[\\/]+$/u, "");
     return `${target.instance}:${workspace}${separator}${name}`;
 }
 
-export function asRecord(
-    value: unknown,
-): Record<string, unknown> | undefined {
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
     return typeof value === "object" && value !== null && !Array.isArray(value)
         ? (value as Record<string, unknown>)
         : undefined;

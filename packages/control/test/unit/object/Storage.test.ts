@@ -12,7 +12,10 @@ test("state node CAS serializes writes and rejects stale revisions", async (t) =
 
     const before = registry.revision;
     assert.equal(await node.cas(1, () => 2), 2);
-    await assert.rejects(node.cas(1, () => 3), /Stale revision/);
+    await assert.rejects(
+        node.cas(1, () => 3),
+        /Stale revision/,
+    );
     assert.equal(node.get(), 2);
     assert.equal(registry.revision, before + 1);
 });
@@ -23,10 +26,22 @@ test("secret-ephemeral nodes stay strictly in memory and wipe when parent contex
     const file = join(dir, "control.sqlite3");
     const registry = new ObjectRegistry(file);
     const instanceId = "00000000-0000-4000-8000-0000000000aa";
-    registry.upsertInstance({ enabled: true, id: instanceId, name: "box", provider: "local", remoteAcl: [] });
+    registry.upsertInstance({
+        enabled: true,
+        id: instanceId,
+        name: "box",
+        provider: "local",
+        remoteAcl: [],
+    });
     registry.upsertContext({ ctxId: "ctx-1", entryInstanceId: instanceId });
 
-    const secret = registry.state("/contexts/ctx-1/secrets", "context.secrets", { token: "top-secret" }, "secret-ephemeral", { ownerCtxId: "ctx-1" });
+    const secret = registry.state(
+        "/contexts/ctx-1/secrets",
+        "context.secrets",
+        { token: "top-secret" },
+        "secret-ephemeral",
+        { ownerCtxId: "ctx-1" },
+    );
     assert.equal(registry.getState("/contexts/ctx-1/secrets"), undefined);
     assert.deepEqual(secret.get(), { token: "top-secret" });
 
@@ -53,7 +68,10 @@ test("evicted stream keeps high-water mark across restart and rename; replacemen
     events.append("recovered", "info", null);
     registry.sweep();
     assert.equal(events.read({ fromSeq: 1 }).gap, true);
-    assert.deepEqual(events.read().events.map((entry) => entry.type), ["recovered"]);
+    assert.deepEqual(
+        events.read().events.map((entry) => entry.type),
+        ["recovered"],
+    );
     registry.sweep(Date.now() + 20_000);
     registry.dispose();
 
@@ -69,7 +87,10 @@ test("evicted stream keeps high-water mark across restart and rename; replacemen
     const renamed = restored.stream("/b/events", "log", "one", quota);
     assert.equal(renamed.read({ fromSeq: 2 }).gap, true);
     assert.equal(renamed.append("connected", "info", null), 3);
-    assert.deepEqual(newAtOldPath.read().events.map((entry) => entry.type), ["other"]);
+    assert.deepEqual(
+        newAtOldPath.read().events.map((entry) => entry.type),
+        ["other"],
+    );
 
     restored.removeControlObject("/b/events");
     const replacement = restored.stream("/b/events", "log", "two", quota);

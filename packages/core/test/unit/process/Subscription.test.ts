@@ -10,10 +10,7 @@ import type {
     JsonValue,
     MessageStream,
 } from "@portable-devshell/shared";
-import {
-    asInstanceName,
-    ProcessSubscriptionManager,
-} from "@portable-devshell/shared";
+import { asInstanceName, ProcessSubscriptionManager } from "@portable-devshell/shared";
 
 test("ProcessSubscriptionManager returns snapshot lastSeq and pushes sequenced events", async () => {
     const manager = new ProcessSubscriptionManager(5);
@@ -22,22 +19,12 @@ test("ProcessSubscriptionManager returns snapshot lastSeq and pushes sequenced e
 
     const harness = createStreamContext("conn-1", "subscribe-1");
 
-    await manager.subscribe(
-        harness.stream,
-        harness.context,
-        "alpha",
-        worker,
-        1,
-    );
+    await manager.subscribe(harness.stream, harness.context, "alpha", worker, 1);
 
     assert.equal(harness.messages[0]?.name, "seed");
+    assert.equal((harness.messages[0]?.payload as { lastSeq?: number })?.lastSeq, 1);
     assert.equal(
-        (harness.messages[0]?.payload as { lastSeq?: number })?.lastSeq,
-        1,
-    );
-    assert.equal(
-        (harness.messages[0]?.payload as { events?: Array<{ seq: number }> })
-            ?.events?.[0]?.seq,
+        (harness.messages[0]?.payload as { events?: Array<{ seq: number }> })?.events?.[0]?.seq,
         1,
     );
 
@@ -56,13 +43,7 @@ test("ProcessSubscriptionManager transports multi-segment event types through va
     await worker.start();
     const harness = createStreamContext("conn-context", "subscribe-context");
 
-    await manager.subscribe(
-        harness.stream,
-        harness.context,
-        "alpha",
-        worker,
-        1,
-    );
+    await manager.subscribe(harness.stream, harness.context, "alpha", worker, 1);
     worker.emit("context.message.delivered", {
         ctxId: "ctx-a",
         id: "message-a",
@@ -72,8 +53,7 @@ test("ProcessSubscriptionManager transports multi-segment event types through va
 
     assert.equal(harness.messages[1]?.name, "event");
     assert.equal(
-        (harness.messages[1]?.payload as { data?: { ctxId?: string } }).data
-            ?.ctxId,
+        (harness.messages[1]?.payload as { data?: { ctxId?: string } }).data?.ctxId,
         "ctx-a",
     );
     manager.unsubscribeConnection("conn-context");
@@ -88,25 +68,16 @@ test("ProcessSubscriptionManager returns stream.gap when fromSeq is unavailable"
 
     const harness = createStreamContext("conn-2", "subscribe-2");
     await assert.rejects(
-        manager.subscribe(
-            harness.stream,
-            harness.context,
-            "alpha",
-            worker,
-            1,
-        ),
+        manager.subscribe(harness.stream, harness.context, "alpha", worker, 1),
         (error: unknown) => {
             assert.equal((error as { code?: string }).code, "stream.gap");
             assert.equal((error as { retryable?: boolean }).retryable, true);
-            assert.deepEqual(
-                (error as { details?: Record<string, unknown> }).details,
-                {
-                    instance: "alpha",
-                    latestSeq: 2,
-                    oldestAvailableSeq: 2,
-                    requestedFromSeq: 1,
-                },
-            );
+            assert.deepEqual((error as { details?: Record<string, unknown> }).details, {
+                instance: "alpha",
+                latestSeq: 2,
+                oldestAvailableSeq: 2,
+                requestedFromSeq: 1,
+            });
             return true;
         },
     );
@@ -120,13 +91,7 @@ test("ProcessSubscriptionManager emits a non-terminal runtime stream.gap", async
 
     const harness = createStreamContext("conn-3", "subscribe-3");
 
-    await manager.subscribe(
-        harness.stream,
-        harness.context,
-        "alpha",
-        worker,
-        1,
-    );
+    await manager.subscribe(harness.stream, harness.context, "alpha", worker, 1);
     worker.emit("toolCall.completed", { toolName: "bash_run" });
     await waitFor(() => harness.messages.length === 2);
 
@@ -166,13 +131,7 @@ test("ProcessSubscriptionManager does not overlap polls while an event emit is p
         }
     });
 
-    await manager.subscribe(
-        harness.stream,
-        harness.context,
-        "alpha",
-        worker,
-        1,
-    );
+    await manager.subscribe(harness.stream, harness.context, "alpha", worker, 1);
     worker.emit("toolCall.completed", { toolName: "bash_run" });
     t.mock.timers.tick(1);
     await emitStarted;
@@ -206,20 +165,8 @@ test("ProcessSubscriptionManager isolates a throwing subscription poll", async (
     const healthy = createStreamContext("conn-healthy", "subscribe-healthy");
 
     try {
-        await manager.subscribe(
-            bad.stream,
-            bad.context,
-            "bad",
-            throwingWorker,
-            1,
-        );
-        await manager.subscribe(
-            healthy.stream,
-            healthy.context,
-            "healthy",
-            healthyWorker,
-            1,
-        );
+        await manager.subscribe(bad.stream, bad.context, "bad", throwingWorker, 1);
+        await manager.subscribe(healthy.stream, healthy.context, "healthy", healthyWorker, 1);
         failPoll = true;
         healthyWorker.emit("toolCall.completed", { toolName: "bash_run" });
         t.mock.timers.tick(1);
@@ -243,18 +190,12 @@ test("ProcessSubscriptionManager shares the same polling owner with callback wat
     const controller = new AbortController();
     const events: number[] = [];
 
-    const watch = manager.watch(
-        "alpha",
-        worker,
-        2,
-        controller.signal,
-        {
-            onEvent(event) {
-                events.push(event.seq);
-            },
-            onGap() {},
+    const watch = manager.watch("alpha", worker, 2, controller.signal, {
+        onEvent(event) {
+            events.push(event.seq);
         },
-    );
+        onGap() {},
+    });
     worker.emit("todo.updated", { taskId: "task-a" });
     await waitFor(() => events.length === 1);
     controller.abort();
@@ -345,9 +286,7 @@ class FakeWorker {
         return this.#snapshot;
     }
 
-    subscribe(
-        fromSeq = 1,
-    ): InstanceEventStreamGap | InstanceEventStreamSlice {
+    subscribe(fromSeq = 1): InstanceEventStreamGap | InstanceEventStreamSlice {
         const nextSeq = this.#events[0]?.seq ?? this.#lastSeq + 1;
 
         if (fromSeq < nextSeq) {
