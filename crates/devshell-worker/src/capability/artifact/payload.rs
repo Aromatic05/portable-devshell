@@ -1037,25 +1037,15 @@ fn update_manifest_hash(
     entry: &DirectoryEntry,
     content_blake3: Option<&str>,
 ) {
-    hasher.update(&[match entry.entry_type {
-        DirectoryEntryType::Directory => 0,
-        DirectoryEntryType::File => 1,
-    }]);
-    let path = entry.relative_path.as_bytes();
-    hasher.update(&(path.len() as u64).to_be_bytes());
-    hasher.update(path);
-    hasher.update(&entry.mode.to_be_bytes());
-    hasher.update(&entry.size.to_be_bytes());
-    hasher.update(&entry.modified_at_seconds.to_be_bytes());
-    match content_blake3 {
-        Some(value) => {
-            hasher.update(&(value.len() as u64).to_be_bytes());
-            hasher.update(value.as_bytes());
-        }
-        None => {
-            hasher.update(&0u64.to_be_bytes());
-        }
-    };
+    super::update_manifest_entry_hash(
+        hasher,
+        matches!(entry.entry_type, DirectoryEntryType::File),
+        &entry.relative_path,
+        entry.mode,
+        entry.size,
+        entry.modified_at_seconds,
+        content_blake3,
+    );
 }
 
 fn copy_and_hash<R: Read, W: Write>(
