@@ -7,7 +7,7 @@ pub(crate) use devshell_worker_core::instance;
 mod testing;
 #[cfg(test)]
 mod transport_tests;
-mod tool;
+pub(crate) use devshell_tools as tool;
 pub(crate) use devshell_transport as transport;
 
 use instance::InstanceName;

@@ -396,3 +396,56 @@ pub(crate) fn retire(
     }
     Ok(())
 }
+
+impl devshell_worker_core::process_host::ProcessHostClientApi for ProcessHostClient {
+    fn call_rpc(&self, method: &str, value: Value, timeout: Duration) -> Result<Value, RpcError> {
+        ProcessHostClient::call_rpc(self, method, value, timeout)
+    }
+
+    fn call_retained_rpc(
+        &self,
+        method: &str,
+        value: Value,
+        timeout: Duration,
+    ) -> Result<(Value, devshell_worker_core::process_host::ProcessHostLease), RpcError> {
+        ProcessHostClient::call_retained_rpc(self, method, value, timeout).map(|(v, stream)| {
+            (
+                v,
+                Box::new(stream) as devshell_worker_core::process_host::ProcessHostLease,
+            )
+        })
+    }
+
+    fn list(&self) -> Result<Value, String> {
+        ProcessHostClient::list(self)
+    }
+}
+
+pub(crate) struct LocalProcessHostFactory;
+
+impl devshell_worker_core::process_host::ProcessHostFactory for LocalProcessHostFactory {
+    fn ensure(
+        &self,
+        instance: &InstanceName,
+    ) -> Result<std::sync::Arc<dyn devshell_worker_core::process_host::ProcessHostClientApi>, String>
+    {
+        Ok(std::sync::Arc::new(ProcessHostClient::ensure(instance)?))
+    }
+
+    fn connect(
+        &self,
+        instance: &InstanceName,
+    ) -> Result<
+        Option<std::sync::Arc<dyn devshell_worker_core::process_host::ProcessHostClientApi>>,
+        String,
+    > {
+        let paths = InstancePaths::resolve(instance)?;
+        let endpoints = EndpointPaths::resolve(instance)?;
+        Ok(
+            ProcessHostClient::connect(instance, &paths, &endpoints)?.map(|c| {
+                std::sync::Arc::new(c)
+                    as std::sync::Arc<dyn devshell_worker_core::process_host::ProcessHostClientApi>
+            }),
+        )
+    }
+}

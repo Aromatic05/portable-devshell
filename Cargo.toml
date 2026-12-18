@@ -2,6 +2,7 @@
 members = [
     "crates/devshell-worker-core",
     "crates/devshell-transport",
+    "crates/devshell-tools",
     "crates/devshell-worker",
     "crates/devshell-android-container",
 ]

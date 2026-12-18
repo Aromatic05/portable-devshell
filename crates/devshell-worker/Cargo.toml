@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 devshell-worker-core = { path = "../devshell-worker-core" }
 devshell-transport = { path = "../devshell-transport" }
+devshell-tools = { path = "../devshell-tools" }
 base64 = "0.23"
 blake3 = { version = "1.8.3", features = ["pure"] }
 cap-std = "4.0.2"

@@ -149,31 +149,7 @@ pub(crate) const MIN_TERMINAL_DIMENSION: u16 = 1;
 pub(crate) const MAX_TERMINAL_DIMENSION: u16 = 1000;
 pub(crate) const MAX_TERMINAL_NAME_LEN: usize = 64;
 
-pub(crate) fn validate_terminal_name(name: &str) -> Result<(), &'static str> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > MAX_TERMINAL_NAME_LEN
-        || !bytes[0].is_ascii_alphanumeric()
-        || !bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(
-            "name must be 1-64 ASCII alphanumeric or ._- characters starting with alphanumeric",
-        );
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_terminal_dimensions(cols: u16, rows: u16) -> Result<(), &'static str> {
-    if !(MIN_TERMINAL_DIMENSION..=MAX_TERMINAL_DIMENSION).contains(&cols) {
-        return Err("cols must be between 1 and 1000");
-    }
-    if !(MIN_TERMINAL_DIMENSION..=MAX_TERMINAL_DIMENSION).contains(&rows) {
-        return Err("rows must be between 1 and 1000");
-    }
-    Ok(())
-}
+pub(crate) use devshell_worker_core::process_host::{validate_terminal_dimensions, validate_terminal_name};
 
 pub(super) fn validate_dimensions(cols: u16, rows: u16) -> Result<(), RpcError> {
     validate_terminal_dimensions(cols, rows).map_err(invalid)
