@@ -152,7 +152,7 @@ pub(super) fn start_installed_worker_locked(
         security_mode: process::current_security_mode(),
         worker_sha256: None,
     };
-    crate::cli::instance::lifecycle::start::start_daemon_executable(
+    crate::host::lifecycle::start::start_daemon_executable(
         instance, paths, sockets, &runtime, binary,
     )
 }

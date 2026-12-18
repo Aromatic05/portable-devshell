@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::capability::process::client::discover_instance_names;
-use crate::cli::instance::observe::status;
+use super::status;
 use crate::daemon::process::{self, DaemonState, lifecycle::shutdown};
 use crate::instance::{InstanceLock, InstanceName, read_config};
 use crate::instance::storage::{InstancePaths, ensure_dir};

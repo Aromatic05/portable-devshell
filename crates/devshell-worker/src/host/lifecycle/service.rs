@@ -163,7 +163,7 @@ pub fn stop_service(instance: &InstanceName) -> Result<ServiceStatus, String> {
     let definition = require_owned_definition(&paths, instance)?;
     let runner = &SystemCommandRunner;
     change_native_service(runner, &definition, instance.as_str(), false)?;
-    crate::cli::instance::lifecycle::stop::stop_instance(instance)?;
+    crate::host::lifecycle::stop::stop_instance(instance)?;
     Ok(status_with_runner(runner, &paths, instance.as_str()))
 }
 

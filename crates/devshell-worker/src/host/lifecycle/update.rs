@@ -2,9 +2,14 @@
 use crate::capability::rpc::bridge::send_request_with_timeout;
 #[cfg(not(target_os = "android"))]
 use crate::capability::rpc::request::RpcRequest;
-use crate::cli::UpgradeRestartArgs;
+#[derive(Debug, Clone)]
+pub struct UpgradeRestartOptions {
+    pub instance: String,
+    pub expected_pid: u32,
+    pub expected_generation: u64,
+}
 #[cfg(not(target_os = "android"))]
-use crate::cli::instance::lifecycle::{start, stop};
+use crate::host::lifecycle::{start, stop};
 #[cfg(not(target_os = "android"))]
 use crate::daemon::log::append_log;
 #[cfg(not(target_os = "android"))]
@@ -26,7 +31,7 @@ use crate::transport::reverse::state;
 
 /// Run by the *new* Worker binary, detached from the old Reverse connection.
 /// The old executable remains available until the replacement is running.
-pub fn restart(args: UpgradeRestartArgs) -> Result<String, String> {
+pub fn restart(args: UpgradeRestartOptions) -> Result<String, String> {
     #[cfg(target_os = "android")]
     {
         let _ = args;
@@ -65,7 +70,7 @@ pub fn restart(args: UpgradeRestartArgs) -> Result<String, String> {
 
 #[cfg(not(target_os = "android"))]
 fn restart_locked(
-    args: &UpgradeRestartArgs,
+    args: &UpgradeRestartOptions,
     instance: &InstanceName,
     paths: &InstancePaths,
     sockets: &EndpointPaths,

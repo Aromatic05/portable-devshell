@@ -6,7 +6,7 @@ use ureq::Agent;
 use url::Url;
 
 use crate::capability::rpc::path::protocol_path;
-use crate::cli::instance::observe::status::local_hostname;
+use super::status::local_hostname;
 use crate::daemon::process::{self, DaemonState};
 use crate::host::lifecycle::install::{install_current_binary, start_installed_worker};
 use crate::host::lifecycle::service::{self, ServiceStatus};
@@ -365,7 +365,7 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
         // then re-acquire for the config write.
         let preflight_held = held_lock.take();
         drop(preflight_held);
-        crate::cli::instance::lifecycle::stop::stop_instance(&instance)?;
+        crate::host::lifecycle::stop::stop_instance(&instance)?;
         // Keep persisted user config, logs and artifacts across re-enrollment.
         crate::capability::process::client::retire(&instance, &paths, &socket_paths)?;
         let _lock = InstanceLock::acquire(&paths)?;
@@ -522,7 +522,7 @@ fn rollback_invite_runtime(enrollment: &EnrollmentResponse) -> Result<(), String
     super::service::supervisor::mark_stopped_by_user(&paths);
     match process::daemon_state(&paths, &sockets) {
         DaemonState::Running => {
-            crate::cli::instance::lifecycle::stop::stop_running_daemon(&paths, &sockets)?;
+            crate::host::lifecycle::stop::stop_running_daemon(&paths, &sockets)?;
         }
         DaemonState::Stale => {
             crate::daemon::process::lifecycle::shutdown::stop_stale_daemon(
