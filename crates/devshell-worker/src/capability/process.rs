@@ -9,5 +9,4 @@ mod resource;
 mod screen;
 pub mod shell;
 
-pub(crate) use output::{CaptureBounds, CaptureSnapshot};
 pub(crate) use protocol::{validate_terminal_dimensions, validate_terminal_name};
