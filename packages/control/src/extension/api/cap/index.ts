@@ -1,115 +1,56 @@
-import type {
-    ExtensionConfigDeclaration,
-    ExtensionContext,
-    ExtensionManifest,
-} from "@portable-devshell/extension";
+import type { ExtensionConfigDeclaration, ExtensionContext, ExtensionManifest } from "@portable-devshell/extension";
 import type { ExtensionArtifactCapability } from "@portable-devshell/extension/artifact";
 import type { ExtensionAssetCapability } from "@portable-devshell/extension/asset";
-import type { ExtensionDatabaseCapability } from "@portable-devshell/extension/database";
 import type { ExtensionContextObserveCapability } from "@portable-devshell/extension/context";
+import type { ExtensionDatabaseCapability } from "@portable-devshell/extension/database";
 import type {
     ExtensionInstanceEventPublishCapability,
     ExtensionInstanceManageCapability,
     ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
-import type { ExtensionProcessCapability } from "@portable-devshell/extension/process";
 import type { ExtensionObjectCapability } from "@portable-devshell/extension/object";
+import type { ExtensionProcessCapability } from "@portable-devshell/extension/process";
 import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
 import type { ExtensionWorkerCapability } from "@portable-devshell/extension/worker";
+import type { InstanceRuntimeTransport, ToolCallQuery, ToolCallRecord } from "@portable-devshell/shared";
 import type { InstanceRegistry } from "../../../instance/Api.js";
-import type {
-    InstanceRuntimeTransport,
-    ToolCallQuery,
-    ToolCallRecord,
-} from "@portable-devshell/shared";
 
-import type { ExtensionConfigRuntime } from "./config/index.js";
 import { ExtensionAssetCapabilityControl } from "./asset/index.js";
+import type { ExtensionConfigRuntime } from "./config/index.js";
 import { ExtensionDatabaseCapabilityControl } from "./database/index.js";
 import { ExtensionInstanceEventPublishCapabilityControl } from "./instance/index.js";
 import { ExtensionProcessCapabilityControl } from "./process/index.js";
-import { ExtensionWorkerProcessControl } from "./worker/Process.js";
 import { projectExtensionCapabilities } from "./Projection.js";
-import {
-    ExtensionToolCallHistoryCapabilityControl,
-    type ExtensionToolCallDecorator,
-} from "./toolcall/index.js";
+import { ExtensionToolCallHistoryCapabilityControl, type ExtensionToolCallDecorator } from "./toolcall/index.js";
+import { ExtensionWorkerProcessControl } from "./worker/Process.js";
 
 export interface ExtensionWorkerRuntime extends ExtensionWorkerCapability {
     closeAll(): Promise<void>;
     retireInstance(instance: string): Promise<void>;
 }
+export interface ExtensionProcessRuntime extends ExtensionProcessCapability { closeAll(): Promise<void>; }
+export interface ExtensionDatabaseRuntime extends ExtensionDatabaseCapability { closeAll(): void; }
 
-export interface ExtensionProcessRuntime extends ExtensionProcessCapability {
-    closeAll(): Promise<void>;
-}
-
-export interface ExtensionDatabaseRuntime extends ExtensionDatabaseCapability {
-    closeAll(): void;
-}
+type ScopedCapInput = { allowed: boolean; extensionId: string; generation: string };
 
 export interface ExtensionCapabilityAssemblerOptions {
-    artifactFactory?: (input: {
-        allowed: boolean;
-        extensionId: string;
-        generation: string;
-    }) => ExtensionArtifactCapability;
-    assetsFactory?: (input: {
-        allowed: boolean;
-        runtimeAssets: boolean;
-        dataDirectory: string;
-        extensionId: string;
-        generation: string;
-    }) => ExtensionAssetCapability;
-    configFactory?: (input: {
-        declaration: ExtensionConfigDeclaration;
-        extensionId: string;
-        generation: string;
-        stateDirectory: string;
-    }) => ExtensionConfigRuntime;
-    contextObserveFactory?: (input: {
-        allowed: boolean;
-        extensionId: string;
-        generation: string;
-    }) => ExtensionContextObserveCapability;
-    instanceFactory?: (input: {
-        manageAllowed: boolean;
-        observeAllowed: boolean;
-        extensionId: string;
-        generation: string;
-    }) => {
+    artifactFactory?: (input: ScopedCapInput) => ExtensionArtifactCapability;
+    assetsFactory?: (input: ScopedCapInput & { dataDirectory: string; runtimeAssets: boolean }) => ExtensionAssetCapability;
+    configFactory?: (input: { declaration: ExtensionConfigDeclaration; extensionId: string; generation: string; stateDirectory: string }) => ExtensionConfigRuntime;
+    contextObserveFactory?: (input: ScopedCapInput) => ExtensionContextObserveCapability;
+    instanceFactory?: (input: { extensionId: string; generation: string; manageAllowed: boolean; observeAllowed: boolean }) => {
         manage: ExtensionInstanceManageCapability;
         observe: ExtensionInstanceObserveCapability;
     };
     instanceRuntime(instance: string): InstanceRuntimeTransport;
     instances: InstanceRegistry;
-    readToolCalls(
-        instance: string,
-        query?: ToolCallQuery,
-    ): Promise<ToolCallRecord[]>;
-    secretsFactory?: (input: {
-        allowed: boolean;
-        extensionId: string;
-        generation: string;
-    }) => ExtensionSecretCapability;
-    objectsFactory?: (input: {
-        allowed: boolean;
-        extensionId: string;
-        generation: string;
-        manifest: ExtensionManifest;
-    }) => ExtensionObjectCapability;
+    objectsFactory?: (input: ScopedCapInput & { manifest: ExtensionManifest }) => ExtensionObjectCapability;
+    readToolCalls(instance: string, query?: ToolCallQuery): Promise<ToolCallRecord[]>;
+    secretsFactory?: (input: ScopedCapInput) => ExtensionSecretCapability;
     toolCallDecorator?: ExtensionToolCallDecorator;
-    workerDelegateFactory?: (input: {
-        allowed: boolean;
-        extensionId: string;
-        generation: string;
-    }) => ExtensionWorkerRuntime;
-    workerExecuteFactory?: (input: {
-        allowed: boolean;
-        extensionId: string;
-        generation: string;
-    }) => ExtensionWorkerRuntime;
+    workerDelegateFactory?: (input: ScopedCapInput) => ExtensionWorkerRuntime;
+    workerExecuteFactory?: (input: ScopedCapInput) => ExtensionWorkerRuntime;
 }
 
 export interface ExtensionCapabilitySet {
@@ -122,9 +63,9 @@ export interface ExtensionCapabilitySet {
     instanceEventPublish: ExtensionInstanceEventPublishCapability;
     instanceManage: ExtensionInstanceManageCapability;
     instanceObserve: ExtensionInstanceObserveCapability;
+    objects: ExtensionObjectCapability;
     processes: ExtensionProcessRuntime;
     secrets: ExtensionSecretCapability;
-    objects: ExtensionObjectCapability;
     toolCallHistory: ToolCallHistoryCapability;
     workerDelegate: ExtensionWorkerRuntime;
     workerExecute: ExtensionWorkerRuntime;
@@ -151,11 +92,7 @@ export class ExtensionCapabilityAssembler {
         } catch (error) {
             const failures: unknown[] = [error];
             for (const cleanup of cleanups.reverse()) {
-                try {
-                    await cleanup();
-                } catch (failure) {
-                    failures.push(failure);
-                }
+                try { await cleanup(); } catch (failure) { failures.push(failure); }
             }
             if (failures.length === 1) throw error;
             throw new AggregateError(failures, "Extension capability assembly cleanup failed.");
@@ -163,182 +100,87 @@ export class ExtensionCapabilityAssembler {
     }
 
     async #assemble(
-        input: {
-            dataDirectory: string;
-            extensionId: string;
-            generation: string;
-            manifest: ExtensionManifest;
-            stateDirectory: string;
-        },
+        input: { dataDirectory: string; extensionId: string; generation: string; manifest: ExtensionManifest; stateDirectory: string },
         cleanups: (() => void | Promise<void>)[],
     ): Promise<ExtensionCapabilitySet> {
-        const { extensionId, generation, manifest } = input;
-        const config =
-            manifest.config === undefined
-                ? undefined
-                : this.#options.configFactory?.({
-                      declaration: manifest.config,
-                      extensionId,
-                      generation,
-                      stateDirectory: input.stateDirectory,
-                  });
+        const { dataDirectory, extensionId, generation, manifest, stateDirectory } = input;
+        const opt = this.#options;
+        const has = (cap: ExtensionManifest["capabilities"][number]) => manifest.capabilities.includes(cap);
+
+        const config = manifest.config === undefined
+            ? undefined
+            : opt.configFactory?.({ declaration: manifest.config, extensionId, generation, stateDirectory });
         if (manifest.config !== undefined && config === undefined) {
-            throw new Error(
-                `Extension ${extensionId} declares Config but the host does not provide Config support.`,
-            );
+            throw new Error(`Extension ${extensionId} declares Config but the host does not provide Config support.`);
         }
         if (config !== undefined) cleanups.push(() => config.close());
         await config?.validate();
-        const database = new ExtensionDatabaseCapabilityControl({
-            allowed: manifest.capabilities.includes("database"),
-            dataDirectory: input.dataDirectory,
-            extensionId,
-        });
 
+        const database = new ExtensionDatabaseCapabilityControl({ allowed: has("database"), dataDirectory, extensionId });
         cleanups.push(() => database.closeAll());
 
-        const assets =
-            this.#options.assetsFactory?.({
-                allowed: manifest.capabilities.includes("assets"),
-                runtimeAssets: manifest.capabilities.includes("worker.process"),
-                dataDirectory: input.dataDirectory,
-                extensionId,
-                generation,
-            }) ??
-            new ExtensionAssetCapabilityControl({
-                allowed: manifest.capabilities.includes("assets"),
-                dataDirectory: input.dataDirectory,
-                extensionId,
-            });
-        const artifacts =
-            this.#options.artifactFactory?.({
-                allowed: manifest.capabilities.includes("artifacts"),
-                extensionId,
-                generation,
-            }) ?? unavailableArtifacts(extensionId);
-        const contextObserve =
-            this.#options.contextObserveFactory?.({
-                allowed: manifest.capabilities.includes("context.observe"),
-                extensionId,
-                generation,
-            }) ?? unavailableContextObserve(extensionId);
-        const instanceCapabilities = this.#options.instanceFactory?.({
-            manageAllowed: manifest.capabilities.includes("instance.manage"),
-            observeAllowed: manifest.capabilities.includes("instance.observe"),
-            extensionId,
-            generation,
-        }) ?? {
-            manage: unavailableInstanceManage(extensionId),
-            observe: unavailableInstanceObserve(extensionId),
+        const assets = opt.assetsFactory?.({ allowed: has("assets"), dataDirectory, extensionId, generation, runtimeAssets: has("worker.process") })
+            ?? new ExtensionAssetCapabilityControl({ allowed: has("assets"), dataDirectory, extensionId });
+        const artifacts = opt.artifactFactory?.({ allowed: has("artifacts"), extensionId, generation })
+            ?? unavailableCapability<ExtensionArtifactCapability>(extensionId, "artifacts", [
+                "commitDirectory", "inspectDirectory", "listDirectories", "retainText",
+                "cancelTransfer", "createShare", "getTransfer", "listShares", "listTransfers", "revokeShare", "startTransfer", "waitForTransfer",
+            ]);
+        const contextObserve = opt.contextObserveFactory?.({ allowed: has("context.observe"), extensionId, generation })
+            ?? unavailableCapability<ExtensionContextObserveCapability>(extensionId, "context.observe", ["list"]);
+        const instanceCaps = opt.instanceFactory?.({ extensionId, generation, manageAllowed: has("instance.manage"), observeAllowed: has("instance.observe") }) ?? {
+            manage: unavailableCapability<ExtensionInstanceManageCapability>(extensionId, "instance.manage", ["create", "createSchema", "delete", "disable", "enable", "start", "stop", "validateCreate"]),
+            observe: unavailableCapability<ExtensionInstanceObserveCapability>(extensionId, "instance.observe", ["list", "readLogs", "refresh", "snapshot", "watchEvents"]),
         };
-        const instanceEventPublish: ExtensionInstanceEventPublishCapability =
-            new ExtensionInstanceEventPublishCapabilityControl({
-                allowed: manifest.capabilities.includes(
-                    "instance.events.publish",
-                ),
-                extensionId,
-                runtime: this.#options.instanceRuntime,
-            });
-        const toolCallHistory: ToolCallHistoryCapability =
-            new ExtensionToolCallHistoryCapabilityControl({
-                allowed: manifest.capabilities.includes("toolcall.history"),
-                extensionId,
-                instances: this.#options.instances,
-                toolCallDecorator: this.#options.toolCallDecorator,
-                readToolCalls: this.#options.readToolCalls,
-            });
-        const workerExecute = manifest.capabilities.includes("worker.execute")
-            ? (this.#options.workerExecuteFactory?.({
-                  allowed: true,
-                  extensionId,
-                  generation,
-              }) ?? unavailableWorkerRuntime(extensionId, "worker.execute"))
-            : unavailableWorkerRuntime(extensionId, "worker.execute");
-        cleanups.push(() => workerExecute.closeAll());
-        const workerDelegate = manifest.capabilities.includes("worker.delegate")
-            ? (this.#options.workerDelegateFactory?.({
-                  allowed: true,
-                  extensionId,
-                  generation,
-              }) ?? unavailableWorkerRuntime(extensionId, "worker.delegate"))
-            : unavailableWorkerRuntime(extensionId, "worker.delegate");
-        cleanups.push(() => workerDelegate.closeAll());
-        const processes = new ExtensionProcessCapabilityControl({
-            allowed: manifest.capabilities.includes("processes"),
-            extensionId,
-            generation,
+        const instanceEventPublish = new ExtensionInstanceEventPublishCapabilityControl({
+            allowed: has("instance.events.publish"), extensionId, runtime: opt.instanceRuntime,
         });
+        const toolCallHistory = new ExtensionToolCallHistoryCapabilityControl({
+            allowed: has("toolcall.history"), extensionId, instances: opt.instances, readToolCalls: opt.readToolCalls, toolCallDecorator: opt.toolCallDecorator,
+        });
+        const workerCap = (cap: "worker.delegate" | "worker.execute", factory?: (i: ScopedCapInput) => ExtensionWorkerRuntime) => {
+            const rt = (has(cap) ? factory?.({ allowed: true, extensionId, generation }) : undefined)
+                ?? unavailableCapability<ExtensionWorkerRuntime>(extensionId, cap, ["openSession"], ["closeAll", "retireInstance"]);
+            cleanups.push(() => rt.closeAll());
+            return rt;
+        };
+        const workerExecute = workerCap("worker.execute", opt.workerExecuteFactory);
+        const workerDelegate = workerCap("worker.delegate", opt.workerDelegateFactory);
+        const processes = new ExtensionProcessCapabilityControl({ allowed: has("processes"), extensionId, generation });
         cleanups.push(() => processes.closeAll());
-        const workerProcesses = new ExtensionWorkerProcessControl({
-            allowed: manifest.capabilities.includes("worker.process"),
-            extensionId,
-            instances: this.#options.instances,
-        });
+        const workerProcesses = new ExtensionWorkerProcessControl({ allowed: has("worker.process"), extensionId, instances: opt.instances });
         cleanups.push(() => workerProcesses.closeAll());
-        const secrets =
-            this.#options.secretsFactory?.({
-                allowed: manifest.capabilities.includes("secrets"),
-                extensionId,
-                generation,
-            }) ?? unavailableSecrets(extensionId);
-        const objects =
-            this.#options.objectsFactory?.({
-                allowed: manifest.capabilities.includes("objects"),
-                extensionId,
-                generation,
-                manifest,
-            }) ?? unavailableObjects(extensionId);
-        const contextCapabilities = projectExtensionCapabilities(
-            manifest.capabilities,
-            {
-                artifacts: () => artifacts,
-                assets: () => assets,
-                configCore: () => requireCoreConfig(config, extensionId),
-                contextObserve: () => contextObserve,
-                database: () => database,
-                instanceEventPublish: () => instanceEventPublish,
-                instanceManage: () => instanceCapabilities.manage,
-                instanceObserve: () => instanceCapabilities.observe,
-                objects: () => objects,
-                processes: () => processes,
-                secrets: () => secrets,
-                toolCallHistory: () => toolCallHistory,
-                workerDelegate: () => workerDelegate,
-                workerExecute: () => workerExecute,
-                workerProcesses: () => workerProcesses,
+        const secrets = opt.secretsFactory?.({ allowed: has("secrets"), extensionId, generation })
+            ?? unavailableCapability<ExtensionSecretCapability>(extensionId, "secrets", ["get", "has", "list"]);
+        const objects = opt.objectsFactory?.({ allowed: has("objects"), extensionId, generation, manifest })
+            ?? unavailableCapability<ExtensionObjectCapability>(extensionId, "objects", ["has", "invoke"]);
+
+        const contextCapabilities = projectExtensionCapabilities(manifest.capabilities, {
+            artifacts: () => artifacts,
+            assets: () => assets,
+            configCore: () => {
+                if (config?.core !== undefined) return config.core;
+                throw new Error(`Extension ${extensionId} declares config.core but the host did not create its Core Config capability.`);
             },
-        );
+            contextObserve: () => contextObserve,
+            database: () => database,
+            instanceEventPublish: () => instanceEventPublish,
+            instanceManage: () => instanceCaps.manage,
+            instanceObserve: () => instanceCaps.observe,
+            objects: () => objects,
+            processes: () => processes,
+            secrets: () => secrets,
+            toolCallHistory: () => toolCallHistory,
+            workerDelegate: () => workerDelegate,
+            workerExecute: () => workerExecute,
+            workerProcesses: () => workerProcesses,
+        });
         return {
-            artifacts,
-            assets,
-            config,
-            contextCapabilities,
-            contextObserve,
-            database,
-            instanceEventPublish,
-            instanceManage: instanceCapabilities.manage,
-            instanceObserve: instanceCapabilities.observe,
-            objects,
-            processes,
-            secrets,
-            toolCallHistory,
-            workerDelegate,
-            workerExecute,
-            workerProcesses,
+            artifacts, assets, config, contextCapabilities, contextObserve, database,
+            instanceEventPublish, instanceManage: instanceCaps.manage, instanceObserve: instanceCaps.observe,
+            objects, processes, secrets, toolCallHistory, workerDelegate, workerExecute, workerProcesses,
         };
     }
-}
-
-function requireCoreConfig(
-    config: ExtensionConfigRuntime | undefined,
-    extensionId: string,
-) {
-    if (config?.core !== undefined) return config.core;
-    throw new Error(
-        "Extension " +
-            extensionId +
-            " declares config.core but the host did not create its Core Config capability.",
-    );
 }
 
 function unavailableCapability<T extends object>(
@@ -356,15 +198,3 @@ function unavailableCapability<T extends object>(
     for (const m of noopMethods) target[m] = noop;
     return Object.freeze(target) as T;
 }
-
-const unavailableArtifacts = (id: string) => unavailableCapability<ExtensionArtifactCapability>(id, "artifacts", [
-    "commitDirectory", "inspectDirectory", "listDirectories", "retainText",
-    "cancelTransfer", "createShare", "getTransfer", "listShares", "listTransfers", "revokeShare", "startTransfer", "waitForTransfer",
-]);
-const unavailableSecrets = (id: string) => unavailableCapability<ExtensionSecretCapability>(id, "secrets", ["get", "has", "list"]);
-const unavailableObjects = (id: string) => unavailableCapability<ExtensionObjectCapability>(id, "objects", ["has", "invoke"]);
-const unavailableInstanceObserve = (id: string) => unavailableCapability<ExtensionInstanceObserveCapability>(id, "instance.observe", ["list", "readLogs", "refresh", "snapshot", "watchEvents"]);
-const unavailableInstanceManage = (id: string) => unavailableCapability<ExtensionInstanceManageCapability>(id, "instance.manage", ["create", "createSchema", "delete", "disable", "enable", "start", "stop", "validateCreate"]);
-const unavailableContextObserve = (id: string) => unavailableCapability<ExtensionContextObserveCapability>(id, "context.observe", ["list"]);
-const unavailableWorkerRuntime = (id: string, cap: "worker.delegate" | "worker.execute") =>
-    unavailableCapability<ExtensionWorkerRuntime>(id, cap, ["openSession"], ["closeAll", "retireInstance"]);
